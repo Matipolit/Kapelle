@@ -45,9 +45,50 @@ Item {
         }
     }
 
+    // Laid out from the bottom up, as the chat is: it starts at the bottom.
+    ListView {
+        id: upward
+
+        x: 400
+        y: 0
+        width: 200
+        height: 200
+        z: 1
+        model: 1000
+        verticalLayoutDirection: ListView.BottomToTop
+        delegate: Rectangle {
+            width: ListView.view.width
+            height: 40
+        }
+        boundsBehavior: Flickable.StopAtBounds
+
+        WheelScroller {
+            target: upward
+        }
+    }
+
     TestCase {
         name: "WheelScroller"
         when: windowShown
+
+        function test_scrollsAListFromTheBottomUp() {
+            wait(800)
+            const bottom = upward.contentY
+            // Down at the bottom: nowhere to go.
+            mouseWheel(upward, 100, 100, 0, -120, Qt.NoButton, Qt.NoModifier, 0)
+            wait(800)
+            compare(upward.contentY, bottom)
+            // Up, by notches and by a fast hi-res wheel.
+            mouseWheel(upward, 100, 100, 0, 120, Qt.NoButton, Qt.NoModifier, 0)
+            wait(800)
+            compare(upward.contentY, bottom - 60)
+            for (let i = 0; i < 40; ++i)
+                mouseWheel(upward, 100, 100, 0, 15, Qt.NoButton, Qt.NoModifier, 4)
+            const during = bottom - 60 - upward.contentY
+            wait(800)
+            verify(during >= 300 * 0.6, `moved ${during} of 300 while the wheel turned`)
+            fuzzyCompare(upward.contentY, bottom - 360, 2)
+        }
 
         // Sideways too: a tilting wheel, or Alt with the wheel, as Kirigami.
         function test_scrollsSideways() {

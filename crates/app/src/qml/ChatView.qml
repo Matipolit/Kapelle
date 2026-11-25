@@ -25,18 +25,12 @@ ColumnLayout {
         const at = Backend.rowIndex(item)
         if (at < 0)
             return
-        list.follow = false
-        list.adjusting = true
         list.positionViewAtIndex(at, ListView.Center)
-        list.adjusting = false
     }
 
     // Scrolls up by `pixels` (`--shot-up`, for pictures).
     function scrollUp(pixels) {
-        list.follow = false
-        list.adjusting = true
         list.contentY = Math.max(list.originY, list.contentY - pixels)
-        list.adjusting = false
     }
 
     function copy(text) {
@@ -135,24 +129,13 @@ ColumnLayout {
             // high-resolution wheel (see WheelScroller).
             QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
-            // Whether the view stays with the newest row as rows come and
-            // grow. The user scrolling away from the end turns it off;
-            // scrolling back turns it on.
-            property bool follow: true
-            // The view is being moved by us, not by the user.
-            property bool adjusting: false
-
-            // `positionViewAtEnd` stops short by the bottom margin; short of
-            // the end, a later adjustment of the list's own would read as the
-            // user scrolling away, and a row that grows after (an image that
-            // has loaded) would be left below the view.
-            function toEnd() {
-                adjusting = true
-                positionViewAtEnd()
-                if (!atYEnd)
-                    contentY = originY + contentHeight - height + bottomMargin
-                adjusting = false
-            }
+            // The newest row first, laid out from the bottom up (the model
+            // holds the rows that way round; see `newest_first` in ui.rs).
+            // So a thread opens at its newest row without making a delegate
+            // for every row above it, and rows that arrive or grow at the
+            // bottom stay in view by themselves, while a view scrolled up
+            // stays where it is.
+            verticalLayoutDirection: ListView.BottomToTop
 
             model: Backend.chat
             reuseItems: true
@@ -162,31 +145,6 @@ ColumnLayout {
             bottomMargin: Kirigami.Units.largeSpacing
             boundsBehavior: Flickable.StopAtBounds
 
-            onContentYChanged: {
-                if (!adjusting)
-                    follow = atYEnd
-            }
-            // Only when it isn't there already: a list of rows of many
-            // heights keeps re-estimating its length, and following
-            // every estimate would redraw without end.
-            onContentHeightChanged: {
-                if (follow && !atYEnd)
-                    toEnd()
-                // Where the end is may only be known once the list has
-                // settled (a row that grew moves its origin too): looked at
-                // again then.
-                if (follow)
-                    Qt.callLater(list.keepAtEnd)
-            }
-            function keepAtEnd() {
-                if (follow && !atYEnd)
-                    toEnd()
-            }
-            onHeightChanged: {
-                if (follow && !atYEnd)
-                    toEnd()
-            }
-
             WheelScroller {
                 target: list
             }
@@ -194,10 +152,9 @@ ColumnLayout {
             Connections {
                 target: Backend.chat
 
-                // Another thread's rows: start at its end.
+                // Another thread's rows: start at its newest.
                 function onModelReset() {
-                    list.follow = true
-                    Qt.callLater(list.toEnd)
+                    list.positionViewAtBeginning()
                 }
             }
 
