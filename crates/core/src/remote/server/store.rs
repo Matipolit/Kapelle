@@ -2,6 +2,8 @@
 //! acknowledged yet. Rows hold the protocol's messages as CBOR, so a row written by a newer
 //! service that this build can't read is skipped.
 
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -85,14 +87,27 @@ fn or_empty<T: Default>(what: &str, result: rusqlite::Result<T>) -> T {
 }
 
 impl JobStore {
-    /// Opens the database at `path`, making it and its folder if needed.
+    /// Opens the database at `path`, making it and its folder if needed. It holds command lines and
+    /// the ends of their output, so it and its `-wal` and `-shm` files are readable by their owner alone.
     pub fn open(path: &Path) -> rusqlite::Result<JobStore> {
+        let io_error = |err: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(err));
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+            std::fs::create_dir_all(dir).map_err(io_error)?;
         }
+        // SQLite gives the -wal and -shm files the database file's mode, so it is made first.
+        OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path).map_err(io_error)?;
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        // Ones made before, by a build that left them readable to others.
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            match std::fs::set_permissions(&file, Permissions::from_mode(0o600)) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(io_error(err)),
+                _ => {}
+            }
+        }
         Ok(JobStore { db })
     }
 
@@ -325,5 +340,32 @@ mod tests {
         assert!(!exists(2), "the oldest finished log goes");
         assert!(exists(3) && exists(4));
         assert_eq!(store.jobs(None).len(), 4, "the rows stay");
+    }
+
+    #[test]
+    fn the_database_is_only_its_owners() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote.sqlite");
+        let mode = |suffix: &str| std::fs::metadata(dir.path().join(format!("remote.sqlite{suffix}"))).unwrap().permissions().mode() & 0o777;
+        let store = JobStore::open(&path).unwrap();
+        store.put_job(&job(1, JobStatus::Running), None).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            assert_eq!(mode(suffix), 0o600, "remote.sqlite{suffix}");
+        }
+        drop(store);
+        // One made before, readable by others, is made private when opened.
+        for suffix in ["", "-wal", "-shm"] {
+            let file = dir.path().join(format!("remote.sqlite{suffix}"));
+            if file.exists() {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        let _store = JobStore::open(&path).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            if dir.path().join(format!("remote.sqlite{suffix}")).exists() {
+                assert_eq!(mode(suffix), 0o600, "remote.sqlite{suffix} again");
+            }
+        }
     }
 }

@@ -6,9 +6,10 @@
 //! end of a dial, or the time of the next reconnect.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::future::{Future, pending};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
@@ -615,10 +616,13 @@ struct Capture {
 }
 
 impl Capture {
-    /// `<dir>/<name>-<started>.out` and `.in`, starting with the two hellos.
+    /// `<dir>/<name>-<started>.out` and `.in`, starting with the two hellos. Readable by their owner
+    /// alone: they hold everything that went over the link.
     fn start(dir: &Path, name: &str, started: Ts, ours: &[u8], theirs: &[u8]) -> Option<Capture> {
         let stem = name.replace('/', "_");
-        let open = |extension: &str| std::fs::create_dir_all(dir).and_then(|()| File::create(dir.join(format!("{stem}-{started}.{extension}"))));
+        let open = |extension: &str| {
+            std::fs::create_dir_all(dir).and_then(|()| OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dir.join(format!("{stem}-{started}.{extension}"))))
+        };
         match (open("out"), open("in")) {
             (Ok(out), Ok(incoming)) => {
                 let mut capture = Capture { out, incoming };
