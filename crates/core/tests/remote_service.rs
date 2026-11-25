@@ -58,7 +58,7 @@ async fn hello_and_ping() {
 }
 
 #[tokio::test]
-async fn status_has_gpus_and_the_new_requests_are_answered() {
+async fn the_new_requests_are_answered_before_their_handlers_exist() {
     local(async {
         let dir = tempfile::tempdir().unwrap();
         let (paths, _service) = start_service(dir.path());
@@ -66,7 +66,7 @@ async fn status_has_gpus_and_the_new_requests_are_answered() {
         let call = call_id();
         w.send(&ToPc::Call { call, request: Request::Status }).await;
         let (_, outcome) = r.result().await;
-        // Whatever this machine has; the field is there either way.
+        // The GPU names depend on the machine (and may not be found yet); the status is answered regardless.
         assert!(matches!(outcome, Outcome::Done(Reply::Status(_))), "{outcome:?}");
         for request in [
             Request::Tool { session: Id::new(), dir: "/".into(), name: "Read".into(), input: "{}".into() },
