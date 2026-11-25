@@ -265,7 +265,7 @@ Kirigami.Page {
             color: Kirigami.Theme.textColor
             selectionColor: Kirigami.Theme.highlightColor
             selectedTextColor: Kirigami.Theme.highlightedTextColor
-            font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize })
+            font: Qt.font({ family: "monospace", pointSize: Backend.session.textSize > 0 ? Backend.session.textSize : Kirigami.Theme.defaultFont.pointSize })
 
             HoverHandler {
                 cursorShape: Qt.IBeamCursor

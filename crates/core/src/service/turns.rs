@@ -7,10 +7,10 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
 use super::{Internal, Service};
-use crate::agent::{AgentError, AgentEvent, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
+use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread, ThreadState, TitleSource,
-    ToolStatus, first_line_title, thread_state,
+    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread,
+    ThreadState, TitleSource, ToolStatus, first_line_title, thread_state,
 };
 use crate::protocol::Event;
 
@@ -34,7 +34,7 @@ impl Live {
     pub fn working(&self) -> bool {
         self.turn_running
             || self.needs_user()
-            || self.session.as_ref().is_some_and(|session| session.background > 0 || session.turn_expected.is_some())
+            || self.session.as_ref().is_some_and(|session| !session.tasks.is_empty() || session.turn_expected.is_some())
     }
 
     /// The agent waits for an answer.
@@ -64,8 +64,8 @@ pub(super) struct Session {
     pending: Vec<(Id, String)>,
     /// Items changed since they were last written to the database.
     dirty: HashSet<Id>,
-    /// Background tasks (subagents) the agent has running.
-    pub background: u32,
+    /// What the agent runs in the background (subagents, commands).
+    pub tasks: Vec<BackgroundTask>,
     /// Its background work just ended: the agent is about to begin a turn
     /// of its own on what came of it. Until then, or until this moment
     /// passes, the thread still counts as working.
@@ -76,6 +76,21 @@ pub(super) struct Session {
     pub closing: bool,
     /// The model, its options and the permission mode it was started with.
     pub started_with: (ModelChoice, PermissionMode),
+}
+
+/// A task as the agent describes it, as the window shows it: tied to the
+/// item that started it, and since when it runs.
+fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[BackgroundTask], now: crate::model::Ts) -> BackgroundTask {
+    let started_at = known.iter().find(|known| known.id == task.id).map_or(now, |known| known.started_at);
+    BackgroundTask {
+        item: task.key.as_ref().and_then(|key| keys.get(key)).copied(),
+        kind: if task.subagent { "subagent" } else { "command" }.into(),
+        agent: task.agent,
+        description: task.description,
+        last_tool: task.last_tool,
+        started_at,
+        id: task.id,
+    }
 }
 
 /// How long after its background work ended an agent is given to begin
@@ -145,6 +160,7 @@ impl Service {
             last_activity_at: now,
             settled_at: None,
             unsettled_at: None,
+            context: None,
         });
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
@@ -271,7 +287,7 @@ impl Service {
             active: HashMap::new(),
             pending: Vec::new(),
             dirty: HashSet::new(),
-            background: 0,
+            tasks: Vec::new(),
             turn_expected: None,
             last_active: Instant::now(),
             closing: false,
@@ -301,8 +317,11 @@ impl Service {
                 live.unanswered = None;
                 session.turn_expected = None;
                 if !live.turn_running {
+                    // One of its own, after background work: the thread
+                    // shows where it began.
                     live.turn_running = true;
                     self.sidebar_dirty = true;
+                    self.append_note(thread, ItemBody::TurnStart);
                 }
             }
             AgentEvent::ItemStarted { key, parent, body } => {
@@ -367,12 +386,29 @@ impl Service {
                 }
                 self.check(stored);
             }
-            AgentEvent::Background { running } => {
-                if running == 0 && session.background > 0 && !live.turn_running {
+            AgentEvent::Tasks { tasks } => {
+                if tasks.is_empty() && !session.tasks.is_empty() && !live.turn_running {
                     session.turn_expected = Some(Instant::now() + TURN_EXPECTED);
                 }
-                session.background = running;
+                session.tasks = tasks.into_iter().map(|task| background_task(task, &session.keys, &session.tasks, now)).collect();
                 self.sidebar_dirty = true;
+                self.emit_background(thread);
+            }
+            AgentEvent::Context { used, window } => {
+                let context = Some(ContextUse { used, window });
+                if let Some(known) = self.threads.get_mut(&thread)
+                    && known.context != context
+                {
+                    known.context = context;
+                    let stored = self.store.put_thread(known);
+                    self.check(stored);
+                    self.sidebar_dirty = true;
+                }
+            }
+            AgentEvent::Commands { commands } => {
+                if let Some(project) = self.threads.get(&thread).map(|known| known.project) {
+                    self.commands_listed(project, commands);
+                }
             }
             AgentEvent::TurnFinished { outcome } => self.finish_turn(thread, outcome),
             AgentEvent::SessionMissing => self.session_missing(thread),
@@ -560,6 +596,13 @@ impl Service {
         }
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
         self.emit(Event::ThreadOpened { thread, items, queue });
+        self.emit_background(thread);
+    }
+
+    /// Tells the window what a thread's agent runs in the background now.
+    pub(super) fn emit_background(&self, thread: Id) {
+        let tasks = self.live.get(&thread).and_then(|live| live.session.as_ref()).map(|session| session.tasks.clone());
+        self.emit(Event::Background { thread, tasks: tasks.unwrap_or_default() });
     }
 
     pub(super) fn close_thread(&mut self) {

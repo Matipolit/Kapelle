@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::{
     Adapter, AgentError, AgentEvent, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TextRequest,
 };
-use crate::model::{ModelInfo, PermissionMode};
+use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
 mod oneoff;
 pub mod wire;
@@ -110,8 +110,14 @@ fn permission_flag(mode: PermissionMode) -> &'static str {
     }
 }
 
+/// Added to every session's system prompt: what Kapelle can do that the
+/// agent wouldn't know of.
+pub const KAPELLE_PROMPT: &str = "You are running inside Kapelle, a desktop app. Kapelle shows images from this computer's disk \
+when you put them in your reply as Markdown images with their file path, e.g. `![what it shows](/path/to/file.png)`.";
+
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
+    args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]);
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
     if let Some(effort) = spec.options.get("effort") {
@@ -149,6 +155,11 @@ impl Adapter for ClaudeAdapter {
     fn describe(&self) -> Reply<(String, Vec<ModelInfo>)> {
         let adapter = self.clone();
         Box::pin(async move { oneoff::describe(&adapter).await })
+    }
+
+    fn commands(&self, cwd: PathBuf) -> Reply<Vec<SlashCommand>> {
+        let adapter = self.clone();
+        Box::pin(async move { oneoff::commands(&adapter, &cwd).await })
     }
 
     fn generate_text(&self, request: TextRequest) -> Reply<String> {

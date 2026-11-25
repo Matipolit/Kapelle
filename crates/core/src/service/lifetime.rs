@@ -87,12 +87,13 @@ impl Service {
         let Some(live) = self.live.get_mut(&thread) else { return };
         live.stopping = false;
         if let Some(session) = &mut live.session
-            && session.background > 0
+            && !session.tasks.is_empty()
         {
-            session.background = 0;
+            session.tasks.clear();
             session.turn_expected = None;
             session.closing = true;
             session.handle.send(SessionCommand::Close);
+            self.emit_background(thread);
         }
     }
 
@@ -112,6 +113,7 @@ impl Service {
         // The process that found nothing is ending by itself.
         live.session = None;
         let text = live.unanswered.take();
+        self.emit_background(thread);
         if let Some(known) = self.threads.get_mut(&thread) {
             known.session = None;
             let stored = self.store.put_thread(known);
@@ -140,6 +142,7 @@ impl Service {
         if !was_working {
             // It was idle, or told to end: nothing to say.
             live.session = None;
+            self.emit_background(thread);
             return;
         }
         // Items are settled while the session still holds them.
@@ -149,6 +152,7 @@ impl Service {
             live.turn_running = false;
             live.stopping = false;
         }
+        self.emit_background(thread);
         if stopping {
             // The agent ignored the stop and was ended for it.
             self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });

@@ -33,13 +33,13 @@ ChatRow {
                     Layout.fillWidth: true
                     text: row.lang !== "" ? row.lang : "text"
                     color: Kirigami.Theme.disabledTextColor
-                    font: Kirigami.Theme.smallFont
+                    font: row.smallFont
                 }
 
                 QQC2.ToolButton {
                     icon.name: "edit-copy"
                     text: "Copy"
-                    font: Kirigami.Theme.smallFont
+                    font: row.smallFont
                     onClicked: row.copyRequested(row.text)
                 }
             }

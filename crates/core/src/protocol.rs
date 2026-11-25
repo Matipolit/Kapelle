@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Id, Item, ModelChoice, PermissionMode, Project, ProviderInfo, QueuedMessage, Thread, ThreadState,
+    BackgroundTask, Id, Item, ModelChoice, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
+    ThreadState,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -17,6 +18,8 @@ use crate::model::{
 pub enum Command {
     AddProject { path: PathBuf },
     RenameProject { project: Id, title: String },
+    /// `color`: one of `model::PROJECT_COLORS`.
+    SetProjectColor { project: Id, color: u8 },
     RemoveProject { project: Id },
     /// Item events are sent for this thread until another is opened.
     OpenThread { thread: Id },
@@ -42,6 +45,12 @@ pub enum Command {
     RefreshProviders,
     /// `target` as written in the chat: `src/ui.rs:42`.
     ReadFile { request: Id, project: Id, target: String },
+    /// An image an agent showed, `target` as written in its Markdown.
+    ReadImage { project: Id, target: String },
+    /// The commands the agent takes in a project's folder.
+    ListCommands { project: Id },
+    /// The chat's text size in points; `None`: the system's.
+    SetTextSize { size: Option<u32> },
     Shutdown,
 }
 
@@ -50,6 +59,17 @@ pub enum Command {
 pub enum FileBody {
     Text { text: String },
     NotText,
+    TooLarge { bytes: u64 },
+    Missing,
+    Unreadable { message: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ImageBody {
+    /// `data:<type>;base64,…`, ready to be shown.
+    Image { url: String },
+    NotImage,
     TooLarge { bytes: u64 },
     Missing,
     Unreadable { message: String },
@@ -65,6 +85,9 @@ pub struct ThreadView {
     pub needs_user: bool,
     /// Its last turn failed.
     pub failed: bool,
+    /// A turn is running (background work alone doesn't count).
+    #[serde(default)]
+    pub turn_running: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -73,6 +96,9 @@ pub struct SettingsView {
     pub title_model: Option<ModelChoice>,
     pub default_model: ModelChoice,
     pub default_permission_mode: PermissionMode,
+    /// The chat's text size in points; `None`: the system's.
+    #[serde(default)]
+    pub text_size: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -91,6 +117,11 @@ pub enum Event {
     SendFailed { thread: Id, text: String, message: String },
     Problem { message: String },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
+    ImageRead { project: Id, target: String, body: ImageBody },
+    /// The commands the agent takes in a project's folder.
+    Commands { project: Id, commands: Vec<SlashCommand> },
+    /// What a thread's agent runs in the background now.
+    Background { thread: Id, tasks: Vec<BackgroundTask> },
 }
 
 #[cfg(test)]
@@ -116,6 +147,7 @@ mod tests {
         let commands = [
             Command::AddProject { path: "/w/proj".into() },
             Command::RenameProject { project: id(), title: "p".into() },
+            Command::SetProjectColor { project: id(), color: 3 },
             Command::RemoveProject { project: id() },
             Command::OpenThread { thread: id() },
             Command::CloseThread,
@@ -145,12 +177,16 @@ mod tests {
             Command::SetTitleModel { model: None },
             Command::RefreshProviders,
             Command::ReadFile { request: id(), project: id(), target: "src/ui.rs:42".into() },
+            Command::ReadImage { project: id(), target: "shot.png".into() },
+            Command::ListCommands { project: id() },
+            Command::SetTextSize { size: Some(12) },
+            Command::SetTextSize { size: None },
             Command::Shutdown,
         ];
-        // One of each variant (SetTitleModel twice).
+        // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 25);
         commands.iter().for_each(round_trip);
     }
 
@@ -167,7 +203,7 @@ mod tests {
         };
         let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3 };
         let project =
-            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2 };
+            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1) };
         let provider = ProviderInfo {
             id: "claude".into(),
             name: "Claude".into(),
@@ -195,6 +231,7 @@ mod tests {
                     state: ThreadState::Settled,
                     needs_user: false,
                     failed: true,
+                    turn_running: true,
                 }],
             },
             Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()] },
@@ -208,6 +245,7 @@ mod tests {
                     title_model: None,
                     default_model: choice("claude", "default", &[("effort", "high")]),
                     default_permission_mode: PermissionMode::FullAccess,
+                    text_size: Some(13),
                 },
             },
             Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into() },
@@ -220,16 +258,41 @@ mod tests {
                 markdown: true,
                 body: FileBody::Text { text: "# A\n".into() },
             },
+            Event::ImageRead { project: id(), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
+            Event::Commands {
+                project: id(),
+                commands: vec![SlashCommand { name: "compact".into(), description: "d".into(), argument_hint: "<x>".into() }],
+            },
+            Event::Background {
+                thread: thread.id,
+                tasks: vec![BackgroundTask {
+                    id: "t1".into(),
+                    kind: "subagent".into(),
+                    agent: "Explore".into(),
+                    description: "Find it".into(),
+                    item: Some(id()),
+                    last_tool: "Grep".into(),
+                    started_at: 4,
+                }],
+            },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 14);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,
             FileBody::TooLarge { bytes: 3 },
             FileBody::Missing,
             FileBody::Unreadable { message: "m".into() },
+        ] {
+            round_trip(&body);
+        }
+        for body in [
+            ImageBody::NotImage,
+            ImageBody::TooLarge { bytes: 3 },
+            ImageBody::Missing,
+            ImageBody::Unreadable { message: "m".into() },
         ] {
             round_trip(&body);
         }
@@ -255,6 +318,7 @@ mod tests {
             state: ThreadState::Active,
             needs_user: true,
             failed: false,
+            turn_running: false,
         })
         .unwrap();
         // The thread's own fields sit beside the view's.

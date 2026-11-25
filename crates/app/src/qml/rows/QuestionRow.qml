@@ -59,7 +59,7 @@ ChatRow {
                         visible: text !== ""
                         text: question.modelData.header ?? ""
                         color: Kirigami.Theme.disabledTextColor
-                        font: Kirigami.Theme.smallFont
+                        font: row.smallFont
                     }
 
                     QQC2.Label {
@@ -119,7 +119,7 @@ ChatRow {
                             text: modelData.label + ": " + modelData.description
                             wrapMode: Text.Wrap
                             color: Kirigami.Theme.disabledTextColor
-                            font: Kirigami.Theme.smallFont
+                            font: row.smallFont
                         }
                     }
 

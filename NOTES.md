@@ -6,6 +6,19 @@ went wrong on the way and what to watch for.
 
 ## Claude Code (2.1.332)
 
+- **Slash commands run in headless mode.** A user message `/context` on
+  stream-json ran Claude Code's local command: a synthetic `assistant`
+  message (`model: "<synthetic>"`, usage all zeros) with its Markdown
+  report, and a `result` with `num_turns: 0` and no cost. Skills and prompt
+  commands are ordinary turns. The `initialize` reply's `commands` lists
+  them all (`name`, `description`, `argumentHint`), depending on the
+  folder; Kapelle carries out `/model`, `/effort`, `/clear` and `/rename`
+  itself, as they change what Kapelle shows.
+- **How full the context is:** the last top-level `assistant` message's
+  `usage` (input + cache read + cache creation + output); the window is
+  `result.modelUsage[<model>].contextWindow`. Subagents' messages fill
+  their own context and are left out.
+
 - **Subagents run in the background.** The `Agent` tool returns at once
   ("Async agent launched"); the turn that started it can end with its
   `result` while the subagent still works, its messages keep arriving with
@@ -82,6 +95,21 @@ went wrong on the way and what to watch for.
 - The chat follows its end only when it isn't there already
   (`follow && !atYEnd`): a list of rows of many heights keeps re-estimating
   its length.
+- **`positionViewAtEnd` stops short by the list's bottom margin.** Short of
+  the end, the list's own next adjustment of `contentY` reads as the user
+  scrolling away and following stops; a row that grows afterwards (an
+  image that has loaded) is then left below the view. `toEnd` sets
+  `contentY` to the end itself when that happens. And when a row grows,
+  `atYEnd` can still say true in `onContentHeightChanged`, before the list
+  has moved its origin: the end is looked at again with `Qt.callLater`.
+- **Kirigami Addons' `FormSwitchDelegate` writes its own `checked`** as it
+  starts, which breaks a binding to it; `FormSpinBoxDelegate` clamps its
+  value to `from` as it is made, which a `onValueChanged` that saves would
+  take for the user's choice. The settings page sets both by hand and
+  ignores the box until it is made.
+- `grabToImage` on the page stack doesn't show popups (they are on the
+  window's overlay): the slash menu can't be seen in `--shot` pictures.
+  `--shot-up <px>` scrolls the chat up before the picture.
 
 ## KSyntaxHighlighting (6.24)
 

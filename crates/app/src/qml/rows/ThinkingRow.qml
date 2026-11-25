@@ -15,6 +15,12 @@ ChatRow {
         enabled: row.openable
         onClicked: Backend.toggleRow(row.item)
 
+        // No fill of its own, so the panel shows through; a tint when hovered.
+        background: Rectangle {
+            radius: Kirigami.Units.cornerRadius
+            color: parent.hovered && parent.enabled ? Qt.alpha(Kirigami.Theme.hoverColor, 0.25) : "transparent"
+        }
+
         contentItem: RowLayout {
             spacing: Kirigami.Units.smallSpacing
 
@@ -29,7 +35,7 @@ ChatRow {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.streaming ? "Thinking…" : "Thinking"
-                font.italic: true
+                font: row.textFont
                 color: Kirigami.Theme.disabledTextColor
             }
         }

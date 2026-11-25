@@ -20,7 +20,9 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::agent::{Adapter, AgentError, AgentEvent};
 use crate::config::{Config, Paths};
-use crate::model::{Id, ModelInfo, Project, ProviderInfo, Thread, Ts, thread_state};
+use crate::model::{
+    Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
+};
 use crate::files;
 use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
@@ -61,6 +63,10 @@ impl Default for Timings {
         Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None }
     }
 }
+
+/// The chat's text size can be set from here to here, in points.
+pub const MIN_TEXT_SIZE: u32 = 7;
+pub const MAX_TEXT_SIZE: u32 = 24;
 
 pub struct ServiceConfig {
     pub paths: Paths,
@@ -134,6 +140,8 @@ pub(crate) enum Internal {
     Titled { thread: Id, replace: bool, result: Result<String, AgentError> },
     /// An adapter said what it offers, or why it can't.
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
+    /// The commands the agent takes in a project's folder, or why not.
+    Commands { project: Id, result: Result<Vec<SlashCommand>, AgentError> },
 }
 
 pub(crate) struct Service {
@@ -149,6 +157,10 @@ pub(crate) struct Service {
     providers: Vec<ProviderInfo>,
     /// What each thread with something going on is doing.
     live: HashMap<Id, Live>,
+    /// The commands the agent takes in each project, once asked for.
+    commands: HashMap<Id, Vec<SlashCommand>>,
+    /// Projects whose commands are being listed.
+    listing: std::collections::HashSet<Id>,
     /// The thread the window shows; item events are sent for it alone.
     open: Option<Id>,
     internal: UnboundedSender<Internal>,
@@ -168,7 +180,15 @@ impl Service {
     fn open(config: ServiceConfig, sink: EventSink) -> Result<Service, String> {
         let store = Store::open(&config.paths.database()).map_err(|err| err.to_string())?;
         let load = |what: &str, err: crate::store::StoreError| format!("couldn't read the {what}: {err}");
-        let projects = store.projects().map_err(|err| load("projects", err))?;
+        let mut projects = store.projects().map_err(|err| load("projects", err))?;
+        // Projects from before tiles had colours get theirs, oldest first.
+        projects.sort_by_key(|project| (project.created_at, project.id));
+        for at in 0..projects.len() {
+            if projects[at].color.is_none_or(|color| color >= PROJECT_COLORS) {
+                projects[at].color = Some(next_project_color(&projects));
+                store.put_project(&projects[at]).map_err(|err| load("projects", err))?;
+            }
+        }
         let threads = store.threads().map_err(|err| load("threads", err))?;
         let cached = store.providers().map_err(|err| load("providers", err))?;
         // Whatever was waiting when Kapelle last ended waits for the user now.
@@ -202,6 +222,8 @@ impl Service {
             threads: threads.into_iter().map(|thread| (thread.id, thread)).collect(),
             providers,
             live: HashMap::new(),
+            commands: HashMap::new(),
+            listing: Default::default(),
             open: None,
             internal,
             internal_events: Some(internal_events),
@@ -240,6 +262,7 @@ impl Service {
         match command {
             Command::AddProject { path } => self.add_project(path),
             Command::RenameProject { project, title } => self.rename_project(project, title),
+            Command::SetProjectColor { project, color } => self.set_project_color(project, color),
             Command::RemoveProject { project } => self.remove_project(project),
             Command::OpenThread { thread } => self.open_thread(thread),
             Command::CloseThread => self.close_thread(),
@@ -262,6 +285,9 @@ impl Service {
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
             Command::ReadFile { request, project, target } => self.read_file(request, project, &target),
+            Command::ReadImage { project, target } => self.read_image(project, target),
+            Command::ListCommands { project } => self.list_commands(project),
+            Command::SetTextSize { size } => self.set_text_size(size),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -271,6 +297,13 @@ impl Service {
         match event {
             Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
             Internal::Described { provider, result } => self.described(provider, result),
+            Internal::Commands { project, result } => {
+                self.listing.remove(&project);
+                match result {
+                    Ok(commands) => self.commands_listed(project, commands),
+                    Err(err) => log::warn!("couldn't list the commands: {err}"),
+                }
+            }
             Internal::Titled { thread, replace, result } => match result {
                 Ok(raw) => self.titled(thread, replace, raw),
                 Err(err) => log::warn!("no title was written: {err}"),
@@ -329,8 +362,16 @@ impl Service {
             }
             None => {
                 let title = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-                let project =
-                    Project { id: Id::new(), machine: self.store.machine(), title, path, created_at: now, last_used_at: now };
+                let color = Some(next_project_color(&self.projects));
+                let project = Project {
+                    id: Id::new(),
+                    machine: self.store.machine(),
+                    title,
+                    path,
+                    created_at: now,
+                    last_used_at: now,
+                    color,
+                };
                 self.projects.push(project.clone());
                 project
             }
@@ -352,12 +393,24 @@ impl Service {
         self.sidebar_dirty = true;
     }
 
+    fn set_project_color(&mut self, id: Id, color: u8) {
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else { return };
+        if color >= PROJECT_COLORS || project.color == Some(color) {
+            return;
+        }
+        project.color = Some(color);
+        let stored = self.store.put_project(project);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
     fn remove_project(&mut self, id: Id) {
         let gone: Vec<Id> = self.threads.values().filter(|thread| thread.project == id).map(|thread| thread.id).collect();
         for thread in &gone {
             self.forget_thread(*thread);
         }
         self.projects.retain(|project| project.id != id);
+        self.commands.remove(&id);
         let deleted = self.store.delete_project(id);
         self.check(deleted);
         self.sidebar_dirty = true;
@@ -395,6 +448,55 @@ impl Service {
             body: files::read(&found.path),
             path: found.path,
         });
+    }
+
+    /// Reads an image an agent showed: `target` as its Markdown wrote it.
+    fn read_image(&self, project: Id, target: String) {
+        let body = match self.projects.iter().find(|known| known.id == project) {
+            Some(known) => {
+                let home = dirs::home_dir().unwrap_or_default();
+                files::read_image(&files::resolve_image(&known.path, &home, &target))
+            }
+            None => crate::protocol::ImageBody::Missing,
+        };
+        self.emit(Event::ImageRead { project, target, body });
+    }
+
+    /// The commands the agent takes in a project: known ones at once, else
+    /// asked for in the background.
+    fn list_commands(&mut self, project: Id) {
+        if let Some(commands) = self.commands.get(&project) {
+            return self.emit(Event::Commands { project, commands: commands.clone() });
+        }
+        let Some(folder) = self.projects.iter().find(|known| known.id == project).map(|known| known.path.clone()) else {
+            return;
+        };
+        let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {
+            return;
+        };
+        if !self.listing.insert(project) {
+            return;
+        }
+        let (listing, internal) = (adapter.commands(folder), self.internal.clone());
+        tokio::spawn(async move {
+            let _ = internal.send(Internal::Commands { project, result: listing.await });
+        });
+    }
+
+    pub(crate) fn commands_listed(&mut self, project: Id, commands: Vec<SlashCommand>) {
+        if self.commands.get(&project) == Some(&commands) {
+            return;
+        }
+        self.commands.insert(project, commands.clone());
+        self.emit(Event::Commands { project, commands });
+    }
+
+    fn set_text_size(&mut self, size: Option<u32>) {
+        self.config.text_size = size.map(|size| size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
+        if let Err(err) = self.config.save(&self.paths.config_file) {
+            self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
+        }
+        self.emit_settings();
     }
 
     // ---- Providers
@@ -445,6 +547,7 @@ impl Service {
                 title_model: self.config.title_model.clone(),
                 default_model: self.config.default_model.clone(),
                 default_permission_mode: self.config.default_permission_mode,
+                text_size: self.config.text_size,
             },
         });
     }
@@ -460,6 +563,7 @@ impl Service {
                     state: thread_state(thread, live.is_some_and(Live::working), now, self.config.auto_settle_days),
                     needs_user: live.is_some_and(Live::needs_user),
                     failed: live.is_some_and(|live| live.failed),
+                    turn_running: live.is_some_and(|live| live.turn_running),
                     thread: thread.clone(),
                 }
             })

@@ -64,6 +64,7 @@ ColumnLayout {
                         required property string project
                         required property string title
                         required property bool open
+                        required property int color
 
                         width: ListView.view.width
                         onClicked: Backend.toggleFold(row_id)
@@ -77,10 +78,9 @@ ColumnLayout {
                                 implicitHeight: Kirigami.Units.iconSizes.small
                             }
 
-                            Kirigami.Icon {
-                                source: "folder"
-                                implicitWidth: Kirigami.Units.iconSizes.small
-                                implicitHeight: Kirigami.Units.iconSizes.small
+                            LetterTile {
+                                title: projectRow.title
+                                colorIndex: projectRow.color
                             }
 
                             QQC2.Label {
@@ -114,7 +114,7 @@ ColumnLayout {
 
                         TapHandler {
                             acceptedButtons: Qt.RightButton
-                            onTapped: projectMenu.show(projectRow.row_id, projectRow.project, projectRow.title)
+                            onTapped: projectMenu.show(projectRow.row_id, projectRow.project, projectRow.title, projectRow.color)
                         }
                     }
                 }
@@ -163,6 +163,8 @@ ColumnLayout {
                         required property string title
                         required property bool needs_user
                         required property bool failed
+                        required property int color
+                        required property string project_title
 
                         readonly property bool working: kind === "working"
 
@@ -175,13 +177,39 @@ ColumnLayout {
                         contentItem: RowLayout {
                             spacing: Kirigami.Units.smallSpacing
 
-                            QQC2.Label {
-                                textFormat: Text.PlainText
+                            // On the shelf of working threads: whose project it is.
+                            LetterTile {
+                                Layout.alignment: Qt.AlignTop
+                                Layout.topMargin: Math.max(0, (threadTitle.implicitHeight - height) / 2)
+                                visible: threadRow.working
+                                title: threadRow.project_title
+                                colorIndex: threadRow.color
+                            }
+
+                            ColumnLayout {
                                 Layout.fillWidth: true
                                 visible: root.renaming !== threadRow.row_id
-                                text: threadRow.title
-                                elide: Text.ElideRight
-                                color: threadRow.kind === "settled" ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                                spacing: 0
+
+                                QQC2.Label {
+                                    id: threadTitle
+
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: threadRow.title
+                                    elide: Text.ElideRight
+                                    color: threadRow.kind === "settled" ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                                }
+
+                                QQC2.Label {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    visible: threadRow.working && threadRow.project_title !== ""
+                                    text: threadRow.project_title
+                                    elide: Text.ElideRight
+                                    color: Kirigami.Theme.disabledTextColor
+                                    font: Kirigami.Theme.smallFont
+                                }
                             }
 
                             RenameField {
@@ -320,11 +348,13 @@ ColumnLayout {
         property string rowId: ""
         property string project: ""
         property string projectTitle: ""
+        property int projectColor: -1
 
-        function show(rowId, project, title) {
+        function show(rowId, project, title, color) {
             projectMenu.rowId = rowId
             projectMenu.project = project
             projectMenu.projectTitle = title
+            projectMenu.projectColor = color
             popup()
         }
 
@@ -338,6 +368,45 @@ ColumnLayout {
             text: "Rename"
             icon.name: "edit-rename"
             onTriggered: root.renaming = projectMenu.rowId
+        }
+
+        QQC2.Menu {
+            id: colours
+
+            title: "Change colour"
+            icon.name: "color-management"
+
+            Repeater {
+                model: 8
+
+                QQC2.MenuItem {
+                    id: colourItem
+
+                    required property int index
+
+                    text: swatch.names[index]
+                    onTriggered: Backend.setProjectColor(projectMenu.project, index)
+
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+
+                        LetterTile {
+                            id: swatch
+
+                            title: projectMenu.projectTitle
+                            colorIndex: colourItem.index
+                        }
+
+                        QQC2.Label {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: colourItem.text
+                            // The colour it has now.
+                            font.bold: projectMenu.projectColor === colourItem.index
+                        }
+                    }
+                }
+            }
         }
 
         QQC2.MenuSeparator {}

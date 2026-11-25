@@ -79,6 +79,10 @@ fn parse_args() -> Result<Args, String> {
             "--shot-delay" => {
                 value("--shot-delay")?;
             }
+            // Main.qml scrolls the chat up this far before the picture.
+            "--shot-up" => {
+                value("--shot-up")?;
+            }
             "--open-file" => args.open_file = Some(value("--open-file")?),
             "--headless" => args.headless = true,
             "--open-newest" => args.open_newest = true,

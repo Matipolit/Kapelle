@@ -15,11 +15,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, ThreadState};
+use std::collections::{HashMap, VecDeque};
+
+use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
-use kapelle_core::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
-use kapelle_core::view::{self, ChatRow, ChatView, Folds, ReaderRow, RowKind, RowOp, SideKind, SideRow};
+use kapelle_core::view::{self, ChatRow, ChatView, Folds, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -61,6 +63,10 @@ pub struct SideItem {
     failed: bool,
     count: i32,
     open: bool,
+    /// Project and working rows: the project's tile colour; -1 for none.
+    color: i32,
+    /// Working rows: the project's title.
+    project_title: String,
 }
 
 impl From<SideRow> for SideItem {
@@ -83,6 +89,8 @@ impl From<SideRow> for SideItem {
             failed: row.failed,
             count: row.count as i32,
             open: row.open,
+            color: row.color,
+            project_title: row.project_title,
         }
     }
 }
@@ -104,9 +112,11 @@ pub struct ChatItem {
     openable: bool,
     open: bool,
     streaming: bool,
-    /// What only some rows have (a model's row holds at most 15 fields).
-    /// Tool: `{added, removed}`, -1 when not known. Detail:
-    /// `{hiddenLines}`. Question: `{questions, answers}`.
+    /// What only some rows have (a model's row holds at most 15 fields),
+    /// always an object. Every row: `stripe` (`user`, `agent` or empty) and
+    /// `panel` (`top`, `middle`, `bottom`, `only` or empty). Tool: `added`
+    /// and `removed`, -1 when not known. Detail: `hiddenLines`. Question:
+    /// `questions` and `answers`.
     extra: Value,
 }
 
@@ -128,6 +138,8 @@ impl From<ChatRow> for ChatItem {
                 RowKind::Error => "error",
                 RowKind::Notice => "notice",
                 RowKind::Queued => "queued",
+                RowKind::Turn => "turn",
+                RowKind::Image => "image",
             }
             .into(),
             depth: row.depth as i32,
@@ -139,10 +151,26 @@ impl From<ChatRow> for ChatItem {
             openable: row.openable,
             open: row.open,
             streaming: row.streaming,
-            extra: match row.kind {
-                RowKind::Tool => json!({"added": row.added, "removed": row.removed}),
-                RowKind::Detail => json!({"hiddenLines": row.hidden_lines}),
-                _ => row.data,
+            extra: {
+                let mut extra = match row.kind {
+                    RowKind::Tool => json!({"added": row.added, "removed": row.removed}),
+                    RowKind::Detail => json!({"hiddenLines": row.hidden_lines}),
+                    _ if row.data.is_object() => row.data,
+                    _ => json!({}),
+                };
+                extra["stripe"] = json!(match row.stripe {
+                    Stripe::None => "",
+                    Stripe::User => "user",
+                    Stripe::Agent => "agent",
+                });
+                extra["panel"] = json!(match row.panel {
+                    Panel::None => "",
+                    Panel::Top => "top",
+                    Panel::Middle => "middle",
+                    Panel::Bottom => "bottom",
+                    Panel::Only => "only",
+                });
+                extra
             },
         }
     }
@@ -333,6 +361,16 @@ pub struct Session {
     /// Why it couldn't be read.
     reader_message: String,
     reader_text: String,
+    /// The chat's text size in points; 0 for the system's.
+    text_size: i32,
+    /// How much of its model's context the open thread fills, in tokens;
+    /// 0 and 0 while that isn't known.
+    context_used: i32,
+    context_window: i32,
+    /// `SlashCommand[]` the agent takes in the open thread's project.
+    commands: Value,
+    /// `BackgroundTask[]` the open thread's agent runs now.
+    background: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -357,6 +395,11 @@ impl Session {
     qproperty!("readerState", Member = reader_state, Notify = reader_changed);
     qproperty!("readerMessage", Member = reader_message, Notify = reader_changed);
     qproperty!("readerText", Member = reader_text, Notify = reader_changed);
+    qproperty!("textSize", Member = text_size, Notify = settings_changed);
+    qproperty!("contextUsed", Member = context_used, Notify = context_changed);
+    qproperty!("contextWindow", Member = context_window, Notify = context_changed);
+    qproperty!("commands", Member = commands, Notify = commands_changed);
+    qproperty!("background", Member = background, Notify = background_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -382,6 +425,24 @@ impl Session {
 
     #[qsignal]
     fn reader_changed(&mut self);
+
+    #[qsignal]
+    fn context_changed(&mut self);
+
+    #[qsignal]
+    fn commands_changed(&mut self);
+
+    #[qsignal]
+    fn background_changed(&mut self);
+
+    /// An image of the open thread's project was read: `url` to show it,
+    /// or `problem` saying why it can't be.
+    #[qsignal]
+    fn image_ready(&mut self, target: String, url: String, problem: String);
+
+    /// Something typed as a command wants a picker opened: `model`.
+    #[qsignal]
+    fn picker_requested(&mut self, which: String);
 
     /// A file was read for the reader: show it.
     #[qsignal]
@@ -430,6 +491,83 @@ struct Ui {
     /// Open the thread last active when the threads first arrive.
     open_newest: Cell<bool>,
     commands: RefCell<Option<Handle>>,
+    providers: RefCell<Vec<ProviderInfo>>,
+    /// The commands the agent takes, by project, as last listed; and the
+    /// projects they were asked for.
+    slash: RefCell<HashMap<Id, Vec<SlashCommand>>>,
+    slash_asked: RefCell<std::collections::HashSet<Id>>,
+    /// What each thread's agent runs in the background.
+    background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
+    images: RefCell<Images>,
+}
+
+/// Images agents showed, as read: kept while Kapelle runs, up to a size,
+/// so that scrolling past one doesn't read its file again.
+#[derive(Default)]
+struct Images {
+    /// By project and address: the URL to show, or why there is none.
+    read: HashMap<(Id, String), Result<String, String>>,
+    /// Oldest first, for letting go of the oldest.
+    order: VecDeque<(Id, String)>,
+    bytes: usize,
+    asked: std::collections::HashSet<(Id, String)>,
+}
+
+/// How much image data is kept, as `data:` URLs.
+const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
+
+impl Images {
+    fn keep(&mut self, key: (Id, String), result: Result<String, String>) {
+        self.asked.remove(&key);
+        self.bytes += result.as_ref().map_or(0, String::len);
+        if let Some(old) = self.read.insert(key.clone(), result) {
+            self.bytes -= old.as_ref().map_or(0, String::len);
+            self.order.retain(|known| *known != key);
+        }
+        self.order.push_back(key);
+        while self.bytes > IMAGE_CACHE_BYTES && self.order.len() > 1 {
+            if let Some(oldest) = self.order.pop_front()
+                && let Some(gone) = self.read.remove(&oldest)
+            {
+                self.bytes -= gone.as_ref().map_or(0, String::len);
+            }
+        }
+    }
+}
+
+/// What an image that can't be shown says instead.
+fn image_problem(body: &ImageBody) -> String {
+    match body {
+        ImageBody::Image { .. } => String::new(),
+        ImageBody::NotImage => "isn't an image Kapelle can show".into(),
+        ImageBody::TooLarge { bytes } => format!("is too large to show ({} MB)", bytes / 1_000_000),
+        ImageBody::Missing => "isn't there".into(),
+        ImageBody::Unreadable { message } => format!("can't be read: {message}"),
+    }
+}
+
+/// A command Kapelle carries out itself, so that what it shows stays true.
+#[derive(Debug, PartialEq)]
+enum Local {
+    Model(String),
+    Effort(String),
+    Clear,
+    Rename(String),
+}
+
+/// `text` as one of the commands Kapelle carries out itself, if it is one.
+fn local_command(text: &str) -> Option<Local> {
+    let text = text.trim();
+    let rest = text.strip_prefix('/')?;
+    let (name, argument) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(name, argument)| (name, argument.trim()));
+    let argument = argument.to_string();
+    match name {
+        "model" => Some(Local::Model(argument)),
+        "effort" => Some(Local::Effort(argument)),
+        "clear" if argument.is_empty() => Some(Local::Clear),
+        "rename" => Some(Local::Rename(argument)),
+        _ => None,
+    }
 }
 
 impl Ui {
@@ -444,7 +582,10 @@ impl Ui {
         match event {
             UiEvent::Opened { thread, view } => {
                 if self.open.get() == Some(thread) {
-                    *self.view.borrow_mut() = *view;
+                    let mut view = *view;
+                    let running = self.threads.borrow().iter().any(|known| known.thread.id == thread && known.turn_running);
+                    view.set_running(running);
+                    *self.view.borrow_mut() = view;
                     self.reset_chat();
                     if let Some(asked) = self.opening.take() {
                         log::debug!("thread opened: {} rows in {:?}", self.view.borrow().rows().len(), asked.elapsed());
@@ -546,14 +687,18 @@ impl Ui {
             }
             Event::ItemAdded { .. } | Event::ItemChanged { .. } | Event::TextAppended { .. } | Event::QueueChanged { .. } => {}
             Event::Providers { providers } => {
-                let mut session = self.session.borrow_mut();
-                session.providers = serde_json::to_value(providers).unwrap_or_default();
-                session.providers_changed();
+                {
+                    let mut session = self.session.borrow_mut();
+                    session.providers = serde_json::to_value(&providers).unwrap_or_default();
+                    session.providers_changed();
+                }
+                *self.providers.borrow_mut() = providers;
             }
             Event::Settings { settings } => {
                 {
                     let mut session = self.session.borrow_mut();
                     session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
+                    session.text_size = settings.text_size.map_or(0, |size| size as i32);
                     session.settings_changed();
                 }
                 *self.settings.borrow_mut() = Some(settings);
@@ -569,6 +714,68 @@ impl Ui {
             Event::Problem { message } => self.set_problem(message),
             // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
+            Event::ImageRead { project, target, body } => {
+                let result = match &body {
+                    ImageBody::Image { url } => Ok(url.clone()),
+                    other => Err(image_problem(other)),
+                };
+                let (url, problem) = match &result {
+                    Ok(url) => (url.clone(), String::new()),
+                    Err(problem) => (String::new(), problem.clone()),
+                };
+                self.images.borrow_mut().keep((project, target.clone()), result);
+                if self.open_project() == Some(project) {
+                    self.session.borrow_mut().image_ready(target, url, problem);
+                }
+            }
+            Event::Commands { project, commands } => {
+                self.slash.borrow_mut().insert(project, commands);
+                self.refresh_commands();
+            }
+            Event::Background { thread, tasks } => {
+                if tasks.is_empty() {
+                    self.background.borrow_mut().remove(&thread);
+                } else {
+                    self.background.borrow_mut().insert(thread, tasks);
+                }
+                if open == Some(thread) {
+                    self.refresh_background();
+                }
+            }
+        }
+    }
+
+    /// The open thread's project, made or not.
+    fn open_project(&self) -> Option<Id> {
+        let open = self.open.get()?;
+        self.threads.borrow().iter().find(|view| view.thread.id == open).map(|view| view.thread.project).or(self.new_in.get())
+    }
+
+    /// The commands of the open thread's project, asked for the first time
+    /// it is seen.
+    fn refresh_commands(&self) {
+        let project = self.open_project();
+        if let Some(project) = project
+            && self.slash_asked.borrow_mut().insert(project)
+        {
+            self.send(Command::ListCommands { project });
+        }
+        let commands = project.and_then(|project| self.slash.borrow().get(&project).cloned()).unwrap_or_default();
+        let value = serde_json::to_value(commands).unwrap_or_default();
+        let mut session = self.session.borrow_mut();
+        if session.commands != value {
+            session.commands = value;
+            session.commands_changed();
+        }
+    }
+
+    fn refresh_background(&self) {
+        let tasks = self.open.get().and_then(|thread| self.background.borrow().get(&thread).cloned()).unwrap_or_default();
+        let value = serde_json::to_value(tasks).unwrap_or_default();
+        let mut session = self.session.borrow_mut();
+        if session.background != value {
+            session.background = value;
+            session.background_changed();
         }
     }
 
@@ -625,6 +832,21 @@ impl Ui {
             (None, None) => ((String::new(), String::new(), "", String::new(), false, false, false), defaults),
         };
         *self.picked.borrow_mut() = options.clone();
+        // Its last turn's answer is known once the turn has ended.
+        let running = known.as_ref().is_some_and(|view| view.turn_running);
+        let ops = self.view.borrow_mut().set_running(running);
+        self.apply(ops);
+        let context = known.as_ref().and_then(|view| view.thread.context).map_or((0, 0), |context| {
+            (context.used.min(i32::MAX as u64) as i32, context.window.min(i32::MAX as u64) as i32)
+        });
+        {
+            let mut session = self.session.borrow_mut();
+            if (session.context_used, session.context_window) != context {
+                (session.context_used, session.context_window) = context;
+                session.context_changed();
+            }
+        }
+        self.refresh_commands();
         let mut session = self.session.borrow_mut();
         let now = (
             session.thread_id.clone(),
@@ -677,6 +899,7 @@ impl Ui {
         *self.view.borrow_mut() = ChatView::new(SPEAKER);
         self.reset_chat();
         self.refresh_thread();
+        self.refresh_background();
         self.send(Command::OpenThread { thread });
     }
 
@@ -844,6 +1067,11 @@ impl Default for Backend {
             picked: RefCell::default(),
             open_newest: Cell::new(start.open_newest),
             commands: RefCell::default(),
+            providers: RefCell::default(),
+            slash: RefCell::default(),
+            slash_asked: RefCell::default(),
+            background: RefCell::default(),
+            images: RefCell::default(),
         });
 
         let queue: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
@@ -910,6 +1138,14 @@ impl Backend {
     fn rename_project(&self, project: String, title: String) {
         if let Some(project) = id(&project) {
             self.ui.send(Command::RenameProject { project, title });
+        }
+    }
+
+    /// `color`: 0 to 7.
+    #[qslot]
+    fn set_project_color(&self, project: String, color: i32) {
+        if let (Some(project), Ok(color)) = (id(&project), u8::try_from(color)) {
+            self.ui.send(Command::SetProjectColor { project, color });
         }
     }
 
@@ -981,9 +1217,14 @@ impl Backend {
     }
 
     /// The user's message for the open thread, with what is picked for it.
+    /// A command Kapelle carries out itself (`/model`, `/effort`, `/clear`,
+    /// `/rename`) is carried out instead.
     #[qslot]
     fn send(&self, text: String) {
         let Some(thread) = self.ui.open.get() else { return };
+        if let Some(local) = local_command(&text) {
+            return self.run_local(thread, text, local);
+        }
         let project = self
             .ui
             .threads
@@ -1054,6 +1295,21 @@ impl Backend {
             let ops = self.ui.view.borrow_mut().toggle(item);
             self.ui.apply(ops);
         }
+    }
+
+    /// Opens a tool call, if it isn't open.
+    #[qslot]
+    fn expand_row(&self, item: String) {
+        if let Some(item) = id(&item) {
+            let ops = self.ui.view.borrow_mut().expand(item);
+            self.ui.apply(ops);
+        }
+    }
+
+    /// Where an item's row is in the chat; -1 if it has none.
+    #[qslot]
+    fn row_index(&self, item: String) -> i32 {
+        id(&item).and_then(|item| self.ui.view.borrow().row_of(item)).map_or(-1, |at| at as i32)
     }
 
     /// Shows all of a tool's output.
@@ -1166,6 +1422,44 @@ impl Backend {
 
     // -- Settings
 
+    /// The chat's text size in points; 0 for the system's.
+    #[qslot]
+    fn set_text_size(&self, size: i32) {
+        self.ui.send(Command::SetTextSize { size: u32::try_from(size).ok().filter(|size| *size > 0) });
+    }
+
+    /// An image of the open thread's project, `target` as its Markdown
+    /// wrote it: `{url}` or `{problem}` when it has been read, else `{}`
+    /// and `imageReady` follows.
+    #[qslot]
+    fn image(&self, target: String) -> Value {
+        let Some(project) = self.ui.open_project() else { return json!({"problem": "has no project"}) };
+        let key = (project, target);
+        let known = self.ui.images.borrow().read.get(&key).cloned();
+        match known {
+            Some(Ok(url)) => json!({"url": url}),
+            Some(Err(problem)) => json!({"problem": problem}),
+            None => {
+                if self.ui.images.borrow_mut().asked.insert(key.clone()) {
+                    self.ui.send(Command::ReadImage { project, target: key.1 });
+                }
+                json!({})
+            }
+        }
+    }
+
+    /// The file an image's address means, for opening it elsewhere; empty
+    /// when there is no project.
+    #[qslot]
+    fn image_path(&self, target: String) -> String {
+        let Some(project) = self.ui.open_project() else { return String::new() };
+        let projects = self.ui.projects.borrow();
+        let Some(folder) = projects.iter().find(|known| known.id == project).map(|known| known.path.clone()) else {
+            return String::new();
+        };
+        files::resolve_image(&folder, &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), &target).display().to_string()
+    }
+
     /// `choice`: the `ModelChoice` that writes titles, or null for none.
     #[qslot]
     fn set_title_model(&self, choice: Value) {
@@ -1181,6 +1475,61 @@ impl Backend {
 }
 
 impl Backend {
+    /// Carries out a command Kapelle takes itself. What can't be done is
+    /// said, and the text goes back into the composer.
+    fn run_local(&self, thread: Id, text: String, local: Local) {
+        let refuse = |message: String| self.session.borrow_mut().send_failed(text.clone(), message);
+        let picked = self.ui.picked.borrow().clone();
+        let exists = self.ui.threads.borrow().iter().any(|view| view.thread.id == thread);
+        match local {
+            Local::Model(name) | Local::Effort(name) if name.is_empty() => {
+                self.session.borrow_mut().picker_requested("model".into());
+            }
+            Local::Model(name) => {
+                let Some((current, mode)) = picked else { return refuse("Kapelle isn't ready yet.".into()) };
+                let providers = self.ui.providers.borrow().clone();
+                let wanted = name.to_lowercase();
+                let found = providers.iter().filter(|provider| provider.id == current.provider).flat_map(|provider| &provider.models).find(
+                    |model| model.id.to_lowercase() == wanted || model.name.to_lowercase() == wanted,
+                );
+                let Some(model) = found else { return refuse(format!("There is no model called “{name}”.")) };
+                // What is picked now stays where the model has it.
+                let options = model
+                    .options
+                    .iter()
+                    .filter_map(|option| {
+                        let now = current.options.get(&option.id).filter(|value| option.values.contains(value));
+                        now.or(option.default.as_ref()).or(option.values.first()).map(|value| (option.id.clone(), value.clone()))
+                    })
+                    .collect();
+                self.pick(ModelChoice { provider: current.provider.clone(), model: model.id.clone(), options }, mode);
+            }
+            Local::Effort(level) => {
+                let Some((mut current, mode)) = picked else { return refuse("Kapelle isn't ready yet.".into()) };
+                let providers = self.ui.providers.borrow().clone();
+                let option = providers
+                    .iter()
+                    .filter(|provider| provider.id == current.provider)
+                    .flat_map(|provider| &provider.models)
+                    .find(|model| model.id == current.model)
+                    .and_then(|model| model.options.iter().find(|option| option.id == "effort"));
+                let Some(option) = option else { return refuse("This model has no effort to set.".into()) };
+                let Some(value) = option.values.iter().find(|value| value.eq_ignore_ascii_case(&level)) else {
+                    return refuse(format!("The effort can be {}.", option.values.join(", ")));
+                };
+                current.options.insert("effort".into(), value.clone());
+                self.pick(current, mode);
+            }
+            Local::Clear => match self.ui.open_project() {
+                Some(project) => self.new_thread(project.to_string()),
+                None => refuse("This thread has no project.".into()),
+            },
+            Local::Rename(title) if title.is_empty() => refuse("Say the new name after /rename.".into()),
+            Local::Rename(_) if !exists => refuse("A thread can be renamed once it has a message.".into()),
+            Local::Rename(title) => self.ui.send(Command::RenameThread { thread, title }),
+        }
+    }
+
     /// The model and mode for the open thread's next message.
     fn pick(&self, model: ModelChoice, permission_mode: PermissionMode) {
         *self.ui.picked.borrow_mut() = Some((model.clone(), permission_mode));
@@ -1218,6 +1567,36 @@ mod tests {
     }
 
     #[test]
+    fn commands_kapelle_carries_out_itself() {
+        assert_eq!(local_command("/model opus"), Some(Local::Model("opus".into())));
+        assert_eq!(local_command("  /model  "), Some(Local::Model(String::new())));
+        assert_eq!(local_command("/effort High"), Some(Local::Effort("High".into())));
+        assert_eq!(local_command("/clear"), Some(Local::Clear));
+        assert_eq!(local_command("/rename Fix the  list"), Some(Local::Rename("Fix the  list".into())));
+        // Everything else goes to the agent.
+        for text in ["/compact", "/context", "/clear the cache please", "model opus", "say /model", "/modelx"] {
+            assert_eq!(local_command(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn images_kept_are_bounded() {
+        let project = Id::new();
+        let mut images = Images::default();
+        let big = "x".repeat(IMAGE_CACHE_BYTES / 2 + 1);
+        images.keep((project, "a".into()), Ok(big.clone()));
+        images.keep((project, "b".into()), Err("isn't there".into()));
+        images.keep((project, "c".into()), Ok(big.clone()));
+        // The oldest let go; the newest always kept.
+        assert!(!images.read.contains_key(&(project, "a".into())));
+        assert!(images.read.contains_key(&(project, "c".into())));
+        assert_eq!(images.bytes, big.len());
+        // Read again: counted once.
+        images.keep((project, "c".into()), Ok(big.clone()));
+        assert_eq!(images.bytes, big.len());
+    }
+
+    #[test]
     fn dialog_urls_become_paths() {
         assert_eq!(path_from_url("file:///home/me/my%20code"), PathBuf::from("/home/me/my code"));
         assert_eq!(path_from_url("file:///a/%C3%A9"), PathBuf::from("/a/é"));
@@ -1228,11 +1607,21 @@ mod tests {
     #[test]
     fn rows_keep_their_names_for_qml() {
         let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: 12, removed: -1, depth: 2, ..ChatRow::default() });
-        assert_eq!((item.kind.as_str(), item.depth, &item.extra), ("tool", 2, &json!({"added": 12, "removed": -1})));
-        let item = ChatItem::from(ChatRow { kind: RowKind::Detail, hidden_lines: 60, ..ChatRow::default() });
-        assert_eq!(item.extra, json!({"hiddenLines": 60}));
+        assert_eq!(
+            (item.kind.as_str(), item.depth, &item.extra),
+            ("tool", 2, &json!({"added": 12, "removed": -1, "stripe": "", "panel": ""}))
+        );
+        let item = ChatItem::from(ChatRow {
+            kind: RowKind::Detail,
+            hidden_lines: 60,
+            stripe: Stripe::Agent,
+            panel: Panel::Bottom,
+            ..ChatRow::default()
+        });
+        assert_eq!(item.extra, json!({"hiddenLines": 60, "stripe": "agent", "panel": "bottom"}));
         let item = ChatItem::from(ChatRow { kind: RowKind::Question, data: json!({"questions": []}), ..ChatRow::default() });
-        assert_eq!(item.extra, json!({"questions": []}));
+        assert_eq!(item.extra, json!({"questions": [], "stripe": "", "panel": ""}));
+        assert_eq!(ChatItem::from(ChatRow { kind: RowKind::Turn, ..ChatRow::default() }).kind, "turn");
         let side = SideItem::from(SideRow {
             id: "settled:x".into(),
             kind: SideKind::SettledHeader,
@@ -1243,6 +1632,8 @@ mod tests {
             failed: false,
             count: 4,
             open: true,
+            color: -1,
+            project_title: String::new(),
         });
         assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");

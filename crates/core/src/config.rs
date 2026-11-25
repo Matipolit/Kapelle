@@ -45,6 +45,8 @@ pub struct Config {
     pub default_permission_mode: PermissionMode,
     /// `None`: titles are the first line of the first message.
     pub title_model: Option<ModelChoice>,
+    /// The chat's text size in points; `None`: the system's.
+    pub text_size: Option<u32>,
 }
 
 impl Config {
@@ -89,6 +91,7 @@ impl Default for Config {
             default_model: choice("default", &[("effort", "high")]),
             default_permission_mode: PermissionMode::FullAccess,
             title_model: Some(choice("haiku", &[])),
+            text_size: None,
         }
     }
 }
@@ -132,6 +135,7 @@ mod tests {
             default_model: choice("claude", "opus", &[("effort", "max")]),
             default_permission_mode: PermissionMode::Ask,
             title_model: None,
+            text_size: Some(14),
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);

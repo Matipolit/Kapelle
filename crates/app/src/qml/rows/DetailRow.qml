@@ -18,7 +18,7 @@ ChatRow {
             visible: row.title !== ""
             text: row.title
             color: Kirigami.Theme.disabledTextColor
-            font: Kirigami.Theme.smallFont
+            font: row.smallFont
         }
 
         TextEdit {
@@ -28,7 +28,7 @@ ChatRow {
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.WrapAnywhere
             text: row.text
-            color: Kirigami.Theme.textColor
+            color: row.textColor
             selectionColor: Kirigami.Theme.highlightColor
             selectedTextColor: Kirigami.Theme.highlightedTextColor
             font: row.fixedFont

@@ -186,7 +186,30 @@ The subagent tool is `Agent`, and it runs in the background:
 5. Claude Code then starts a new turn by itself: `system/init`, an
    `assistant` message, a `result`.
 
-Not verified: whether `interrupt` stops a background subagent.
+`task_started` carries the `tool_use_id` of the `Agent` call that started
+the task; `task_progress` has `last_tool_name` (and `usage`). Kapelle shows
+running tasks with these, in a strip above the composer.
+
+Not verified: whether `interrupt` stops a background subagent; the shape of
+a background `Bash` task (taken as any `task_type` but `local_agent`, its
+`description` or `command` shown).
+
+## Slash commands (verified 2026-11-25)
+
+Sent as an ordinary user message, a slash command runs in headless mode.
+`/context`: one `assistant` message with `model: "<synthetic>"`, usage all
+zeros, its text the Markdown report; then `result` with `num_turns: 0` and
+`total_cost_usd: 0`. The commands on offer are in the `initialize` reply
+(`commands: [{name, description, argumentHint}]`, 78 on this machine:
+built-ins, the user's skills, plugins' commands), and depend on the folder.
+
+## Context use
+
+Every `assistant` message has `message.usage` and `message.model`; the
+`result`'s `modelUsage` has each model's `contextWindow` (1,000,000 for
+`claude-haiku-5-5`). The context in use after a message is its
+`input_tokens + cache_read_input_tokens + cache_creation_input_tokens +
+output_tokens`.
 
 ## Cost of a process
 

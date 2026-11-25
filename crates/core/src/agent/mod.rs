@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Id, ItemBody, ModelInfo, PermissionMode};
+use crate::model::{Id, ItemBody, ModelInfo, PermissionMode, SlashCommand};
 
 pub mod claude;
 
@@ -49,13 +49,32 @@ pub enum AgentEvent {
     /// More text for a streaming message or reasoning.
     TextDelta { key: String, delta: String },
     ItemUpdated { key: String, body: ItemBody },
-    /// How many background tasks (subagents) the agent has running.
-    Background { running: u32 },
+    /// What the agent runs in the background now; empty when nothing.
+    Tasks { tasks: Vec<AgentTask> },
+    /// How much of the model's context the conversation fills.
+    Context { used: u64, window: u64 },
+    /// The commands the agent takes in this session's folder.
+    Commands { commands: Vec<SlashCommand> },
     TurnFinished { outcome: TurnOutcome },
     /// The conversation asked for with `resume` isn't there any more.
     SessionMissing,
     /// The process is gone; always the last event.
     Exited { detail: String },
+}
+
+/// Background work as the agent describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentTask {
+    pub id: String,
+    /// A subagent rather than a command.
+    pub subagent: bool,
+    /// A subagent's type; may be empty.
+    pub agent: String,
+    pub description: String,
+    /// The key of the tool call that started it, when known.
+    pub key: Option<String>,
+    /// The tool it used last; empty until it used one.
+    pub last_tool: String,
 }
 
 /// The user's answer to a question or an approval.
@@ -147,5 +166,7 @@ pub trait Adapter: Send + Sync {
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError>;
     /// The account in use and the models on offer.
     fn describe(&self) -> Reply<(String, Vec<ModelInfo>)>;
+    /// The commands the agent takes in a folder.
+    fn commands(&self, cwd: PathBuf) -> Reply<Vec<SlashCommand>>;
     fn generate_text(&self, request: TextRequest) -> Reply<String>;
 }

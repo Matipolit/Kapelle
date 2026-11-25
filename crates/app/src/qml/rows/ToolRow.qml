@@ -30,6 +30,12 @@ ChatRow {
                 Backend.toggleRow(row.item)
         }
 
+        // No fill of its own, so the panel shows through; a tint when hovered.
+        background: Rectangle {
+            radius: Kirigami.Units.cornerRadius
+            color: parent.hovered && parent.enabled ? Qt.alpha(Kirigami.Theme.hoverColor, 0.25) : "transparent"
+        }
+
         contentItem: RowLayout {
             spacing: Kirigami.Units.smallSpacing
 
@@ -57,8 +63,8 @@ ChatRow {
                 text: row.title
                 elide: Text.ElideMiddle
                 textFormat: Text.PlainText
-                font: row.tool === "command" || row.tool === "search" ? row.fixedFont : Kirigami.Theme.defaultFont
-                color: file ? Kirigami.Theme.linkColor : Kirigami.Theme.textColor
+                font: row.tool === "command" || row.tool === "search" ? row.fixedFont : row.plainFont
+                color: file ? Kirigami.Theme.linkColor : row.textColor
 
                 TapHandler {
                     enabled: title.file

@@ -75,6 +75,33 @@ pub struct Project {
     pub path: PathBuf,
     pub created_at: Ts,
     pub last_used_at: Ts,
+    /// Its tile's colour, one of `PROJECT_COLORS`; given when it is added.
+    #[serde(default)]
+    pub color: Option<u8>,
+}
+
+/// How many colours a project's tile can have.
+pub const PROJECT_COLORS: u8 = 8;
+
+/// The colour a new project gets: the one fewest projects have, the first
+/// such in order.
+pub fn next_project_color<'a>(projects: impl IntoIterator<Item = &'a Project>) -> u8 {
+    let mut used = [0usize; PROJECT_COLORS as usize];
+    for project in projects {
+        if let Some(color) = project.color.filter(|color| *color < PROJECT_COLORS) {
+            used[color as usize] += 1;
+        }
+    }
+    let fewest = *used.iter().min().unwrap_or(&0);
+    used.iter().position(|count| *count == fewest).unwrap_or(0) as u8
+}
+
+/// How much of the model's context a conversation fills, in tokens.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUse {
+    pub used: u64,
+    pub window: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +134,9 @@ pub struct Thread {
     /// Un-settled by the user: inactivity counts from here if it is later
     /// than the last activity.
     pub unsettled_at: Option<Ts>,
+    /// The context its conversation fills, as last reported.
+    #[serde(default)]
+    pub context: Option<ContextUse>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +220,9 @@ pub enum ItemBody {
     Approval { request: String, tool: String, summary: String, state: ApprovalState },
     Error { message: String },
     Notice { text: String },
+    /// The agent began a turn of its own, with no message from the user
+    /// (after its background work ended).
+    TurnStart,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +290,35 @@ pub struct QueuedMessage {
     pub created_at: Ts,
 }
 
+/// A command the agent takes when a message starts with `/name`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// What it takes after its name, as the agent describes it; may be empty.
+    pub argument_hint: String,
+}
+
+/// Work the agent runs in the background: a subagent, or a command.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTask {
+    /// The provider's name for it.
+    pub id: String,
+    /// `subagent` or `command`.
+    pub kind: String,
+    /// A subagent's type (`Explore`); empty when there is none.
+    pub agent: String,
+    pub description: String,
+    /// The tool call that started it, when known.
+    pub item: Option<Id>,
+    /// The tool it used last; empty until it used one.
+    pub last_tool: String,
+    pub started_at: Ts,
+}
+
 /// Something to pick for a model, such as its effort.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -315,7 +377,30 @@ pub(crate) mod tests {
             last_activity_at: at,
             settled_at: None,
             unsettled_at: None,
+            context: None,
         }
+    }
+
+    pub(crate) fn project(color: Option<u8>) -> Project {
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color }
+    }
+
+    #[test]
+    fn a_new_project_gets_the_colour_fewest_have() {
+        assert_eq!(next_project_color(&[]), 0);
+        let some = [project(Some(0)), project(Some(1)), project(None), project(Some(0))];
+        assert_eq!(next_project_color(&some), 2);
+        let all: Vec<Project> = (0..PROJECT_COLORS).map(|c| project(Some(c))).chain([project(Some(3))]).collect();
+        assert_eq!(next_project_color(&all), 0);
+        // A colour from a newer Kapelle with more of them doesn't count.
+        assert_eq!(next_project_color(&[project(Some(200))]), 0);
+    }
+
+    #[test]
+    fn older_records_still_read() {
+        let old = r#"{"id":"6f1c0f3e-0000-4000-8000-000000000000","machine":"6f1c0f3e-0000-4000-8000-000000000001","title":"p","path":"/w","createdAt":1,"lastUsedAt":2}"#;
+        assert_eq!(serde_json::from_str::<Project>(old).unwrap().color, None);
+        assert_eq!(serde_json::to_value(ItemBody::TurnStart).unwrap(), serde_json::json!({"kind": "turnStart"}));
     }
 
     #[test]
