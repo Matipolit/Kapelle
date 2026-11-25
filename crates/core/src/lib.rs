@@ -6,4 +6,5 @@ pub mod config;
 pub mod markdown;
 pub mod model;
 pub mod protocol;
+pub mod service;
 pub mod store;

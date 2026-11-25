@@ -1,0 +1,422 @@
+//! Sending a message, and what comes back from the agent: items that
+//! start, grow and finish, and turns that end.
+
+use std::collections::{HashMap, HashSet};
+
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::time::Instant;
+
+use super::{Internal, Service};
+use crate::agent::{AgentError, AgentEvent, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
+use crate::model::{
+    ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread, TitleSource, ToolStatus,
+    first_line_title,
+};
+use crate::protocol::Event;
+
+/// What a thread is doing right now. Threads with nothing going on have none.
+#[derive(Default)]
+pub(super) struct Live {
+    pub session: Option<Session>,
+    /// From a message being taken until the turn it started has ended.
+    pub turn_running: bool,
+    /// The last turn failed; cleared by the next message.
+    pub failed: bool,
+}
+
+impl Live {
+    pub fn working(&self) -> bool {
+        self.turn_running || self.needs_user() || self.session.as_ref().is_some_and(|session| session.background > 0)
+    }
+
+    /// The agent waits for an answer.
+    pub fn needs_user(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.active.values().any(|item| {
+                matches!(
+                    item.body,
+                    ItemBody::Question { state: RequestState::Pending, .. }
+                        | ItemBody::Approval { state: ApprovalState::Pending, .. }
+                )
+            })
+        })
+    }
+}
+
+/// An agent's process for one thread.
+pub(super) struct Session {
+    pub handle: SessionHandle,
+    pub epoch: u64,
+    /// The agent's names for the items it started, and ours.
+    keys: HashMap<String, Id>,
+    /// Items that can still change: streaming, running, waiting. What is in
+    /// here is newer than the database's copy.
+    pub active: HashMap<Id, Item>,
+    /// Text that came since the window was last handed any, in order.
+    pending: Vec<(Id, String)>,
+    /// Items changed since they were last written to the database.
+    dirty: HashSet<Id>,
+    /// Background tasks (subagents) the agent has running.
+    pub background: u32,
+}
+
+/// Whether more is to come for an item.
+fn changeable(body: &ItemBody) -> bool {
+    match body {
+        ItemBody::AssistantMessage { streaming, .. } | ItemBody::Reasoning { streaming, .. } => *streaming,
+        ItemBody::ToolCall { status, .. } => *status == ToolStatus::Running,
+        ItemBody::Question { state, .. } => *state == RequestState::Pending,
+        ItemBody::Approval { state, .. } => *state == ApprovalState::Pending,
+        _ => false,
+    }
+}
+
+impl Service {
+    /// The user's message for `thread`; the first one makes the thread.
+    pub(super) fn send(&mut self, thread: Id, project: Id, text: String, model: ModelChoice, permission_mode: PermissionMode) {
+        let refuse = |service: &Service, text: String, message: String| {
+            service.emit(Event::SendFailed { thread, text, message });
+        };
+        let Some(project) = self.projects.iter().position(|known| known.id == project) else {
+            return refuse(self, text, "This project isn't in Kapelle any more.".into());
+        };
+        let folder = self.projects[project].path.clone();
+        if !folder.is_dir() {
+            return refuse(self, text, format!("The project's folder is missing: {}", folder.display()));
+        }
+        let now = self.clock.now();
+        let is_new = !self.threads.contains_key(&thread);
+        let entry = self.threads.entry(thread).or_insert_with(|| Thread {
+            id: thread,
+            project: self.projects[project].id,
+            title: first_line_title(&text),
+            title_source: TitleSource::FirstLine,
+            provider: model.provider.clone(),
+            session: None,
+            model: model.clone(),
+            permission_mode,
+            created_at: now,
+            last_activity_at: now,
+            settled_at: None,
+            unsettled_at: None,
+        });
+        entry.model = model;
+        entry.permission_mode = permission_mode;
+        entry.last_activity_at = now;
+        let item = Item {
+            id: Id::new(),
+            thread,
+            parent: None,
+            created_at: now,
+            updated_at: now,
+            body: ItemBody::UserMessage { text: text.clone() },
+        };
+        // The thread first: its items hang on it.
+        let stored = self.store.put_thread(&self.threads[&thread]).and_then(|()| self.store.append_item(&item));
+        if self.check(stored).is_none() {
+            return refuse(self, text, "The message couldn't be saved.".into());
+        }
+        if self.live.get(&thread).is_none_or(|live| live.session.is_none())
+            && let Err(err) = self.start_session(thread)
+        {
+            // As if it had never been sent.
+            let undone = if is_new { self.store.delete_thread(thread) } else { self.store.delete_item(item.id) };
+            self.check(undone);
+            if is_new {
+                self.threads.remove(&thread);
+                self.live.remove(&thread);
+            }
+            let message = format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.");
+            return refuse(self, text, message.replace(".. Run", ". Run"));
+        }
+        if self.open == Some(thread) {
+            self.emit(Event::ItemAdded { item });
+        }
+        let live = self.live.entry(thread).or_default();
+        live.turn_running = true;
+        live.failed = false;
+        if let Some(session) = &live.session {
+            session.handle.send(SessionCommand::User { text });
+        }
+        self.projects[project].last_used_at = now;
+        let stored = self.store.put_project(&self.projects[project]);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    /// Starts the agent's process for a thread, carrying on its
+    /// conversation if it has one.
+    fn start_session(&mut self, thread: Id) -> Result<(), AgentError> {
+        let known = &self.threads[&thread];
+        let adapter = self
+            .adapter(&known.provider)
+            .ok_or_else(|| AgentError(format!("Kapelle has no agent called `{}`", known.provider)))?;
+        let folder = self.projects.iter().find(|project| project.id == known.project).map(|project| project.path.clone());
+        let spec = SessionSpec {
+            cwd: folder.ok_or_else(|| AgentError("the thread's project is gone".into()))?,
+            model: known.model.model.clone(),
+            options: known.model.options.clone(),
+            permission_mode: known.permission_mode,
+            resume: known.session.clone(),
+            new_session: Id::new(),
+        };
+        let (events, mut receiver) = unbounded_channel();
+        let handle = adapter.start(spec, events)?;
+        let epoch = self.next_epoch;
+        self.next_epoch += 1;
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if internal.send(Internal::Agent { thread, epoch, event }).is_err() {
+                    break;
+                }
+            }
+        });
+        self.live.entry(thread).or_default().session = Some(Session {
+            handle,
+            epoch,
+            keys: HashMap::new(),
+            active: HashMap::new(),
+            pending: Vec::new(),
+            dirty: HashSet::new(),
+            background: 0,
+        });
+        Ok(())
+    }
+
+    /// Something from a thread's agent.
+    pub(super) fn agent_event(&mut self, thread: Id, epoch: u64, event: AgentEvent) {
+        let is_open = self.open == Some(thread);
+        let now = self.clock.now();
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        // From a process this thread no longer uses.
+        let Some(session) = live.session.as_mut().filter(|session| session.epoch == epoch) else { return };
+        match event {
+            AgentEvent::SessionStarted { session: name } => {
+                if let Some(known) = self.threads.get_mut(&thread) {
+                    known.session = Some(name);
+                    let stored = self.store.put_thread(known);
+                    self.check(stored);
+                    self.sidebar_dirty = true;
+                }
+            }
+            AgentEvent::TurnStarted => {
+                if !live.turn_running {
+                    live.turn_running = true;
+                    self.sidebar_dirty = true;
+                }
+            }
+            AgentEvent::ItemStarted { key, parent, body } => {
+                let item = Item {
+                    id: Id::new(),
+                    thread,
+                    parent: parent.and_then(|parent| session.keys.get(&parent).copied()),
+                    created_at: now,
+                    updated_at: now,
+                    body,
+                };
+                session.keys.insert(key, item.id);
+                if changeable(&item.body) {
+                    session.active.insert(item.id, item.clone());
+                }
+                let stored = self.store.append_item(&item);
+                if matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. }) {
+                    self.sidebar_dirty = true;
+                }
+                if is_open {
+                    (self.sink)(Event::ItemAdded { item });
+                }
+                self.check(stored);
+            }
+            AgentEvent::TextDelta { key, delta } => {
+                let Some(item) = session.keys.get(&key).and_then(|id| session.active.get_mut(id)) else { return };
+                let (ItemBody::AssistantMessage { text, .. } | ItemBody::Reasoning { text, .. }) = &mut item.body else {
+                    return;
+                };
+                text.push_str(&delta);
+                item.updated_at = now;
+                session.dirty.insert(item.id);
+                self.persist_at.get_or_insert_with(|| Instant::now() + self.timings.persist);
+                if is_open {
+                    match session.pending.last_mut() {
+                        Some((last, gathered)) if *last == item.id => gathered.push_str(&delta),
+                        _ => session.pending.push((item.id, delta)),
+                    }
+                    self.flush_at.get_or_insert_with(|| Instant::now() + self.timings.flush);
+                }
+            }
+            AgentEvent::ItemUpdated { key, body } => {
+                let Some(mut item) = session.keys.get(&key).and_then(|id| session.active.remove(id)) else { return };
+                item.body = body;
+                item.updated_at = now;
+                // Text still waiting for it goes out first, so that what was
+                // appended is always the whole of what streamed.
+                for (id, delta) in std::mem::take(&mut session.pending) {
+                    if id == item.id {
+                        (self.sink)(Event::TextAppended { thread, item: id, delta });
+                    } else {
+                        session.pending.push((id, delta));
+                    }
+                }
+                session.dirty.remove(&item.id);
+                if changeable(&item.body) {
+                    session.active.insert(item.id, item.clone());
+                }
+                let stored = self.store.update_item(&item);
+                if is_open {
+                    (self.sink)(Event::ItemChanged { item });
+                }
+                self.check(stored);
+            }
+            AgentEvent::Background { running } => {
+                session.background = running;
+                self.sidebar_dirty = true;
+            }
+            AgentEvent::TurnFinished { outcome } => self.finish_turn(thread, outcome),
+            // Handled with the session's lifetime.
+            AgentEvent::SessionMissing => {}
+            AgentEvent::Exited { .. } => {
+                self.persist();
+                if let Some(live) = self.live.get_mut(&thread) {
+                    live.session = None;
+                    live.turn_running = false;
+                }
+                self.sidebar_dirty = true;
+            }
+        }
+    }
+
+    /// A turn is over: what was still open is closed, and how it ended is
+    /// said if it didn't end well.
+    fn finish_turn(&mut self, thread: Id, outcome: TurnOutcome) {
+        let completed = outcome == TurnOutcome::Completed;
+        self.settle_items(thread, completed);
+        match outcome {
+            TurnOutcome::Completed => {}
+            TurnOutcome::Stopped => self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() }),
+            TurnOutcome::Failed(message) => {
+                self.append_note(thread, ItemBody::Error { message });
+                if let Some(live) = self.live.get_mut(&thread) {
+                    live.failed = true;
+                }
+            }
+        }
+        if let Some(live) = self.live.get_mut(&thread) {
+            live.turn_running = false;
+        }
+        if let Some(known) = self.threads.get_mut(&thread) {
+            known.last_activity_at = self.clock.now();
+            let stored = self.store.put_thread(known);
+            self.check(stored);
+        }
+        self.sidebar_dirty = true;
+    }
+
+    /// Brings a thread's unfinished items to rest. After a turn that
+    /// completed, what belongs to a subagent is left alone: it may still be
+    /// at work in the background. Otherwise everything stops where it is.
+    pub(super) fn settle_items(&mut self, thread: Id, completed: bool) {
+        let is_open = self.open == Some(thread);
+        let now = self.clock.now();
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
+        let mut settled = Vec::new();
+        for item in session.active.values_mut() {
+            if completed && item.parent.is_some() {
+                continue;
+            }
+            let changed = match &mut item.body {
+                ItemBody::AssistantMessage { streaming, .. } | ItemBody::Reasoning { streaming, .. } if *streaming => {
+                    *streaming = false;
+                    true
+                }
+                ItemBody::ToolCall { status, .. } if !completed && *status == ToolStatus::Running => {
+                    *status = ToolStatus::Failed;
+                    true
+                }
+                ItemBody::Question { state, .. } if *state == RequestState::Pending => {
+                    *state = RequestState::Cancelled;
+                    true
+                }
+                ItemBody::Approval { state, .. } if *state == ApprovalState::Pending => {
+                    *state = ApprovalState::Cancelled;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                item.updated_at = now;
+                settled.push(item.clone());
+            }
+        }
+        for item in settled {
+            session.active.remove(&item.id);
+            session.pending.retain(|(id, _)| *id != item.id);
+            session.dirty.remove(&item.id);
+            let stored = self.store.update_item(&item);
+            if is_open {
+                (self.sink)(Event::ItemChanged { item });
+            }
+            if let Err(err) = stored {
+                log::error!("{err}");
+            }
+        }
+    }
+
+    /// Adds an item of Kapelle's own to the end of a thread.
+    pub(super) fn append_note(&mut self, thread: Id, body: ItemBody) {
+        let now = self.clock.now();
+        let item = Item { id: Id::new(), thread, parent: None, created_at: now, updated_at: now, body };
+        let stored = self.store.append_item(&item);
+        self.check(stored);
+        if self.open == Some(thread) {
+            self.emit(Event::ItemAdded { item });
+        }
+    }
+
+    /// The window shows this thread now: here is all of it.
+    pub(super) fn open_thread(&mut self, thread: Id) {
+        self.open = Some(thread);
+        let mut items = self.check(self.store.items(thread)).unwrap_or_default();
+        if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
+            // What is still changing is newer in memory.
+            for item in &mut items {
+                if let Some(newer) = session.active.get(&item.id) {
+                    *item = newer.clone();
+                }
+            }
+            session.pending.clear();
+        }
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        self.emit(Event::ThreadOpened { thread, items, queue });
+    }
+
+    pub(super) fn close_thread(&mut self) {
+        if let Some(session) = self.open.take().and_then(|thread| self.live.get_mut(&thread)).and_then(|live| live.session.as_mut()) {
+            session.pending.clear();
+        }
+    }
+
+    /// Hands the window the text gathered since the last time.
+    pub(super) fn flush(&mut self) {
+        self.flush_at = None;
+        let Some(thread) = self.open else { return };
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
+        for (item, delta) in std::mem::take(&mut session.pending) {
+            (self.sink)(Event::TextAppended { thread, item, delta });
+        }
+    }
+
+    /// Writes every streaming item that changed to the database.
+    pub(super) fn persist(&mut self) {
+        self.persist_at = None;
+        for session in self.live.values_mut().filter_map(|live| live.session.as_mut()) {
+            for id in std::mem::take(&mut session.dirty) {
+                if let Some(item) = session.active.get(&id)
+                    && let Err(err) = self.store.update_item(item)
+                {
+                    log::error!("{err}");
+                }
+            }
+        }
+    }
+}
