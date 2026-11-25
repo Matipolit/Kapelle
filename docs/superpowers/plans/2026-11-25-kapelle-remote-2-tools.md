@@ -16,7 +16,7 @@
 - New protocol fields on existing types are `Option<T>` or `#[cbor(default)]`; new `Request` variants are numbered 6 and up, new `Reply` variants 7 and up, in the order this plan names them.
 - Tool names the model sees: `mcp__kapelle__Read`, `…Edit`, `…Write`, `…Glob`, `…Grep`, `…Bash`, `…JobOutput`, `…JobStop`, `…Jobs`. The MCP server's name is `kapelle`.
 - Input schemas and behaviour of `Read`, `Edit`, `Write`, `Bash` follow Claude Code 2.1.332 as recorded in Task 1; a difference is a bug. `Glob` and `Grep` (not built into 2.1.332) follow the schemas Task 1 records from Claude Code's own documentation of them (`pattern`, `path`, `glob`, `type`, `output_mode` `content|files_with_matches|count`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset`).
-- `--tools` for PC sessions, exactly: `Task,AskUserQuestion,CronCreate,CronDelete,CronList,EnterPlanMode,ExitPlanMode,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger` (unless Task 1's re-check with real settings changes it; then NOTES says why).
+- `--tools` for PC sessions, exactly: `Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger` (Task 1's re-check took out EnterPlanMode and ExitPlanMode: plan mode writes its plan file on the laptop; NOTES says why).
 - PC sessions get `MCP_TOOL_TIMEOUT=3600000` in their environment, and no `--strict-mcp-config` (the user's own MCP servers stay).
 - The stand-in folder is `<data_dir>/remote/<project id>/`, made when a session starts, kept for the project's life, removed with the project.
 - Bash: timeout default 120 000 ms, at most 600 000 ms; shells are `bash -l`; a session's working folder persists between its calls.
@@ -29,13 +29,23 @@
   - durations: `{s} s` under a minute, `{m} min` under an hour, `{h} h {m} min` above.
 - No test reaches another machine or a real ssh server; core tests run the PC service in-process and dial it over a Unix socket (`tests/remote_common`).
 
+## Rulings after Task 1 (the corpus beats the plan's guesses)
+
+Where `crates/core/tests/corpus/claude-2.1.332/` contradicts this plan, the corpus wins (the spec: "differences are bugs"). In particular:
+- **No read-first refusal** for Edit or Write (2.1.332 doesn't enforce it). An Edit after an outside change *applies*, with the note the corpus shows; a Write after an outside change is refused with the corpus's message. `ReadRecords` still exists, to produce exactly those two behaviours.
+- **Read cuts by tokens** (cap 25 000) with the note the corpus shows appended to the result (Claude Code sends it as a separate reminder; Kapelle can only append). Kapelle has no Anthropic tokenizer: estimate tokens as `ceil(bytes / 4)` per line, cut at the line where the running estimate passes 25 000, and say so in a code comment. Over 256 KB without offset/limit is the corpus's error.
+- **Images over the size limit are re-encoded smaller** (as Claude Code does), with the `image` crate (default features off; `png`, `jpeg`, `gif`, `webp`), scaled down until the encoded PNG/JPEG fits.
+- **A Bash call past its timeout becomes a background job** (the job keeps running; no kill), answered with the corpus's timeout-to-background text adapted to name the job id and the `JobOutput`/`JobStop` tools instead of `TaskStop` and an output file. Claude Code's special case of killing a bare `sleep` is not copied.
+- **`cd` out of the project folder is undone** after the call, appending the corpus's `Shell cwd was reset to {dir}` line.
+- **Bash output over 30 000 characters**: the corpus's `<persisted-output>` shape, with its 2 KB preview cut at the last newline, but instead of a laptop path it names the job id and says to read the rest with `JobOutput` (the full output stays in the job's log on the PC).
+
 ## Review Focus
 
 1. **A path the model gives in another form** (relative `src/main.rs`, absolute, `~/x`, with `..`, a symlink): resolved against the project folder on the PC, and the read-first rule matches the same file whichever form was used. → Task 4.
 2. **A Bash command that prints megabytes, never ends, or leaves a child behind** (`yes`, `sleep 1000 &`): the result is cut as Claude Code cuts it, the timeout kills the whole process group, and the call still answers. → Task 6.
 3. **The laptop disconnects in the middle of a foreground Bash call**: the command keeps running, the call is answered after reconnect, and if Claude Code gave up meanwhile the job's end becomes a note in the thread instead of vanishing. → Tasks 6, 10.
 4. **Stop while a PC tool call runs**: the foreground command dies on the PC, background jobs don't, and the thread doesn't wake by itself afterwards. → Task 10.
-5. **Two threads of the same project, or the same file edited by the agent and by the user on the PC between Read and Edit**: read records are per session, and an Edit after an outside change is refused with Claude Code's message. → Task 4.
+5. **Two threads of the same project, or the same file edited by the agent and by the user on the PC between Read and Edit**: read records are per session, an Edit after an outside change applies with Claude Code's note, and a Write after one is refused with Claude Code's message. → Task 4.
 
 ## File Structure
 
