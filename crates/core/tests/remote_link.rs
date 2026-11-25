@@ -562,6 +562,11 @@ async fn traffic_is_captured_for_decode() {
         names.sort();
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(names[0].starts_with("PC-") && names[0].ends_with(".in") && names[1].ends_with(".out"), "{names:?}");
+        for name in &names {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(captures.path().join(name)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{name} holds what went over the link, for its owner alone");
+        }
         let lines = |name: &str| decode_stream(&std::fs::read(captures.path().join(name)).unwrap());
         let incoming = lines(&names[0]);
         assert!(incoming[0].starts_with("Hello"), "{incoming:?}");
