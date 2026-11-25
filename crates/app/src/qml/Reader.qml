@@ -140,50 +140,55 @@ Kirigami.Page {
     Component.onCompleted: Qt.callLater(showLine)
 
     // Rendered Markdown, in a column of a width that reads well.
-    QQC2.ScrollView {
+    ListView {
+        id: blocks
+
         anchors.fill: parent
         visible: page.rendered
+        // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
+        // high-resolution wheel (see WheelScroller).
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
-        ListView {
-            id: blocks
+        WheelScroller {
+            target: blocks
+        }
 
-            model: Backend.readerRows
-            clip: true
-            topMargin: Kirigami.Units.largeSpacing * 2
-            bottomMargin: Kirigami.Units.largeSpacing * 2
-            boundsBehavior: Flickable.StopAtBounds
-            // The room either side of the column, which is centred.
-            readonly property real side: Math.max(Kirigami.Units.largeSpacing * 2, (width - Kirigami.Units.gridUnit * 45) / 2)
+        model: Backend.readerRows
+        clip: true
+        topMargin: Kirigami.Units.largeSpacing * 2
+        bottomMargin: Kirigami.Units.largeSpacing * 2
+        boundsBehavior: Flickable.StopAtBounds
+        // The room either side of the column, which is centred.
+        readonly property real side: Math.max(Kirigami.Units.largeSpacing * 2, (width - Kirigami.Units.gridUnit * 45) / 2)
 
-            delegate: DelegateChooser {
-                role: "kind"
+        delegate: DelegateChooser {
+            role: "kind"
 
-                DelegateChoice {
-                    roleValue: "code"
+            DelegateChoice {
+                roleValue: "code"
 
-                    Rows.CodeRow {
-                        required property int first_line
-                        required property int last_line
+                Rows.CodeRow {
+                    required property int first_line
+                    required property int last_line
 
-                        sideMargin: blocks.side
-                        onSelectedTextChanged: page.selected(this)
-                    }
+                    sideMargin: blocks.side
+                    onSelectedTextChanged: page.selected(this)
                 }
-                DelegateChoice {
-                    roleValue: "rule"
+            }
+            DelegateChoice {
+                roleValue: "rule"
 
-                    Rows.RuleRow {
-                        sideMargin: blocks.side
-                    }
+                Rows.RuleRow {
+                    sideMargin: blocks.side
                 }
-                DelegateChoice {
-                    Rows.TextRow {
-                        required property int first_line
-                        required property int last_line
+            }
+            DelegateChoice {
+                Rows.TextRow {
+                    required property int first_line
+                    required property int last_line
 
-                        sideMargin: blocks.side
-                        onSelectedTextChanged: page.selected(this)
-                    }
+                    sideMargin: blocks.side
+                    onSelectedTextChanged: page.selected(this)
                 }
             }
         }
@@ -202,62 +207,68 @@ Kirigami.Page {
     }
 
     // The source, its lines numbered.
-    QQC2.ScrollView {
+    Flickable {
+        id: scroller
+
         anchors.fill: parent
         visible: page.isText && !page.rendered
+        // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
+        // high-resolution wheel (see WheelScroller).
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+        QQC2.ScrollBar.horizontal: QQC2.ScrollBar {}
 
-        Flickable {
-            id: scroller
+        WheelScroller {
+            target: scroller
+        }
 
-            contentWidth: numbers.width + code.implicitWidth
-            contentHeight: code.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
+        contentWidth: numbers.width + code.implicitWidth
+        contentHeight: code.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
-            // The line the file was opened at.
-            Rectangle {
-                visible: page.marked.height > 0
-                y: page.marked.y
-                width: Math.max(scroller.width, scroller.contentWidth)
-                height: page.marked.height
-                color: Kirigami.Theme.highlightColor
-                opacity: 0.2
-            }
+        // The line the file was opened at.
+        Rectangle {
+            visible: page.marked.height > 0
+            y: page.marked.y
+            width: Math.max(scroller.width, scroller.contentWidth)
+            height: page.marked.height
+            color: Kirigami.Theme.highlightColor
+            opacity: 0.2
+        }
 
-            Text {
-                id: numbers
+        Text {
+            id: numbers
 
-                readonly property int count: page.isText && !page.rendered ? page.text.split("\n").length - (page.text.endsWith("\n") ? 1 : 0) : 0
+            readonly property int count: page.isText && !page.rendered ? page.text.split("\n").length - (page.text.endsWith("\n") ? 1 : 0) : 0
 
-                topPadding: code.topPadding
-                leftPadding: Kirigami.Units.largeSpacing
-                rightPadding: Kirigami.Units.largeSpacing
-                horizontalAlignment: Text.AlignRight
-                textFormat: Text.PlainText
-                text: Array.from({ length: count }, (_, n) => n + 1).join("\n")
-                color: Kirigami.Theme.disabledTextColor
-                font: code.font
-            }
+            topPadding: code.topPadding
+            leftPadding: Kirigami.Units.largeSpacing
+            rightPadding: Kirigami.Units.largeSpacing
+            horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
+            text: Array.from({ length: count }, (_, n) => n + 1).join("\n")
+            color: Kirigami.Theme.disabledTextColor
+            font: code.font
+        }
 
-            TextEdit {
-                id: code
+        TextEdit {
+            id: code
 
-                x: numbers.width
-                padding: Kirigami.Units.largeSpacing
-                leftPadding: Kirigami.Units.smallSpacing
-                readOnly: true
-                selectByMouse: true
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.NoWrap
-                text: page.isText && !page.rendered ? page.text : ""
-                color: Kirigami.Theme.textColor
-                selectionColor: Kirigami.Theme.highlightColor
-                selectedTextColor: Kirigami.Theme.highlightedTextColor
-                font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize })
+            x: numbers.width
+            padding: Kirigami.Units.largeSpacing
+            leftPadding: Kirigami.Units.smallSpacing
+            readOnly: true
+            selectByMouse: true
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.NoWrap
+            text: page.isText && !page.rendered ? page.text : ""
+            color: Kirigami.Theme.textColor
+            selectionColor: Kirigami.Theme.highlightColor
+            selectedTextColor: Kirigami.Theme.highlightedTextColor
+            font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize })
 
-                HoverHandler {
-                    cursorShape: Qt.IBeamCursor
-                }
+            HoverHandler {
+                cursorShape: Qt.IBeamCursor
             }
         }
     }
