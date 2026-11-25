@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A native Qt desktop app that runs Claude Code itself: projects, threads that are working, active or settled, streaming Markdown chats with highlighted code, a Markdown composer, model and permission pickers, in-chat answers to an agent's questions, and generated thread titles.
+**Goal:** A native Qt desktop app that runs Claude Code itself: projects, threads that are working, active or settled, streaming Markdown chats with highlighted code, a Markdown composer, model and permission pickers, in-chat answers to an agent's questions, generated thread titles, and a full-window reader for the files an agent mentions.
 
 **Architecture:** One process. A Rust service thread (single-threaded tokio) owns the SQLite store and the `claude` child processes and talks to the Qt Quick interface only through serde-able `Command`s and `Event`s, as qtcord does. Everything that isn't Qt lives in the `kapelle-core` crate; the `kapelle` crate is the qtbridge/QML shell on top.
 
-**Tech Stack:** Rust 2024, qtbridge 0.4.1 (with qtcord's vendored `qtbridge-interfaces`), Qt ≥ 6.10 Quick Controls, KSyntaxHighlighting's QML module, tokio, rusqlite (bundled), pulldown-cmark, serde, uuid.
+**Tech Stack:** Rust 2024, qtbridge 0.4.1 (with qtcord's vendored `qtbridge-interfaces`), Qt ≥ 6.10 Quick Controls, Kirigami and Kirigami Addons, KSyntaxHighlighting's QML module, tokio, rusqlite (bundled), pulldown-cmark, serde, uuid.
 
 **Spec:** `docs/superpowers/specs/2026-11-25-kapelle-core-design.md`. Protocol facts: `docs/research/claude-code-2.1.332-stream-json.md`. Read both before any task. qtcord (`~/Personal-projects/qtcord`) is the pattern to copy where a task says so.
 
@@ -21,14 +21,16 @@
 - No test runs the real `claude` except the opt-in live test (`KAPELLE_LIVE=1`); tests use `crates/core/tests/fake_claude.py` and temporary folders.
 - Exact values from the spec: title cut at 60 characters; auto-settle 7 days; idle close 10 minutes; stop grace 5 s; close grace 5 s (SIGTERM, then SIGKILL); text flushed at most 20 times a second (50 ms); streaming items persisted every 2 s; tool output cut to 40 lines; composer grows to 10 lines; default model `default` with effort `high`; default permission mode Full access; default title model `haiku`.
 - Exact copy from the spec: the lost-session notice is `Claude Code no longer has this conversation; the agent starts without the earlier context.`
-- Linux only. Qt ≥ 6.10 with private headers, `qmlcachegen`, and the `org.kde.syntaxhighlighting` QML module.
+- Linux only. Qt ≥ 6.10 with private headers, `qmlcachegen`, and the QML modules `org.kde.syntaxhighlighting`, `org.kde.kirigami` and `org.kde.kirigamiaddons` (all installed on this machine).
+- No colours or pixel sizes of our own in QML: colours come from `Kirigami.Theme` (or `palette`), spacing from `Kirigami.Units`, icons from the theme by name. The only exception is the syntax themes.
+- Exact values for the reader: files over 2 MiB aren't shown; over 512 KiB are shown without highlighting; Markdown files are `.md` and `.markdown`.
 - Commits: `Area: what changed` (qtcord's style), each ending with the line `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
 - Steps that say "on the desktop" need a person: the executor first looks at the window itself through `KAPELLE_SHOT` (Task 12) and fixes what it can see, then lists those checks for Mateusz and waits for his answer before committing the task.
 - If the work happens in a git worktree: right after creating it, `ln -s <main checkout>/target target` (or `export CARGO_TARGET_DIR=<main checkout>/target`) and add `target` to `.git/info/exclude`; never `cargo clean` there. (The machine's `~/.claude/CLAUDE.md` rule.)
 
 ## Deviation from the spec, deliberate
 
-The spec says Markdown for rows far off-screen is parsed when they come near. This plan parses a whole thread's Markdown once, off the UI thread, when the thread opens (Task 11/12), which is simpler and keeps the UI thread free all the same. Task 15 measures opening the 500-item thread; lazy parsing is added only if that takes over 150 ms.
+The spec says Markdown for rows far off-screen is parsed when they come near. This plan parses a whole thread's Markdown once, off the UI thread, when the thread opens (Task 11/12), which is simpler and keeps the UI thread free all the same. Task 17 measures opening the 500-item thread; lazy parsing is added only if that takes over 150 ms.
 
 ## Review Focus
 
@@ -59,7 +61,9 @@ crates/core/                       package kapelle-core (no Qt)
   src/service/lifetime.rs          sessions: start, resume, stop, idle close, failures
   src/service/queue.rs             thread states, the queue
   src/service/titles.rs            title generation
-  src/view.rs                      chat rows and their diffs, sidebar rows (pure)
+  src/view.rs                      chat rows and their diffs, sidebar rows, reader rows (pure)
+  src/files.rs                     file targets, reading, the mention quote
+  src/demo.rs                      made-up data for screenshots and measurements
   tests/fake_claude.py             the fake `claude`
   tests/scenarios/*.json           what the fake does
   tests/fixtures/claude/*.ndjson   real recordings, scrubbed (already committed)
@@ -69,10 +73,10 @@ crates/app/                        package kapelle (binary)
   build.rs  src/main.rs  src/ui.rs  src/instance.rs
   src/qml_cache.rs  src/qml_cache.cpp  src/qml_cache.h
   src/qml/Main.qml  Sidebar.qml  ChatView.qml  Composer.qml  ModelPicker.qml
-  src/qml/SettingsDialog.qml  ConfirmDialog.qml  rows/*.qml
+  src/qml/SettingsPage.qml  Reader.qml  rows/*.qml
   tests/headless.rs
 tools/probe_claude.py  tools/scrub_fixture.py   (already committed)
-tools/check-claude.sh  tools/qml-smoke.sh  tools/perf/
+tools/check-claude.sh  tools/qml-smoke.sh  tools/shot.sh  tools/perf/
 README.md  NOTES.md  PERF_LEDGER.md
 ```
 
@@ -90,7 +94,7 @@ README.md  NOTES.md  PERF_LEDGER.md
 - [ ] **Step 1: Write the workspace manifests.** Root `Cargo.toml`: `[workspace] members = ["crates/core", "crates/app"]`, `resolver = "3"`, qtcord's `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`) and `[profile.dev.package."*"] opt-level = 2`, and `[patch.crates-io] qtbridge-interfaces = { path = "vendor/qtbridge-interfaces" }`. `crates/core`: edition 2024, no dependencies yet. `crates/app`: package `kapelle`, depends on `kapelle-core`, `qtbridge = { version = "0.4.1", features = ["serde_json"] }`, `cxx = "1"`, `libloading = "0.8"`, `log`, `env_logger`, `dirs = "6"`; build-dependencies `cxx-build = "1"`, `qtbridge-build-utils = "0.4.1"`.
 - [ ] **Step 2: Port the QML compile step.** `build.rs`, `qml_cache.rs`, `qml_cache.cpp`, `qml_cache.h` from qtcord, reduced to the one C++ unit `qml_cache` and `QML_DIRS = [("src/qml", "/kapelle/qml")]`; C++ namespace `kapelle`; Qt modules `Core`, `Gui`, `Qml`.
 - [ ] **Step 3: `main.rs`.** `env_logger` init (default filter `info`), `QApp::new()` (no Controls style is set anywhere: the platform's wins, which is Breeze on Plasma), `qml_cache::register()`, `include_bytes_qml!`, `app.application_name("kapelle")`, load `qrc:/kapelle/qml/Main.qml`, exit with the app's code. Command-line arguments are accepted and ignored until Task 12.
-- [ ] **Step 4: `Main.qml`.** An `ApplicationWindow` (`visible: true`, 1100×720, `title: "Kapelle"`) importing `QtQuick.Controls` with no style named, holding a `SplitView` with two empty `Pane`s (the sidebar's, 280 wide, and the chat's). No colours set anywhere.
+- [ ] **Step 4: `Main.qml`.** A `Kirigami.ApplicationWindow` (`import org.kde.kirigami as Kirigami`; 1100×720, `title: "Kapelle"`), `QtQuick.Controls` imported with no style named, `pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None`, and `pageStack.initialPage` a `Kirigami.Page` with `padding: 0` holding a `SplitView` with two `Pane`s: the sidebar's (`SplitView.preferredWidth: Kirigami.Units.gridUnit * 16`) and the chat's, which for now holds a `Kirigami.PlaceholderMessage { text: "No thread open" }`. Later tasks open full-window pages with `pageStack.layers.push(…)`.
 - [ ] **Step 5: `tools/qml-smoke.sh`.**
 
 ```sh
@@ -107,7 +111,7 @@ echo "$out" | grep -E 'qrc:/.*(rror|is not a type|not installed|Unable to assign
 exit 0
 ```
 
-- [ ] **Step 6: Verify.** Run `cargo build` → builds. Run `tools/qml-smoke.sh` → exit 0, no output. Run `cargo tree -p kapelle-core | grep -ciE 'qtbridge|cxx'` → `0`. Run `cargo run -p kapelle` once on the desktop → an empty two-pane window in the Breeze style; close it.
+- [ ] **Step 6: Verify.** Run `cargo build` → builds. Run `tools/qml-smoke.sh` → exit 0, no output. Run `cargo tree -p kapelle-core | grep -ciE 'qtbridge|cxx'` → `0`. Run `cargo run -p kapelle` once on the desktop → a two-pane window in the Breeze style with the placeholder text; close it. **If Kirigami doesn't work under qtbridge's application object** (QML errors naming `org.kde.kirigami`, or a window with no styling or colours), stop here and report to Mateusz: Tasks 12–16 are written against it.
 - [ ] **Step 7: README stub** (what Kapelle is, `cargo run -p kapelle`, the build needs from the spec's "Needs at run time" plus qtcord's README list of Qt dev packages) and **commit**: `Build: workspace, compiled QML and an empty window`.
 
 ---
@@ -168,8 +172,11 @@ pub enum Command {
     RenameThread { thread: Id, title: String }, RegenerateTitle { thread: Id },
     Settle { thread: Id }, Unsettle { thread: Id }, DeleteThread { thread: Id },
     SendQueuedNow { thread: Id, queued: Id }, RemoveQueued { thread: Id, queued: Id },
-    SetTitleModel { model: Option<ModelChoice> }, RefreshProviders, Shutdown,
+    SetTitleModel { model: Option<ModelChoice> }, RefreshProviders,
+    ReadFile { request: Id, project: Id, target: String },      // target as written in the chat: "src/ui.rs:42"
+    Shutdown,
 }
+pub enum FileBody { Text { text: String }, NotText, TooLarge { bytes: u64 }, Missing, Unreadable { message: String } }   // tag "kind"
 pub struct ThreadView { #[serde(flatten)] pub thread: Thread, pub state: ThreadState, pub needs_user: bool, pub failed: bool }
 pub struct SettingsView { pub title_model: Option<ModelChoice>, pub default_model: ModelChoice, pub default_permission_mode: PermissionMode }
 pub enum Event {
@@ -180,6 +187,7 @@ pub enum Event {
     QueueChanged { thread: Id, queue: Vec<QueuedMessage> },
     Providers { providers: Vec<ProviderInfo> }, Settings { settings: SettingsView },
     SendFailed { thread: Id, text: String, message: String }, Problem { message: String },
+    FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
 }
 
 // config.rs
@@ -215,8 +223,8 @@ impl Config { pub fn load(path: &Path) -> Config; pub fn save(&self, path: &Path
 }
 // protocol.rs: one value of every Command and Event variant, each asserting
 //   serde_json::from_str::<T>(&serde_json::to_string(&v)?)? == v
-#[test] fn every_command_round_trips() { /* all 20 variants */ }
-#[test] fn every_event_round_trips() { /* all 10 variants */ }
+#[test] fn every_command_round_trips() { /* all 21 variants */ }
+#[test] fn every_event_round_trips() { /* all 11 variants */ }
 #[test] fn wire_names() {
     let v = serde_json::to_value(Command::Stop { thread: ID }).unwrap();
     assert_eq!(v["type"], "stop");
@@ -309,8 +317,16 @@ impl Store {
 
 ```rust
 pub enum Block { Text { html: String }, Code { lang: String, text: String }, Rule }   // Clone, PartialEq, Debug
-pub fn blocks(source: &str) -> Vec<Block>;
+pub struct Placed { pub block: Block, pub first_line: u32, pub last_line: u32 }       // 1-based source lines
+pub fn placed_blocks(source: &str) -> Vec<Placed>;
+pub fn blocks(source: &str) -> Vec<Block>;                                            // placed_blocks without the lines
+pub const FILE_SCHEME: &str = "kapelle-file:";
+pub const TEXT_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rs", "toml", "json", "yaml", "yml", "qml", "py", "js", "ts",
+    "tsx", "jsx", "c", "h", "cpp", "hpp", "go", "java", "kt", "sh", "css", "html", "xml", "sql", "lock", "cfg", "ini", "conf",
+    "log", "diff", "patch"];
 ```
+
+Links, by target: `http:`, `https:`, `mailto:` keep their `href`. A target with no scheme, or with `file:`, becomes `href="kapelle-file:<target, percent-encoded except A–Z a–z 0–9 - . _ ~>"` (the reader opens it, Task 16). Any other scheme: the link's text only. Inline code is wrapped in such a file link when its whole content has no whitespace, matches `^[\w./~+-]+\.[A-Za-z0-9]{1,8}(:\d+(:\d+)?)?$`, and either contains a `/` or its extension is in `TEXT_EXTENSIONS`.
 
 One block per top-level Markdown element. A top-level fenced or indented code block is `Code`; `lang` is the first word of the fence's info string, lower-cased, `""` when absent. Code nested in a list or quote stays inside that `Text` block as `<pre>`. `Text.html` uses only what Qt's rich text takes: `p h1…h6 ul ol li blockquote pre code b i s a br table tr th td`.
 
@@ -345,10 +361,22 @@ One block per top-level Markdown element. A top-level fenced or indented code bl
     assert!(html.contains("&lt;img") && html.contains("&lt;script&gt;"));
     assert!(html.contains("<a href=\"http://x/b.png\">alt</a>"));
 }
-#[test] fn only_web_and_mail_links_are_live() {
-    let html = text_of(&blocks("[a](https://a.b) [b](file:///etc/passwd) [c](javascript:alert(1))"));
+#[test] fn links_are_classified() {
+    let html = text_of(&blocks("[a](https://a.b) [b](file:///etc/hosts) [c](javascript:alert(1)) [d](docs/plan.md)"));
     assert!(html.contains("<a href=\"https://a.b\">a</a>"));
-    assert!(!html.contains("file:") && !html.contains("javascript:"));
+    assert!(html.contains("<a href=\"kapelle-file:file%3A%2F%2F%2Fetc%2Fhosts\">b</a>"));
+    assert!(html.contains("<a href=\"kapelle-file:docs%2Fplan.md\">d</a>"));
+    assert!(!html.contains("javascript:") && html.contains(" c "));
+}
+#[test] fn inline_code_paths_are_file_links() {
+    let html = text_of(&blocks("see `src/ui.rs:42` and `Cargo.toml`, not `self.items.len`, `foo.bar()` or `a b.rs`"));
+    assert!(html.contains("<a href=\"kapelle-file:src%2Fui.rs%3A42\"><code>src/ui.rs:42</code></a>"));
+    assert!(html.contains("<a href=\"kapelle-file:Cargo.toml\"><code>Cargo.toml</code></a>"));
+    assert_eq!(html.matches("kapelle-file:").count(), 2);
+}
+#[test] fn blocks_know_their_source_lines() {
+    let p = placed_blocks("# T\n\npara\nmore\n\n```rs\nx\n```\n");
+    assert_eq!(p.iter().map(|p| (p.first_line, p.last_line)).collect::<Vec<_>>(), [(1, 1), (3, 4), (6, 8)]);
 }
 #[test] fn text_is_escaped() { assert_eq!(blocks("a < b & c"), vec![Block::Text { html: "<p>a &lt; b &amp; c</p>".into() }]); }
 #[test] fn nested_code_stays_in_its_list() {
@@ -359,7 +387,7 @@ One block per top-level Markdown element. A top-level fenced or indented code bl
 ```
 
 - [ ] **Step 2: Run** `cargo test -p kapelle-core markdown` → fails.
-- [ ] **Step 3: Implement `blocks`** as one pass over `pulldown_cmark::Parser::new_ext` (tables, strikethrough, task lists) that tracks nesting depth and closes a block each time depth returns to zero. Write the HTML yourself (don't use pulldown's `html::push_html`: it passes raw HTML and images through). Images render as `<a href="URL">ALT or URL</a>`; links keep `href` only for `http:`, `https:` and `mailto:`, otherwise just their text; `Event::Html` and `Event::InlineHtml` are written escaped.
+- [ ] **Step 3: Implement `blocks`** as one pass over `pulldown_cmark::Parser::new_ext` (tables, strikethrough, task lists) that tracks nesting depth and closes a block each time depth returns to zero. Write the HTML yourself (don't use pulldown's `html::push_html`: it passes raw HTML and images through). Images render as `<a href="URL">ALT or URL</a>`; links follow the rule above; lines come from `into_offset_iter()`'s byte ranges; `Event::Html` and `Event::InlineHtml` are written escaped.
 - [ ] **Step 4: Run** → pass.
 - [ ] **Step 5: Commit**: `Core: Markdown to blocks`.
 
@@ -963,7 +991,7 @@ Sidebar rules:
 ### Task 12: The window's backend and the sidebar
 
 **Files:**
-- Create: `crates/core/src/demo.rs`, `crates/app/src/ui.rs`, `crates/app/src/instance.rs` (qtcord's, with the name prefix `kapelle`), `crates/app/src/qml/Sidebar.qml`, `ConfirmDialog.qml`, `tools/shot.sh`; modify `main.rs`, `Main.qml`, `crates/core/src/lib.rs`, `crates/app/Cargo.toml` (`serde_json`, `tokio` as core needs)
+- Create: `crates/core/src/demo.rs`, `crates/app/src/ui.rs`, `crates/app/src/instance.rs` (qtcord's, with the name prefix `kapelle`), `crates/app/src/qml/Sidebar.qml`, `tools/shot.sh`; modify `main.rs`, `Main.qml`, `crates/core/src/lib.rs`, `crates/app/Cargo.toml` (`serde_json`, `tokio` as core needs)
 
 **Interfaces:**
 - Consumes: `kapelle_core::{service, view, protocol, config, agent::claude::ClaudeAdapter}`. qtcord's patterns: `src/ui.rs` `vec_model!`/`sync_model` (lines ~390–470), `Pump` and the `deliver` closure (~1131–1165, ~2225–2260), `Backend` as the QML singleton; `src/main.rs` for arguments and the single instance.
@@ -997,7 +1025,7 @@ Sidebar rules:
 - [ ] **Step 1: `demo.rs` with its test** (`seed` 500 items into a temp store → `items(thread).len() == 500`, every `ItemBody` kind present, `threads().len() == 3`), run it red then green.
 - [ ] **Step 1b: `main.rs` arguments**: `--profile <name>` (default `default`), `--claude <path>` (overrides the config's path for this run), `-h/--help`. Build `Paths`, claim the single instance for the data dir (qtcord's `instance::claim`; a second start makes the first one's window raise itself, `raise()` and `requestActivate()` as in qtcord's `Main.qml`, and exits 0), stash a `ServiceConfig` for the backend (`ClaudeAdapter::new(claude path or "claude")`, `SystemClock`, default `Timings`).
 - [ ] **Step 2: `ui.rs`.** `Backend` builds the models and `Session`, spawns the service with a sink that pushes into the `Pump`'s queue (qtcord's panic-safe `deliver`). For `Event::ThreadOpened` the sink itself builds the `ChatView` (`ChatView::open`) before queueing, so parsing happens on the service thread. `Pump` applies: `Sidebar` → `view::sidebar` + `sync_model`, and refreshes the open thread's properties; chat events → the matching `ChatView` method, then each `RowOp` onto the chat model (`set`/`insert`/`remove`); `Providers`, `Settings`, `Problem` → properties; `SendFailed` → the signal. Folds are kept in `<config dir>/ui.json` (`Folds` as JSON), loaded at start, saved on change. The backend remembers the open thread's id; events for another thread's items are dropped.
-- [ ] **Step 3: `Sidebar.qml`** in the left pane: a `ListView` on `Backend.sidebar` with one delegate switching on `kind`: headers (`workingHeader`, `settledHeader`: a label, the latter with its count and a fold arrow), `project` (fold arrow, title, a "+" `ToolButton` → `Backend.newThread`), threads (title elided; a busy indicator when working, a "!" mark when `needsUser`, a warning icon when `failed`; highlighted when it is the open thread; click → `openThread`). Context menus: thread → Rename (an inline `TextField`), Regenerate title, Settle / Un-settle, Delete (through `ConfirmDialog`: "Delete this thread? Its history in Kapelle is removed."); project → Rename, Remove (confirm: "Remove this project and its N threads from Kapelle? Nothing in the folder is touched."). Foot: "Add project" → `FolderDialog` (QtQuick.Dialogs) → `addProject`. Icons by theme name (`icon.name`), no colours of our own: use `palette` roles only. `session.problem` non-empty → a wrapped label at the top of the right pane.
+- [ ] **Step 3: `Sidebar.qml`** in the left pane: a `ListView` on `Backend.sidebar` with one delegate switching on `kind`: headers (`workingHeader`, `settledHeader`: a label, the latter with its count and a fold arrow), `project` (fold arrow, title, a "+" `ToolButton` → `Backend.newThread`), threads (a `Delegates.RoundedItemDelegate` from `org.kde.kirigamiaddons.delegates`: title elided; a busy indicator when working, a "!" mark when `needsUser`, a warning icon when `failed`; highlighted when it is the open thread; click → `openThread`). Context menus: thread → Rename (an inline `TextField`), Regenerate title, Settle / Un-settle, Delete (through a `Kirigami.PromptDialog`: "Delete this thread? Its history in Kapelle is removed."); project → Rename, Remove (prompt: "Remove this project and its N threads from Kapelle? Nothing in the folder is touched."). Foot: "Add project" → `FolderDialog` (QtQuick.Dialogs) → `addProject`. `session.problem` non-empty → a `Kirigami.InlineMessage` of type `Error` at the top of the right pane.
 - [ ] **Step 4: Verify.** `cargo build` → builds. `cargo test -p kapelle-core demo` → passes. `tools/qml-smoke.sh` → exit 0. `tools/shot.sh /tmp/kapelle-sidebar.png` → look at the picture: a Breeze-styled window, the sidebar listing "demo" with two threads and "Settled (1)". Then on the desktop: `FAKE_CLAUDE_SCENARIO=$PWD/crates/core/tests/scenarios/turn.json cargo run -p kapelle -- --profile try --claude $PWD/crates/core/tests/fake_claude.py`; add this repo's folder as a project; rename it; fold it; quit and start again → the project and the fold are back; start a second copy with the same profile → it exits at once. Remove `~/.local/share/kapelle/profiles/try` and `~/.config/kapelle/profiles/try` afterwards.
 - [ ] **Step 5: Commit**: `App: the backend bridge and the sidebar`.
 
@@ -1013,9 +1041,9 @@ Sidebar rules:
 - Produces: `ChatView.qml` filling the right pane above the composer's place; signal-free (it calls `Backend` directly).
 
 - [ ] **Step 1: `demo.json`**: a scenario whose first turn replays `tools.ndjson` (tool calls, a failed one, reasoning, a Markdown answer), whose second replays `question-multi.ndjson` up to the request and continues after the answer, and whose third sends a hand-written assistant message containing a heading, a list, a table, a link, inline code and fenced `rust`, `python`, `sh` and unlabelled code blocks, streamed as 40 deltas 30 ms apart.
-- [ ] **Step 2: `ChatView.qml`.** Header: the title (click → an inline `TextField`; Enter → `renameThread`), "Settle"/"Un-settle" (hidden while working), "Stop" (only while working). Body: a `ListView` on `Backend.chat`, `reuseItems: true`, a `DelegateChooser` on `kind`, left padding `depth × 20`. It stays at the end while it was at the end before the change (`atYEnd` checked before rows change; `positionViewAtEnd()` after), and doesn't move otherwise. An empty new thread shows a centred "Start a thread in <project>" label.
+- [ ] **Step 2: `ChatView.qml`.** Header: the title (click → an inline `TextField`; Enter → `renameThread`), "Settle"/"Un-settle" (hidden while working), "Stop" (only while working). Body: a `ListView` on `Backend.chat`, `reuseItems: true`, a `DelegateChooser` on `kind`, left padding `depth × 20`. It stays at the end while it was at the end before the change (`atYEnd` checked before rows change; `positionViewAtEnd()` after), and doesn't move otherwise. An empty new thread shows a `Kirigami.PlaceholderMessage`: "Start a thread in <project>".
 - [ ] **Step 3: The rows.**
-  - `TextRow`: `TextEdit { readOnly: true; selectByMouse: true; textFormat: TextEdit.RichText; wrapMode: Wrap; text: model.text; onLinkActivated: Qt.openUrlExternally(link) }` with the pointing-hand cursor over links. Context menu: Copy, Copy message (`Backend.copyMessage(item)`).
+  - `TextRow`: `TextEdit { readOnly: true; selectByMouse: true; textFormat: TextEdit.RichText; wrapMode: Wrap; text: model.text }` whose `onLinkActivated` opens web and mail links with `Qt.openUrlExternally` and ignores `kapelle-file:` links until Task 16 with the pointing-hand cursor over links. Context menu: Copy, Copy message (`Backend.copyMessage(item)`).
   - `CodeRow`: a `Frame` holding a header (`lang` or "text", and a "Copy" `ToolButton` copying `model.text`) and a read-only, selectable, non-wrapping `TextEdit` in the system's fixed font (`Qt.fontFamilies` is not needed: `font.family: "monospace"`), horizontally scrollable. Highlighting: `import org.kde.syntaxhighlighting` and
 
     ```qml
@@ -1027,13 +1055,13 @@ Sidebar rules:
     }
     ```
 
-    where `dark` is whether `palette.window` is darker than `palette.windowText`. Check on the installed 6.24 that `rust`, `python`, `py`, `sh`, `bash`, `js`, `ts`, `cpp`, `json`, `toml`, `qml` and `diff` each resolve one way or the other; for any that don't, add an alias table (fence name → KSyntaxHighlighting name) in `CodeRow.qml` and note it in `NOTES.md`. If the module can't be imported, the row must still show plain text: load the highlighter through a `Loader` whose failure is ignored.
+    where `dark` is `Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark`. Check on the installed 6.24 that `rust`, `python`, `py`, `sh`, `bash`, `js`, `ts`, `cpp`, `json`, `toml`, `qml` and `diff` each resolve one way or the other; for any that don't, add an alias table (fence name → KSyntaxHighlighting name) in `CodeRow.qml` and note it in `NOTES.md`. If the module can't be imported, the row must still show plain text: load the highlighter through a `Loader` whose failure is ignored.
   - `ToolRow`: an `ItemDelegate`: fold arrow when `openable`, an icon by `tool` (theme names: `utilities-terminal`, `document-open`, `document-edit`, `edit-find`, `internet-services`, `system-users`, `applications-other`), the title elided in the fixed font for `command`, `+added −removed` when both aren't −1, and at the right a `BusyIndicator` (running), a check (done) or an error icon (failed). Click → `toggleRow`.
   - `DetailRow`: the label (`title`), the text in the fixed font, selectable, and "Show all (N more lines)" when `hiddenLines > 0` → `showAll`.
   - `ThinkingRow`: "Thinking", clickable only when `openable`.
   - `QuestionRow`: for each of `data.questions`: its `header` and `question`, its options as checkable `Button`s (exclusive unless `multiSelect`), each with its description as a tooltip, and a `TextField` "Something else…"; one "Send" button enabled when every question has a choice or text → `answerQuestion(item, {question: [labels…] or [text]})`. When `status !== "pending"`: the questions with the given answers as plain text, or "Cancelled".
   - `ApprovalRow`: "<tool> wants to run:" and `text` in the fixed font; "Allow" and "Deny" while pending; afterwards "Allowed", "Denied" or "Cancelled".
-  - `NoteRow` (error and notice): one wrapped line; errors use `palette` only through an error icon plus the normal text colour (no hard-coded red).
+  - `NoteRow` (error and notice): one wrapped line; errors in `Kirigami.Theme.negativeTextColor` with an error icon, notices in `Kirigami.Theme.disabledTextColor`.
   - `QueuedRow`: the text, greyed with `opacity`, a "Queued" or "Held" label, and when held: "Send now", "Edit" (→ `takeQueued`, text into the composer via a `Main.qml` function), "Remove".
   - `SpeakerRow`: the name in bold with spacing above.
 - [ ] **Step 4: Verify.** `tools/qml-smoke.sh` → exit 0. `tools/shot.sh /tmp/kapelle-chat.png 40` → look at the picture: every row kind is drawn, nothing overlaps or is clipped, code is highlighted; fix and repeat until it is right. Then on the desktop with `demo.json` and the fake (as in Task 12): send three messages and check, one by one: text streams and the view follows it; scrolling up during streaming stops the following; code blocks are highlighted and differ between `rust`, `python` and `sh`; "Copy" copies the code; tool rows open to input and output; the failed call shows the error icon; the question's buttons answer it and the turn carries on; the link opens the browser; selecting text works inside a block; the title edits in place. Switch Plasma between Breeze Light and Breeze Dark and restart: every row stays readable, code themes follow. Clean the `try` profile up.
@@ -1044,23 +1072,140 @@ Sidebar rules:
 ### Task 14: Composer, pickers, settings and quitting
 
 **Files:**
-- Create: `crates/app/src/qml/Composer.qml`, `ModelPicker.qml`, `SettingsDialog.qml`; modify `Main.qml`, `Sidebar.qml`, `ui.rs` (only if a member from Task 12's table is missing)
+- Create: `crates/app/src/qml/Composer.qml`, `ModelPicker.qml`, `SettingsPage.qml`; modify `Main.qml`, `Sidebar.qml`, `ui.rs` (only if a member from Task 12's table is missing)
 
 **Interfaces:**
 - Consumes: Task 12's `Backend` (`send`, `setModel`, `setPermissionMode`, `session.*`, `sendFailed`, `setTitleModel`, `quit`).
 - Produces: the finished window.
 
-- [ ] **Step 1: `Composer.qml`.** A `TextArea` in a `ScrollView`, placeholder "Message, in Markdown…", with a `SyntaxHighlighter` using `Repository.definitionForName("Markdown")` (through the same failure-tolerant `Loader`). Height follows the content from 1 to 10 lines, then scrolls. Enter sends (`Backend.send(text)`, then clears) unless the text is empty after trimming; Shift+Enter inserts a newline. It keeps the keyboard focus when a thread is opened. `Backend.sendFailed` → the text is put back and the message shown in a dismissable line under the composer. A draft is kept per thread while the app runs (a JS object keyed by thread id in `Main.qml`). Send is enabled while a turn runs (the message queues).
+- [ ] **Step 1: `Composer.qml`.** A `TextArea` in a `ScrollView`, placeholder "Message, in Markdown…", with a `SyntaxHighlighter` using `Repository.definitionForName("Markdown")` (through the same failure-tolerant `Loader`). Height follows the content from 1 to 10 lines, then scrolls. Enter sends (`Backend.send(text)`, then clears) unless the text is empty after trimming; Shift+Enter inserts a newline. It keeps the keyboard focus when a thread is opened. `Backend.sendFailed` → the text is put back and the message shown in a `Kirigami.InlineMessage` (type `Error`, with its close button) under the composer. A draft is kept per thread while the app runs (a JS object keyed by thread id in `Main.qml`). Send is enabled while a turn runs (the message queues).
 - [ ] **Step 2: `ModelPicker.qml`** under the text area: a `ToolButton` showing "<model name> · <effort>" that opens a `Menu`: per available provider a section title, then its models (`name`, with `description` as secondary text), the current one checked; below a separator, one submenu per option of the current model (e.g. "Effort": its values, the current checked). Choosing calls `Backend.setModel({provider, model, options})`; an option the new model doesn't have is dropped, a missing one takes the option's `default` or its first value. On a thread that already has a session, other providers' sections are disabled with the hint "Start a new thread to switch provider". Next to it a second `ToolButton` for the permission mode: "Full access", "Accept edits", "Ask" (only the modes the provider lists) → `setPermissionMode`. At the right, "Send" (and "Stop" beside it while working).
-- [ ] **Step 3: `SettingsDialog.qml`**, opened from a "Settings" `ToolButton` at the sidebar's foot: one group "Thread titles" with two `RadioButton`s: "Generate with" + a `ComboBox` of every model of every available provider ("Claude · Haiku"), and "Use the first line of the first message". OK → `setTitleModel(choice or null)`.
-- [ ] **Step 4: Quitting.** `Main.qml`'s `onClosing`: if `Backend.session.workingCount > 0`, refuse the close and show `ConfirmDialog`: "N threads are still working. Quitting stops them; you can continue them later." with "Quit" and "Keep running"; "Quit" → `Backend.quit()`. With nothing working it quits at once. Ctrl+Q does the same. Shortcuts: Ctrl+N new thread in the open thread's project; Esc in the composer while a turn runs does nothing (Stop is a button only).
-- [ ] **Step 5: Verify.** `tools/qml-smoke.sh` → exit 0. `tools/shot.sh /tmp/kapelle-full.png` → the composer and both pickers are drawn under the chat. On the desktop with the fake and `demo.json`: the composer grows to 10 lines; Markdown is coloured while typing; Enter sends, Shift+Enter breaks the line; a second message sent during a turn shows as "Queued" and is sent after; pressing Stop with one queued shows it "Held" with its three buttons, and each works; the model menu lists five models and effort levels and the button's label follows; the settings dialog's choice survives a restart (check `config.json`); closing during a turn asks first.
+- [ ] **Step 3: `SettingsPage.qml`**, a `FormCard.FormCardPage` (`org.kde.kirigamiaddons.formcard`) pushed with `pageStack.layers.push` from a "Settings" `ToolButton` at the sidebar's foot: a `FormCard.FormHeader { title: "Thread titles" }` and one `FormCard.FormCard` with two `FormCard.FormRadioDelegate`s, "Generate with a model" and "Use the first line of the first message", and under the first a `FormCard.FormComboBoxDelegate` listing every model of every available provider ("Claude · Haiku"). Each change applies at once (`setTitleModel(choice or null)`); there is no OK button.
+- [ ] **Step 4: Quitting.** `Main.qml`'s `onClosing`: if `Backend.session.workingCount > 0`, refuse the close and show a `Kirigami.PromptDialog`: "N threads are still working. Quitting stops them; you can continue them later." with "Quit" and "Keep running"; "Quit" → `Backend.quit()`. With nothing working it quits at once. Ctrl+Q does the same. Shortcuts: Ctrl+N new thread in the open thread's project; Esc in the composer while a turn runs does nothing (Stop is a button only).
+- [ ] **Step 5: Verify.** `tools/qml-smoke.sh` → exit 0. `tools/shot.sh /tmp/kapelle-full.png` → the composer and both pickers are drawn under the chat. On the desktop with the fake and `demo.json`: the composer grows to 10 lines; Markdown is coloured while typing; Enter sends, Shift+Enter breaks the line; a second message sent during a turn shows as "Queued" and is sent after; pressing Stop with one queued shows it "Held" with its three buttons, and each works; the model menu lists five models and effort levels and the button's label follows; the settings page's choice survives a restart (check `config.json`); closing during a turn asks first.
 - [ ] **Step 6: The real thing, once** (costs a few cents): `cargo run -p kapelle -- --profile try`, add a scratch folder as a project, pick Haiku, send "Create hello.txt containing hi, then read it back." → tool rows appear, the file exists, a title is generated; ask "Use AskUserQuestion to ask me tea or coffee" → answer it in the chat. Clean the `try` profile up.
 - [ ] **Step 7: Commit**: `App: the composer, the pickers, settings and quitting`.
 
 ---
 
-### Task 15: Headless start, checks, measurements, notes
+### Task 15: Files for the reader: targets, reading, quoting
+
+**Files:**
+- Create: `crates/core/src/files.rs`, `crates/core/tests/service_files.rs`; modify `lib.rs`, `view.rs`, `service/mod.rs`
+
+**Interfaces:**
+- Consumes: `Command::ReadFile`, `Event::FileOpened`, `FileBody` (Task 2); `markdown::placed_blocks` (Task 4); the harness (Task 7).
+- Produces:
+
+```rust
+// files.rs
+pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub struct Target { pub path: PathBuf, pub line: Option<u32> }                 // PartialEq, Debug
+pub fn resolve_target(project: &Path, home: &Path, target: &str) -> Target;
+pub fn read(path: &Path) -> FileBody;
+pub fn display_path(project: &Path, path: &Path) -> String;
+pub fn is_markdown(path: &Path) -> bool;                                       // .md, .markdown, any letter case
+pub fn mention(display: &str, first_line: u32, last_line: u32, selected: &str) -> String;
+// view.rs
+pub struct ReaderRow { pub kind: RowKind /* Text, Code or Rule */, pub text: String, pub lang: String,
+    pub first_line: u32, pub last_line: u32 }
+pub fn reader_rows(source: &str) -> Vec<ReaderRow>;
+```
+
+Rules:
+- `resolve_target`: a leading `file://` is dropped and `%XX` decoded; a trailing `:N`, `:N:M` or `#LN` gives `line` (0 means none); a leading `~/` is `home`; a relative path is joined to `project`; `.` and `..` are resolved lexically (no filesystem access).
+- `read`: missing → `Missing`; larger than `MAX_FILE_BYTES` → `TooLarge { bytes }` (decided from metadata, without reading); a NUL byte or invalid UTF-8 → `NotText`; a directory or any other error → `Unreadable { message }`; else `Text`.
+- `display_path`: relative to the project when inside it, otherwise the absolute path.
+- `mention`: a line `> <display>, line N` (or `lines N–M`, en dash, when they differ), then every line of `selected` (trailing whitespace trimmed, trailing empty lines dropped) prefixed `> ` (an empty line is just `>`), then one empty line. Ends with `\n\n`.
+- Service, `ReadFile { request, project, target }`: resolve against that project's folder (an unknown project: `body: Missing`, `path` = the target as given), read, and emit `FileOpened { request, path, display, line, markdown: is_markdown(path), body }`. Reading happens on the service thread; nothing is cached.
+
+- [ ] **Step 1: Write the failing tests:**
+
+```rust
+// files.rs
+#[test] fn targets_resolve() {
+    let (p, h) = (Path::new("/w/proj"), Path::new("/home/u"));
+    assert_eq!(resolve_target(p, h, "src/ui.rs:42"), Target { path: "/w/proj/src/ui.rs".into(), line: Some(42) });
+    assert_eq!(resolve_target(p, h, "src/ui.rs:42:7").line, Some(42));
+    assert_eq!(resolve_target(p, h, "/abs/a.md"), Target { path: "/abs/a.md".into(), line: None });
+    assert_eq!(resolve_target(p, h, "file:///abs/a%20b.md#L12"), Target { path: "/abs/a b.md".into(), line: Some(12) });
+    assert_eq!(resolve_target(p, h, "~/notes.md").path, Path::new("/home/u/notes.md"));
+    assert_eq!(resolve_target(p, h, "./a/../b.rs").path, Path::new("/w/proj/b.rs"));
+    assert_eq!(resolve_target(p, h, "a.rs:0").line, None);
+}
+#[test] fn reading() {
+    // in a tempdir: "hi\n" -> Text { text: "hi\n" }; bytes [0x66, 0x00] -> NotText; [0xff, 0xfe] -> NotText;
+    // MAX_FILE_BYTES + 1 bytes -> TooLarge { bytes: MAX_FILE_BYTES + 1 }; exactly MAX_FILE_BYTES of "a" -> Text;
+    // a missing name -> Missing; the tempdir itself -> Unreadable { .. }
+}
+#[test] fn mentions() {
+    assert_eq!(mention("docs/plan.md", 41, 44, "a\n\nb  \n\n"), "> docs/plan.md, lines 41–44\n> a\n>\n> b\n\n");
+    assert_eq!(mention("src/ui.rs", 7, 7, "let x = 1;"), "> src/ui.rs, line 7\n> let x = 1;\n\n");
+}
+#[test] fn display_paths() {
+    assert_eq!(display_path(Path::new("/w/proj"), Path::new("/w/proj/docs/a.md")), "docs/a.md");
+    assert_eq!(display_path(Path::new("/w/proj"), Path::new("/tmp/a.md")), "/tmp/a.md");
+}
+#[test] fn markdown_files() { assert!(is_markdown(Path::new("A.MD")) && is_markdown(Path::new("x.markdown")) && !is_markdown(Path::new("x.rs"))); }
+// view.rs
+#[test] fn reader_rows_know_their_lines() {
+    let rows = reader_rows("# T\n\npara\nmore\n\n```rs\nx\n```\n");
+    assert_eq!(rows.iter().map(|r| (r.kind, r.first_line, r.last_line)).collect::<Vec<_>>(),
+        [(RowKind::Text, 1, 1), (RowKind::Text, 3, 4), (RowKind::Code, 6, 8)]);
+    assert_eq!(rows[2].lang, "rs");
+}
+// service_files.rs
+#[test] fn a_file_is_read_through_the_service() {
+    // write <project>/docs/a.md ("# A\n"); ReadFile { request: R, project, target: "docs/a.md:3" } ->
+    // FileOpened { request: R, display: "docs/a.md", line: Some(3), markdown: true, body: Text { text: "# A\n" } }
+}
+#[test] fn a_file_that_is_not_there()           // target "nope.rs" -> body Missing, markdown false
+#[test] fn an_unknown_project()                 // project: Id::new() -> body Missing
+```
+
+- [ ] **Step 2: Run** `cargo test -p kapelle-core files` and `--test service_files` → fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** → pass; whole core suite passes.
+- [ ] **Step 5: Commit**: `Core: file targets, reading and the mention quote`.
+
+---
+
+### Task 16: The reader
+
+**Files:**
+- Create: `crates/app/src/qml/Reader.qml`; modify `crates/app/src/ui.rs`, `Main.qml`, `Composer.qml`, `rows/TextRow.qml`, `rows/ToolRow.qml`, `tools/shot.sh`
+
+**Interfaces:**
+- Consumes: Task 15; Task 12's `Backend`; Task 14's per-thread drafts in `Main.qml`.
+- Produces, on `Backend`:
+
+| Member | Kind | Meaning |
+|---|---|---|
+| `openFile(target)` | slot | sends `ReadFile` for the open thread's project; `target` as in the link, already percent-decoded |
+| `reloadFile()` | slot | the same target again |
+| `fileOpened()` | signal | a reply arrived (the reader page is pushed if it isn't showing) |
+| `session.readerDisplay`, `readerPath`, `readerLine` (0 = none), `readerMarkdown`, `readerState` (`text`, `notText`, `tooLarge`, `missing`, `unreadable`), `readerMessage`, `readerText` | properties | the file last opened |
+| `Backend.readerRows` | list model of `ReaderRow` (`kind`, `text`, `lang`, `firstLine`, `lastLine`) | filled for Markdown files, built off the UI thread as chats are |
+| `mentionText(firstLine, lastLine, selected)` | slot returning a string | `files::mention` with `readerDisplay` |
+
+Replies to an older `request` than the newest are dropped.
+
+- [ ] **Step 1: `ui.rs`**: the members above.
+- [ ] **Step 2: Links.** `TextRow`'s `onLinkActivated`: a `kapelle-file:` link → `Backend.openFile(decodeURIComponent(rest))`. `ToolRow`: for `fileRead` and `fileChange` rows the title is a link-styled label; clicking it (not the rest of the row) → `Backend.openFile(title)`. `Main.qml`: on `Backend.fileOpened`, `pageStack.layers.push(reader)` unless it is already on top. F11 toggles `visibility` between `Window.FullScreen` and the previous one, anywhere.
+- [ ] **Step 3: `Reader.qml`**, a `Kirigami.Page` (title = `readerDisplay`) with actions Back (also Esc; `pageStack.layers.pop()`), "Rendered" / "Source" (only for Markdown; rendered is the default), Reload, "Open in another app" (`Qt.openUrlExternally` on the file's URL), and "Mention" (Ctrl+M; enabled with a non-empty selection), followed by a label "N in the draft" when N > 0.
+  - *Rendered:* a `ListView` on `Backend.readerRows` reusing `rows/TextRow.qml` and `rows/CodeRow.qml`, in a column centred in the page with `Layout.maximumWidth: Kirigami.Units.gridUnit * 45`. Links inside work as in the chat (a file link opens that file in the reader).
+  - *Source* (and every non-Markdown text file): one `Flickable` holding a line-number gutter (a right-aligned `Text` of `1…n` joined by newlines, in `Kirigami.Theme.disabledTextColor`) beside a read-only, selectable, non-wrapping monospace `TextEdit` with `readerText`; a `SyntaxHighlighter` with `Repository.definitionForFileName(readerPath)`, not attached when the text is longer than 512 × 1024 characters.
+  - With `readerLine > 0`: the source view scrolls so that line is a third down the page and draws a `Kirigami.Theme.highlightColor` band at low opacity behind it; the rendered view positions at the row whose `firstLine…lastLine` contains it.
+  - Other states: a `Kirigami.PlaceholderMessage`: `missing` → "There is no such file" with the path as explanation; `notText` → "This isn't a text file"; `tooLarge` → "This file is too large to show here"; `unreadable` → "Couldn't read this file" with `readerMessage`. The last three offer "Open in another app" as the helpful action.
+  - *Mention:* in the source view the lines are counted from `selectionStart` and `selectionEnd` (`readerText.substring(0, pos).split("\n").length`; a selection ending right after a newline ends on the line before). In the rendered view the lines are the row's `firstLine` and `lastLine` and the text is the row's `selectedText`. The result of `Backend.mentionText(first, last, selectedText)` is appended to the thread's draft in `Main.qml` (a blank line before it if the draft doesn't already end with one), the selection is cleared, and the counter goes up. Rows keep one selection between them: selecting in one clears the others.
+  - Leaving the reader puts the keyboard focus in the composer, the cursor at the draft's end.
+- [ ] **Step 4: `tools/shot.sh`** takes an optional third argument, a file target: with `KAPELLE_SHOT_FILE=<target>` set, Kapelle opens that file in the reader before the picture is taken.
+- [ ] **Step 5: Verify.** `tools/qml-smoke.sh` → exit 0. `tools/shot.sh /tmp/kapelle-reader-md.png 40 docs/superpowers/plans/2026-11-25-kapelle-core.md` and `tools/shot.sh /tmp/kapelle-reader-rs.png 40 crates/core/src/view.rs:30` → look at both pictures: a centred rendered column with highlighted code blocks; a source view with a number gutter aligned to its lines and line 30 marked. Then on the desktop with the fake and `demo.json` (its third reply links `README.md`, `` `crates/core/src/model.rs:10` `` and a missing file; add those to the scenario): each link opens the right view; Esc returns; "Source" and "Rendered" switch; a selection in each view plus Ctrl+M adds a quote with the right lines to the draft, twice, and the counter says 2; back in the chat the composer holds both quotes and sends them; the missing file shows its message; F11 goes full-screen and back; Reload shows an edit made to the file meanwhile.
+- [ ] **Step 6: Commit**: `App: the reader and mentioning a passage`.
+
+---
+
+### Task 17: Headless start, checks, measurements, notes
 
 **Files:**
 - Create: `crates/app/tests/headless.rs`, `crates/core/tests/live.rs`, `tools/check-claude.sh`, `tools/perf/measure.sh`, `tools/perf/sample.py`, `PERF_LEDGER.md`, `NOTES.md`; modify `main.rs`, `README.md`
@@ -1085,6 +1230,6 @@ Sidebar rules:
 - [ ] **Step 4: Run** → passes.
 - [ ] **Step 5: `tools/check-claude.sh`** (run by hand after Claude Code updates): fails unless `claude --help` mentions each of `--input-format`, `--output-format`, `--include-partial-messages`, `--permission-mode`, `--model`, `--effort`, `--session-id`, `--resume`, `--no-session-persistence`, `--strict-mcp-config`, `--setting-sources`, `--system-prompt`, `--tools`; then runs `tools/probe_claude.py initialize` and fails unless it lists at least one model. **`crates/core/tests/live.rs`**: one `#[test] #[ignore]` that, only when `KAPELLE_LIVE=1`, runs a real `ClaudeAdapter::new("claude")` turn on `haiku` in a temp dir ("Reply with exactly: ok") and asserts a final assistant text `ok` and `TurnFinished { Completed }`. Run both once: `tools/check-claude.sh` → exit 0; `KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored` → passes.
 - [ ] **Step 6: Measure.** `kapelle --profile perf --seed-demo 500` makes the 500-item thread (extend `demo::seed`'s fixed texts first if needed so that every 5th item is an assistant message of about 2 KB of Markdown with a code block and tool calls carry 100-line outputs). `tools/perf/measure.sh` and `sample.py` adapted from qtcord's `tools/perf/`: start `kapelle --profile perf` under the fake (so nothing real runs), open the thread, wait 10 s, then report over 20 s: anon PSS (`/proc/<pid>/smaps_rollup`), CPU % of one core and wake-ups per second; a second scenario streams the `demo.json` reply meanwhile. Also report the time from `OpenThread` to the last row applied (log lines at `debug` from `ui.rs`). Write the results as the baseline table in `PERF_LEDGER.md` with the machine, date, commit and commands (qtcord's ledger header is the model). Targets: PSS under 100 MB with the 500-item thread open; 0 wake-ups/s idle (±0.2); open under 150 ms. A missed target is recorded as such with what was found; lazy Markdown parsing (see "Deviation") is done now if the open time is the miss.
-- [ ] **Step 7: `NOTES.md` and `README.md`.** Notes: what was learned that the code doesn't show (the Claude Code quirks from the research file that shaped the code, any language-alias table from Task 13, Qt pitfalls met). README: what works, how to run, `--profile`, `--claude`, `--headless`, the config file's keys and defaults, the checks to run after a Claude Code update, and "what's next" (the spec's stages 2–6).
+- [ ] **Step 7: `NOTES.md` and `README.md`.** Notes: what was learned that the code doesn't show (the Claude Code quirks from the research file that shaped the code, any language-alias table from Task 13, Qt pitfalls met). README: what works (the reader and its Mention included), how to run, `--profile`, `--claude`, `--headless`, the config file's keys and defaults, the checks to run after a Claude Code update, and "what's next" (the spec's stages 2–6).
 - [ ] **Step 8: Final gate.** `cargo test --workspace` → all pass. `cargo tree -p kapelle-core | grep -ciE 'qtbridge|cxx'` → `0`. `cargo build --release` → builds. `tools/qml-smoke.sh` → exit 0.
 - [ ] **Step 9: Commit**: `Headless start, the Claude Code check, the first perf ledger, notes`.
