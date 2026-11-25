@@ -221,6 +221,13 @@ impl Harness {
         }
     }
 
+    /// The newest event `wanted` accepts: one already looked at, or the
+    /// next to come. For events that may have gone by during an earlier wait.
+    pub fn seen_or_wait(&self, wanted: impl Fn(&Event) -> bool) -> Event {
+        let seen = self.seen.borrow().iter().rev().find(|event| wanted(event)).cloned();
+        seen.unwrap_or_else(|| self.wait(wanted))
+    }
+
     /// Takes what has arrived for the next `time`, matching nothing.
     pub fn settle(&self, time: Duration) {
         let deadline = Instant::now() + time;
