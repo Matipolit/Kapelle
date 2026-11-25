@@ -1,0 +1,34 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Something Kapelle says of the thread itself: an error, or a notice such
+// as "Stopped."
+ChatRow {
+    id: row
+
+    readonly property bool error: row.kind === "error"
+
+    RowLayout {
+        width: parent.width
+        spacing: Kirigami.Units.smallSpacing
+
+        Kirigami.Icon {
+            Layout.alignment: Qt.AlignTop
+            visible: row.error
+            source: "dialog-error"
+            implicitWidth: Kirigami.Units.iconSizes.small
+            implicitHeight: Kirigami.Units.iconSizes.small
+        }
+
+        QQC2.Label {
+            Layout.fillWidth: true
+            text: row.text
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: row.error ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+            font.italic: !row.error
+        }
+    }
+}

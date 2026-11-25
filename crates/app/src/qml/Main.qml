@@ -75,6 +75,9 @@ Kirigami.ApplicationWindow {
             QQC2.Pane {
                 QQC2.SplitView.fillWidth: true
                 padding: 0
+                // Where things are read: the colours of a view, not of a window's chrome.
+                Kirigami.Theme.colorSet: Kirigami.Theme.View
+                Kirigami.Theme.inherit: false
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -88,15 +91,10 @@ Kirigami.ApplicationWindow {
                         visible: text !== ""
                     }
 
-                    Item {
+                    ChatView {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-
-                        Kirigami.PlaceholderMessage {
-                            anchors.centerIn: parent
-                            width: parent.width - Kirigami.Units.gridUnit * 4
-                            text: window.session.threadId === "" ? "No thread open" : window.session.threadTitle
-                        }
+                        session: window.session
                     }
                 }
             }

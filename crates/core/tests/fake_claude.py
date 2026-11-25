@@ -15,8 +15,8 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
                        its place between steps.
   {"big_result": {"tool": "t1", "bytes": N}}
                        print a tool result of N bytes for that tool call
-  {"deltas": {"message": "m1", "index": 0, "text": "…", "gap_ms": 1}}
-                       stream that text into a block, one character a line
+  {"deltas": {"message": "m1", "index": 0, "text": "…", "gap_ms": 1, "chunk": 1}}
+                       stream that text into a block, `chunk` characters a line
   {"sleep_ms": N}
   {"stdout": "text"}   print raw text
   {"exit": 3, "stderr": "why"}
@@ -118,10 +118,11 @@ def main():
                 {"type": "tool_result", "tool_use_id": big["tool"], "content": "x" * big["bytes"]}]}}) + "\n")
         elif "deltas" in step:
             deltas = step["deltas"]
-            for character in deltas["text"]:
+            text, size = deltas["text"], deltas.get("chunk", 1)
+            for start in range(0, len(text), size):
                 emit(json.dumps({"type": "stream_event", "api_message_id": deltas["message"], "event": {
                     "type": "content_block_delta", "index": deltas["index"],
-                    "delta": {"type": "text_delta", "text": character}}}) + "\n")
+                    "delta": {"type": "text_delta", "text": text[start:start + size]}}}) + "\n")
                 time.sleep(deltas.get("gap_ms", 0) / 1000)
         elif "sleep_ms" in step:
             time.sleep(step["sleep_ms"] / 1000)
