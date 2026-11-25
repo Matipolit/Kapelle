@@ -122,20 +122,37 @@ impl Clock for TestClock {
 
 #[test]
 fn ssh_args_are_exactly_these() {
-    let dial = SshDial { ssh_command: "ssh".into(), destination: "rtx".into(), profile: "default".into() };
+    let dial = SshDial::new("ssh", "rtx", "default").unwrap();
     let want = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "rtx", "kapelle", "--serve", "--profile", "default"];
     assert_eq!(dial.args(), want);
+}
+
+#[test]
+fn nothing_the_pcs_shell_would_read_as_more_than_a_word_reaches_ssh() {
+    // ssh joins what the PC runs into one line for the PC's shell, so the profile must be one plain word.
+    for profile in ["work; rm -rf ~", "a b", "$(id)", "x`id`", "it's", "", "é", "a/b"] {
+        let err = SshDial::new("ssh", "rtx", profile).err().unwrap_or_else(|| panic!("{profile:?} was let through"));
+        assert!(err.contains("profile"), "{err}");
+    }
+    // A destination starting with `-` would be one of ssh's options.
+    for destination in ["-oProxyCommand=touch /tmp/x", "-v", ""] {
+        let err = SshDial::new("ssh", destination, "work").err().unwrap_or_else(|| panic!("{destination:?} was let through"));
+        assert!(err.contains("destination"), "{err}");
+    }
+    for profile in ["default", "work-2", "A_b"] {
+        assert!(SshDial::new("ssh", "me@rtx.local", profile).is_ok(), "{profile}");
+    }
 }
 
 #[tokio::test]
 async fn ssh_says_why_it_could_not_connect() {
     let (sender, mut events) = unbounded_channel();
-    let missing = SshDial { ssh_command: "kapelle-test-no-such-ssh".into(), destination: "rtx".into(), profile: "default".into() };
+    let missing = SshDial::new("kapelle-test-no-such-ssh", "rtx", "default").unwrap();
     let _link = spawn_link(LinkConfig::new("PC", Id::new(), None), Arc::new(missing), sender);
     assert_eq!(event(&mut events).await, LinkEvent::Disconnected { reason: "Kapelle looked for `kapelle-test-no-such-ssh` on PATH and didn't find it.".into() });
     // `sh` takes ssh's arguments for its own and says on stderr that `-T` isn't one.
     let (sender, mut events) = unbounded_channel();
-    let wrong = SshDial { ssh_command: "sh".into(), destination: "rtx".into(), profile: "default".into() };
+    let wrong = SshDial::new("sh", "rtx", "default").unwrap();
     let _link = spawn_link(LinkConfig::new("PC", Id::new(), None), Arc::new(wrong), sender);
     match event(&mut events).await {
         LinkEvent::Disconnected { reason } => assert!(reason.contains("-T") && !reason.contains('\n'), "{reason}"),

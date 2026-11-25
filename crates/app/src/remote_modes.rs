@@ -84,8 +84,8 @@ pub fn decode_mode(file: &Path) -> Result<(), String> {
 
 /// `--check-machine <destination>`: connects, asks for the machine's status and prints it.
 pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Result<(), String> {
+    let dial = SshDial::new(&Config::load(&paths.config_file).ssh_command, destination, profile)?;
     let machine = Store::open(&paths.database()).map_err(|err| format!("couldn't open the database: {err}"))?.machine();
-    let dial = SshDial { ssh_command: Config::load(&paths.config_file).ssh_command, destination: destination.to_owned(), profile: profile.to_owned() };
     block_on(async {
         let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let link = spawn_link(LinkConfig::new(destination, machine, None), Arc::new(dial), events);
