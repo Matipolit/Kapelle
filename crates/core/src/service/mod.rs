@@ -21,7 +21,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::{Adapter, AgentError, AgentEvent};
 use crate::config::{Config, Paths};
 use crate::model::{Id, ModelInfo, Project, ProviderInfo, Thread, Ts, thread_state};
-use crate::protocol::{Command, Event, SettingsView, ThreadView};
+use crate::files;
+use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
 
 mod lifetime;
@@ -260,8 +261,9 @@ impl Service {
             Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
-            // Files are read for the reader (a later task); the loop itself handles Shutdown.
-            Command::ReadFile { .. } | Command::Shutdown => {}
+            Command::ReadFile { request, project, target } => self.read_file(request, project, &target),
+            // The loop itself handles it.
+            Command::Shutdown => {}
         }
     }
 
@@ -368,6 +370,31 @@ impl Service {
         if self.open == Some(thread) {
             self.open = None;
         }
+    }
+
+    /// Reads a file for the reader: the one `target` means in a project.
+    /// Anew each time, as an agent may be changing it.
+    fn read_file(&self, request: Id, project: Id, target: &str) {
+        let Some(project) = self.projects.iter().find(|known| known.id == project) else {
+            return self.emit(Event::FileOpened {
+                request,
+                path: target.into(),
+                display: target.into(),
+                line: None,
+                markdown: false,
+                body: FileBody::Missing,
+            });
+        };
+        let home = dirs::home_dir().unwrap_or_default();
+        let found = files::resolve_target(&project.path, &home, target);
+        self.emit(Event::FileOpened {
+            request,
+            display: files::display_path(&project.path, &found.path),
+            line: found.line,
+            markdown: files::is_markdown(&found.path),
+            body: files::read(&found.path),
+            path: found.path,
+        });
     }
 
     // ---- Providers
