@@ -215,8 +215,22 @@ Everything below worked the first time.
   `tools/probe_claude.py` does, so the account's own MCP servers, hooks and
   settings were out of the way; runs with them on were not tried.
 
-**Decisions for Plan 2:** `--tools` as above; subagents need no workaround;
-offer `manual` and `acceptEdits` and `bypassPermissions` (a prompt arrives
-in the first two; none in the last); set `MCP_TOOL_TIMEOUT=3600000`;
-results with images are supported (Plan 4); a session's "where you are"
-text is fixed at its first turn.
+**Decisions for Plan 2:**
+
+- `--tools` as above.
+- Subagents: only the Explore agent was tried, and it got and used the
+  `mcp__kapelle__*` tools. General-purpose and custom agents were not
+  tried. Plan 2 assumes the tools reach subagents; if some type turns out
+  not to get them, the design's fallback wording ("give file work on the PC
+  only to subagents that can") is the answer.
+- Permission modes: offer `manual`, `acceptEdits` and `bypassPermissions`
+  for PC projects. `manual` and `acceptEdits` depend on prompts, and both
+  prompt for the MCP tools (a `can_use_tool` request for
+  `mcp__kapelle__Read` and one for `mcp__kapelle__Bash` in each run).
+  `bypassPermissions` stays offered although no `can_use_tool` arrives: it
+  allows everything without asking, built-in tools too, so that is the mode
+  working as designed, not a gap. The run showed the MCP calls going
+  through unprompted, with the right answer. `plan` was not tried.
+- Set `MCP_TOOL_TIMEOUT=3600000`.
+- Results with images are supported (Plan 4).
+- A session's "where you are" text is fixed at its first turn.
