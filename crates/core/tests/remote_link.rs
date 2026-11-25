@@ -16,7 +16,7 @@ use kapelle_core::remote::PROTOCOL_VERSION;
 use kapelle_core::remote::decode::decode_stream;
 use kapelle_core::remote::link::{Dial, LinkConfig, LinkEvent, SshDial, Streams, spawn_link};
 use kapelle_core::remote::server::store::JobStore;
-use kapelle_core::remote::wire::{Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::remote::wire::{Decoded, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, decode};
 use kapelle_core::service::Clock;
 use remote_common::*;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -392,6 +392,33 @@ async fn results_are_taken_once_and_only_ours_are_acked() {
     let theirs = Id::new();
     w.reply(&ToLaptop::Result { call: theirs, outcome: Outcome::Done(Reply::Pong) }).await;
     assert!(timeout(Duration::from_millis(200), r.laptop_says()).await.is_err(), "not acked");
+}
+
+#[tokio::test]
+async fn a_result_this_build_cannot_read_fails_its_call_and_is_acked() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, _events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    let (call, result) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request: Request::Ping }));
+    // ToLaptop::Result { call, outcome: Outcome::Done(<a reply numbered 99>) }, from a newer PC.
+    let mut body = vec![0x82, 0x00, 0x82, 0x50];
+    body.extend_from_slice(call.0.as_bytes());
+    body.extend_from_slice(&[0x82, 0x00, 0x81, 0x82, 0x18, 99, 0x80]);
+    assert_eq!(decode::<ToLaptop>(&body).unwrap(), Decoded::Skipped, "the frame is one this build skips");
+    w.send_frame(&body).await;
+    match timeout(Duration::from_secs(5), result).await.expect("an outcome in time").expect("an outcome") {
+        Outcome::Failed { message } => assert!(message.contains("newer") && message.contains("update"), "{message}"),
+        other => panic!("not a failure: {other:?}"),
+    }
+    assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![call] }));
+    // A skipped frame that isn't a result changes nothing.
+    w.send_frame(&[0x82, 0x18, 99, 0x80]).await;
+    let (ping, pong) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+    w.reply(&ToLaptop::Result { call: ping, outcome: Outcome::Done(Reply::Pong) }).await;
+    assert_eq!(timeout(Duration::from_secs(5), pong).await.unwrap().unwrap(), Outcome::Done(Reply::Pong));
 }
 
 #[tokio::test]
