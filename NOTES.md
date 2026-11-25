@@ -515,3 +515,42 @@ Numbers are in `PERF_LEDGER.md`.
   connected (Kapelle 0.1.0)`, about 1.1 s later (the first backoff step). The
   result, `[40.192s] Exited { code: 0 }` and `survived`, arrived over the new
   connection. The job ran once; nothing was left on rtx afterwards.
+
+## Projects on another machine: left for plans 2–4
+
+Found while building plan 1 (the link) and its reviews, not fixed there.
+
+- **Plan 2 (tools on PC projects):**
+  - Calls a laptop gave up on after 7 days away: the PC keeps a result 7 days
+    from when it *finished*, so the link's own give-up (counted from the
+    disconnect) can be wrong. Keep call ids longer than results on the PC and
+    answer `Outcome::Expired`; the link then always re-sends.
+  - Sweeping runs on every job end; with every Bash call a job, sweep at a
+    deadline or keep a running total of log bytes.
+  - A reply over `MAX_FRAME` (a huge `ListJobs`) ends the connection again
+    after every hello: page `ListJobs`, answer oversize replies with `Failed`.
+  - `Cancel` re-sent after a reconnect can briefly start the command: the
+    service should remember cancelled call ids; a background `RunJob` ignores
+    `Cancel` today.
+  - A `JobEnded` carrying a `JobStatus` this build doesn't know is skipped
+    whole on the laptop (only results are recovered).
+  - Jobs: tell a reboot from pid reuse with the boot id; cancel the SIGKILL
+    deadline when the whole group has already gone; one shared inotify
+    instance (the per-user limit is 128); call rows never finished are never
+    swept; record a call before starting its job.
+  - The Task 1 spike ran with `--setting-sources ""`: re-check the tool list
+    and permission modes with the user's real settings, and try `plan` mode;
+    decide about kept tools that act on the laptop (`Skill`, `CronCreate`,
+    `ScheduleWakeup`, `RemoteTrigger`).
+- **Plan 3 (the window):** save the machine id from `Connected` into
+  `MachineConfig.id`; a hello deadline and an ssh `ConnectTimeout`;
+  `reconnect_now` while connecting; reset the backoff only after a
+  connection proves healthy (a malformed frame loops once a second);
+  a never-hello connection blocks the service's idle quit; a persistent
+  `accept` error spins; OS errors without the path; the service's unit name
+  uses the relay's pid and can collide with a unit a leftover job keeps.
+- **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
+  start; no window listing was found; stopping the invisible screen must
+  kill its whole private session (a `knighttimed` it started outlived the
+  spike by two hours).
+
