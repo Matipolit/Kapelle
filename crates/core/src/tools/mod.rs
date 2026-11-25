@@ -5,6 +5,7 @@
 
 mod edit;
 mod read;
+mod search;
 
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
@@ -33,7 +34,8 @@ pub fn run_file_tool(name: &str, input: &Value, ctx: &ToolContext) -> Option<Too
         "Read" => read::read,
         "Edit" => edit::edit,
         "Write" => edit::write,
-        // Glob and Grep come with Task 5.
+        "Glob" => search::glob,
+        "Grep" => search::grep,
         _ => return None,
     };
     Some(run(input, ctx).unwrap_or_else(|out| out))
