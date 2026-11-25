@@ -1,0 +1,5 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "interrupt", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "interrupt", "until": {"type": "assistant"}},
+  {"ignore_stdin": true}, {"sleep_ms": 60000}
+]}

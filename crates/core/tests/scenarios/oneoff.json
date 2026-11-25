@@ -1,0 +1,8 @@
+{"oneoff": [
+  {"stdout": "{\"type\":\"result\",\"is_error\":false,\"result\":\"Member list jumps\",\"total_cost_usd\":0.0003}\n"}
+],
+"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "initialize"},
+  {"expect": {"type": "user"}}, {"replay": "turns", "skip_to": {"type": "system", "subtype": "init"}, "until": {"type": "result"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}}
+]}

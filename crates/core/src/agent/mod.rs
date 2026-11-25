@@ -3,9 +3,15 @@
 //! stays inside its module.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
 
-use crate::model::{Id, ItemBody, PermissionMode};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::model::{Id, ItemBody, ModelInfo, PermissionMode};
 
 pub mod claude;
 
@@ -63,3 +69,83 @@ pub enum Answer {
 
 /// A tool's output is kept up to here; the rest is cut.
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// What a running session can be told.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionCommand {
+    /// The user's next message: a turn.
+    User { text: String },
+    /// End the turn that is running.
+    Stop,
+    Answer { request: String, answer: Answer },
+    /// End the session; its conversation can be resumed later.
+    Close,
+}
+
+/// A running session. Dropping it closes the session.
+pub struct SessionHandle {
+    commands: UnboundedSender<SessionCommand>,
+}
+
+impl SessionHandle {
+    pub fn new(commands: UnboundedSender<SessionCommand>) -> SessionHandle {
+        SessionHandle { commands }
+    }
+
+    /// After the process is gone this does nothing.
+    pub fn send(&self, command: SessionCommand) {
+        let _ = self.commands.send(command);
+    }
+}
+
+/// A one-off piece of text from a model, outside any conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRequest {
+    pub model: String,
+    pub instructions: String,
+    pub input: String,
+}
+
+/// Why an agent couldn't do what was asked, in words for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentError(pub String);
+
+impl fmt::Display for AgentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AgentError {}
+
+pub type Reply<T> = Pin<Box<dyn Future<Output = Result<T, AgentError>> + Send>>;
+
+/// How long a session gets to do as told before it is made to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Graces {
+    /// After a stop is asked for, until the turn must have ended.
+    pub stop: Duration,
+    /// After stdin is closed, until SIGTERM; and from there until SIGKILL.
+    pub close: Duration,
+}
+
+impl Default for Graces {
+    fn default() -> Graces {
+        Graces { stop: Duration::from_secs(5), close: Duration::from_secs(5) }
+    }
+}
+
+/// One agent tool.
+pub trait Adapter: Send + Sync {
+    /// What threads and model choices call it: `claude`.
+    fn provider(&self) -> &'static str;
+    /// What people call it: `Claude`.
+    fn name(&self) -> &'static str;
+    fn permission_modes(&self) -> Vec<PermissionMode>;
+    /// Starts a session's process. Must be called inside a tokio runtime.
+    /// Whatever happens after, `events` ends with exactly one `Exited`.
+    fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError>;
+    /// The account in use and the models on offer.
+    fn describe(&self) -> Reply<(String, Vec<ModelInfo>)>;
+    fn generate_text(&self, request: TextRequest) -> Reply<String>;
+}

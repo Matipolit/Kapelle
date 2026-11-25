@@ -1,0 +1,5 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"event": {"type": "content_block_delta"}}},
+  {"exit": 3, "stderr": "boom\n"}
+]}
