@@ -9,8 +9,8 @@ use tokio::time::Instant;
 use super::{Internal, Service};
 use crate::agent::{AgentError, AgentEvent, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread, TitleSource, ToolStatus,
-    first_line_title,
+    ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread, ThreadState, TitleSource,
+    ToolStatus, first_line_title, thread_state,
 };
 use crate::protocol::Event;
 
@@ -97,18 +97,17 @@ impl Service {
         let refuse = |service: &Service, text: String, message: String| {
             service.emit(Event::SendFailed { thread, text, message });
         };
-        let Some(project) = self.projects.iter().position(|known| known.id == project) else {
+        let Some(project) = self.projects.iter().find(|known| known.id == project) else {
             return refuse(self, text, "This project isn't in Kapelle any more.".into());
         };
-        let folder = self.projects[project].path.clone();
-        if !folder.is_dir() {
-            return refuse(self, text, format!("The project's folder is missing: {}", folder.display()));
+        if !project.path.is_dir() {
+            return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
         let now = self.clock.now();
         let is_new = !self.threads.contains_key(&thread);
         let entry = self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
-            project: self.projects[project].id,
+            project: project.id,
             title: first_line_title(&text),
             title_source: TitleSource::FirstLine,
             provider: model.provider.clone(),
@@ -122,32 +121,57 @@ impl Service {
         });
         entry.model = model;
         entry.permission_mode = permission_mode;
-        entry.last_activity_at = now;
+        if self.live.get(&thread).is_some_and(|live| live.turn_running) {
+            // The agent is busy: the message waits its turn.
+            let stored = self.store.put_thread(&self.threads[&thread]);
+            self.check(stored);
+            return self.enqueue(thread, text);
+        }
+        if let Err(message) = self.deliver(thread, &text) {
+            if is_new {
+                // As if it had never been sent.
+                self.threads.remove(&thread);
+                self.live.remove(&thread);
+                let undone = self.store.delete_thread(thread);
+                self.check(undone);
+            }
+            refuse(self, text, message);
+        }
+    }
+
+    /// Puts a message into a thread and before its agent, starting the
+    /// agent if it isn't running. On `Err` nothing of the message is left.
+    pub(super) fn deliver(&mut self, thread: Id, text: &str) -> Result<(), String> {
+        let now = self.clock.now();
+        let Some(known) = self.threads.get_mut(&thread) else { return Err("This thread is gone.".into()) };
+        // A message wakes a settled thread, however it came to be settled.
+        let settled = thread_state(known, false, now, self.config.auto_settle_days) == ThreadState::Settled;
+        if settled {
+            known.settled_at = None;
+            known.unsettled_at = Some(now);
+        }
+        known.last_activity_at = now;
+        let project = known.project;
         let item = Item {
             id: Id::new(),
             thread,
             parent: None,
             created_at: now,
             updated_at: now,
-            body: ItemBody::UserMessage { text: text.clone() },
+            body: ItemBody::UserMessage { text: text.to_string() },
         };
         // The thread first: its items hang on it.
-        let stored = self.store.put_thread(&self.threads[&thread]).and_then(|()| self.store.append_item(&item));
+        let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
         if self.check(stored).is_none() {
-            return refuse(self, text, "The message couldn't be saved.".into());
+            return Err("The message couldn't be saved.".into());
         }
         // A process that was told to end is as good as gone.
         let fresh = self.live.get(&thread).and_then(|live| live.session.as_ref()).is_none_or(|session| session.closing);
         if fresh && let Err(err) = self.start_session(thread) {
-            // As if it had never been sent.
-            let undone = if is_new { self.store.delete_thread(thread) } else { self.store.delete_item(item.id) };
+            let undone = self.store.delete_item(item.id);
             self.check(undone);
-            if is_new {
-                self.threads.remove(&thread);
-                self.live.remove(&thread);
-            }
             let message = format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.");
-            return refuse(self, text, message.replace(".. Run", ". Run"));
+            return Err(message.replace(".. Run", ". Run"));
         }
         if self.open == Some(thread) {
             self.emit(Event::ItemAdded { item });
@@ -156,15 +180,18 @@ impl Service {
         live.turn_running = true;
         live.failed = false;
         live.stopping = false;
-        live.unanswered = fresh.then(|| text.clone());
+        live.unanswered = fresh.then(|| text.to_string());
         if let Some(session) = &mut live.session {
             session.last_active = Instant::now();
-            session.handle.send(SessionCommand::User { text });
+            session.handle.send(SessionCommand::User { text: text.to_string() });
         }
-        self.projects[project].last_used_at = now;
-        let stored = self.store.put_project(&self.projects[project]);
-        self.check(stored);
+        if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
+            project.last_used_at = now;
+            let stored = self.store.put_project(project);
+            self.check(stored);
+        }
         self.sidebar_dirty = true;
+        Ok(())
     }
 
     /// Starts the agent's process for a thread, carrying on its
@@ -337,6 +364,11 @@ impl Service {
             self.check(stored);
         }
         self.sidebar_dirty = true;
+        if completed {
+            self.send_next_queued(thread);
+        } else {
+            self.hold_queue(thread);
+        }
     }
 
     /// Brings a thread's unfinished items to rest. After a turn that

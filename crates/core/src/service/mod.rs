@@ -8,6 +8,7 @@
 //! worked out from what is going on, and with nothing going on there is
 //! none.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use crate::protocol::{Command, Event, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
 
 mod lifetime;
+mod queue;
 mod turns;
 
 use turns::Live;
@@ -153,6 +155,8 @@ pub(crate) struct Service {
     persist_at: Option<Instant>,
     /// Something the sidebar shows has changed.
     sidebar_dirty: bool,
+    /// What the clock said when the sidebar was last sent.
+    sidebar_sent_at: Cell<Ts>,
     next_epoch: u64,
 }
 
@@ -200,6 +204,7 @@ impl Service {
             flush_at: None,
             persist_at: None,
             sidebar_dirty: false,
+            sidebar_sent_at: Cell::new(Ts::MIN),
             next_epoch: 1,
         })
     }
@@ -238,6 +243,10 @@ impl Service {
                 self.send(thread, project, text, model, permission_mode)
             }
             Command::Stop { thread } => self.stop(thread),
+            Command::Settle { thread } => self.settle(thread),
+            Command::Unsettle { thread } => self.unsettle(thread),
+            Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
+            Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
             // The rest arrives with the tasks that give it meaning.
@@ -254,7 +263,10 @@ impl Service {
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline()].into_iter().flatten().min()
+        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn on_deadline(&mut self) {
@@ -267,6 +279,7 @@ impl Service {
         }
         self.drop_expectations(now);
         self.close_idle(now);
+        self.show_newly_settled();
     }
 
     /// Ends every agent and waits for them to be gone.
@@ -410,6 +423,7 @@ impl Service {
             })
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
+        self.sidebar_sent_at.set(now);
         self.emit(Event::Sidebar { projects: self.projects.clone(), threads });
     }
 
