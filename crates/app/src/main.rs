@@ -61,6 +61,8 @@ fn parse_args() -> Result<Args, String> {
             "--shot-delay" => {
                 value("--shot-delay")?;
             }
+            // Main.qml opens the settings page (for pictures).
+            "--settings" => {}
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);

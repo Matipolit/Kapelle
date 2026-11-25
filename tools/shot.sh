@@ -19,4 +19,5 @@ export FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json"
 cd "$root"
 cargo build -q -p kapelle
 target/debug/kapelle --seed-demo "$items"
-timeout 30 target/debug/kapelle --claude "$root/crates/core/tests/fake_claude.py" --shot "$out" --shot-delay "${SHOT_DELAY:-2500}"
+# SHOT_ARGS: more arguments for Kapelle, such as --settings.
+timeout 30 target/debug/kapelle --claude "$root/crates/core/tests/fake_claude.py" --shot "$out" --shot-delay "${SHOT_DELAY:-2500}" $SHOT_ARGS

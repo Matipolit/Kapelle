@@ -9,6 +9,70 @@ Kirigami.ApplicationWindow {
 
     readonly property var session: Backend.session
 
+    // What is written and not sent, by thread, while Kapelle runs.
+    property var drafts: ({})
+    function setDraft(thread, text) {
+        if (thread === "")
+            return
+        const now = Object.assign({}, drafts)
+        if (text === "")
+            delete now[thread]
+        else
+            now[thread] = text
+        drafts = now
+    }
+
+    // Quitting for real: the service and its agents are stopped first.
+    function quit() {
+        Backend.quit()
+        Qt.quit()
+    }
+    function openSettings() {
+        pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
+    }
+
+    onClosing: close => {
+        if (window.session.workingCount > 0) {
+            close.accepted = false
+            quitPrompt.open()
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Quit]
+        context: Qt.ApplicationShortcut
+        onActivated: window.close()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.New]
+        context: Qt.ApplicationShortcut
+        enabled: window.session.threadProject !== ""
+        onActivated: Backend.newThread(window.session.threadProject)
+    }
+
+    Kirigami.PromptDialog {
+        id: quitPrompt
+
+        readonly property int working: window.session.workingCount
+
+        title: "Quit Kapelle?"
+        subtitle: (working === 1 ? "A thread is" : working + " threads are") + " still working. Quitting stops " + (working === 1 ? "it" : "them") + "; you can continue " + (working === 1 ? "it" : "them") + " later."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Quit"
+                icon.name: "application-exit"
+                onTriggered: window.quit()
+            },
+            Kirigami.Action {
+                text: "Keep running"
+                icon.name: "dialog-cancel"
+                onTriggered: quitPrompt.close()
+            }
+        ]
+    }
+
     title: session.threadTitle !== "" ? session.threadTitle + " — Kapelle" : "Kapelle"
     visible: true
     width: 1100
@@ -41,6 +105,11 @@ Kirigami.ApplicationWindow {
         const at = args.indexOf(name)
         return at >= 0 && at + 1 < args.length ? args[at + 1] : ""
     }
+    // `--settings`: the settings page is open from the start (for pictures).
+    Component.onCompleted: {
+        if (Qt.application.arguments.includes("--settings"))
+            openSettings()
+    }
     Timer {
         running: window.shotPath !== ""
         interval: Number(window.argument("--shot-delay")) || 3000
@@ -54,9 +123,12 @@ Kirigami.ApplicationWindow {
 
     // One page fills the window; the reader and the settings open as layers
     // over it (pageStack.layers.push).
-    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
+    // The layers get a bar with their title and a way back; the page
+    // under them has none.
+    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
     pageStack.initialPage: Kirigami.Page {
         padding: 0
+        globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
 
         QQC2.SplitView {
             anchors.fill: parent
@@ -69,6 +141,7 @@ Kirigami.ApplicationWindow {
                 Sidebar {
                     anchors.fill: parent
                     session: window.session
+                    onSettingsRequested: window.openSettings()
                 }
             }
 
@@ -95,6 +168,16 @@ Kirigami.ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         session: window.session
+                        onEditRequested: text => composer.append(text)
+                    }
+
+                    Composer {
+                        id: composer
+
+                        Layout.fillWidth: true
+                        session: window.session
+                        drafts: window.drafts
+                        onDraftChanged: (thread, text) => window.setDraft(thread, text)
                     }
                 }
             }

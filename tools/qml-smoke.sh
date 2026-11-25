@@ -13,9 +13,14 @@ if [ -z "$*" ]; then
 $(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
-      --shot "$tmp/shot.png" --shot-delay 2500 2>&1)"
+      --shot "$tmp/shot.png" --shot-delay 2500 2>&1)
+$(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
+      FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
+      timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
+      --settings --shot "$tmp/shot.png" --shot-delay 2000 2>&1)"
 fi
 rm -rf "$tmp"
-# Anything QML says about one of our files is a complaint.
-echo "$out" | grep -E 'qrc:/|QQmlApplicationEngine failed' && exit 1
+# Anything QML says about one of our files is a complaint. (Kirigami and the
+# Breeze style print warnings about files of their own; those aren't ours to fix.)
+echo "$out" | grep -E 'qrc:/kapelle/|QQmlApplicationEngine failed' && exit 1
 exit 0
