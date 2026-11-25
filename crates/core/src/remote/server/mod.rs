@@ -397,11 +397,14 @@ impl Server {
     /// Stops a foreground call's job; background jobs are stopped by StopJob alone. A call not seen
     /// yet is remembered, and answered `Cancelled.` when it comes, without running.
     fn cancel(&mut self, call: CallId) {
-        let job = match self.store.call(call) {
+        // A foreground call waiting here is stopped whatever the store says, or can't say.
+        let waiting = self.foreground.iter().find(|(_, waiting)| **waiting == call).map(|(job, _)| *job);
+        let job = match (waiting, self.store.call(call)) {
+            (Some(job), _) => Some(job),
             // Answered already, a background job's start among them.
-            Some(CallRecord { result: Some(_), .. } | CallRecord { expired: true, .. }) => return,
-            Some(record) => record.job,
-            None => None,
+            (None, Some(CallRecord { result: Some(_), .. } | CallRecord { expired: true, .. })) => return,
+            (None, Some(record)) => record.job,
+            (None, None) => None,
         };
         if let Err(err) = self.store.cancel(call, self.config.clock.now()) {
             log::error!("remote: couldn't note that call {call} was cancelled: {err}");

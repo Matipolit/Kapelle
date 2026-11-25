@@ -25,14 +25,17 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep, sleep, sleep_until};
 
 use crate::model::{Id, Ts};
-use crate::remote::PROTOCOL_VERSION;
+use crate::remote::{CALL_ID_DAYS, MAX_FRAME, PROTOCOL_VERSION};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, Outcome, Request, ToLaptop, ToPc};
 use crate::service::{Clock, SystemClock};
 
-/// The answer to a call whose result the PC no longer has (`Outcome::Expired`).
+/// The answer to a call whose result the PC no longer has (`Outcome::Expired`), or which waited
+/// longer than the PC remembers calls.
 pub const RESULT_GONE: &str = "The PC no longer has this result (kept 7 days).";
+/// The answer to a call too large for a frame.
+pub const TOO_LARGE: &str = "The request was too large to send.";
 /// The waits, in seconds, before each reconnect after a failure; after the last, `LAST_WAIT`.
 const WAITS: [u64; 6] = [1, 2, 4, 8, 16, 32];
 const LAST_WAIT: u64 = 60;
@@ -261,6 +264,7 @@ pub fn spawn_link(config: LinkConfig, dial: Arc<dyn Dial>, events: UnboundedSend
         connection: None,
         retry_at: None,
         failures: 0,
+        disconnected_at: None,
     };
     tokio::spawn(link.run(receiver));
     LinkHandle { orders }
@@ -314,6 +318,8 @@ struct Link {
     retry_at: Option<Instant>,
     /// Failures since the last connection that said hello.
     failures: usize,
+    /// When the last connection that said hello ended, until the next hello.
+    disconnected_at: Option<Ts>,
 }
 
 impl Link {
@@ -350,7 +356,9 @@ impl Link {
 
     /// A connection was lost or couldn't be made: another is tried after a wait that grows with each failure.
     fn lost(&mut self, reason: String) {
-        self.connection = None;
+        if self.connection.take().is_some() {
+            self.disconnected_at = Some(self.config.clock.now());
+        }
         let wait = WAITS.get(self.failures).copied().unwrap_or(LAST_WAIT);
         self.failures = self.failures.saturating_add(1);
         self.retry_at = Some(Instant::now() + Duration::from_secs(wait));
@@ -380,19 +388,30 @@ impl Link {
         // From now on this link talks to this computer alone.
         self.config.expected.get_or_insert(theirs.machine);
         self.failures = 0;
+        let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
         let reading = AbortOnDrop(tokio::spawn(read_frames(reader, frames_sender, name)));
         self.connection = Some(Connection { writer: Some(writer), frames, _reading: reading, capture });
         let _ = self.events.send(LinkEvent::Connected { machine: theirs.machine, kapelle: theirs.kapelle });
-        self.catch_up().await;
+        self.catch_up(away_since).await;
     }
 
     /// After a hello: every call still waiting is sent again, in order, and every watch from where it
-    /// was. However long the link was away, the PC remembers the calls it was sent longer than it
-    /// keeps their results: one it has seen isn't run again, and one whose result is gone is
-    /// answered `Expired`.
-    async fn catch_up(&mut self) {
-        self.forget_old_results(self.config.clock.now());
+    /// was. `away_since` is when the previous connection ended, if there was one. The PC remembers
+    /// the calls it was sent longer than it keeps their results: one it has seen isn't run again,
+    /// and one whose result is gone is answered `Expired`. But a call it was sent, by a link away
+    /// longer than `CALL_ID_DAYS`, may have been forgotten and would run again, so it is given up.
+    async fn catch_up(&mut self, away_since: Option<Ts>) {
+        let now = self.config.clock.now();
+        self.forget_old_results(now);
+        let away_too_long = away_since.is_some_and(|at| now - at > Ts::from(CALL_ID_DAYS) * DAY_MS);
+        let (gone, waiting) = std::mem::take(&mut self.calls).into_iter().partition::<Vec<_>, _>(|pending| away_too_long && pending.sent);
+        self.calls = waiting;
+        for pending in gone {
+            log::info!("remote: away from {} longer than it remembers calls, so call {} is given up", self.config.name, pending.call);
+            self.done.insert(pending.call, now);
+            let _ = pending.reply.send(Outcome::Failed { message: RESULT_GONE.into() });
+        }
         for at in 0..self.calls.len() {
             let (call, request, cancelled) = (self.calls[at].call, self.calls[at].request.clone(), self.calls[at].cancelled);
             if self.send(ToPc::Call { call, request }).await {
@@ -422,7 +441,16 @@ impl Link {
     async fn order(&mut self, order: Order) {
         match order {
             Order::Call { call, request, reply } => {
-                let sent = self.send(ToPc::Call { call, request: request.clone() }).await;
+                let msg = ToPc::Call { call, request: request.clone() };
+                let body = wire::encode(&msg);
+                // Never sendable, so never queued: sent again after each reconnect it would hold up
+                // everything behind it.
+                if body.len() > MAX_FRAME {
+                    log::warn!("remote: call {call} to {} takes {} bytes, more than a frame holds", self.config.name, body.len());
+                    let _ = reply.send(Outcome::Failed { message: TOO_LARGE.into() });
+                    return;
+                }
+                let sent = self.write(&msg, &body).await;
                 self.calls.push(Pending { call, request, reply, sent, cancelled: false });
             }
             Order::Cancel(call) => {
@@ -453,16 +481,26 @@ impl Link {
 
     /// Writes a message if there is a connection; whether it was written.
     async fn send(&mut self, msg: ToPc) -> bool {
+        let body = wire::encode(&msg);
+        self.write(&msg, &body).await
+    }
+
+    /// Writes `msg`, encoded as `body`, if there is a connection; whether it was written.
+    async fn write(&mut self, msg: &ToPc, body: &[u8]) -> bool {
         let Some(connection) = &mut self.connection else { return false };
         let Some(writer) = &mut connection.writer else { return false };
-        log::debug!("remote: to {}: {}", self.config.name, describe(&msg));
-        let body = wire::encode(&msg);
-        match write_frame(writer, &body).await {
+        log::debug!("remote: to {}: {}", self.config.name, describe(msg));
+        match write_frame(writer, body).await {
             Ok(()) => {
                 if let Some(capture) = &mut connection.capture {
-                    capture.out(&body);
+                    capture.out(body);
                 }
                 true
+            }
+            // Too large for a frame, refused before anything was written: the connection is fine.
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                log::error!("remote: a message to {} wasn't sent: {err}", self.config.name);
+                false
             }
             Err(err) => {
                 log::debug!("remote: couldn't write to {}: {err}", self.config.name);
