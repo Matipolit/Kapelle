@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, TurnOutcome};
+use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome};
 use crate::model::{
-    ApprovalState, ItemBody, ModelInfo, ModelOption, Question, QuestionOption, RequestState, ToolKind, ToolStatus,
+    ApprovalState, ItemBody, ModelInfo, ModelOption, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
+    ToolStatus,
 };
 
 /// The tool Claude Code asks the user questions with. It reaches us as a
@@ -35,6 +36,13 @@ pub struct Translator {
     requests: HashMap<String, Value>,
     /// For the keys of blocks that weren't streamed first.
     unstreamed: u64,
+    /// Background tasks running, in the order they began.
+    tasks: Vec<AgentTask>,
+    /// The tokens the last top-level message was given and wrote, and
+    /// the model it came from.
+    last_use: Option<(u64, String)>,
+    /// Each model's context window, as results report it.
+    windows: HashMap<String, u64>,
 }
 
 struct Streaming {
@@ -56,6 +64,9 @@ impl Translator {
             asks: HashSet::new(),
             requests: HashMap::new(),
             unstreamed: 0,
+            tasks: Vec::new(),
+            last_use: None,
+            windows: HashMap::new(),
         }
     }
 
@@ -69,6 +80,10 @@ impl Translator {
             Some("assistant") => self.assistant(&event, parent),
             Some("user") => self.user(&event),
             Some("control_request") => self.request(&event),
+            Some("control_response") => match commands_from_initialize(&event) {
+                Some(commands) => vec![AgentEvent::Commands { commands }],
+                None => Vec::new(),
+            },
             Some("result") => self.result(&event),
             _ => Vec::new(),
         }
@@ -116,10 +131,42 @@ impl Translator {
                 out.push(AgentEvent::TurnStarted);
                 out
             }
-            Some("background_tasks_changed") => match event["tasks"].as_array() {
-                Some(tasks) => vec![AgentEvent::Background { running: tasks.len() as u32 }],
-                None => Vec::new(),
-            },
+            Some("background_tasks_changed") => {
+                let Some(listed) = event["tasks"].as_array() else { return Vec::new() };
+                let mut tasks = Vec::new();
+                for task in listed {
+                    let Some(id) = task["task_id"].as_str() else { continue };
+                    // What was learnt of it before stays.
+                    let known = self.tasks.iter().find(|known| known.id == id);
+                    tasks.push(AgentTask {
+                        id: id.to_string(),
+                        subagent: task["task_type"].as_str().is_none_or(|kind| kind == "local_agent"),
+                        agent: text_of(&task["subagent_type"]),
+                        description: task_description(task),
+                        key: known.and_then(|known| known.key.clone()),
+                        last_tool: known.map(|known| known.last_tool.clone()).unwrap_or_default(),
+                    });
+                }
+                self.tasks = tasks;
+                vec![AgentEvent::Tasks { tasks: self.tasks.clone() }]
+            }
+            Some("task_started" | "task_progress") => {
+                let Some(task) = event["task_id"].as_str().and_then(|id| self.tasks.iter_mut().find(|task| task.id == id))
+                else {
+                    return Vec::new();
+                };
+                let before = task.clone();
+                if let Some(key) = event["tool_use_id"].as_str() {
+                    task.key = Some(key.to_string());
+                }
+                if let Some(tool) = event["last_tool_name"].as_str() {
+                    task.last_tool = tool.to_string();
+                }
+                if *task == before {
+                    return Vec::new();
+                }
+                vec![AgentEvent::Tasks { tasks: self.tasks.clone() }]
+            }
             _ => Vec::new(),
         }
     }
@@ -166,6 +213,7 @@ impl Translator {
         let Some(blocks) = message["content"].as_array() else { return Vec::new() };
         let id = message["id"].as_str().unwrap_or("");
         let mut out = Vec::new();
+        out.extend(self.context_of(message, parent.is_some()));
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => {
@@ -199,6 +247,27 @@ impl Translator {
             }
         }
         out
+    }
+
+    /// How full the context is after a top-level message, once the model's
+    /// window is known. A subagent's messages fill its own context, and a
+    /// local command's answer (`<synthetic>`, all zeros) none.
+    fn context_of(&mut self, message: &Value, subagent: bool) -> Option<AgentEvent> {
+        let model = message["model"].as_str()?;
+        let usage = &message["usage"];
+        if subagent || model == "<synthetic>" || !usage.is_object() {
+            return None;
+        }
+        let used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+            .iter()
+            .filter_map(|field| usage[*field].as_u64())
+            .sum::<u64>();
+        if used == 0 {
+            return None;
+        }
+        self.last_use = Some((used, model.to_string()));
+        let window = *self.windows.get(model)?;
+        Some(AgentEvent::Context { used, window })
     }
 
     /// `body` replaces the oldest block of its kind still streaming for
@@ -278,26 +347,74 @@ impl Translator {
     fn result(&mut self, event: &Value) -> Vec<AgentEvent> {
         let interrupted = std::mem::take(&mut self.interrupted);
         self.streaming.clear();
+        let mut out = Vec::new();
+        if let Some(models) = event["modelUsage"].as_object() {
+            for (model, usage) in models {
+                if let Some(window) = usage["contextWindow"].as_u64().filter(|window| *window > 0) {
+                    self.windows.insert(model.clone(), window);
+                }
+            }
+            if let Some((used, model)) = &self.last_use
+                && let Some(window) = self.windows.get(model)
+            {
+                out.push(AgentEvent::Context { used: *used, window: *window });
+            }
+        }
+        out.push(self.outcome(event, interrupted));
+        out
+    }
+
+    fn outcome(&self, event: &Value, interrupted: bool) -> AgentEvent {
         if event["is_error"].as_bool() != Some(true) {
-            return vec![AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }];
+            return AgentEvent::TurnFinished { outcome: TurnOutcome::Completed };
         }
         if interrupted {
-            return vec![AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped }];
+            return AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped };
         }
         if self.resumed && !self.begun && event["num_turns"].as_u64() == Some(0) {
-            return vec![AgentEvent::SessionMissing];
+            return AgentEvent::SessionMissing;
         }
         let text = [event["result"].as_str(), event["errors"][0].as_str(), event["subtype"].as_str()]
             .into_iter()
             .flatten()
             .find(|text| !text.is_empty())
             .unwrap_or("The turn failed.");
-        vec![AgentEvent::TurnFinished { outcome: TurnOutcome::Failed(text.to_string()) }]
+        AgentEvent::TurnFinished { outcome: TurnOutcome::Failed(text.to_string()) }
     }
 }
 
 fn text_of(value: &Value) -> String {
     value.as_str().unwrap_or("").to_string()
+}
+
+/// What a background task is said to be doing: its description, or for a
+/// command the command.
+fn task_description(task: &Value) -> String {
+    [&task["description"], &task["command"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(|text| text.lines().next().unwrap_or(text).to_string())
+        .unwrap_or_default()
+}
+
+/// The commands from the reply to `initialize`.
+pub fn commands_from_initialize(event: &Value) -> Option<Vec<SlashCommand>> {
+    let listed = event["response"]["response"]["commands"].as_array()?;
+    Some(
+        listed
+            .iter()
+            .filter_map(|command| {
+                let name = command["name"].as_str()?.trim_start_matches('/');
+                (!name.is_empty()).then(|| SlashCommand {
+                    name: name.to_string(),
+                    description: text_of(&command["description"]),
+                    argument_hint: text_of(&command["argumentHint"]),
+                })
+            })
+            .collect(),
+    )
 }
 
 fn question(value: &Value) -> Question {
@@ -554,6 +671,56 @@ mod tests {
     }
 
     #[test]
+    fn how_full_the_context_is() {
+        let e = events("turns");
+        let reports: Vec<(u64, u64)> = e
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Context { used, window } => Some((*used, *window)),
+                _ => None,
+            })
+            .collect();
+        // The window is first known at the end of the first turn; from then
+        // on every top-level message says how full it is.
+        assert!(reports.len() >= 2, "{reports:?}");
+        assert!(reports.iter().all(|(used, window)| *window == 1_000_000 && *used > 40_000 && used < window));
+        // A local command's answer says nothing of it.
+        let mut t = Translator::new(false);
+        let synthetic = json!({"type": "assistant", "message": {"id": "s1", "model": "<synthetic>",
+            "content": [{"type": "text", "text": "## Context Usage"}],
+            "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}}});
+        assert!(!t.feed(&synthetic.to_string()).iter().any(|e| matches!(e, AgentEvent::Context { .. })));
+        // Nor does a subagent's message.
+        let mut t = Translator::new(false);
+        t.windows.insert("m".into(), 100);
+        let message = |parent: Value| json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": "a",
+            "model": "m", "content": [], "usage": {"input_tokens": 5, "output_tokens": 2}}});
+        assert!(t.feed(&message(json!("toolu_1")).to_string()).is_empty());
+        assert_eq!(t.feed(&message(Value::Null).to_string()), [AgentEvent::Context { used: 7, window: 100 }]);
+    }
+
+    #[test]
+    fn commands_come_with_the_reply_to_initialize() {
+        let e = events("turns");
+        let commands = e
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Commands { commands } => Some(commands),
+                _ => None,
+            })
+            .expect("the commands");
+        assert!(!commands.is_empty());
+        assert!(commands.iter().all(|c| !c.name.is_empty() && !c.name.starts_with('/')));
+        let reply = json!({"type": "control_response", "response": {"response": {"commands": [
+            {"name": "compact", "description": "Free up context", "argumentHint": "<instructions>"},
+            {"name": "", "description": "nameless"}, {"description": "no name"}]}}});
+        assert_eq!(
+            commands_from_initialize(&reply).unwrap(),
+            [SlashCommand { name: "compact".into(), description: "Free up context".into(), argument_hint: "<instructions>".into() }]
+        );
+    }
+
+    #[test]
     fn tool_calls_and_their_results() {
         let tools = tool_calls(&events("tools"));
         assert_eq!(tools.len(), 5, "{tools:?}");
@@ -592,14 +759,20 @@ mod tests {
         // Its own answer is its child too.
         assert!(started(&e).any(|(_, parent, b)| parent == Some(agent.0)
             && matches!(b, ItemBody::AssistantMessage { text, .. } if text == "from-subagent")));
-        let backgrounds: Vec<u32> = e
+        let tasks: Vec<&Vec<AgentTask>> = e
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::Background { running } => Some(*running),
+                AgentEvent::Tasks { tasks } => Some(tasks),
                 _ => None,
             })
             .collect();
-        assert_eq!(backgrounds, [1, 0]);
+        // Listed, tied to its Agent call, its last tool learnt, then gone.
+        assert_eq!(tasks.len(), 4, "{tasks:?}");
+        let first = &tasks[0][0];
+        assert_eq!((first.subagent, first.agent.as_str(), first.description.as_str()), (true, "general-purpose", "Run echo from subagent"));
+        assert_eq!(tasks[1][0].key.as_deref(), Some(agent.0));
+        assert_eq!(tasks[2][0].last_tool, "Bash");
+        assert!(tasks[3].is_empty());
         // The second turn is one Claude Code started itself.
         assert_eq!(count(&e, |e| matches!(e, AgentEvent::TurnStarted)), 2);
         assert_eq!(outcomes(&e), [TurnOutcome::Completed, TurnOutcome::Completed]);

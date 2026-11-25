@@ -28,7 +28,7 @@ ChatRow {
                     Layout.fillWidth: true
                     text: row.held ? "Held" : "Queued"
                     color: row.held ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
-                    font: Kirigami.Theme.smallFont
+                    font: row.smallFont
                 }
 
                 QQC2.ToolButton {

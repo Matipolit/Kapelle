@@ -15,7 +15,7 @@ help=$(claude --help 2>&1)
 status=0
 for flag in --input-format --output-format --include-partial-messages --permission-mode --model --effort \
             --session-id --resume --no-session-persistence --strict-mcp-config --setting-sources \
-            --system-prompt --tools --verbose; do
+            --system-prompt --append-system-prompt --tools --verbose; do
     case "$help" in
         *"$flag"*) ;;
         *) echo "missing from claude --help: $flag" >&2; status=1 ;;

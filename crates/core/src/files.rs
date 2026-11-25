@@ -5,10 +5,13 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::protocol::FileBody;
+use crate::protocol::{FileBody, ImageBody};
 
 /// A larger file isn't shown.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// A larger image isn't shown.
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// The file a link means, and the line it points at.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +51,81 @@ pub fn resolve_target(project: &Path, home: &Path, target: &str) -> Target {
         None => project.join(name),
     };
     Target { path: normalize(&path), line: line.filter(|line| *line > 0) }
+}
+
+/// The file a Markdown image's address means: a path, absolute, from the
+/// home folder (`~/`), relative to `project`, or a `file://` URL.
+pub fn resolve_image(project: &Path, home: &Path, target: &str) -> PathBuf {
+    let text = target.trim();
+    let name = match text.strip_prefix("file://") {
+        Some(rest) => percent_decode(rest),
+        None => text.to_string(),
+    };
+    let path = match name.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => project.join(name),
+    };
+    normalize(&path)
+}
+
+/// An image file as a `data:` URL the window can show, or why it can't be.
+pub fn read_image(path: &Path) -> ImageBody {
+    let unreadable = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => ImageBody::Missing,
+        _ => ImageBody::Unreadable { message: err.to_string() },
+    };
+    let about = match std::fs::metadata(path) {
+        Ok(about) => about,
+        Err(err) => return unreadable(err),
+    };
+    if !about.is_file() {
+        return ImageBody::NotImage;
+    }
+    if about.len() > MAX_IMAGE_BYTES {
+        return ImageBody::TooLarge { bytes: about.len() };
+    }
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path).and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)) {
+        Err(err) => unreadable(err),
+        Ok(_) if bytes.len() as u64 > MAX_IMAGE_BYTES => ImageBody::TooLarge { bytes: bytes.len() as u64 },
+        Ok(_) => match image_type(path, &bytes) {
+            Some(kind) => ImageBody::Image { url: format!("data:{kind};base64,{}", base64(&bytes)) },
+            None => ImageBody::NotImage,
+        },
+    }
+}
+
+/// The image's media type, from what its bytes begin with (SVG, which is
+/// text, from its name).
+fn image_type(path: &Path, bytes: &[u8]) -> Option<&'static str> {
+    const MAGIC: &[(&[u8], &str)] = &[
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF87a", "image/gif"),
+        (b"GIF89a", "image/gif"),
+        (b"BM", "image/bmp"),
+    ];
+    if let Some((_, kind)) = MAGIC.iter().find(|(magic, _)| bytes.starts_with(magic)) {
+        return Some(kind);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    let svg = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+    (svg && std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg"))).then_some("image/svg+xml")
+}
+
+/// Standard base64, padded.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (at, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            out.push(if at <= chunk.len() { ALPHABET[(n >> shift) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// `%20` and the like, as bytes; what doesn't decode stays as written.
@@ -152,6 +230,40 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_is_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
+    fn images_resolve_and_read() {
+        let (p, h) = (Path::new("/w/proj"), Path::new("/home/u"));
+        assert_eq!(resolve_image(p, h, "shots/a.png"), PathBuf::from("/w/proj/shots/a.png"));
+        assert_eq!(resolve_image(p, h, "/tmp/a.png"), PathBuf::from("/tmp/a.png"));
+        assert_eq!(resolve_image(p, h, "~/a.png"), PathBuf::from("/home/u/a.png"));
+        assert_eq!(resolve_image(p, h, "file:///tmp/my%20shot.png"), PathBuf::from("/tmp/my shot.png"));
+        // A colon is part of a name here, not a line.
+        assert_eq!(resolve_image(p, h, "/tmp/at 12:30.png"), PathBuf::from("/tmp/at 12:30.png"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        assert_eq!(read_image(&png), ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
+        let svg = dir.path().join("b.svg");
+        std::fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        assert!(matches!(read_image(&svg), ImageBody::Image { url } if url.starts_with("data:image/svg+xml;base64,")));
+        let text = dir.path().join("c.png");
+        std::fs::write(&text, "not a picture").unwrap();
+        assert_eq!(read_image(&text), ImageBody::NotImage);
+        assert_eq!(read_image(&dir.path().join("gone.png")), ImageBody::Missing);
+        assert_eq!(read_image(dir.path()), ImageBody::NotImage);
+    }
 
     #[test]
     fn targets_resolve() {

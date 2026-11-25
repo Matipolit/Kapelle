@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use crate::model::{
-    ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, Question, QuestionOption, RequestState,
-    Thread, TitleSource, ToolKind, ToolStatus, Ts,
+    ApprovalState, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, Question, QuestionOption,
+    RequestState, Thread, TitleSource, ToolKind, ToolStatus, Ts,
 };
 use crate::store::{Store, StoreResult};
 
@@ -16,7 +16,7 @@ const DAY: Ts = 86_400_000;
 /// one of them settled. Returns the project's and the long thread's ids.
 pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
     let project =
-        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now };
+        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0) };
     store.put_project(&project)?;
     let thread = |title: &str, at: Ts, settled: bool| Thread {
         id: Id::new(),
@@ -31,6 +31,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         last_activity_at: at,
         settled_at: settled.then_some(at),
         unsettled_at: None,
+        context: None,
     };
     let item = |thread: Id, parent: Option<Id>, at: Ts, body: ItemBody| Item { id: Id::new(), thread, parent, created_at: at, updated_at: at, body };
 
@@ -41,7 +42,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         store.append_item(&item(small.id, None, now - age, ItemBody::AssistantMessage { text: reply(0), streaming: false }))?;
     }
 
-    let long = thread("Every kind of row", now, false);
+    let long = Thread { context: Some(ContextUse { used: 61_812, window: 200_000 }), ..thread("Every kind of row", now, false) };
     store.put_thread(&long)?;
     // The subagent the next item belongs to.
     let mut agent = None;
@@ -49,7 +50,11 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         let at = now - (items - n) as Ts * 1000;
         let round = n / 10;
         let (parent, body) = match n % 10 {
+            // Now and then a turn the agent began itself, after its subagent.
+            5 if round % 4 == 3 => (None, ItemBody::TurnStart),
             0 | 5 => (None, ItemBody::UserMessage { text: format!("Step {n}: the member list jumps when I scroll up in a big server. Can you find out **why**?") }),
+            // A short word on the way, then the work goes on.
+            2 if round % 2 == 1 => (None, ItemBody::AssistantMessage { text: "Let me look at how pages are requested first.".into(), streaming: false }),
             1 => (None, ItemBody::Reasoning { text: "The list is paged; a page arriving above the viewport would move everything below it.".into(), streaming: false }),
             2 => (None, tool(ToolKind::Command, "cargo test -p kapelle-core view", "{\n  \"command\": \"cargo test -p kapelle-core view\"\n}", &lines(100), None)),
             3 => (None, tool(ToolKind::FileChange, "crates/core/src/view.rs", "{\n  \"file_path\": \"crates/core/src/view.rs\"\n}", "The file has been updated.", Some((12, 3)))),
@@ -79,6 +84,8 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
             }),
             7 => (None, tool(ToolKind::Subagent, "Find where pages are requested", "{\n  \"description\": \"Find where pages are requested\"\n}", "It is in `request_page`.", None)),
             8 => (agent, tool(ToolKind::Command, "grep -rn request_page crates/", "", "crates/core/src/view.rs:212:    fn request_page(&self) {", None)),
+            // Now and then an image from the disk.
+            9 if round % 3 == 1 => (None, ItemBody::AssistantMessage { text: format!("{}\n![Kapelle's icon](crates/app/src/icons/kapelle.svg)\n", reply(n)), streaming: false }),
             _ => (None, ItemBody::AssistantMessage { text: reply(n), streaming: false }),
         };
         let item = item(long.id, parent, at, body);
@@ -177,6 +184,7 @@ mod tests {
         assert!(has(|b| matches!(b, ItemBody::Approval { .. })));
         assert!(has(|b| matches!(b, ItemBody::Error { .. })));
         assert!(has(|b| matches!(b, ItemBody::Notice { .. })));
+        assert!(has(|b| matches!(b, ItemBody::TurnStart)));
         // A subagent with something under it.
         let agent = items.iter().find(|i| matches!(i.body, ItemBody::ToolCall { tool: ToolKind::Subagent, .. })).unwrap();
         assert!(items.iter().any(|i| i.parent == Some(agent.id)));
@@ -189,7 +197,9 @@ mod tests {
             })
             .collect();
         assert!(replies.len() >= 95, "{}", replies.len());
-        assert!(replies.iter().all(|text| text.len() > 1500 && text.contains("```rust")));
+        let long_ones = replies.iter().filter(|text| text.len() > 1500).count();
+        assert!(long_ones >= 95, "{long_ones}");
+        assert!(replies.iter().filter(|text| text.len() > 1500).all(|text| text.contains("```rust")));
         assert!(has(|b| matches!(b, ItemBody::ToolCall { output, .. } if output.lines().count() == 100)));
         // Nothing is left looking unfinished.
         assert!(!has(|b| matches!(b, ItemBody::AssistantMessage { streaming: true, .. } | ItemBody::ToolCall { status: ToolStatus::Running, .. })));

@@ -18,6 +18,27 @@ ColumnLayout {
 
     spacing: 0
 
+    // Shows an item's row, opened: a subagent picked in the strip of
+    // running work.
+    function reveal(item) {
+        Backend.expandRow(item)
+        const at = Backend.rowIndex(item)
+        if (at < 0)
+            return
+        list.follow = false
+        list.adjusting = true
+        list.positionViewAtIndex(at, ListView.Center)
+        list.adjusting = false
+    }
+
+    // Scrolls up by `pixels` (`--shot-up`, for pictures).
+    function scrollUp(pixels) {
+        list.follow = false
+        list.adjusting = true
+        list.contentY = Math.max(list.originY, list.contentY - pixels)
+        list.adjusting = false
+    }
+
     function copy(text) {
         clipboard.text = text
         clipboard.selectAll()
@@ -121,9 +142,15 @@ ColumnLayout {
             // The view is being moved by us, not by the user.
             property bool adjusting: false
 
+            // `positionViewAtEnd` stops short by the bottom margin; short of
+            // the end, a later adjustment of the list's own would read as the
+            // user scrolling away, and a row that grows after (an image that
+            // has loaded) would be left below the view.
             function toEnd() {
                 adjusting = true
                 positionViewAtEnd()
+                if (!atYEnd)
+                    contentY = originY + contentHeight - height + bottomMargin
                 adjusting = false
             }
 
@@ -143,6 +170,15 @@ ColumnLayout {
             // heights keeps re-estimating its length, and following
             // every estimate would redraw without end.
             onContentHeightChanged: {
+                if (follow && !atYEnd)
+                    toEnd()
+                // Where the end is may only be known once the list has
+                // settled (a row that grew moves its origin too): looked at
+                // again then.
+                if (follow)
+                    Qt.callLater(list.keepAtEnd)
+            }
+            function keepAtEnd() {
                 if (follow && !atYEnd)
                     toEnd()
             }
@@ -187,6 +223,14 @@ ColumnLayout {
                 DelegateChoice {
                     roleValue: "rule"
                     Rows.RuleRow {}
+                }
+                DelegateChoice {
+                    roleValue: "turn"
+                    Rows.TurnRow {}
+                }
+                DelegateChoice {
+                    roleValue: "image"
+                    Rows.ImageRow {}
                 }
                 DelegateChoice {
                     roleValue: "thinking"

@@ -40,12 +40,28 @@ from the Plasma application launcher or run `kapelle` from a terminal.
 ## What works
 
 - **Projects** are folders: add one, rename it, remove it (nothing in the
-  folder is touched).
+  folder is touched). Each has a letter tile in its own colour (Change
+  colour in its menu), which working threads carry too, with the project's
+  name under theirs.
 - **Threads** with Claude Code: replies stream in, tool calls are one row
   each that opens to what went in and came out, a subagent's doings sit
   under its row, a running turn can be stopped, any earlier thread can be
   carried on. A message sent while the agent is busy waits its turn; after
   a stop or a failure it is held until you say what becomes of it.
+- **Reading a thread:** a stripe down each message, grey for yours and in
+  the accent colour for the agent's, and a line with the time where each
+  turn begins. What the agent did on the way (thinking, tool calls, what
+  it said in between) sits on a sunken panel; its answer is outside it.
+  Subagents still running are listed above the composer until they end;
+  a click shows one in the thread. Beside Send, how full the model's
+  context is.
+- **Slash commands:** a message starting with `/` offers the commands and
+  skills Claude Code takes in that project, and runs them. `/model`,
+  `/effort`, `/clear` (a new thread) and `/rename` are carried out by
+  Kapelle itself.
+- **Images** on this computer that an agent puts in its Markdown are shown
+  in the thread (agents are told they can); images on the web stay links.
+- **Text size** for the chat, the composer and the reader (Settings).
 - **Working, active, settled:** what is working is listed on top; a thread
   settles when you settle it or after 7 days left alone, and a message
   wakes it.
@@ -79,7 +95,8 @@ defaults:
   "idleCloseMinutes": 10,
   "defaultModel": { "provider": "claude", "model": "default", "options": { "effort": "high" } },
   "defaultPermissionMode": "fullAccess",
-  "titleModel": { "provider": "claude", "model": "haiku", "options": {} }
+  "titleModel": { "provider": "claude", "model": "haiku", "options": {} },
+  "textSize": null
 }
 ```
 
@@ -87,7 +104,8 @@ defaults:
 settling by inactivity off. `idleCloseMinutes`: how long an agent's process
 is kept with nothing to do (each is 150–200 MB; a closed one comes back
 when you send the next message). `titleModel`: `null` for the first line of
-your first message.
+your first message. `textSize`: the chat's text size in points, 7 to 24;
+`null` for the system's.
 
 The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 

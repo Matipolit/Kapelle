@@ -21,6 +21,70 @@ ColumnLayout {
     readonly property alias text: area.text
 
     signal draftChanged(string thread, string text)
+    // A subagent in the strip of running work was picked: its item.
+    signal revealRequested(string item)
+
+    // The chat's text size (Settings).
+    readonly property real pointSize: session.textSize > 0 ? session.textSize : Kirigami.Theme.defaultFont.pointSize
+
+    // ---- The commands the agent takes, offered when a message starts with `/`
+
+    readonly property var commands: session.commands ?? []
+    // The word after the slash while the cursor is in it; null otherwise.
+    readonly property var slashQuery: {
+        const text = area.text
+        if (!text.startsWith("/"))
+            return null
+        const end = text.search(/\s/)
+        const wordEnd = end < 0 ? text.length : end
+        if (area.cursorPosition < 1 || area.cursorPosition > wordEnd)
+            return null
+        return text.slice(1, wordEnd)
+    }
+    // The commands that match, those beginning with the word first.
+    readonly property var slashMatches: {
+        if (slashQuery === null)
+            return []
+        const query = slashQuery.toLowerCase()
+        const byName = (a, b) => a.name.localeCompare(b.name)
+        const starting = commands.filter(c => c.name.toLowerCase().startsWith(query)).sort(byName)
+        const inside = commands.filter(c => !c.name.toLowerCase().startsWith(query) && c.name.toLowerCase().includes(query)).sort(byName)
+        return starting.concat(inside)
+    }
+    property int slashIndex: 0
+    // Esc closed the menu; it opens again once the message no longer
+    // starts with a slash.
+    property bool slashDismissed: false
+    readonly property bool slashOpen: slashMatches.length > 0 && !slashDismissed && area.activeFocus
+    onSlashMatchesChanged: slashIndex = 0
+    onSlashQueryChanged: {
+        if (slashQuery === null)
+            slashDismissed = false
+    }
+
+    // Puts `/name ` at the start of the message; with `now`, sends it.
+    function complete(command, now) {
+        const text = area.text
+        const end = text.search(/\s/)
+        const rest = end < 0 ? "" : text.slice(end).replace(/^\s+/, "")
+        if (now && rest === "") {
+            area.text = "/" + command.name
+            root.send()
+            return
+        }
+        area.text = "/" + command.name + " " + rest
+        area.cursorPosition = command.name.length + 2
+        area.forceActiveFocus()
+    }
+
+    // Tokens as few figures: 61812 → 62k, 1000000 → 1M.
+    function tokens(n) {
+        if (n >= 1000000)
+            return (Math.round(n / 100000) / 10) + "M"
+        if (n >= 1000)
+            return Math.round(n / 1000) + "k"
+        return String(n)
+    }
 
     spacing: 0
     visible: threadId !== ""
@@ -69,6 +133,11 @@ ColumnLayout {
     Connections {
         target: root.session
 
+        // `/model` or `/effort` with nothing after them: the picker opens.
+        function onPickerRequested(which) {
+            Qt.callLater(picker.openModels)
+        }
+
         // The message wasn't taken: it goes back, with the reason.
         function onSendFailed(text, message) {
             if (text !== "")
@@ -76,6 +145,89 @@ ColumnLayout {
             failure.text = message
             failure.visible = true
             area.forceActiveFocus()
+        }
+    }
+
+    // What the agent runs in the background, until it ends: one line each.
+    ColumnLayout {
+        id: running
+
+        // Now, once a second while there is something to time.
+        property real now: Date.now()
+
+        Layout.fillWidth: true
+        visible: (root.session.background ?? []).length > 0
+        spacing: 0
+
+        Timer {
+            running: running.visible
+            interval: 1000
+            repeat: true
+            triggeredOnStart: true
+            onTriggered: running.now = Date.now()
+        }
+
+        Kirigami.Separator {
+            Layout.fillWidth: true
+        }
+
+        Repeater {
+            model: root.session.background ?? []
+
+            QQC2.ItemDelegate {
+                id: task
+
+                required property var modelData
+
+                readonly property int seconds: Math.max(0, Math.floor((running.now - modelData.startedAt) / 1000))
+
+                Layout.fillWidth: true
+                enabled: modelData.item !== null && modelData.item !== undefined
+                onClicked: root.revealRequested(modelData.item)
+
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.BusyIndicator {
+                        running: true
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+
+                    Kirigami.Icon {
+                        source: task.modelData.kind === "command" ? "utilities-terminal" : "system-users"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: (task.modelData.agent !== "" ? task.modelData.agent + " · " : "") + (task.modelData.description !== "" ? task.modelData.description : "Working…")
+                        color: Kirigami.Theme.textColor
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        visible: task.modelData.lastTool !== ""
+                        text: task.modelData.lastTool
+                        color: Kirigami.Theme.disabledTextColor
+                        font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.smallFont.pointSize })
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        text: Math.floor(task.seconds / 60) + ":" + String(task.seconds % 60).padStart(2, "0")
+                        color: Kirigami.Theme.disabledTextColor
+                        font.features: { "tnum": 1 }
+                    }
+                }
+
+                QQC2.ToolTip.text: enabled ? "Show it in the thread" : ""
+                QQC2.ToolTip.visible: hovered && enabled
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
         }
     }
 
@@ -94,6 +246,8 @@ ColumnLayout {
     }
 
     QQC2.ScrollView {
+        id: field
+
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
         // One line to ten, then it scrolls.
@@ -102,13 +256,33 @@ ColumnLayout {
         QQC2.TextArea {
             id: area
 
-            placeholderText: "Message, in Markdown…"
+            placeholderText: "Message, in Markdown… (/ for commands)"
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
-            font: Kirigami.Theme.defaultFont
+            font: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: root.pointSize })
 
             Keys.onPressed: event => {
                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                if (root.slashOpen) {
+                    const picked = root.slashMatches[root.slashIndex]
+                    if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                        const step = event.key === Qt.Key_Down ? 1 : -1
+                        root.slashIndex = (root.slashIndex + step + root.slashMatches.length) % root.slashMatches.length
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_Tab || (enter && !(event.modifiers & Qt.ShiftModifier))) {
+                        // Enter on a command that takes nothing sends it.
+                        root.complete(picked, enter && picked.argumentHint === "")
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_Escape) {
+                        root.slashDismissed = true
+                        event.accepted = true
+                        return
+                    }
+                }
                 // Enter sends; with Shift it is a new line.
                 if (enter && !(event.modifiers & Qt.ShiftModifier)) {
                     event.accepted = true
@@ -133,6 +307,74 @@ ColumnLayout {
         font: area.font
     }
 
+    // The commands that match what is typed, above the message.
+    QQC2.Popup {
+        id: slashMenu
+
+        parent: field
+        x: 0
+        y: -height - Kirigami.Units.smallSpacing
+        width: field.width
+        height: Math.min(slashList.contentHeight, Kirigami.Units.gridUnit * 16) + topPadding + bottomPadding
+        padding: Kirigami.Units.smallSpacing
+        visible: root.slashOpen
+        closePolicy: QQC2.Popup.NoAutoClose
+        focus: false
+
+        ListView {
+            id: slashList
+
+            anchors.fill: parent
+            clip: true
+            model: root.slashMatches
+            currentIndex: root.slashIndex
+            onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+
+            delegate: QQC2.ItemDelegate {
+                id: entry
+
+                required property var modelData
+                required property int index
+
+                width: ListView.view.width
+                highlighted: index === root.slashIndex
+                focusPolicy: Qt.NoFocus
+                onClicked: root.complete(modelData, false)
+
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.largeSpacing
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        text: "/" + entry.modelData.name
+                        font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize, bold: true })
+                        color: entry.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.maximumWidth: slashList.width / 3
+                        visible: entry.modelData.argumentHint !== ""
+                        text: entry.modelData.argumentHint
+                        elide: Text.ElideRight
+                        font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.smallFont.pointSize })
+                        color: entry.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.disabledTextColor
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: entry.modelData.description
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        color: entry.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.disabledTextColor
+                    }
+                }
+            }
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -141,11 +383,55 @@ ColumnLayout {
         spacing: Kirigami.Units.smallSpacing
 
         ModelPicker {
+            id: picker
+
             session: root.session
         }
 
         Item {
             Layout.fillWidth: true
+        }
+
+        // How much of the model's context the thread fills.
+        RowLayout {
+            id: meter
+
+            readonly property real used: root.session.contextUsed
+            readonly property real window: root.session.contextWindow
+            readonly property real share: window > 0 ? Math.min(1, used / window) : 0
+            readonly property color tint: share >= 0.9 ? Kirigami.Theme.negativeTextColor : share >= 0.7 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+
+            visible: window > 0
+            spacing: Kirigami.Units.smallSpacing
+
+            Rectangle {
+                implicitWidth: Kirigami.Units.gridUnit * 3
+                implicitHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
+                radius: height / 2
+                color: Qt.alpha(Kirigami.Theme.disabledTextColor, 0.3)
+
+                Rectangle {
+                    width: parent.width * meter.share
+                    height: parent.height
+                    radius: parent.radius
+                    color: meter.tint
+                }
+            }
+
+            QQC2.Label {
+                textFormat: Text.PlainText
+                text: root.tokens(meter.used) + " / " + root.tokens(meter.window)
+                color: meter.tint
+                font: Kirigami.Theme.smallFont
+            }
+
+            HoverHandler {
+                id: meterHover
+            }
+
+            QQC2.ToolTip.text: "Context: " + Number(meter.used).toLocaleString(Qt.locale(), "f", 0) + " of " + Number(meter.window).toLocaleString(Qt.locale(), "f", 0) + " tokens (" + Math.round(meter.share * 100) + "%)"
+            QQC2.ToolTip.visible: meterHover.hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
 
         QQC2.ToolButton {

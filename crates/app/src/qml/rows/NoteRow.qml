@@ -28,7 +28,7 @@ ChatRow {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: row.error ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
-            font.italic: !row.error
+            font: Qt.font({ family: row.plainFont.family, pointSize: row.plainFont.pointSize, italic: !row.error })
         }
     }
 }

@@ -16,6 +16,8 @@ pub enum Block {
     /// `lang` is the fence's language, lower-cased; empty when it has none.
     Code { lang: String, text: String },
     Rule,
+    /// An image on this computer's disk, as the Markdown addressed it.
+    Image { src: String, alt: String },
 }
 
 /// A block and the source lines it came from, counted from 1.
@@ -37,15 +39,22 @@ pub const TEXT_EXTENSIONS: &[&str] = &[
     "hpp", "go", "java", "kt", "sh", "css", "html", "xml", "sql", "lock", "cfg", "ini", "conf", "log", "diff", "patch",
 ];
 
+/// A message's blocks. An image whose address is a path on disk is a block
+/// of its own, after the text it was in.
 pub fn blocks(source: &str) -> Vec<Block> {
-    placed_blocks(source).into_iter().map(|placed| placed.block).collect()
+    placed(source, true).into_iter().map(|placed| placed.block).collect()
 }
 
+/// A Markdown file's blocks, for the reader: images stay links.
 pub fn placed_blocks(source: &str) -> Vec<Placed> {
+    placed(source, false)
+}
+
+fn placed(source: &str, local_images: bool) -> Vec<Placed> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let lines = Lines::new(source);
     let mut out = Vec::new();
-    let mut writer = Writer::default();
+    let mut writer = Writer { local_images, ..Writer::default() };
     // How many elements are open; 0 between top-level ones.
     let mut depth = 0usize;
     let mut span = 0..0;
@@ -80,7 +89,19 @@ pub fn placed_blocks(source: &str) -> Vec<Placed> {
                     }
                     None => {
                         writer.end(end);
-                        Block::Text { html: std::mem::take(&mut writer.html) }
+                        let html = std::mem::take(&mut writer.html);
+                        let images = std::mem::take(&mut writer.found);
+                        if !images.is_empty() {
+                            // What is left of the text, if anything, then the images.
+                            if has_text(&html) {
+                                out.push(lines.place(Block::Text { html }, span.clone()));
+                            }
+                            for (src, alt) in images {
+                                out.push(lines.place(Block::Image { src, alt }, span.clone()));
+                            }
+                            continue;
+                        }
+                        Block::Text { html }
                     }
                 };
                 out.push(lines.place(block, span.clone()));
@@ -96,6 +117,42 @@ pub fn placed_blocks(source: &str) -> Vec<Placed> {
         }
     }
     out
+}
+
+/// Whether an image's address is a file on this computer: a path, or a
+/// `file://` URL. Anything with another scheme (`https:`, `data:`) isn't.
+fn is_local(address: &str) -> bool {
+    let address = address.trim();
+    if let Some(rest) = address.strip_prefix("file://") {
+        return !rest.is_empty();
+    }
+    if address.is_empty() {
+        return false;
+    }
+    match address.split_once(':') {
+        Some((scheme, _)) => {
+            let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+            !is_scheme
+        }
+        None => true,
+    }
+}
+
+/// Whether HTML has any words in it once its tags are taken out.
+fn has_text(html: &str) -> bool {
+    let mut inside = false;
+    html.chars().any(|c| match c {
+        '<' => {
+            inside = true;
+            false
+        }
+        '>' => {
+            inside = false;
+            false
+        }
+        c => !inside && !c.is_whitespace(),
+    })
 }
 
 /// The first word of a fence's info string, lower-cased.
@@ -149,10 +206,20 @@ struct Writer {
     /// For each image that is open: where its description starts, its
     /// address, and whether it got an `<a>`.
     images: Vec<(usize, String, bool)>,
+    /// Images on disk are blocks of their own.
+    local_images: bool,
+    /// The image on disk being read: its address and description so far.
+    local: Option<(String, String)>,
+    /// The images on disk the block had, in order.
+    found: Vec<(String, String)>,
 }
 
 impl Writer {
     fn start(&mut self, tag: Tag) {
+        if self.local.is_some() {
+            // Inside an image's description: only its words count.
+            return;
+        }
         match tag {
             Tag::Paragraph | Tag::HtmlBlock => self.html.push_str("<p>"),
             Tag::Heading { level, .. } => self.html.push_str(&format!("<h{}>", level as usize)),
@@ -178,6 +245,9 @@ impl Writer {
                 let opened = self.open_link(&dest_url);
                 self.links.push(opened);
             }
+            Tag::Image { dest_url, .. } if self.local_images && is_local(&dest_url) => {
+                self.local = Some((dest_url.trim().to_string(), String::new()));
+            }
             // Never an <img>: Qt would fetch it.
             Tag::Image { dest_url, .. } => {
                 let opened = self.open_link(&dest_url);
@@ -188,6 +258,14 @@ impl Writer {
     }
 
     fn end(&mut self, end: TagEnd) {
+        if let Some((src, alt)) = self.local.take() {
+            if end == TagEnd::Image {
+                self.found.push((src, alt.trim().to_string()));
+            } else {
+                self.local = Some((src, alt));
+            }
+            return;
+        }
         match end {
             TagEnd::Paragraph => self.html.push_str("</p>"),
             TagEnd::HtmlBlock => {
@@ -231,6 +309,12 @@ impl Writer {
     }
 
     fn inline(&mut self, event: Event) {
+        if let Some((_, alt)) = &mut self.local {
+            if let Event::Text(text) | Event::Code(text) = event {
+                alt.push_str(&text);
+            }
+            return;
+        }
         match event {
             Event::Text(text) => escape(&text, &mut self.html),
             Event::Code(code) => {
@@ -411,6 +495,29 @@ mod tests {
         assert!(html.contains("<a href=\"http://x/b.png\">alt</a>"), "{html}");
         // An image with no description shows its address.
         assert!(html.contains("<a href=\"http://x/c.png\">http://x/c.png</a>"), "{html}");
+    }
+
+    #[test]
+    fn images_on_disk_are_blocks_of_their_own() {
+        let image = |src: &str, alt: &str| Block::Image { src: src.into(), alt: alt.into() };
+        assert_eq!(blocks("![the *list*](/tmp/shot.png)"), [image("/tmp/shot.png", "the list")]);
+        assert_eq!(
+            blocks("Here it is: ![a](shots/a.png) and ![b](file:///tmp/b.png)\n\nAfter."),
+            [
+                Block::Text { html: "<p>Here it is:  and </p>".into() },
+                image("shots/a.png", "a"),
+                image("file:///tmp/b.png", "b"),
+                Block::Text { html: "<p>After.</p>".into() },
+            ]
+        );
+        // On the web or inline: still a link, never fetched.
+        for address in ["https://x/a.png", "data:image/png;base64,AA==", "ftp://x/a.png"] {
+            assert!(matches!(&blocks(&format!("![a]({address})"))[..], [Block::Text { .. }]), "{address}");
+        }
+        // The reader keeps them as links.
+        assert!(matches!(&placed_blocks("![a](/tmp/a.png)")[..], [Placed { block: Block::Text { .. }, .. }]));
+        assert!(is_local("/tmp/at 12:30.png") && is_local("a.png") && is_local("~/a.png"));
+        assert!(!is_local("") && !is_local("mailto:a@b") && !is_local("file://"));
     }
 
     #[test]

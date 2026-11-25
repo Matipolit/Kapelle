@@ -24,10 +24,10 @@ ChatRow {
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.Wrap
         text: row.text + (row.streaming ? cursor.mark : "")
-        color: Kirigami.Theme.textColor
+        color: row.textColor
         selectionColor: Kirigami.Theme.highlightColor
         selectedTextColor: Kirigami.Theme.highlightedTextColor
-        font: Kirigami.Theme.defaultFont
+        font: row.textFont
 
         onLinkActivated: link => {
             // A file opens in the reader; the rest is the browser's.

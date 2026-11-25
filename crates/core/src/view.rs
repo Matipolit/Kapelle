@@ -38,6 +38,34 @@ pub enum RowKind {
     Notice,
     /// A message waiting its turn.
     Queued,
+    /// Where a turn begins: a line with its time.
+    Turn,
+    /// An image on disk an agent showed.
+    Image,
+}
+
+/// Whose message a row is part of: drawn as a stripe down its left side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stripe {
+    #[default]
+    None,
+    User,
+    Agent,
+}
+
+/// Where a row is in a panel of the agent's work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Panel {
+    /// Not in one.
+    #[default]
+    None,
+    /// Its first row.
+    Top,
+    Middle,
+    /// Its last row.
+    Bottom,
+    /// Its only row.
+    Only,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,10 +80,13 @@ pub struct ChatRow {
     pub depth: u32,
     /// Speaker: the name. Text: HTML. Code and Detail: plain text.
     /// Approval: what the tool wants to do. Error, Notice, Queued: the text.
+    /// Turn: when it began, in milliseconds since the epoch. Image: its
+    /// address as written.
     pub text: String,
     /// Code: its language.
     pub lang: String,
     /// Tool: its title. Detail: "Input" or "Output". Approval: the tool.
+    /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
     /// Approval: pending, allowed, denied, cancelled. Queued: held, queued.
@@ -74,6 +105,30 @@ pub struct ChatRow {
     pub streaming: bool,
     /// Question: `{questions, answers}`. Otherwise null.
     pub data: Value,
+    pub stripe: Stripe,
+    pub panel: Panel,
+}
+
+/// What a top-level item is in its turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Role {
+    /// The user's, or Kapelle's own, or a question: none of the below.
+    #[default]
+    Other,
+    /// What the agent did on the way to its answer.
+    Work,
+    /// What the agent said: its answer, or what introduces a question.
+    Answer,
+}
+
+/// How a top-level item's group is laid out, which depends on the items
+/// around it in its turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Layout {
+    role: Role,
+    /// Work that begins a panel, and work that ends one.
+    panel_start: bool,
+    panel_end: bool,
 }
 
 /// One change to a list of rows; a list of these is applied in order.
@@ -101,6 +156,10 @@ pub struct ChatView {
     tops: Vec<usize>,
     /// How many rows each top-level item's group has.
     counts: Vec<usize>,
+    /// How each top-level item's group is laid out.
+    layouts: Vec<Layout>,
+    /// The last turn is still running: its answer isn't known yet.
+    running: bool,
     queue: Vec<QueuedMessage>,
     /// Every row: the groups', then the queue's.
     rows: Vec<ChatRow>,
@@ -124,6 +183,8 @@ impl ChatView {
             children: HashMap::new(),
             tops: Vec::new(),
             counts: Vec::new(),
+            layouts: Vec::new(),
+            running: false,
             queue: Vec::new(),
             rows: Vec::new(),
             opened: HashSet::new(),
@@ -131,6 +192,13 @@ impl ChatView {
         };
         for item in items {
             view.place(item);
+        }
+        let mut group = 0;
+        while group < view.tops.len() {
+            let turn = view.turn_of(group);
+            let layouts = view.lay_out(turn.clone());
+            view.layouts[turn.clone()].copy_from_slice(&layouts);
+            group = turn.end;
         }
         for group in 0..view.tops.len() {
             let rows = view.render_group(group);
@@ -151,10 +219,95 @@ impl ChatView {
             return self.item_changed(item);
         }
         let at = self.place(item);
-        if self.tops.last() == Some(&at) && self.counts.len() < self.tops.len() {
-            self.counts.push(0);
+        if self.tops.last() != Some(&at) {
+            return self.rerender(at);
         }
-        self.rerender(at)
+        // A new top-level item: it may change how the rest of its turn is
+        // laid out, and if it begins a turn, the turn before has ended.
+        self.counts.push(0);
+        let group = self.tops.len() - 1;
+        let mut changed = self.relayout(group);
+        if group > 0 && begins_turn(&self.items[at].body) {
+            changed.extend(self.relayout(group - 1));
+        }
+        let mut ops = self.rerender(at);
+        for other in changed.into_iter().filter(|other| *other != group) {
+            ops.extend(self.rerender_group(other));
+        }
+        ops
+    }
+
+    /// Whether the last turn is still running. When it ends, its answer is
+    /// known: its last text comes out of the panel.
+    pub fn set_running(&mut self, running: bool) -> Vec<RowOp> {
+        if self.running == running {
+            return Vec::new();
+        }
+        self.running = running;
+        let Some(last) = self.tops.len().checked_sub(1) else { return Vec::new() };
+        let changed = self.relayout(last);
+        changed.into_iter().flat_map(|group| self.rerender_group(group)).collect()
+    }
+
+    /// The groups of the turn `group` is in.
+    fn turn_of(&self, group: usize) -> std::ops::Range<usize> {
+        let begins = |group: usize| begins_turn(&self.items[self.tops[group]].body);
+        let mut start = group;
+        while start > 0 && !begins(start) {
+            start -= 1;
+        }
+        let mut end = group + 1;
+        while end < self.tops.len() && !begins(end) {
+            end += 1;
+        }
+        start..end
+    }
+
+    /// How a turn's groups are laid out. Reasoning and tool calls are work;
+    /// a text is work when more work came after it, unless it introduces a
+    /// question. Once the turn has ended its last text is the answer,
+    /// whatever came after it.
+    fn lay_out(&self, turn: std::ops::Range<usize>) -> Vec<Layout> {
+        let body = |group: usize| &self.items[self.tops[group]].body;
+        let ended = turn.end < self.tops.len() || !self.running;
+        let last_text = turn.clone().rev().find(|group| matches!(body(*group), ItemBody::AssistantMessage { .. }));
+        let mut roles = vec![Role::Other; turn.len()];
+        let mut work_after = false;
+        for group in turn.clone().rev() {
+            let role = match body(group) {
+                ItemBody::Reasoning { .. } | ItemBody::ToolCall { .. } => Role::Work,
+                ItemBody::AssistantMessage { .. } => {
+                    let asks = turn.contains(&(group + 1))
+                        && matches!(body(group + 1), ItemBody::Question { .. } | ItemBody::Approval { .. });
+                    if asks || (ended && Some(group) == last_text) || !work_after { Role::Answer } else { Role::Work }
+                }
+                _ => Role::Other,
+            };
+            work_after |= matches!(body(group), ItemBody::Reasoning { .. } | ItemBody::ToolCall { .. });
+            roles[group - turn.start] = role;
+        }
+        let work = |n: Option<usize>| n.and_then(|n| roles.get(n)) == Some(&Role::Work);
+        (0..roles.len())
+            .map(|n| Layout {
+                role: roles[n],
+                panel_start: work(Some(n)) && !work(n.checked_sub(1)),
+                panel_end: work(Some(n)) && !work(Some(n + 1)),
+            })
+            .collect()
+    }
+
+    /// Lays out anew the turn `group` is in; says which groups changed.
+    fn relayout(&mut self, group: usize) -> Vec<usize> {
+        let turn = self.turn_of(group);
+        let layouts = self.lay_out(turn.clone());
+        let mut changed = Vec::new();
+        for (n, layout) in layouts.into_iter().enumerate() {
+            if self.layouts[turn.start + n] != layout {
+                self.layouts[turn.start + n] = layout;
+                changed.push(turn.start + n);
+            }
+        }
+        changed
     }
 
     pub fn item_changed(&mut self, item: Item) -> Vec<RowOp> {
@@ -196,6 +349,21 @@ impl ChatView {
         self.rerender(at)
     }
 
+    /// Opens a tool call if it isn't open.
+    pub fn expand(&mut self, item: Id) -> Vec<RowOp> {
+        let Some(&at) = self.index.get(&item) else { return Vec::new() };
+        if !self.openable(at) || !self.opened.insert(item) {
+            return Vec::new();
+        }
+        self.rerender(at)
+    }
+
+    /// Where an item's first row is, if it has one.
+    pub fn row_of(&self, item: Id) -> Option<usize> {
+        let item = item.to_string();
+        self.rows.iter().position(|row| row.item == item && row.kind != RowKind::Turn)
+    }
+
     /// Shows all of a tool's output from now on.
     pub fn show_all(&mut self, item: Id) -> Vec<RowOp> {
         let Some(&at) = self.index.get(&item) else { return Vec::new() };
@@ -217,7 +385,10 @@ impl ChatView {
         self.index.insert(item.id, at);
         match item.parent.filter(|parent| self.index.contains_key(parent)) {
             Some(parent) => self.children.entry(parent).or_default().push(at),
-            None => self.tops.push(at),
+            None => {
+                self.tops.push(at);
+                self.layouts.push(Layout::default());
+            }
         }
         self.items.push(item);
         at
@@ -235,6 +406,10 @@ impl ChatView {
     /// changes in the rows.
     fn rerender(&mut self, at: usize) -> Vec<RowOp> {
         let Ok(group) = self.tops.binary_search(&self.top_of(at)) else { return Vec::new() };
+        self.rerender_group(group)
+    }
+
+    fn rerender_group(&mut self, group: usize) -> Vec<RowOp> {
         let start: usize = self.counts[..group].iter().sum();
         let new = self.render_group(group);
         let old = start..start + self.counts[group];
@@ -246,8 +421,50 @@ impl ChatView {
 
     fn render_group(&self, group: usize) -> Vec<ChatRow> {
         let mut rows = Vec::new();
+        let top = &self.items[self.tops[group]];
+        // A line where each turn but the first begins.
+        if group > 0 && begins_turn(&top.body) {
+            let id = top.id.to_string();
+            rows.push(ChatRow {
+                id: format!("{id}:turn"),
+                item: id,
+                kind: RowKind::Turn,
+                text: top.created_at.to_string(),
+                added: -1,
+                removed: -1,
+                ..ChatRow::default()
+            });
+        }
         let before = group.checked_sub(1).map(|before| self.tops[before]);
         self.render(self.tops[group], 0, before, &mut rows);
+        let stripe = match &top.body {
+            ItemBody::UserMessage { .. } => Stripe::User,
+            ItemBody::AssistantMessage { .. }
+            | ItemBody::Reasoning { .. }
+            | ItemBody::ToolCall { .. }
+            | ItemBody::Question { .. }
+            | ItemBody::Approval { .. } => Stripe::Agent,
+            _ => Stripe::None,
+        };
+        let layout = self.layouts[group];
+        let in_panel: Vec<usize> = if layout.role == Role::Work {
+            (0..rows.len()).filter(|n| !matches!(rows[*n].kind, RowKind::Speaker | RowKind::Turn)).collect()
+        } else {
+            Vec::new()
+        };
+        for row in rows.iter_mut().filter(|row| row.kind != RowKind::Turn) {
+            row.stripe = stripe;
+        }
+        for (n, at) in in_panel.iter().enumerate() {
+            let top = layout.panel_start && n == 0;
+            let bottom = layout.panel_end && n + 1 == in_panel.len();
+            rows[*at].panel = match (top, bottom) {
+                (true, true) => Panel::Only,
+                (true, false) => Panel::Top,
+                (false, true) => Panel::Bottom,
+                (false, false) => Panel::Middle,
+            };
+        }
         rows
     }
 
@@ -277,12 +494,12 @@ impl ChatView {
             removed: -1,
             ..ChatRow::default()
         };
-        // One header for a run of the agent's output; inside a subagent, none.
+        // One header for a run of the agent's output (its questions
+        // included); inside a subagent, none.
+        let speaks = |body: &ItemBody| is_agents(body) || matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. });
         let speaker = match &item.body {
             ItemBody::UserMessage { .. } => Some("You"),
-            body if is_agents(body) && !before.is_some_and(|before| is_agents(&self.items[before].body)) => {
-                Some(self.speaker.as_str())
-            }
+            body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speaker.as_str()),
             _ => None,
         };
         if let Some(name) = speaker.filter(|_| depth == 0) {
@@ -362,8 +579,16 @@ impl ChatView {
             }),
             ItemBody::Error { message } => rows.push(ChatRow { text: message.clone(), ..row("t", RowKind::Error) }),
             ItemBody::Notice { text } => rows.push(ChatRow { text: text.clone(), ..row("t", RowKind::Notice) }),
+            // Only the line its group begins with.
+            ItemBody::TurnStart => {}
         }
     }
+}
+
+/// What a turn begins with: the user's message, or the agent beginning one
+/// of its own.
+fn begins_turn(body: &ItemBody) -> bool {
+    matches!(body, ItemBody::UserMessage { .. } | ItemBody::TurnStart)
 }
 
 /// What comes from the agent in the course of its work.
@@ -382,6 +607,7 @@ fn markdown_rows(text: &str, streaming: bool, row: &impl Fn(&str, RowKind) -> Ch
             Block::Text { html } => ChatRow { text: html, ..row(&part, RowKind::Text) },
             Block::Code { lang, text } => ChatRow { text, lang, ..row(&part, RowKind::Code) },
             Block::Rule => row(&part, RowKind::Rule),
+            Block::Image { src, alt } => ChatRow { text: src, title: alt, ..row(&part, RowKind::Image) },
         });
     }
     if streaming {
@@ -452,6 +678,8 @@ pub fn reader_rows(source: &str) -> Vec<ReaderRow> {
                 Block::Text { html } => (RowKind::Text, html, String::new()),
                 Block::Code { lang, text } => (RowKind::Code, text, lang),
                 Block::Rule => (RowKind::Rule, String::new(), String::new()),
+                // Not made by `placed_blocks`.
+                Block::Image { src, .. } => (RowKind::Text, src, String::new()),
             };
             ReaderRow { kind, text, lang, first_line: placed.first_line, last_line: placed.last_line }
         })
@@ -485,6 +713,10 @@ pub struct SideRow {
     pub count: u32,
     /// Project and SettledHeader: unfolded.
     pub open: bool,
+    /// Project and Working: the project's tile colour; -1 for none.
+    pub color: i32,
+    /// Working: the project's title, shown under the thread's.
+    pub project_title: String,
 }
 
 /// What is folded in the sidebar. Projects are open and "Settled" groups
@@ -500,16 +732,21 @@ pub struct Folds {
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away.
 pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> Vec<SideRow> {
-    let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| SideRow {
-        id: format!("{prefix}:{}", view.thread.id),
-        kind,
-        project: view.thread.project.to_string(),
-        thread: view.thread.id.to_string(),
-        title: view.thread.title.clone(),
-        needs_user: view.needs_user,
-        failed: view.failed,
-        count: 0,
-        open: false,
+    let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| {
+        let project = projects.iter().find(|project| project.id == view.thread.project).filter(|_| kind == SideKind::Working);
+        SideRow {
+            id: format!("{prefix}:{}", view.thread.id),
+            kind,
+            project: view.thread.project.to_string(),
+            thread: view.thread.id.to_string(),
+            title: view.thread.title.clone(),
+            needs_user: view.needs_user,
+            failed: view.failed,
+            count: 0,
+            open: false,
+            color: project.and_then(|project| project.color).map_or(-1, i32::from),
+            project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
+        }
     };
     let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
         id,
@@ -521,6 +758,8 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> V
         failed: false,
         count: count as u32,
         open,
+        color: -1,
+        project_title: String::new(),
     };
     let newest_first = |list: &mut Vec<&ThreadView>| {
         list.sort_by_key(|view| (std::cmp::Reverse(view.thread.last_activity_at), view.thread.id));
@@ -544,7 +783,10 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> V
     for project in projects {
         let id = project.id.to_string();
         let open = !folds.closed_projects.contains(&project.id);
-        rows.push(header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open));
+        rows.push(SideRow {
+            color: project.color.map_or(-1, i32::from),
+            ..header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open)
+        });
         if !open {
             continue;
         }
@@ -805,8 +1047,181 @@ mod tests {
         use RowKind::*;
         assert_eq!(
             kinds(&view.rows()),
-            [Speaker, Text, Speaker, Text, Tool, Text, Notice, Speaker, Text, Speaker, Text, Speaker, Text]
+            [Speaker, Text, Speaker, Text, Tool, Text, Notice, Speaker, Text, Turn, Speaker, Text, Turn, Speaker, Text]
         );
+    }
+
+    fn reasoning() -> Item {
+        item(ItemBody::Reasoning { text: String::new(), streaming: false })
+    }
+
+    /// Each row as (kind, panel), for the rows that matter here.
+    fn panels(rows: &[ChatRow]) -> Vec<(RowKind, Panel)> {
+        rows.iter().map(|row| (row.kind, row.panel)).collect()
+    }
+
+    #[test]
+    fn stripes_say_whose_message_and_turns_get_a_line() {
+        let first = Item { created_at: 1_000, ..user("a") };
+        let second = Item { created_at: 2_000, ..user("b") };
+        let view = ChatView::open(
+            "Claude",
+            vec![first, assistant("one", false), item(ItemBody::Notice { text: "Stopped.".into() }), second.clone()],
+            vec![],
+        );
+        let rows = view.rows();
+        let stripes: Vec<(RowKind, Stripe)> = rows.iter().map(|row| (row.kind, row.stripe)).collect();
+        use RowKind::*;
+        assert_eq!(
+            stripes,
+            [
+                (Speaker, Stripe::User),
+                (Text, Stripe::User),
+                (Speaker, Stripe::Agent),
+                (Text, Stripe::Agent),
+                (Notice, Stripe::None),
+                (Turn, Stripe::None),
+                (Speaker, Stripe::User),
+                (Text, Stripe::User),
+            ]
+        );
+        // The line says when the turn began.
+        assert_eq!((rows[5].text.as_str(), rows[5].item.as_str()), ("2000", second.id.to_string().as_str()));
+    }
+
+    #[test]
+    fn work_sits_in_one_panel_and_the_answer_outside() {
+        let view = ChatView::open(
+            "Claude",
+            vec![
+                user("a"),
+                reasoning(),
+                assistant("Let me look.", false),
+                item(tool(ToolKind::FileRead, "src/ui.rs", "", "")),
+                item(tool(ToolKind::Command, "cargo test", "", "")),
+                assistant("Fixed.", false),
+            ],
+            vec![],
+        );
+        use RowKind::*;
+        assert_eq!(
+            panels(&view.rows()),
+            [
+                (Speaker, Panel::None),
+                (Text, Panel::None),
+                (Speaker, Panel::None),
+                (Thinking, Panel::Top),
+                (Text, Panel::Middle),
+                (Tool, Panel::Middle),
+                (Tool, Panel::Bottom),
+                (Text, Panel::None),
+            ]
+        );
+    }
+
+    #[test]
+    fn while_streaming_text_joins_the_panel_when_work_follows_it() {
+        let mut view = ChatView::new("Claude");
+        let mut rows = Vec::new();
+        apply(&mut rows, view.set_running(true));
+        for event in [user("a"), assistant("Let me look.", false)] {
+            apply(&mut rows, view.item_added(event));
+        }
+        // Newest text: the answer, for now.
+        assert_eq!(rows.last().map(|row| row.panel), Some(Panel::None));
+        let read = item(tool(ToolKind::FileRead, "a.rs", "", ""));
+        apply(&mut rows, view.item_added(read));
+        assert_eq!(rows, view.rows());
+        use RowKind::*;
+        assert_eq!(panels(&rows)[2..], [(Speaker, Panel::None), (Text, Panel::Top), (Tool, Panel::Bottom)]);
+        // A last word, then one more call (a to-do update): still work while it runs…
+        apply(&mut rows, view.item_added(assistant("Done.", false)));
+        apply(&mut rows, view.item_added(item(tool(ToolKind::Other, "TodoWrite", "", ""))));
+        assert_eq!(rows, view.rows());
+        assert_eq!(panels(&rows)[5..], [(Text, Panel::Middle), (Tool, Panel::Bottom)]);
+        // …and the answer once the turn ends.
+        apply(&mut rows, view.set_running(false));
+        assert_eq!(rows, view.rows());
+        assert_eq!(
+            panels(&rows)[2..],
+            [(Speaker, Panel::None), (Text, Panel::Top), (Tool, Panel::Bottom), (Text, Panel::None), (Tool, Panel::Only)]
+        );
+    }
+
+    #[test]
+    fn a_question_breaks_the_panel_and_what_introduces_it_is_full_size() {
+        let question = item(ItemBody::Question {
+            request: "r".into(),
+            questions: vec![],
+            state: RequestState::Pending,
+            answers: Default::default(),
+        });
+        let view = ChatView::open(
+            "Claude",
+            vec![
+                user("a"),
+                item(tool(ToolKind::FileRead, "a.rs", "", "")),
+                assistant("Which one?", false),
+                question,
+                item(tool(ToolKind::FileChange, "a.rs", "", "")),
+                assistant("Done.", false),
+            ],
+            vec![],
+        );
+        use RowKind::*;
+        assert_eq!(
+            panels(&view.rows())[2..],
+            [
+                (Speaker, Panel::None),
+                (Tool, Panel::Only),
+                (Text, Panel::None),
+                (Question, Panel::None),
+                (Tool, Panel::Only),
+                (Text, Panel::None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_the_agent_began_itself_keeps_the_answer_before_it() {
+        let mut view = ChatView::new("Claude");
+        let mut rows = Vec::new();
+        apply(&mut rows, view.set_running(true));
+        let agent = item(tool(ToolKind::Subagent, "Find it", "", ""));
+        for event in [user("a"), assistant("I've started an agent.", false), agent.clone()] {
+            apply(&mut rows, view.item_added(event));
+        }
+        apply(&mut rows, view.set_running(false));
+        // The subagent's own work nests under its row; it changes nothing outside.
+        apply(&mut rows, view.item_added(child(&agent, tool(ToolKind::Search, "fn main", "", ""))));
+        let turn = Item { created_at: 9, ..item(ItemBody::TurnStart) };
+        apply(&mut rows, view.set_running(true));
+        for event in [turn, item(tool(ToolKind::Command, "ls", "", "")), assistant("It found it.", false)] {
+            apply(&mut rows, view.item_added(event));
+        }
+        apply(&mut rows, view.set_running(false));
+        assert_eq!(rows, view.rows());
+        use RowKind::*;
+        assert_eq!(
+            panels(&rows)[2..],
+            [
+                (Speaker, Panel::None),
+                (Text, Panel::None),
+                (Tool, Panel::Only),
+                (Turn, Panel::None),
+                (Speaker, Panel::None),
+                (Tool, Panel::Only),
+                (Text, Panel::None),
+            ]
+        );
+    }
+
+    #[test]
+    fn images_on_disk_are_rows() {
+        let view = ChatView::open("Claude", vec![assistant("Look: ![the list](/tmp/a.png)", false)], vec![]);
+        let rows = view.rows();
+        let image = rows.iter().find(|row| row.kind == RowKind::Image).expect("an image row");
+        assert_eq!((image.text.as_str(), image.title.as_str(), image.stripe), ("/tmp/a.png", "the list", Stripe::Agent));
     }
 
     #[test]
@@ -837,7 +1252,9 @@ mod tests {
             vec![],
         );
         let rows = view.rows();
-        assert_eq!(kinds(&rows), [RowKind::Question, RowKind::Approval, RowKind::Error]);
+        // A question begins the agent's message like anything it says.
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Question, RowKind::Approval, RowKind::Error]);
+        let rows = &rows[1..];
         assert_eq!(rows[0].status, "answered");
         assert_eq!(rows[0].data["questions"][0]["multiSelect"], true);
         assert_eq!(rows[0].data["questions"][0]["options"][0]["label"], "Tea");
@@ -870,14 +1287,14 @@ mod tests {
     }
 
     fn project(title: &str, used: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used }
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2) }
     }
 
     fn thread(project: &Project, title: &str, active: Ts, state: ThreadState, needs_user: bool) -> ThreadView {
         let mut thread = thread_at(active);
         thread.project = project.id;
         thread.title = title.into();
-        ThreadView { thread, state, needs_user, failed: false }
+        ThreadView { thread, state, needs_user, failed: false, turn_running: false }
     }
 
     fn shape(rows: &[SideRow]) -> Vec<(SideKind, &str)> {

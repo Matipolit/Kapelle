@@ -47,10 +47,17 @@ RowLayout {
         Backend.setModel({ provider: root.choice.provider, model: root.choice.model, options: options })
     }
 
+    // Opens the list of models (`/model` with nothing after it).
+    function openModels() {
+        models.popup(modelButton, 0, -models.height)
+    }
+
     spacing: Kirigami.Units.smallSpacing
     visible: choice !== null && choice !== undefined
 
     QQC2.ToolButton {
+        id: modelButton
+
         text: root.model ? root.model.name : (root.choice ? root.choice.model : "")
         icon.name: "applications-science"
         onClicked: models.popup(this, 0, -models.height)

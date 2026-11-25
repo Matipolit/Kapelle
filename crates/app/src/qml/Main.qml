@@ -158,8 +158,25 @@ Kirigami.ApplicationWindow {
     Timer {
         running: window.shotPath !== ""
         interval: Number(window.argument("--shot-delay")) || 3000
+        // `--shot-up <pixels>`: the chat scrolled up that far first.
+        onTriggered: {
+            const up = Number(window.argument("--shot-up"))
+            if (up > 0) {
+                chat.scrollUp(up)
+                grab.start()
+            } else {
+                window.takeShot()
+            }
+        }
+    }
+    Timer {
+        id: grab
+        interval: 500
+        onTriggered: window.takeShot()
+    }
+    function takeShot() {
         // The page stack: the window's own root item can't be grabbed.
-        onTriggered: window.pageStack.grabToImage(function (result) {
+        window.pageStack.grabToImage(function (result) {
             if (!result.saveToFile(window.shotPath))
                 console.warn("couldn't save the picture to", window.shotPath)
             Qt.quit()
@@ -212,6 +229,8 @@ Kirigami.ApplicationWindow {
                     ChatView {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        id: chat
+
                         session: window.session
                         onEditRequested: text => composer.append(text)
                     }
@@ -223,6 +242,7 @@ Kirigami.ApplicationWindow {
                         session: window.session
                         drafts: window.drafts
                         onDraftChanged: (thread, text) => window.setDraft(thread, text)
+                        onRevealRequested: item => chat.reveal(item)
                     }
                 }
             }

@@ -250,7 +250,7 @@ mod tests {
     use crate::model::{ItemBody, ModelInfo, PermissionMode, Ts};
 
     fn project(at: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at }
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at, color: None }
     }
 
     fn item(thread: Id, text: &str) -> Item {
