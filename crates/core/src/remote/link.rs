@@ -481,7 +481,14 @@ impl Link {
         }
         let msg = match wire::decode::<ToLaptop>(body) {
             Ok(Decoded::Message(msg)) => msg,
-            Ok(Decoded::Skipped) => return,
+            // A result this build can't read still answers its call, or the call would wait forever.
+            Ok(Decoded::Skipped) => match wire::skipped_call(body) {
+                Some(call) => {
+                    let message = format!("The Kapelle on {} is newer than this one and answered in a way this one can't read; update this one.", self.config.name);
+                    return self.result(call, Outcome::Failed { message }).await;
+                }
+                None => return,
+            },
             Err(err) => return self.lost(format!("{} sent a message this Kapelle can't read: {err}", self.config.name)),
         };
         log::debug!("remote: from {}: {}", self.config.name, describe(&msg));

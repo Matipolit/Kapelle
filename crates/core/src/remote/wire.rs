@@ -274,6 +274,19 @@ pub fn decode<T: for<'a> Decode<'a, ()>>(bytes: &[u8]) -> Result<Decoded<T>, min
     }
 }
 
+/// The call id of a skipped frame that is a call (`ToPc::Call`) or a result (`ToLaptop::Result`)
+/// holding something this build doesn't know, so the call can still be answered.
+pub fn skipped_call(body: &[u8]) -> Option<CallId> {
+    // A variant is `[index, [fields...]]`; both are variant 0, and their first field is the call's id.
+    let mut decoder = minicbor::Decoder::new(body);
+    decoder.array().ok()?;
+    if decoder.u32().ok()? != 0 {
+        return None;
+    }
+    decoder.array().ok()?;
+    id_cbor::decode(&mut decoder, &mut ()).ok()
+}
+
 pub fn encode<T: Encode<()>>(msg: &T) -> Vec<u8> {
     // Writing to a Vec cannot fail.
     minicbor::to_vec(msg).unwrap_or_default()
@@ -494,6 +507,15 @@ mod tests {
         assert_eq!(decode::<ToLaptop>(&bytes).unwrap(), Decoded::Skipped);
         let known = minicbor::to_vec(ToLaptopV2::Result { call: id(1), outcome: Outcome::Expired }).unwrap();
         assert_eq!(decode::<ToLaptop>(&known).unwrap(), Decoded::Message(ToLaptop::Result { call: id(1), outcome: Outcome::Expired }));
+    }
+
+    #[test]
+    fn the_id_of_a_call_or_result_this_build_does_not_know_is_found() {
+        let call = id(4);
+        assert_eq!(skipped_call(&encode(&ToPc::Call { call, request: Request::Ping })), Some(call));
+        assert_eq!(skipped_call(&encode(&ToLaptop::Result { call, outcome: Outcome::Expired })), Some(call));
+        assert_eq!(skipped_call(&encode(&ToPc::Cancel { call })), None);
+        assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
     }
 
     #[test]

@@ -538,7 +538,7 @@ async fn read_messages(key: u64, laptop: Id, mut reader: OwnedReadHalf, events: 
                 let _ = events.send(Event::Message { key, laptop, msg });
             }
             Ok(Decoded::Skipped) => {
-                if let Some(call) = unknown_call(&body) {
+                if let Some(call) = wire::skipped_call(&body) {
                     let _ = events.send(Event::Unknown { laptop, call });
                 }
             }
@@ -549,18 +549,6 @@ async fn read_messages(key: u64, laptop: Id, mut reader: OwnedReadHalf, events: 
         }
     }
     let _ = events.send(Event::Gone { key });
-}
-
-/// The call id of a skipped frame that is a `ToPc::Call` with a request this build doesn't know.
-fn unknown_call(body: &[u8]) -> Option<CallId> {
-    // A variant is `[index, [fields...]]`, and a call's first field is its id.
-    let mut decoder = minicbor::Decoder::new(body);
-    decoder.array().ok()?;
-    if decoder.u32().ok()? != 0 {
-        return None;
-    }
-    decoder.array().ok()?;
-    wire::id_cbor::decode(&mut decoder, &mut ()).ok()
 }
 
 /// A job's output on its way to one connection.
@@ -660,13 +648,5 @@ mod tests {
         assert_eq!(pretty_name("NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 43 (KDE Plasma)\"\n"), Some("Fedora Linux 43 (KDE Plasma)".into()));
         assert_eq!(pretty_name("PRETTY_NAME=Arch Linux\n"), Some("Arch Linux".into()));
         assert_eq!(pretty_name("NAME=x\n"), None);
-    }
-
-    #[test]
-    fn the_id_of_a_call_this_build_does_not_know_is_found() {
-        let call = Id::new();
-        let known = wire::encode(&ToPc::Call { call, request: Request::Ping });
-        assert_eq!(unknown_call(&known), Some(call));
-        assert_eq!(unknown_call(&wire::encode(&ToPc::Cancel { call })), None);
     }
 }
