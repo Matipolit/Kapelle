@@ -1,6 +1,7 @@
 //! Everything of Kapelle that isn't the window: the model, the store, the
 //! agents and the service that runs them. Nothing here depends on Qt.
 
+pub mod agent;
 pub mod config;
 pub mod markdown;
 pub mod model;
