@@ -353,6 +353,24 @@ async fn another_machine_is_refused_and_told_nothing() {
 }
 
 #[tokio::test]
+async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (r, w) = answer(&mut ends, pc_hello()).await;
+    assert_eq!(event(&mut events).await, LinkEvent::Connected { machine: MACHINE, kapelle: "0.1.0".into() });
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    let (_call, _result) = link.call(Request::Ping);
+    link.reconnect_now();
+    let other = Hello { machine: Id::new(), ..pc_hello() };
+    let (mut r, _w) = answer(&mut ends, other).await;
+    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+    assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into() });
+    assert_eq!(r.laptop_says().await, None, "nothing sent; the connection is closed");
+}
+
+#[tokio::test]
 async fn results_are_taken_once_and_only_ours_are_acked() {
     let (pc, mut ends) = FakePc::new();
     let (sender, mut events) = unbounded_channel();

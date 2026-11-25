@@ -148,7 +148,8 @@ pub struct LinkConfig {
     pub name: String,
     /// This machine's id, the same on every connection.
     pub local_machine: Id,
-    /// The id the PC answered with before; a PC answering with another is refused.
+    /// The id the PC answered with before; a PC answering with another is refused. `None`: the
+    /// first id the link meets, which it then keeps.
     pub expected: Option<Id>,
     /// This Kapelle's version.
     pub kapelle: String,
@@ -367,6 +368,8 @@ impl Link {
         if self.config.expected.is_some_and(|expected| expected != theirs.machine) {
             return self.refuse(format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again."));
         }
+        // From now on this link talks to this computer alone.
+        self.config.expected.get_or_insert(theirs.machine);
         self.failures = 0;
         let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
