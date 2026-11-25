@@ -308,6 +308,79 @@ async fn a_watcher_gets_every_byte_before_the_end() {
     .await;
 }
 
+/// Starts a job whose output is far more than a socket holds, watches it on `w` without reading,
+/// and returns once `other`, a second laptop's connection, has heard that the job ended: by then the
+/// first connection's writer has been told too, with output still unsent.
+async fn watch_a_job_that_ends_unread(dir: &Path, r: &mut FramedRead, w: &mut FramedWrite, other: &mut FramedRead) -> Id {
+    w.send(&ToPc::Call { call: call_id(), request: run_job(dir, "head -c 4000000 /dev/zero", false) }).await;
+    let job = started(r.result().await.1);
+    w.send(&ToPc::Watch { job, from: 0 }).await;
+    loop {
+        match other.next().await.expect("a message before the end") {
+            ToLaptop::JobEnded { job: info } if info.id == job => return job,
+            _ => {}
+        }
+    }
+}
+
+/// Reads until the result of `ping`, and says how many `JobEnded` of `job` came before it.
+async fn ends_before_pong(r: &mut FramedRead, job: Id, ping: Id) -> usize {
+    let mut ends = 0;
+    loop {
+        match r.next().await.expect("a message before the end") {
+            ToLaptop::JobEnded { job: info } if info.id == job => ends += 1,
+            ToLaptop::Result { call, .. } if call == ping => return ends,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn unwatching_a_job_whose_end_waits_behind_its_output_still_sends_the_end() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (mut other, _other_w) = raw_client(&paths, Id::new()).await;
+        let job = watch_a_job_that_ends_unread(dir.path(), &mut r, &mut w, &mut other).await;
+        w.send(&ToPc::Unwatch { job }).await;
+        let ping = call_id();
+        w.send(&ToPc::Call { call: ping, request: Request::Ping }).await;
+        assert_eq!(ends_before_pong(&mut r, job, ping).await, 1, "the job's end, once");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn watching_again_a_job_whose_end_waits_behind_its_output_still_sends_the_end_once() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (mut other, _other_w) = raw_client(&paths, Id::new()).await;
+        let job = watch_a_job_that_ends_unread(dir.path(), &mut r, &mut w, &mut other).await;
+        w.send(&ToPc::Watch { job, from: 3_999_000 }).await;
+        let mut ends = 0;
+        let mut last = 0;
+        loop {
+            match r.next().await.expect("a message before the end") {
+                ToLaptop::Output { job: of, from, bytes } if of == job => last = last.max(from + bytes.len() as u64),
+                ToLaptop::JobEnded { job: info } if info.id == job => {
+                    ends += 1;
+                    assert_eq!(last, 4_000_000, "the end comes after the last piece");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let ping = call_id();
+        w.send(&ToPc::Call { call: ping, request: Request::Ping }).await;
+        ends += ends_before_pong(&mut r, job, ping).await;
+        assert_eq!(ends, 1, "the job's end, once");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_request_this_pc_does_not_know_is_answered() {
     local(async {
