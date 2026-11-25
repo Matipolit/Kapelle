@@ -86,7 +86,8 @@ machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
 | Idle service on rtx: RSS | 33.1 MB (29.9 file, 3.1 anon) |
 | Idle service on rtx: PSS | 9.0 MB (5.8 file, 3.1 anon) |
 | Idle service on rtx: threads, wake-ups in 60 s | 1 thread, 0 (15 voluntary switches before and after) |
-| Job survives the laptop's lid closing (Step 4) | PLACEHOLDER: the controller fills in the result of `link_probe rtx run 'sleep 120; echo survived'` |
+| Job and the laptop's lid closed (Step 4) | `sleep 300` job, lid closed, laptop slept about 19 s: no disconnect, result arrived (`survived`, exit 0) at 281.3 s on the probe's clock; 22:58-23:03 |
+| Link after its ssh child was killed (`sleep 40` job) | disconnected at 9.8 s, connected again 1.1 s later, result at 40.2 s, job ran once |
 
 ### Against the targets
 
