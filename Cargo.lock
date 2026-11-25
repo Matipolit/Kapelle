@@ -557,9 +557,12 @@ dependencies = [
  "cxx-build",
  "env_logger",
  "kapelle-core",
+ "libc",
  "log",
  "qtbridge",
  "qtbridge-build-utils",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

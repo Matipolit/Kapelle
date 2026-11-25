@@ -8,10 +8,15 @@ kapelle-core = { path = "../core" }
 qtbridge = { version = "0.4.1", features = ["serde_json"] }
 # The C++ side of handing Qt the QML compiled ahead of time (`src/qml_cache.rs`).
 cxx = "1"
+libc = "0.2"
 log = "0.4"
+serde_json = "1"
 env_logger = "0.11"
 
 [build-dependencies]
 cxx-build = "1"
 # What qtbridge itself builds its C++ with: finds the Qt it uses.
 qtbridge-build-utils = "0.4.1"
+
+[dev-dependencies]
+tempfile = "3"

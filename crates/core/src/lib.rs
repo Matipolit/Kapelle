@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod demo;
 pub mod markdown;
 pub mod model;
 pub mod protocol;

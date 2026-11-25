@@ -1,15 +1,36 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import kapelle
 
 Kirigami.ApplicationWindow {
     id: window
 
-    title: "Kapelle"
+    readonly property var session: Backend.session
+
+    title: session.threadTitle !== "" ? session.threadTitle + " — Kapelle" : "Kapelle"
     visible: true
     width: 1100
     height: 720
+
+    // Shown, in front and focused: when Kapelle is started a second time.
+    function showWindow() {
+        if (visibility === Window.Minimized)
+            showNormal()
+        else
+            show()
+        raise()
+        requestActivate()
+    }
+
+    Connections {
+        target: window.session
+
+        function onShowRequested() {
+            window.showWindow()
+        }
+    }
 
     // `--shot <file.png>`: a picture of the window after `--shot-delay <ms>`
     // (3 s if not given), then quit. For looking at the window without a
@@ -37,21 +58,46 @@ Kirigami.ApplicationWindow {
     pageStack.initialPage: Kirigami.Page {
         padding: 0
 
-        SplitView {
+        QQC2.SplitView {
             anchors.fill: parent
 
-            Pane {
-                SplitView.preferredWidth: Kirigami.Units.gridUnit * 16
-                SplitView.minimumWidth: Kirigami.Units.gridUnit * 10
+            QQC2.Pane {
+                QQC2.SplitView.preferredWidth: Kirigami.Units.gridUnit * 16
+                QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 10
+                padding: 0
+
+                Sidebar {
+                    anchors.fill: parent
+                    session: window.session
+                }
             }
 
-            Pane {
-                SplitView.fillWidth: true
+            QQC2.Pane {
+                QQC2.SplitView.fillWidth: true
+                padding: 0
 
-                Kirigami.PlaceholderMessage {
-                    anchors.centerIn: parent
-                    width: parent.width - Kirigami.Units.gridUnit * 4
-                    text: "No thread open"
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        Layout.margins: Kirigami.Units.smallSpacing
+                        type: Kirigami.MessageType.Error
+                        text: window.session.problem
+                        visible: text !== ""
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Kirigami.PlaceholderMessage {
+                            anchors.centerIn: parent
+                            width: parent.width - Kirigami.Units.gridUnit * 4
+                            text: window.session.threadId === "" ? "No thread open" : window.session.threadTitle
+                        }
+                    }
                 }
             }
         }
