@@ -1,13 +1,13 @@
 //! Sending a message, and what comes back from the agent: items that
 //! start, grow and finish, and turns that end.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
 use super::{Internal, Service};
-use crate::agent::{AgentError, AgentEvent, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
+use crate::agent::{AgentError, AgentEvent, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread, ThreadState, TitleSource,
     ToolStatus, first_line_title, thread_state,
@@ -74,6 +74,8 @@ pub(super) struct Session {
     pub last_active: Instant,
     /// It was told to end.
     pub closing: bool,
+    /// The model, its options and the permission mode it was started with.
+    pub started_with: (ModelChoice, PermissionMode),
 }
 
 /// How long after its background work ended an agent is given to begin
@@ -105,7 +107,7 @@ impl Service {
         }
         let now = self.clock.now();
         let is_new = !self.threads.contains_key(&thread);
-        let entry = self.threads.entry(thread).or_insert_with(|| Thread {
+        self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
             project: project.id,
             title: first_line_title(&text),
@@ -119,12 +121,9 @@ impl Service {
             settled_at: None,
             unsettled_at: None,
         });
-        entry.model = model;
-        entry.permission_mode = permission_mode;
+        self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
             // The agent is busy: the message waits its turn.
-            let stored = self.store.put_thread(&self.threads[&thread]);
-            self.check(stored);
             return self.enqueue(thread, text);
         }
         if let Err(message) = self.deliver(thread, &text) {
@@ -135,7 +134,10 @@ impl Service {
                 let undone = self.store.delete_thread(thread);
                 self.check(undone);
             }
-            refuse(self, text, message);
+            return refuse(self, text, message);
+        }
+        if is_new {
+            self.request_title(thread, text, false);
         }
     }
 
@@ -152,6 +154,7 @@ impl Service {
         }
         known.last_activity_at = now;
         let project = known.project;
+        let picked = (known.model.clone(), known.permission_mode);
         let item = Item {
             id: Id::new(),
             thread,
@@ -164,6 +167,15 @@ impl Service {
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
         if self.check(stored).is_none() {
             return Err("The message couldn't be saved.".into());
+        }
+        // A process started with another model or mode is ended: the next one
+        // carries the conversation on with what is picked now.
+        if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut())
+            && !session.closing
+            && session.started_with != picked
+        {
+            session.closing = true;
+            session.handle.send(SessionCommand::Close);
         }
         // A process that was told to end is as good as gone.
         let fresh = self.live.get(&thread).and_then(|live| live.session.as_ref()).is_none_or(|session| session.closing);
@@ -210,6 +222,7 @@ impl Service {
             resume: known.session.clone(),
             new_session: Id::new(),
         };
+        let started_with = (known.model.clone(), known.permission_mode);
         let (events, mut receiver) = unbounded_channel();
         let handle = adapter.start(spec, events)?;
         let epoch = self.next_epoch;
@@ -233,6 +246,7 @@ impl Service {
             turn_expected: None,
             last_active: Instant::now(),
             closing: false,
+            started_with,
         });
         Ok(())
     }
@@ -419,6 +433,68 @@ impl Service {
                 log::error!("{err}");
             }
         }
+    }
+
+    /// The user's answer to a question the agent asked.
+    pub(super) fn answer_question(&mut self, thread: Id, item: Id, answers: BTreeMap<String, Vec<String>>) {
+        self.answer(thread, item, |body| match body {
+            ItemBody::Question { request, state, answers: given, .. } if *state == RequestState::Pending => {
+                *state = RequestState::Answered;
+                *given = answers.clone();
+                Some((request.clone(), Answer::Questions(answers)))
+            }
+            _ => None,
+        });
+    }
+
+    /// The user's yes or no to a tool the agent wants to run.
+    pub(super) fn answer_approval(&mut self, thread: Id, item: Id, allow: bool) {
+        self.answer(thread, item, |body| match body {
+            ItemBody::Approval { request, state, .. } if *state == ApprovalState::Pending => {
+                *state = if allow { ApprovalState::Allowed } else { ApprovalState::Denied };
+                let answer = if allow { Answer::Allow } else { Answer::Deny { message: "The user said no.".into() } };
+                Some((request.clone(), answer))
+            }
+            _ => None,
+        });
+    }
+
+    /// Answers a waiting item: `resolve` marks it answered and says what
+    /// to tell the agent, or `None` if the item isn't waiting for this.
+    fn answer(&mut self, thread: Id, item: Id, resolve: impl FnOnce(&mut ItemBody) -> Option<(String, Answer)>) {
+        let is_open = self.open == Some(thread);
+        let now = self.clock.now();
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
+        let Some(waiting) = session.active.get_mut(&item) else { return };
+        let Some((request, answer)) = resolve(&mut waiting.body) else { return };
+        waiting.updated_at = now;
+        let answered = waiting.clone();
+        session.active.remove(&item);
+        session.last_active = Instant::now();
+        session.handle.send(SessionCommand::Answer { request, answer });
+        let stored = self.store.update_item(&answered);
+        if is_open {
+            (self.sink)(Event::ItemChanged { item: answered });
+        }
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    /// The model, its options and the permission mode for a thread's next
+    /// message. A thread that has a conversation stays with its provider.
+    pub(super) fn set_thread_options(&mut self, thread: Id, model: ModelChoice, permission_mode: PermissionMode) {
+        let Some(known) = self.threads.get(&thread) else { return };
+        if known.model == model && known.permission_mode == permission_mode {
+            return;
+        }
+        if model.provider != known.provider && known.session.is_some() {
+            return;
+        }
+        self.change_thread(thread, |known| {
+            known.provider = model.provider.clone();
+            known.model = model;
+            known.permission_mode = permission_mode;
+        });
     }
 
     /// Adds an item of Kapelle's own to the end of a thread.

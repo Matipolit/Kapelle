@@ -26,6 +26,7 @@ use crate::store::{Store, StoreResult};
 
 mod lifetime;
 mod queue;
+pub mod titles;
 mod turns;
 
 use turns::Live;
@@ -128,6 +129,8 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
 pub(crate) enum Internal {
     /// From a thread's agent. `epoch` tells its processes apart.
     Agent { thread: Id, epoch: u64, event: AgentEvent },
+    /// The title model answered, or couldn't.
+    Titled { thread: Id, replace: bool, result: Result<String, AgentError> },
     /// An adapter said what it offers, or why it can't.
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
 }
@@ -243,14 +246,22 @@ impl Service {
                 self.send(thread, project, text, model, permission_mode)
             }
             Command::Stop { thread } => self.stop(thread),
+            Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
+            Command::AnswerApproval { thread, item, allow } => self.answer_approval(thread, item, allow),
+            Command::SetThreadOptions { thread, model, permission_mode } => {
+                self.set_thread_options(thread, model, permission_mode);
+            }
+            Command::RenameThread { thread, title } => self.rename_thread(thread, title),
+            Command::RegenerateTitle { thread } => self.regenerate_title(thread),
+            Command::SetTitleModel { model } => self.set_title_model(model),
             Command::Settle { thread } => self.settle(thread),
             Command::Unsettle { thread } => self.unsettle(thread),
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
             Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
-            // The rest arrives with the tasks that give it meaning.
-            _ => {}
+            // Files are read for the reader (a later task); the loop itself handles Shutdown.
+            Command::ReadFile { .. } | Command::Shutdown => {}
         }
     }
 
@@ -258,6 +269,10 @@ impl Service {
         match event {
             Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
             Internal::Described { provider, result } => self.described(provider, result),
+            Internal::Titled { thread, replace, result } => match result {
+                Ok(raw) => self.titled(thread, replace, raw),
+                Err(err) => log::warn!("no title was written: {err}"),
+            },
         }
     }
 
@@ -437,10 +452,5 @@ impl Service {
                 None
             }
         }
-    }
-
-    #[allow(dead_code)]
-    fn config_file(&self) -> &std::path::Path {
-        &self.paths.config_file
     }
 }

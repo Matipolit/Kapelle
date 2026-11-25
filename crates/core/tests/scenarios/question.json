@@ -1,0 +1,5 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "question-multi", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "question-multi", "until": {"type": "control_request"}},
+  {"expect": {"type": "control_response"}}, {"replay": "question-multi"}
+]}
