@@ -2,6 +2,7 @@
 //! agents and the service that runs them. Nothing here depends on Qt.
 
 pub mod config;
+pub mod markdown;
 pub mod model;
 pub mod protocol;
 pub mod store;
