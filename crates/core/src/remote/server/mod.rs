@@ -582,13 +582,16 @@ async fn write_messages(mut writer: OwnedWriteHalf, mut outgoing: UnboundedRecei
                 None => return,
                 Some(Out::Send(msg)) => msg,
                 Some(Out::Watch { job, output, ended }) => {
+                    // A job's end held for the watch this one replaces still goes out after its output.
+                    let ended = ended.or_else(|| watches.remove(&job).and_then(|watching| watching.ended));
                     watches.insert(job, Watching { output, ended });
                     continue;
                 }
-                Some(Out::Unwatch(job)) => {
-                    watches.remove(&job);
-                    continue;
-                }
+                // Its output stops, but not the end the laptop was owed.
+                Some(Out::Unwatch(job)) => match watches.remove(&job).and_then(|watching| watching.ended) {
+                    Some(info) => ToLaptop::JobEnded { job: info },
+                    None => continue,
+                },
                 Some(Out::Ended(info)) => match watches.get_mut(&info.id) {
                     Some(watching) => {
                         watching.ended = Some(info);
