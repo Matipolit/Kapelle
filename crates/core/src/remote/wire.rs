@@ -1,0 +1,507 @@
+//! The protocol's messages. Every field and variant is numbered and a number is never reused; what
+//! is added after version 1 is an `Option` or has a default, and a variant this build doesn't know
+//! is skipped, not an error.
+
+use std::fmt::Debug;
+
+use minicbor::bytes::ByteVec;
+use minicbor::{Decode, Encode};
+
+use crate::model::{Id, Ts};
+
+/// The first frame each side sends. Its fields are fixed forever.
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct Hello {
+    /// The machine the sender runs on.
+    #[n(0)]
+    #[cbor(with = "id_cbor")]
+    pub machine: Id,
+    #[n(1)]
+    pub kapelle: String,
+    #[n(2)]
+    pub protocol: u32,
+}
+
+pub type CallId = Id;
+pub type JobId = Id;
+
+/// From the laptop to the service.
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum ToPc {
+    #[n(0)]
+    Call {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        call: CallId,
+        #[n(1)]
+        request: Request,
+    },
+    /// The laptop has the results of these calls and the service may forget them.
+    #[n(1)]
+    Ack {
+        #[n(0)]
+        #[cbor(with = "id_vec")]
+        calls: Vec<CallId>,
+    },
+    #[n(2)]
+    Cancel {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        call: CallId,
+    },
+    /// Stream a job's output from this offset on.
+    #[n(3)]
+    Watch {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+        #[n(1)]
+        from: u64,
+    },
+    #[n(4)]
+    Unwatch {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+    },
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum Request {
+    #[n(0)]
+    Ping,
+    #[n(1)]
+    Status,
+    #[n(2)]
+    RunJob {
+        #[n(0)]
+        dir: String,
+        #[n(1)]
+        command: String,
+        #[n(2)]
+        label: String,
+        #[n(3)]
+        #[cbor(with = "id_opt")]
+        thread: Option<Id>,
+        #[n(4)]
+        foreground: bool,
+    },
+    #[n(3)]
+    StopJob {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+    },
+    #[n(4)]
+    ListJobs {
+        #[n(0)]
+        ended_since: Option<Ts>,
+    },
+    #[n(5)]
+    ReadOutput {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+        #[n(1)]
+        from: u64,
+        #[n(2)]
+        max: u32,
+    },
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum Reply {
+    #[n(0)]
+    Pong,
+    #[n(1)]
+    Status(#[n(0)] MachineStatus),
+    #[n(2)]
+    JobStarted {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+    },
+    /// A foreground job ended: how, and the end of its output.
+    #[n(3)]
+    JobFinished {
+        #[n(0)]
+        job: JobInfo,
+        #[n(1)]
+        tail: ByteVec,
+    },
+    #[n(4)]
+    Jobs {
+        #[n(0)]
+        jobs: Vec<JobInfo>,
+    },
+    #[n(5)]
+    Output {
+        #[n(0)]
+        from: u64,
+        #[n(1)]
+        bytes: ByteVec,
+        #[n(2)]
+        ended: bool,
+    },
+    #[n(6)]
+    Stopped,
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum Outcome {
+    #[n(0)]
+    Done(#[n(0)] Reply),
+    #[n(1)]
+    Failed {
+        #[n(0)]
+        message: String,
+    },
+    /// The service no longer has the call's result.
+    #[n(2)]
+    Expired,
+}
+
+/// From the service to the laptop.
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum ToLaptop {
+    #[n(0)]
+    Result {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        call: CallId,
+        #[n(1)]
+        outcome: Outcome,
+    },
+    #[n(1)]
+    Output {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        job: JobId,
+        #[n(1)]
+        from: u64,
+        #[n(2)]
+        bytes: ByteVec,
+    },
+    #[n(2)]
+    JobEnded {
+        #[n(0)]
+        job: JobInfo,
+    },
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct MachineStatus {
+    #[n(0)]
+    pub kapelle: String,
+    #[n(1)]
+    pub os: String,
+    #[n(2)]
+    pub cpus: u32,
+    /// Whether the service keeps running after its ssh session ends.
+    #[n(3)]
+    pub lingering: bool,
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct JobInfo {
+    #[n(0)]
+    #[cbor(with = "id_cbor")]
+    pub id: JobId,
+    #[n(1)]
+    pub dir: String,
+    #[n(2)]
+    pub command: String,
+    #[n(3)]
+    pub label: String,
+    #[n(4)]
+    #[cbor(with = "id_opt")]
+    pub thread: Option<Id>,
+    #[n(5)]
+    pub started_at: Ts,
+    #[n(6)]
+    pub status: JobStatus,
+    #[n(7)]
+    pub output_bytes: u64,
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum JobStatus {
+    #[n(0)]
+    Running,
+    #[n(1)]
+    Exited {
+        #[n(0)]
+        code: i32,
+        #[n(1)]
+        ended_at: Ts,
+    },
+    #[n(2)]
+    Killed {
+        #[n(0)]
+        signal: i32,
+        #[n(1)]
+        ended_at: Ts,
+    },
+    /// The service restarted and the job's process is gone.
+    #[n(3)]
+    Lost {
+        #[n(0)]
+        noticed_at: Ts,
+    },
+    #[n(4)]
+    EndedUnknown {
+        #[n(0)]
+        ended_at: Ts,
+    },
+}
+
+/// A decoded frame: the message, or a variant this build doesn't know.
+#[derive(Debug, PartialEq)]
+pub enum Decoded<T> {
+    Message(T),
+    Skipped,
+}
+
+/// Decodes a message. A variant this build doesn't know gives `Skipped`.
+pub fn decode<T: for<'a> Decode<'a, ()>>(bytes: &[u8]) -> Result<Decoded<T>, minicbor::decode::Error> {
+    match minicbor::decode::<T>(bytes) {
+        Ok(m) => Ok(Decoded::Message(m)),
+        Err(e) if e.is_unknown_variant() => {
+            log::debug!("remote: skipped a message of an unknown kind: {e}");
+            Ok(Decoded::Skipped)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn encode<T: Encode<()>>(msg: &T) -> Vec<u8> {
+    // Writing to a Vec cannot fail.
+    minicbor::to_vec(msg).unwrap_or_default()
+}
+
+/// The `#[cbor(with = "id_cbor")]` codec: an id is a 16-byte string.
+pub mod id_cbor {
+    use minicbor::decode::{Decoder, Error};
+    use minicbor::encode::{Encoder, Write};
+    use uuid::Uuid;
+
+    use crate::model::Id;
+
+    pub fn encode<C, W: Write>(id: &Id, e: &mut Encoder<W>, _: &mut C) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.bytes(id.0.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn decode<C>(d: &mut Decoder<'_>, _: &mut C) -> Result<Id, Error> {
+        let bytes = d.bytes()?;
+        let arr: [u8; 16] = bytes.try_into().map_err(|_| Error::message("an id is 16 bytes"))?;
+        Ok(Id(Uuid::from_bytes(arr)))
+    }
+}
+
+/// The same for an optional id.
+pub mod id_opt {
+    use minicbor::decode::{Decoder, Error};
+    use minicbor::encode::{Encoder, Write};
+
+    use crate::model::Id;
+
+    pub fn encode<C, W: Write>(id: &Option<Id>, e: &mut Encoder<W>, ctx: &mut C) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match id {
+            Some(id) => super::id_cbor::encode(id, e, ctx),
+            None => {
+                e.null()?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn decode<C>(d: &mut Decoder<'_>, ctx: &mut C) -> Result<Option<Id>, Error> {
+        if d.datatype()? == minicbor::data::Type::Null {
+            d.null()?;
+            return Ok(None);
+        }
+        super::id_cbor::decode(d, ctx).map(Some)
+    }
+
+    pub fn is_nil(id: &Option<Id>) -> bool {
+        id.is_none()
+    }
+}
+
+/// The same for a list of ids.
+pub mod id_vec {
+    use minicbor::decode::{Decoder, Error};
+    use minicbor::encode::{Encoder, Write};
+
+    use crate::model::Id;
+
+    pub fn encode<C, W: Write>(ids: &Vec<Id>, e: &mut Encoder<W>, ctx: &mut C) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.array(ids.len() as u64)?;
+        for id in ids {
+            super::id_cbor::encode(id, e, ctx)?;
+        }
+        Ok(())
+    }
+
+    pub fn decode<C>(d: &mut Decoder<'_>, ctx: &mut C) -> Result<Vec<Id>, Error> {
+        let Some(n) = d.array()? else { return Err(Error::message("an id list has a length")) };
+        (0..n).map(|_| super::id_cbor::decode(d, ctx)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u8) -> Id {
+        Id(uuid::Uuid::from_bytes([n; 16]))
+    }
+
+    fn info(n: u8, status: JobStatus) -> JobInfo {
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42 }
+    }
+
+    fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
+        let bytes = encode(&v);
+        assert_eq!(decode::<T>(&bytes).unwrap(), Decoded::Message(v));
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        round(Hello { machine: id(1), kapelle: "0.1.0".into(), protocol: 1 });
+        let requests = vec![
+            Request::Ping,
+            Request::Status,
+            Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: Some(id(2)), foreground: true },
+            Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: None, foreground: false },
+            Request::StopJob { job: id(3) },
+            Request::ListJobs { ended_since: Some(5) },
+            Request::ListJobs { ended_since: None },
+            Request::ReadOutput { job: id(3), from: 7, max: 100 },
+        ];
+        for r in &requests {
+            round(r.clone());
+            round(ToPc::Call { call: id(4), request: r.clone() });
+        }
+        round(ToPc::Ack { calls: vec![id(1), id(2)] });
+        round(ToPc::Ack { calls: vec![] });
+        round(ToPc::Cancel { call: id(5) });
+        round(ToPc::Watch { job: id(6), from: 99 });
+        round(ToPc::Unwatch { job: id(6) });
+
+        let statuses = vec![
+            JobStatus::Running,
+            JobStatus::Exited { code: -1, ended_at: 10 },
+            JobStatus::Killed { signal: 9, ended_at: 11 },
+            JobStatus::Lost { noticed_at: 12 },
+            JobStatus::EndedUnknown { ended_at: 13 },
+        ];
+        for s in &statuses {
+            round(s.clone());
+        }
+        let replies = vec![
+            Reply::Pong,
+            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true }),
+            Reply::JobStarted { job: id(7) },
+            Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
+            Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect() },
+            Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
+            Reply::Stopped,
+        ];
+        for r in &replies {
+            round(r.clone());
+            round(Outcome::Done(r.clone()));
+        }
+        round(Outcome::Failed { message: "no such folder".into() });
+        round(Outcome::Expired);
+        for o in [Outcome::Expired, Outcome::Done(Reply::Pong), Outcome::Failed { message: "x".into() }] {
+            round(ToLaptop::Result { call: id(1), outcome: o });
+        }
+        round(ToLaptop::Output { job: id(2), from: 0, bytes: ByteVec::from(vec![0, 255]) });
+        round(ToLaptop::JobEnded { job: info(3, JobStatus::Running) });
+    }
+
+    #[test]
+    fn ids_are_sixteen_bytes() {
+        let machine = Id(uuid::Uuid::from_bytes([0xab; 16]));
+        let bytes = encode(&Hello { machine, kapelle: "0.1.0".into(), protocol: 1 });
+        let mut want = vec![0x50];
+        want.extend([0xab; 16]);
+        assert!(bytes.windows(want.len()).any(|w| w == want.as_slice()), "{bytes:02x?}");
+    }
+
+    #[test]
+    fn output_is_bytes_not_text() {
+        let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![0xff, 0x00, 0xfe]), ended: false };
+        let bytes = encode(&msg);
+        assert!(bytes.windows(4).any(|w| w == [0x43, 0xff, 0x00, 0xfe]), "{bytes:02x?}");
+        round(msg);
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    struct JobInfoV2 {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        id: JobId,
+        #[n(1)]
+        dir: String,
+        #[n(2)]
+        command: String,
+        #[n(3)]
+        label: String,
+        #[n(4)]
+        #[cbor(with = "id_opt")]
+        thread: Option<Id>,
+        #[n(5)]
+        started_at: Ts,
+        #[n(6)]
+        status: JobStatus,
+        #[n(7)]
+        output_bytes: u64,
+        #[n(8)]
+        gpu: String,
+    }
+
+    #[test]
+    fn newer_fields_are_skipped() {
+        let v1 = info(1, JobStatus::Exited { code: 2, ended_at: 3 });
+        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, gpu: "rtx".into() };
+        let bytes = minicbor::to_vec(&v2).unwrap();
+        assert_eq!(decode::<JobInfo>(&bytes).unwrap(), Decoded::Message(v1));
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    enum ToLaptopV2 {
+        #[n(0)]
+        Result {
+            #[n(0)]
+            #[cbor(with = "id_cbor")]
+            call: CallId,
+            #[n(1)]
+            outcome: Outcome,
+        },
+        #[n(3)]
+        ScreenChanged {
+            #[n(0)]
+            width: u32,
+        },
+    }
+
+    #[test]
+    fn newer_messages_are_skipped() {
+        let bytes = minicbor::to_vec(ToLaptopV2::ScreenChanged { width: 100 }).unwrap();
+        assert_eq!(decode::<ToLaptop>(&bytes).unwrap(), Decoded::Skipped);
+        let known = minicbor::to_vec(ToLaptopV2::Result { call: id(1), outcome: Outcome::Expired }).unwrap();
+        assert_eq!(decode::<ToLaptop>(&known).unwrap(), Decoded::Message(ToLaptop::Result { call: id(1), outcome: Outcome::Expired }));
+    }
+
+    #[test]
+    fn hello_never_changes() {
+        let bytes = encode(&Hello { machine: id(0x11), kapelle: "0.1.0".into(), protocol: 1 });
+        let mut pinned = vec![0x83, 0x50];
+        pinned.extend([0x11; 16]);
+        pinned.extend([0x65, 0x30, 0x2e, 0x31, 0x2e, 0x30, 0x01]);
+        assert_eq!(bytes, pinned, "{bytes:02x?}");
+    }
+}
