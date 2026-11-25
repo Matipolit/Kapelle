@@ -414,26 +414,55 @@ async fn output_is_passed_on_once_and_watched_again_from_where_it_was() {
     assert!(timeout(Duration::from_millis(200), r.laptop_says()).await.is_err(), "no watch sent");
 }
 
-#[tokio::test]
-async fn a_call_older_than_the_pc_keeps_results_is_given_up_not_run_again() {
+const DAY_MS: i64 = 86_400_000;
+
+/// A link with a clock the test moves, keeping results for one day, and the PC's first connection.
+async fn link_with_clock() -> (kapelle_core::remote::link::LinkHandle, Arc<TestClock>, UnboundedReceiver<UnixStream>, UnboundedReceiver<LinkEvent>, (FramedRead, FramedWrite)) {
     let (pc, mut ends) = FakePc::new();
-    let (sender, mut events) = unbounded_channel();
+    let (sender, events) = unbounded_channel();
     let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
     let mut config = LinkConfig::new("PC", Id::new(), None);
     config.clock = clock.clone();
+    config.keep_days = 1;
     let link = spawn_link(config, pc, sender);
-    let (mut r, w) = answer(&mut ends, pc_hello()).await;
+    let first = answer(&mut ends, pc_hello()).await;
+    (link, clock, ends, events, first)
+}
+
+#[tokio::test]
+async fn a_call_waiting_while_the_link_was_away_too_long_is_given_up_not_run_again() {
+    let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
     let request = run_job(Path::new("/work"), "make", true);
     let (call, result) = link.call(request.clone());
     assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));
     drop((r, w));
     event_where(&mut events, disconnected).await;
-    clock.0.fetch_add(8 * 86_400_000, Ordering::SeqCst);
+    clock.0.fetch_add(2 * DAY_MS, Ordering::SeqCst);
+    // The PC never saw this one, so sending it is safe.
+    let (later, _later_result) = link.call(Request::Ping);
     link.reconnect_now();
     let (mut r, _w) = answer(&mut ends, pc_hello()).await;
     let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
     assert_eq!(outcome, Outcome::Failed { message: "The PC no longer has this result (kept 7 days).".into() });
-    assert!(timeout(Duration::from_millis(200), r.laptop_says()).await.is_err(), "the call isn't sent again");
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: later, request: Request::Ping }));
+    assert!(timeout(Duration::from_millis(200), r.laptop_says()).await.is_err(), "the given-up call isn't sent again");
+}
+
+#[tokio::test]
+async fn a_call_waiting_long_while_connected_is_sent_again_after_a_short_drop() {
+    let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
+    let request = run_job(Path::new("/work"), "make", true);
+    let (call, mut result) = link.call(request.clone());
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request: request.clone() }));
+    // A long job: its result doesn't exist yet, so the PC can't have forgotten it.
+    clock.0.fetch_add(2 * DAY_MS, Ordering::SeqCst);
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    clock.0.fetch_add(60_000, Ordering::SeqCst);
+    link.reconnect_now();
+    let (mut r, _w) = answer(&mut ends, pc_hello()).await;
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));
+    assert!(result.try_recv().is_err(), "still waiting");
 }
 
 #[tokio::test]
