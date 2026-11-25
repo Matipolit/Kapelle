@@ -69,6 +69,16 @@ fn check_machine_reports_the_other_side() {
     assert!(text.lines().any(|line| line.starts_with("lingering: ")), "{text}");
 }
 
+#[test]
+fn check_machine_refuses_a_destination_ssh_would_take_for_an_option() {
+    let env = Env::new();
+    let output = env.check(&mut env.kapelle(&["--check-machine", "-oProxyCommand=true", "--profile", "t"]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("isn't an ssh destination"), "{stderr}");
+    assert!(!env.socket().exists(), "ssh was run");
+}
+
 /// The processes of `kapelle --remote-service` of this temp dir.
 fn services(dir: &Path) -> Vec<i32> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };

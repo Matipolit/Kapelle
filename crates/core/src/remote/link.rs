@@ -54,14 +54,27 @@ pub trait Dial: Send + Sync {
 /// Reaches the service by running `kapelle --serve` on the PC through ssh.
 pub struct SshDial {
     /// The program that runs ssh.
-    pub ssh_command: String,
+    ssh_command: String,
     /// What ssh is given to reach the PC.
-    pub destination: String,
+    destination: String,
     /// The profile on the PC.
-    pub profile: String,
+    profile: String,
 }
 
 impl SshDial {
+    /// Refuses what would reach ssh or the PC's shell as more than it is: ssh joins the command for
+    /// the PC into one line its shell reads, so the profile must be a plain word, and a destination
+    /// starting with `-` would be one of ssh's options.
+    pub fn new(ssh_command: &str, destination: &str, profile: &str) -> Result<SshDial, String> {
+        if profile.is_empty() || !profile.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(format!("A profile used on another machine is named with letters A to Z, digits, - and _ only; \"{profile}\" isn't."));
+        }
+        if destination.is_empty() || destination.starts_with('-') {
+            return Err(format!("\"{destination}\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."));
+        }
+        Ok(SshDial { ssh_command: ssh_command.to_owned(), destination: destination.to_owned(), profile: profile.to_owned() })
+    }
+
     /// ssh's arguments. Nothing else ever goes on its command line: what the PC runs travels inside the protocol.
     pub fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
