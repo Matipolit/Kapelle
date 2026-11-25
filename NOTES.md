@@ -234,3 +234,102 @@ Everything below worked the first time.
 - Set `MCP_TOOL_TIMEOUT=3600000`.
 - Results with images are supported (Plan 4).
 - A session's "where you are" text is fixed at its first turn.
+
+### An invisible screen on the PC
+
+The PC is reached with `ssh rtx` (the destination the user chose; the
+laptop's `~/.ssh/config` also has `win` and `deck`). It runs Arch Linux
+with Plasma on Wayland, and was on and logged in during the spike. Nothing
+was installed on either machine. Throwaway files: `/tmp/kapelle-spikes/2/`
+on both. The PC has two GPUs (RTX 5070 Ti, and the Radeon 610M inside the
+CPU); everything below ran on the NVIDIA one. No GPU app was named by the
+user, so the demos were `vkcube` and `glxgears`, which are installed there.
+
+- **Tools on the PC:** `kwin_wayland` 6.8.3, `spectacle`, `vkcube`,
+  `vkgears`, `glxgears`, `dbus-run-session`, `Xwayland`, `nvidia-smi`,
+  `vulkaninfo`, `python3` (with `gi`), `qdbus6`, `busctl`. Missing:
+  `weston`, `sway`, `cage`, `grim`, `radeontop`. Step 5 (a wlroots
+  compositor) was not needed and could not have been tried anyway.
+- **KWin starts beside the PC's own KWin, with no clash.** Started over ssh
+  with the desktop's variables removed, in its own D-Bus session:
+
+  ```sh
+  env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+      -u KDE_FULL_SESSION -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    setsid -f dbus-run-session -- ./run.sh > kwin.log 2>&1 < /dev/null
+  ```
+
+  where `run.sh` writes `$DBUS_SESSION_BUS_ADDRESS` to a file (`bus`) and
+  then `exec`s
+  `kwin_wayland --virtual --width 1920 --height 1080 --socket kapelle-screen-1 --xwayland`.
+  Up in under 6 s. The log has only two lines (the private bus starting
+  `org.kde.NightTime`). The socket is `/run/user/1000/kapelle-screen-1`.
+  The desktop's own KWin (pid 1454, `wayland-1`) was untouched; the second
+  bus has its own `org.kde.KWin`, so no name clash. The command returns at
+  once; the file `bus` is how later commands join the same D-Bus session.
+- **GPU apps render on the NVIDIA GPU.** With
+  `WAYLAND_DISPLAY=kapelle-screen-1` and no `DISPLAY`, `vkcube --wsi wayland`
+  printed `Selected GPU 0: NVIDIA GeForce RTX 5070 Ti`, and `nvidia-smi`
+  listed it as `C+G` next to the virtual KWin (it also used the GPU, 22 MiB).
+  `vkcube` printed no frame rate and none was measured. `glxgears` through
+  the virtual KWin's Xwayland reported `GL_RENDERER = NVIDIA GeForce RTX
+  5070 Ti` and 60.0 FPS (synced to the virtual screen's refresh).
+- **X11 apps need the right `DISPLAY`.** The virtual KWin started its own
+  Xwayland, which took `:3` (the desktop's are `:1` and `:2`). KWin does not
+  tell the launcher: `/proc/<pid>/environ` of KWin is not readable, and
+  `glxgears` without `DISPLAY` failed with "couldn't open display". It was
+  found by `ls /tmp/.X11-unix` and `pgrep -a Xwayland` (a new `Xwayland :3
+  ... -rootless`). The number is only "next free", so Plan 4 must find it
+  after startup (for instance the new `Xwayland` whose parent is the new
+  KWin) and not assume `:3`. A cleaner way was not looked for.
+- **Screenshots: Spectacle works, and so does `ScreenShot2`.** Inside the
+  private D-Bus session (`DBUS_SESSION_BUS_ADDRESS=$(cat bus)`):
+  - `spectacle -b -n -f -o /tmp/kapelle-spikes/2/full.png` gave a 1920x1080
+    PNG of only the virtual screen: a black background with the `vkcube`
+    window (decorated, cube drawn) in the middle; with `glxgears` started it
+    showed the gears window above the cube. Nothing of the real desktop.
+  - `spectacle -b -n -a -o FILE` (active window) gave a 630x666 PNG of just
+    the `vkcube` window with title bar and drop shadow. Which window is
+    "active" is up to KWin (the newest, in these runs).
+  - `-u` (window under the cursor) timed out after 20 s, as the virtual
+    screen has no pointer; `-m` (current monitor) and `-r` were not tried;
+    `-w` is "wait for a click", not a window flag.
+  - KWin's `org.kde.KWin.ScreenShot2`, called from plain Python (`gi`,
+    `Gio`, a pipe passed as a unix fd) with no desktop file or other
+    permission, worked: `CaptureActiveScreen` returned `screen: Virtual-0`,
+    1920x1080, 8 294 400 raw bytes; `CaptureActiveWindow` returned
+    `windowId {408e7e46-...}`, 300x300, and the window's content only, no
+    title bar. The pixels are raw `format 16`/`18` (Qt `RGBX8888` and
+    `RGBA8888_Premultiplied`) on the pipe, not PNG. `CaptureWindow` with that
+    `windowId` string returned the same 300x300 picture. Methods listed:
+    `CaptureWindow`, `CaptureActiveWindow`, `CaptureArea`, `CaptureScreen`,
+    `CaptureActiveScreen`, `CaptureInteractive`.
+  - Not found out: how to list the windows (to get ids for `CaptureWindow`
+    without making each window active) — KWin's scripting interface was not
+    tried; `spectacle` can't pick one by name. The `ScreenShot2` PNG
+    conversion happens on our side (raw to PNG).
+  - Not tried: input events into the virtual screen, `vkgears`, KWin
+    `--virtual` with more than one output, or leaving it running for hours.
+- **Clean-up:** the demos and the virtual KWin (and its D-Bus and Xwayland)
+  were killed after the run. `pgrep -a` showed only the desktop's own
+  processes; `/run/user/1000/kapelle-screen-1` and `/tmp/.X11-unix/X3` were
+  gone. The desktop's KWin and plasmashell were not touched.
+
+**Decision for Plan 4: an invisible screen works with KWin, and is not a
+fallback case.**
+
+- Start: the `env -u ... setsid -f dbus-run-session -- ./run.sh` command
+  above (with `run.sh` as described); read the D-Bus address from the file
+  it writes; wait for `/run/user/1000/kapelle-screen-1`.
+- Environment for apps: `WAYLAND_DISPLAY=kapelle-screen-1`,
+  `XDG_RUNTIME_DIR=/run/user/1000`, `DBUS_SESSION_BUS_ADDRESS=` the private
+  one, and for X11 apps `DISPLAY=` the number found above (unset it for
+  Wayland-only apps so they don't pick the real desktop's). `QT_QPA_PLATFORM`
+  and the like were not needed for the two demos; Qt and Electron apps were
+  not tried.
+- Screen shot: `spectacle -b -n -f -o FILE.png` in the private D-Bus
+  session (works as is, gives PNG). One window: `spectacle -b -n -a -o FILE`
+  for the active window with its frame, or `ScreenShot2.CaptureWindow` by
+  `windowId` for its content (raw pixels). Listing windows is open.
+- Stop: kill the virtual `kwin_wayland --virtual` by pid; `dbus-run-session`
+  then ends with it and takes the private bus down.
