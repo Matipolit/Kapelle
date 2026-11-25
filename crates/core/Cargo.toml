@@ -6,13 +6,14 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros", "net", "fs", "signal"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 dirs = "6"
 libc = "0.2"
 log = "0.4"
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
+minicbor = { version = "2.3.1", features = ["derive", "std"] }
 
 [dev-dependencies]
 tempfile = "3"
