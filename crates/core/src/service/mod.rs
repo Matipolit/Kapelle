@@ -1,0 +1,426 @@
+//! The part of Kapelle that runs the agents. It lives on a thread of its
+//! own with a single-threaded tokio runtime and owns everything: the
+//! database, the agents' processes, what every thread is doing. The window
+//! sends it [`Command`]s and renders the [`Event`]s it sends back, and
+//! reads nothing any other way.
+//!
+//! Nothing here wakes up on a clock's tick: every timer is a deadline
+//! worked out from what is going on, and with nothing going on there is
+//! none.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, sleep_until};
+
+use crate::agent::{Adapter, AgentError, AgentEvent};
+use crate::config::{Config, Paths};
+use crate::model::{Id, ModelInfo, Project, ProviderInfo, Thread, Ts, thread_state};
+use crate::protocol::{Command, Event, SettingsView, ThreadView};
+use crate::store::{Store, StoreResult};
+
+mod turns;
+
+use turns::Live;
+
+/// What time it is, so that tests can say.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Ts;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Ts {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as Ts)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timings {
+    /// Streamed text is handed to the window at most this often.
+    pub flush: Duration,
+    /// A streaming item is written to the database this often.
+    pub persist: Duration,
+    /// How long an agent's process is kept with nothing to do; `None`: the
+    /// config's `idle_close_minutes`.
+    pub idle_close: Option<Duration>,
+}
+
+impl Default for Timings {
+    fn default() -> Timings {
+        Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None }
+    }
+}
+
+pub struct ServiceConfig {
+    pub paths: Paths,
+    pub adapters: Vec<Arc<dyn Adapter>>,
+    pub clock: Arc<dyn Clock>,
+    pub timings: Timings,
+}
+
+/// Where events go. Called on the service's thread.
+pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// A running service. Dropping it shuts the service down and waits for it.
+pub struct Handle {
+    commands: UnboundedSender<Command>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts the service. An `Err` says why it couldn't: the database.
+pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
+    let (commands, receiver) = unbounded_channel();
+    let (started, starting) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("kapelle-service".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let service = Service::open(config, sink);
+            match (runtime, service) {
+                (Ok(runtime), Ok(service)) => {
+                    let _ = started.send(Ok(()));
+                    runtime.block_on(service.run(receiver));
+                }
+                (Err(err), _) => {
+                    let _ = started.send(Err(format!("couldn't start the service: {err}")));
+                }
+                (_, Err(err)) => {
+                    let _ = started.send(Err(err));
+                }
+            }
+        })
+        .map_err(|err| format!("couldn't start the service's thread: {err}"))?;
+    match starting.recv() {
+        Ok(Ok(())) => Ok(Handle { commands, thread: Some(thread) }),
+        Ok(Err(err)) => {
+            let _ = thread.join();
+            Err(err)
+        }
+        Err(_) => Err("the service ended as it started".into()),
+    }
+}
+
+/// What reaches the service's loop besides commands.
+pub(crate) enum Internal {
+    /// From a thread's agent. `epoch` tells its processes apart.
+    Agent { thread: Id, epoch: u64, event: AgentEvent },
+    /// An adapter said what it offers, or why it can't.
+    Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
+}
+
+pub(crate) struct Service {
+    store: Store,
+    config: Config,
+    paths: Paths,
+    adapters: Vec<Arc<dyn Adapter>>,
+    clock: Arc<dyn Clock>,
+    timings: Timings,
+    sink: EventSink,
+    projects: Vec<Project>,
+    threads: HashMap<Id, Thread>,
+    providers: Vec<ProviderInfo>,
+    /// What each thread with something going on is doing.
+    live: HashMap<Id, Live>,
+    /// The thread the window shows; item events are sent for it alone.
+    open: Option<Id>,
+    internal: UnboundedSender<Internal>,
+    internal_events: Option<UnboundedReceiver<Internal>>,
+    /// When text gathered for the window is handed over.
+    flush_at: Option<Instant>,
+    /// When streaming items are next written to the database.
+    persist_at: Option<Instant>,
+    /// Something the sidebar shows has changed.
+    sidebar_dirty: bool,
+    next_epoch: u64,
+}
+
+impl Service {
+    fn open(config: ServiceConfig, sink: EventSink) -> Result<Service, String> {
+        let store = Store::open(&config.paths.database()).map_err(|err| err.to_string())?;
+        let load = |what: &str, err: crate::store::StoreError| format!("couldn't read the {what}: {err}");
+        let projects = store.projects().map_err(|err| load("projects", err))?;
+        let threads = store.threads().map_err(|err| load("threads", err))?;
+        let cached = store.providers().map_err(|err| load("providers", err))?;
+        // Whatever was waiting when Kapelle last ended waits for the user now.
+        store.hold_all_queued().map_err(|err| load("queue", err))?;
+        // Every adapter is listed from the start, with what was last known of it.
+        let providers = config
+            .adapters
+            .iter()
+            .map(|adapter| {
+                cached.iter().find(|known| known.id == adapter.provider()).cloned().unwrap_or_else(|| ProviderInfo {
+                    id: adapter.provider().into(),
+                    name: adapter.name().into(),
+                    account: String::new(),
+                    available: true,
+                    problem: String::new(),
+                    models: Vec::new(),
+                    permission_modes: adapter.permission_modes(),
+                })
+            })
+            .collect();
+        let (internal, internal_events) = unbounded_channel();
+        Ok(Service {
+            store,
+            config: Config::load(&config.paths.config_file),
+            paths: config.paths,
+            adapters: config.adapters,
+            clock: config.clock,
+            timings: config.timings,
+            sink,
+            projects,
+            threads: threads.into_iter().map(|thread| (thread.id, thread)).collect(),
+            providers,
+            live: HashMap::new(),
+            open: None,
+            internal,
+            internal_events: Some(internal_events),
+            flush_at: None,
+            persist_at: None,
+            sidebar_dirty: false,
+            next_epoch: 1,
+        })
+    }
+
+    async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
+        let mut internal = self.internal_events.take().expect("run is called once");
+        self.emit(Event::Providers { providers: self.providers.clone() });
+        self.emit_settings();
+        self.emit_sidebar();
+        self.describe_providers();
+        loop {
+            let deadline = self.next_deadline();
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None | Some(Command::Shutdown) => break,
+                    Some(command) => self.command(command),
+                },
+                Some(event) = internal.recv() => self.internal(event),
+                _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => self.on_deadline(),
+            }
+            if std::mem::take(&mut self.sidebar_dirty) {
+                self.emit_sidebar();
+            }
+        }
+        self.shutdown(&mut internal).await;
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::AddProject { path } => self.add_project(path),
+            Command::RenameProject { project, title } => self.rename_project(project, title),
+            Command::RemoveProject { project } => self.remove_project(project),
+            Command::OpenThread { thread } => self.open_thread(thread),
+            Command::CloseThread => self.close_thread(),
+            Command::Send { thread, project, text, model, permission_mode } => {
+                self.send(thread, project, text, model, permission_mode)
+            }
+            Command::RefreshProviders => self.describe_providers(),
+            // The rest arrives with the tasks that give it meaning.
+            _ => {}
+        }
+    }
+
+    fn internal(&mut self, event: Internal) {
+        match event {
+            Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
+            Internal::Described { provider, result } => self.described(provider, result),
+        }
+    }
+
+    /// The earliest moment something is due.
+    fn next_deadline(&self) -> Option<Instant> {
+        [self.flush_at, self.persist_at].into_iter().flatten().min()
+    }
+
+    fn on_deadline(&mut self) {
+        let now = Instant::now();
+        if self.flush_at.is_some_and(|at| at <= now) {
+            self.flush();
+        }
+        if self.persist_at.is_some_and(|at| at <= now) {
+            self.persist();
+        }
+    }
+
+    /// Ends every agent and waits for them to be gone.
+    async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>) {
+        self.persist();
+        let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
+        // Dropping a session's handle closes it.
+        self.live.clear();
+        while !ending.is_empty() {
+            match tokio::time::timeout(Duration::from_secs(30), internal.recv()).await {
+                Ok(Some(Internal::Agent { epoch, event: AgentEvent::Exited { .. }, .. })) => ending.retain(|e| *e != epoch),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }
+
+    // ---- Projects
+
+    fn add_project(&mut self, path: PathBuf) {
+        if !path.is_dir() {
+            return self.emit(Event::Problem { message: format!("{} isn't a folder.", path.display()) });
+        }
+        let now = self.clock.now();
+        let project = match self.projects.iter_mut().find(|project| project.path == path) {
+            Some(known) => {
+                known.last_used_at = now;
+                known.clone()
+            }
+            None => {
+                let title = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+                let project =
+                    Project { id: Id::new(), machine: self.store.machine(), title, path, created_at: now, last_used_at: now };
+                self.projects.push(project.clone());
+                project
+            }
+        };
+        let stored = self.store.put_project(&project);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    fn rename_project(&mut self, id: Id, title: String) {
+        let title = title.trim();
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else { return };
+        if title.is_empty() {
+            return;
+        }
+        project.title = title.to_string();
+        let stored = self.store.put_project(project);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    fn remove_project(&mut self, id: Id) {
+        let gone: Vec<Id> = self.threads.values().filter(|thread| thread.project == id).map(|thread| thread.id).collect();
+        for thread in &gone {
+            self.forget_thread(*thread);
+        }
+        self.projects.retain(|project| project.id != id);
+        let deleted = self.store.delete_project(id);
+        self.check(deleted);
+        self.sidebar_dirty = true;
+    }
+
+    /// Drops what is held in memory for a thread; its agent is closed.
+    fn forget_thread(&mut self, thread: Id) {
+        self.live.remove(&thread);
+        self.threads.remove(&thread);
+        if self.open == Some(thread) {
+            self.open = None;
+        }
+    }
+
+    // ---- Providers
+
+    /// Asks every adapter, in the background, what it offers.
+    fn describe_providers(&self) {
+        for adapter in &self.adapters {
+            let (provider, describing, internal) = (adapter.provider(), adapter.describe(), self.internal.clone());
+            tokio::spawn(async move {
+                let _ = internal.send(Internal::Described { provider, result: describing.await });
+            });
+        }
+    }
+
+    fn described(&mut self, provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError>) {
+        let Some(info) = self.providers.iter_mut().find(|info| info.id == provider) else { return };
+        match result {
+            Ok((account, models)) => {
+                info.account = account;
+                info.models = models;
+                info.available = true;
+                info.problem.clear();
+            }
+            // What was last known of its models stays.
+            Err(err) => {
+                info.available = false;
+                info.problem = err.0;
+            }
+        }
+        let stored = self.store.set_providers(&self.providers);
+        self.check(stored);
+        self.emit(Event::Providers { providers: self.providers.clone() });
+    }
+
+    pub(crate) fn adapter(&self, provider: &str) -> Option<Arc<dyn Adapter>> {
+        self.adapters.iter().find(|adapter| adapter.provider() == provider).cloned()
+    }
+
+    // ---- What the window is told
+
+    fn emit(&self, event: Event) {
+        (self.sink)(event);
+    }
+
+    fn emit_settings(&self) {
+        self.emit(Event::Settings {
+            settings: SettingsView {
+                title_model: self.config.title_model.clone(),
+                default_model: self.config.default_model.clone(),
+                default_permission_mode: self.config.default_permission_mode,
+            },
+        });
+    }
+
+    fn emit_sidebar(&self) {
+        let now = self.clock.now();
+        let mut threads: Vec<ThreadView> = self
+            .threads
+            .values()
+            .map(|thread| {
+                let live = self.live.get(&thread.id);
+                ThreadView {
+                    state: thread_state(thread, live.is_some_and(Live::working), now, self.config.auto_settle_days),
+                    needs_user: live.is_some_and(Live::needs_user),
+                    failed: live.is_some_and(|live| live.failed),
+                    thread: thread.clone(),
+                }
+            })
+            .collect();
+        threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
+        self.emit(Event::Sidebar { projects: self.projects.clone(), threads });
+    }
+
+    /// A database call's result; a failure is told and logged, and `None`.
+    fn check<T>(&self, result: StoreResult<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                log::error!("{err}");
+                self.emit(Event::Problem { message: format!("Kapelle couldn't save: {err}") });
+                None
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    fn config_file(&self) -> &std::path::Path {
+        &self.paths.config_file
+    }
+}

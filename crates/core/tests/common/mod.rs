@@ -78,3 +78,208 @@ pub async fn collect(events: &mut UnboundedReceiver<AgentEvent>, until: impl Fn(
         }
     }
 }
+
+// ---- The service, run on the fake -------------------------------------
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Instant;
+
+use kapelle_core::agent::Adapter;
+use kapelle_core::config::Paths;
+use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, Ts};
+use kapelle_core::protocol::{Command, Event, ThreadView};
+use kapelle_core::service::{self, Clock, Handle, ServiceConfig, Timings};
+
+/// The system's clock, moved by however much a test says.
+#[derive(Default)]
+pub struct OffsetClock {
+    offset: AtomicI64,
+}
+
+impl OffsetClock {
+    pub fn advance(&self, by: Duration) {
+        self.offset.fetch_add(by.as_millis() as i64, Ordering::SeqCst);
+    }
+}
+
+impl Clock for OffsetClock {
+    fn now(&self) -> Ts {
+        service::SystemClock.now() + self.offset.load(Ordering::SeqCst)
+    }
+}
+
+/// How long a wait may take before the test fails.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The model a test sends with unless it says otherwise.
+pub fn default_model() -> ModelChoice {
+    ModelChoice { provider: "claude".into(), model: "default".into(), options: [("effort".into(), "high".into())].into() }
+}
+
+/// A first or further message to `thread`.
+pub fn send(thread: Id, project: Id, text: &str) -> Command {
+    Command::Send { thread, project, text: text.into(), model: default_model(), permission_mode: PermissionMode::FullAccess }
+}
+
+/// A service on throwaway folders, its agent the fake `claude` following
+/// one scenario, with one project already added.
+pub struct Harness {
+    dir: tempfile::TempDir,
+    scenario: String,
+    program: PathBuf,
+    handle: Option<Handle>,
+    events: Receiver<Event>,
+    /// Every event taken from `events` so far.
+    seen: RefCell<Vec<Event>>,
+    pub clock: Arc<OffsetClock>,
+    project: Id,
+}
+
+impl Harness {
+    pub fn new(scenario: &str) -> Harness {
+        Harness::with_program(scenario, fake_program())
+    }
+
+    /// With something else in `claude`'s place.
+    pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("project")).unwrap();
+        let clock = Arc::new(OffsetClock::default());
+        let (handle, events) = start(dir.path(), scenario, &program, clock.clone());
+        let mut harness = Harness {
+            dir,
+            scenario: scenario.into(),
+            program,
+            handle: Some(handle),
+            events,
+            seen: RefCell::default(),
+            clock,
+            project: Id::new(),
+        };
+        harness.send(Command::AddProject { path: harness.project_dir() });
+        let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
+        let Event::Sidebar { projects, .. } = added else { unreachable!() };
+        harness.project = projects[0].id;
+        harness
+    }
+
+    pub fn project(&self) -> Id {
+        self.project
+    }
+
+    pub fn project_dir(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    /// Where the fake writes what it was started with and sent.
+    pub fn log(&self) -> PathBuf {
+        self.dir.path().join("fake.log")
+    }
+
+    pub fn send(&self, command: Command) {
+        self.handle.as_ref().expect("the service is running").send(command);
+    }
+
+    /// The next event `wanted` accepts, of those not looked at yet.
+    pub fn wait(&self, wanted: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(event) => {
+                    self.seen.borrow_mut().push(event.clone());
+                    if wanted(&event) {
+                        return event;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => panic!("waited {PATIENCE:?} in vain; seen: {:#?}", self.seen.borrow()),
+                Err(RecvTimeoutError::Disconnected) => panic!("the service ended; seen: {:#?}", self.seen.borrow()),
+            }
+        }
+    }
+
+    /// Takes what has arrived for the next `time`, matching nothing.
+    pub fn settle(&self, time: Duration) {
+        let deadline = Instant::now() + time;
+        while let Ok(event) = self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            self.seen.borrow_mut().push(event);
+        }
+    }
+
+    /// Every event looked at so far, oldest first.
+    pub fn history(&self) -> Vec<Event> {
+        self.seen.borrow().clone()
+    }
+
+    /// The sidebar as last sent.
+    pub fn sidebar(&self) -> (Vec<Project>, Vec<ThreadView>) {
+        self.settle(Duration::ZERO);
+        self.seen
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::Sidebar { projects, threads } => Some((projects.clone(), threads.clone())),
+                _ => None,
+            })
+            .expect("a sidebar")
+    }
+
+    /// `thread` as the sidebar shows it, once `wanted` accepts it.
+    pub fn wait_thread(&self, thread: Id, wanted: impl Fn(&ThreadView) -> bool) -> ThreadView {
+        let find = |threads: &[ThreadView]| threads.iter().find(|view| view.thread.id == thread && wanted(view)).cloned();
+        if let Some(view) = find(&self.sidebar().1) {
+            return view;
+        }
+        let event = self.wait(|event| matches!(event, Event::Sidebar { threads, .. } if find(threads).is_some()));
+        let Event::Sidebar { threads, .. } = event else { unreachable!() };
+        find(&threads).unwrap()
+    }
+
+    /// Stops the service and starts it again on the same folders.
+    pub fn restart(&mut self) {
+        self.stop();
+        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone());
+        self.handle = Some(handle);
+        self.events = events;
+        self.seen.borrow_mut().clear();
+    }
+
+    /// Stops the service; it has ended when this returns.
+    pub fn stop(&mut self) {
+        self.handle = None;
+    }
+
+    /// The database's file, for looking inside once the service stopped.
+    pub fn database(&self) -> PathBuf {
+        self.dir.path().join("data/kapelle.sqlite")
+    }
+}
+
+fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) -> (Handle, Receiver<Event>) {
+    let adapter = ClaudeAdapter::new(program.to_path_buf())
+        .env("FAKE_CLAUDE_SCENARIO", self::scenario(scenario).to_str().unwrap())
+        .env("FAKE_CLAUDE_LOG", dir.join("fake.log").to_str().unwrap())
+        .graces(Graces { stop: GRACE, close: GRACE });
+    let config = ServiceConfig {
+        paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json") },
+        adapters: vec![Arc::new(adapter) as Arc<dyn Adapter>],
+        clock,
+        timings: Timings {
+            flush: Duration::from_millis(20),
+            persist: Duration::from_millis(100),
+            idle_close: Some(Duration::from_millis(300)),
+        },
+    };
+    let (sender, events) = channel();
+    let handle = service::spawn(
+        config,
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    )
+    .expect("the service starts");
+    (handle, events)
+}

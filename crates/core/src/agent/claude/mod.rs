@@ -60,7 +60,14 @@ impl ClaudeAdapter {
     }
 
     fn start_error(&self, err: std::io::Error) -> AgentError {
-        AgentError(format!("{}: {err}", self.program.display()))
+        let program = self.program.display();
+        AgentError(match err.kind() {
+            std::io::ErrorKind::NotFound if self.program.components().count() == 1 => {
+                format!("Kapelle looked for `{program}` on PATH and didn't find it.")
+            }
+            std::io::ErrorKind::NotFound => format!("Kapelle looked for `{program}` and didn't find it."),
+            _ => format!("`{program}` couldn't be started: {err}"),
+        })
     }
 }
 
