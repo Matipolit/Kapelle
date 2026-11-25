@@ -1,6 +1,9 @@
 #!/bin/sh
 # A picture of Kapelle's window showing made-up threads, without a person at
-# it: tools/shot.sh OUT.png [ITEMS]
+# it: tools/shot.sh OUT.png [ITEMS [FILE]]
+#
+# With FILE (a path in this repository, perhaps with `:line`), the reader is
+# open on it.
 #
 # The profile is thrown away afterwards and the agent is the fake `claude`,
 # so nothing real runs. Off-screen by default, with Qt's fallback colours;
@@ -10,7 +13,8 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$1
 items=${2:-40}
-[ -n "$out" ] || { echo "usage: tools/shot.sh OUT.png [ITEMS]" >&2; exit 2; }
+[ -n "$out" ] || { echo "usage: tools/shot.sh OUT.png [ITEMS [FILE]]" >&2; exit 2; }
+[ -z "$3" ] || SHOT_ARGS="$SHOT_ARGS --open-file $3"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config"

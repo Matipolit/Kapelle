@@ -1,0 +1,295 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import Qt.labs.qmlmodels
+import org.kde.kirigami as Kirigami
+import kapelle
+import "rows" as Rows
+
+// A file an agent pointed at, filling the window: a Markdown file rendered
+// as a reply is, any other text as source with its lines numbered. A
+// passage selected here can be quoted into the thread's message.
+Kirigami.Page {
+    id: page
+
+    required property var session
+    // What is written for the thread so far, to count the quotes in it.
+    property string draft: ""
+
+    // A passage was chosen: the quote to put into the message.
+    signal mentioned(string quote)
+
+    readonly property bool isText: session.readerState === "text"
+    readonly property bool markdown: isText && session.readerMarkdown
+    // A Markdown file is shown rendered until its source is asked for.
+    property bool source: false
+    readonly property bool rendered: markdown && !source
+    readonly property string text: session.readerText
+    // The quotes this message already holds: their first lines.
+    readonly property int quotes: (draft.match(/^> .+, lines? \d+(–\d+)?$/gm) ?? []).length
+
+    // In the source: where the line the file was opened at is.
+    property rect marked: Qt.rect(0, 0, 0, 0)
+    // In the rendered view: the row that has the selection, if any.
+    property var selectedRow: null
+    readonly property string selection: rendered ? (selectedRow ? selectedRow.selectedText : "") : code.selectedText
+
+    function lineAt(position) {
+        return page.text.substring(0, position).split("\n").length
+    }
+    function mention() {
+        if (page.selection === "")
+            return
+        let first, last
+        if (page.rendered) {
+            first = page.selectedRow.first_line
+            last = page.selectedRow.last_line
+        } else {
+            first = lineAt(code.selectionStart)
+            // A selection that ends at a line's very start ends on the line before.
+            const end = code.selectionEnd > code.selectionStart && page.text[code.selectionEnd - 1] === "\n" ? code.selectionEnd - 1 : code.selectionEnd
+            last = lineAt(end)
+        }
+        page.mentioned(Backend.mentionText(first, last, page.selection))
+        if (page.rendered)
+            page.selectedRow.deselect()
+        else
+            code.deselect()
+    }
+    function openElsewhere() {
+        Qt.openUrlExternally("file://" + encodeURI(page.session.readerPath))
+    }
+    // Where a line of the source is, for showing and marking it.
+    function lineRectangle(line) {
+        let position = 0
+        for (let n = 1; n < line && position >= 0; n++)
+            position = page.text.indexOf("\n", position) + 1 || -1
+        return position < 0 ? Qt.rect(0, 0, 0, 0) : code.positionToRectangle(position)
+    }
+    function showLine() {
+        const line = page.session.readerLine
+        page.marked = Qt.rect(0, 0, 0, 0)
+        if (line <= 0 || !page.isText)
+            return
+        if (page.rendered) {
+            for (let n = 0; n < blocks.count; n++) {
+                const row = blocks.itemAtIndex(n)
+                // Rows far away aren't made yet: go by the model instead.
+                if (row && row.first_line <= line && line <= row.last_line)
+                    return blocks.positionViewAtIndex(n, ListView.Beginning)
+            }
+            blocks.positionViewAtIndex(Math.min(blocks.count - 1, Math.max(0, page.rowOf(line))), ListView.Beginning)
+        } else {
+            const at = lineRectangle(line)
+            page.marked = at
+            scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height, at.y - scroller.height / 3))
+        }
+    }
+    // The block a line is in: by halving, as the rows are in order.
+    function rowOf(line) {
+        return Math.round((line / Math.max(1, page.text.split("\n").length)) * blocks.count)
+    }
+
+    title: session.readerDisplay
+    padding: 0
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    actions: [
+        Kirigami.Action {
+            visible: page.markdown
+            text: page.source ? "Rendered" : "Source"
+            icon.name: page.source ? "view-preview" : "code-context"
+            onTriggered: page.source = !page.source
+        },
+        Kirigami.Action {
+            text: "Reload"
+            icon.name: "view-refresh"
+            onTriggered: Backend.reloadFile()
+        },
+        Kirigami.Action {
+            text: "Open in another app"
+            icon.name: "document-open-symbolic"
+            enabled: page.session.readerState !== "missing"
+            onTriggered: page.openElsewhere()
+        },
+        Kirigami.Action {
+            text: page.quotes > 0 ? "Mention (" + page.quotes + " in the draft)" : "Mention"
+            icon.name: "format-text-blockquote"
+            enabled: page.selection !== ""
+            shortcut: "Ctrl+M"
+            onTriggered: page.mention()
+        }
+    ]
+
+    Shortcut {
+        sequences: [StandardKey.Cancel]
+        onActivated: applicationWindow().pageStack.layers.pop()
+    }
+
+    Connections {
+        target: page.session
+
+        // Another file, or this one read again.
+        function onReaderChanged() {
+            page.selectedRow = null
+            Qt.callLater(page.showLine)
+        }
+    }
+    onSourceChanged: Qt.callLater(showLine)
+    Component.onCompleted: Qt.callLater(showLine)
+
+    // Rendered Markdown, in a column of a width that reads well.
+    QQC2.ScrollView {
+        anchors.fill: parent
+        visible: page.rendered
+
+        ListView {
+            id: blocks
+
+            model: Backend.readerRows
+            clip: true
+            topMargin: Kirigami.Units.largeSpacing * 2
+            bottomMargin: Kirigami.Units.largeSpacing * 2
+            boundsBehavior: Flickable.StopAtBounds
+            // The room either side of the column, which is centred.
+            readonly property real side: Math.max(Kirigami.Units.largeSpacing * 2, (width - Kirigami.Units.gridUnit * 45) / 2)
+
+            delegate: DelegateChooser {
+                role: "kind"
+
+                DelegateChoice {
+                    roleValue: "code"
+
+                    Rows.CodeRow {
+                        required property int first_line
+                        required property int last_line
+
+                        sideMargin: blocks.side
+                        onSelectedTextChanged: page.selected(this)
+                    }
+                }
+                DelegateChoice {
+                    roleValue: "rule"
+
+                    Rows.RuleRow {
+                        sideMargin: blocks.side
+                    }
+                }
+                DelegateChoice {
+                    Rows.TextRow {
+                        required property int first_line
+                        required property int last_line
+
+                        sideMargin: blocks.side
+                        onSelectedTextChanged: page.selected(this)
+                    }
+                }
+            }
+        }
+    }
+
+    // One selection between all the rows: a new one ends the old.
+    function selected(row) {
+        if (row.selectedText === "") {
+            if (page.selectedRow === row)
+                page.selectedRow = null
+            return
+        }
+        if (page.selectedRow && page.selectedRow !== row)
+            page.selectedRow.deselect()
+        page.selectedRow = row
+    }
+
+    // The source, its lines numbered.
+    QQC2.ScrollView {
+        anchors.fill: parent
+        visible: page.isText && !page.rendered
+
+        Flickable {
+            id: scroller
+
+            contentWidth: numbers.width + code.implicitWidth
+            contentHeight: code.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            // The line the file was opened at.
+            Rectangle {
+                visible: page.marked.height > 0
+                y: page.marked.y
+                width: Math.max(scroller.width, scroller.contentWidth)
+                height: page.marked.height
+                color: Kirigami.Theme.highlightColor
+                opacity: 0.2
+            }
+
+            Text {
+                id: numbers
+
+                readonly property int count: page.isText && !page.rendered ? page.text.split("\n").length - (page.text.endsWith("\n") ? 1 : 0) : 0
+
+                topPadding: code.topPadding
+                leftPadding: Kirigami.Units.largeSpacing
+                rightPadding: Kirigami.Units.largeSpacing
+                horizontalAlignment: Text.AlignRight
+                textFormat: Text.PlainText
+                text: Array.from({ length: count }, (_, n) => n + 1).join("\n")
+                color: Kirigami.Theme.disabledTextColor
+                font: code.font
+            }
+
+            TextEdit {
+                id: code
+
+                x: numbers.width
+                padding: Kirigami.Units.largeSpacing
+                leftPadding: Kirigami.Units.smallSpacing
+                readOnly: true
+                selectByMouse: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.NoWrap
+                text: page.isText && !page.rendered ? page.text : ""
+                color: Kirigami.Theme.textColor
+                selectionColor: Kirigami.Theme.highlightColor
+                selectedTextColor: Kirigami.Theme.highlightedTextColor
+                font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize })
+
+                HoverHandler {
+                    cursorShape: Qt.IBeamCursor
+                }
+            }
+        }
+    }
+
+    // Highlighted by the file's name, unless it is too big for that to be quick.
+    Loader {
+        active: page.isText && page.text.length <= 512 * 1024
+        source: "rows/Highlighter.qml"
+        onLoaded: {
+            item.textEdit = code
+            item.fileName = Qt.binding(() => page.session.readerPath)
+        }
+    }
+
+    Kirigami.PlaceholderMessage {
+        anchors.centerIn: parent
+        width: parent.width - Kirigami.Units.gridUnit * 4
+        visible: !page.isText && page.session.readerState !== ""
+        icon.name: page.session.readerState === "missing" ? "document-close" : "document-preview"
+        text: ({
+            "missing": "There is no such file",
+            "notText": "This isn't a text file",
+            "tooLarge": "This file is too large to show here",
+            "unreadable": "Couldn't read this file"
+        })[page.session.readerState] ?? ""
+        explanation: page.session.readerState === "unreadable" ? page.session.readerMessage : page.session.readerPath
+        helpfulAction: Kirigami.Action {
+            enabled: page.session.readerState !== "missing"
+            visible: enabled
+            text: "Open in another app"
+            icon.name: "document-open-symbolic"
+            onTriggered: page.openElsewhere()
+        }
+    }
+}

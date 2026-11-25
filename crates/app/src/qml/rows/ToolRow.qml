@@ -47,11 +47,33 @@ ChatRow {
             }
 
             QQC2.Label {
-                Layout.fillWidth: true
+                id: title
+
+                // A file's name opens the file; the rest of the row opens the row.
+                readonly property bool file: row.tool === "fileRead" || row.tool === "fileChange"
+
+                Layout.fillWidth: !file
+                Layout.maximumWidth: parent.width * 0.75
                 text: row.title
                 elide: Text.ElideMiddle
                 textFormat: Text.PlainText
                 font: row.tool === "command" || row.tool === "search" ? row.fixedFont : Kirigami.Theme.defaultFont
+                color: file ? Kirigami.Theme.linkColor : Kirigami.Theme.textColor
+
+                TapHandler {
+                    enabled: title.file
+                    onTapped: Backend.openFile(row.title)
+                }
+
+                HoverHandler {
+                    enabled: title.file
+                    cursorShape: Qt.PointingHandCursor
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                visible: title.file
             }
 
             QQC2.Label {

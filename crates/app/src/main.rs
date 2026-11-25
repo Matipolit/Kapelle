@@ -34,10 +34,12 @@ struct Args {
     /// `--shot <file>`: Main.qml takes the picture; here it only means the
     /// newest thread is opened for it.
     shot: bool,
+    /// `--open-file <target>`: with `--shot`, that file in the reader.
+    open_file: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false };
+    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -61,6 +63,7 @@ fn parse_args() -> Result<Args, String> {
             "--shot-delay" => {
                 value("--shot-delay")?;
             }
+            "--open-file" => args.open_file = Some(value("--open-file")?),
             // Main.qml opens the settings page (for pictures).
             "--settings" => {}
             "-h" | "--help" => {
@@ -112,6 +115,7 @@ fn main() {
         },
         instance: listener,
         open_newest: args.shot,
+        open_file: args.open_file,
     });
 
     // No Qt Quick Controls style is picked here or in the QML: the

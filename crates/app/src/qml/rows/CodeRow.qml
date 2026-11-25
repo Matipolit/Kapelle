@@ -8,6 +8,12 @@ import org.kde.kirigami as Kirigami
 ChatRow {
     id: row
 
+    // What is selected in it, for the reader.
+    readonly property alias selectedText: code.selectedText
+    function deselect() {
+        code.deselect()
+    }
+
     signal copyRequested(string text)
 
     QQC2.Frame {
