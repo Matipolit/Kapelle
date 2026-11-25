@@ -597,6 +597,7 @@ dependencies = [
  "qtbridge-build-utils",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
