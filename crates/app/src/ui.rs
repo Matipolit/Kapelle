@@ -1,0 +1,1009 @@
+//! The bridge between the service and QML.
+//!
+//! QML talks to the `Backend` singleton. Its slots only send commands to
+//! the service's thread; what comes back are events, which `Pump` applies
+//! on the Qt thread to the session object and the list models.
+//!
+//! Borrow discipline (qtcord's): qtbridge objects live in `Rc<RefCell<_>>`,
+//! and a model change synchronously re-enters QML, which may read any other
+//! object. So nothing here holds a borrow of one object while it changes
+//! another.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, ThreadState};
+use kapelle_core::protocol::{Command, Event, SettingsView, ThreadView};
+use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
+use kapelle_core::view::{self, ChatRow, ChatView, Folds, RowKind, RowOp, SideKind, SideRow};
+use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
+use serde_json::{Value, json};
+
+use crate::instance;
+
+/// Set by `main` before QML makes the `Backend` singleton.
+pub static START: Mutex<Option<Start>> = Mutex::new(None);
+
+pub struct Start {
+    pub service: ServiceConfig,
+    /// Where what is folded in the sidebar is kept.
+    pub ui_file: PathBuf,
+    /// Hears from later Kapelles asking for the window.
+    pub instance: instance::Listener,
+    /// Open the thread last active once the threads are known (`--shot`).
+    pub open_newest: bool,
+}
+
+/// What assistant messages are headed with. One provider for now.
+const SPEAKER: &str = "Claude";
+
+// ---- The models' rows
+
+/// A row of the sidebar: see `view::SideRow`. QML reads the fields by
+/// these names.
+#[derive(QModelItem, Default, Clone, PartialEq)]
+pub struct SideItem {
+    row_id: String,
+    /// `workingHeader`, `working`, `project`, `thread`, `settledHeader`, `settled`.
+    kind: String,
+    project: String,
+    thread: String,
+    title: String,
+    needs_user: bool,
+    failed: bool,
+    count: i32,
+    open: bool,
+}
+
+impl From<SideRow> for SideItem {
+    fn from(row: SideRow) -> SideItem {
+        SideItem {
+            row_id: row.id,
+            kind: match row.kind {
+                SideKind::WorkingHeader => "workingHeader",
+                SideKind::Working => "working",
+                SideKind::Project => "project",
+                SideKind::Thread => "thread",
+                SideKind::SettledHeader => "settledHeader",
+                SideKind::Settled => "settled",
+            }
+            .into(),
+            project: row.project,
+            thread: row.thread,
+            title: row.title,
+            needs_user: row.needs_user,
+            failed: row.failed,
+            count: row.count as i32,
+            open: row.open,
+        }
+    }
+}
+
+/// A row of the chat: see `view::ChatRow`.
+#[derive(QModelItem, Default, Clone, PartialEq)]
+pub struct ChatItem {
+    row_id: String,
+    item: String,
+    /// `speaker`, `text`, `code`, `rule`, `thinking`, `tool`, `detail`,
+    /// `question`, `approval`, `error`, `notice`, `queued`.
+    kind: String,
+    depth: i32,
+    text: String,
+    lang: String,
+    title: String,
+    status: String,
+    tool: String,
+    openable: bool,
+    open: bool,
+    streaming: bool,
+    /// What only some rows have (a model's row holds at most 15 fields).
+    /// Tool: `{added, removed}`, -1 when not known. Detail:
+    /// `{hiddenLines}`. Question: `{questions, answers}`.
+    extra: Value,
+}
+
+impl From<ChatRow> for ChatItem {
+    fn from(row: ChatRow) -> ChatItem {
+        ChatItem {
+            row_id: row.id,
+            item: row.item,
+            kind: match row.kind {
+                RowKind::Speaker => "speaker",
+                RowKind::Text => "text",
+                RowKind::Code => "code",
+                RowKind::Rule => "rule",
+                RowKind::Thinking => "thinking",
+                RowKind::Tool => "tool",
+                RowKind::Detail => "detail",
+                RowKind::Question => "question",
+                RowKind::Approval => "approval",
+                RowKind::Error => "error",
+                RowKind::Notice => "notice",
+                RowKind::Queued => "queued",
+            }
+            .into(),
+            depth: row.depth as i32,
+            text: row.text,
+            lang: row.lang,
+            title: row.title,
+            status: row.status,
+            tool: row.tool,
+            openable: row.openable,
+            open: row.open,
+            streaming: row.streaming,
+            extra: match row.kind {
+                RowKind::Tool => json!({"added": row.added, "removed": row.removed}),
+                RowKind::Detail => json!({"hiddenLines": row.hidden_lines}),
+                _ => row.data,
+            },
+        }
+    }
+}
+
+trait Keyed {
+    fn key(&self) -> &str;
+}
+
+impl Keyed for SideItem {
+    fn key(&self) -> &str {
+        &self.row_id
+    }
+}
+
+/// A list model backed by a `Vec`, replaced wholesale via `reset`.
+trait VecModel: QListModelBase {
+    fn items(&self) -> &[Self::Item];
+    fn stage(&mut self, items: Vec<Self::Item>);
+}
+
+/// Brings the model to `new` row by row while the same items are there,
+/// perhaps reordered: QML keeps its delegates and scroll position. A
+/// different set of items resets the model. (qtcord's.)
+fn sync_model<M>(model: &mut M, new: Vec<M::Item>)
+where
+    M: VecModel,
+    M::Item: Keyed + PartialEq + Clone,
+{
+    let old = model.items();
+    let mut old_keys: Vec<&str> = old.iter().map(Keyed::key).collect();
+    let mut new_keys: Vec<&str> = new.iter().map(Keyed::key).collect();
+    old_keys.sort_unstable();
+    new_keys.sort_unstable();
+    if old_keys != new_keys {
+        model.stage(new);
+        model.reset();
+        return;
+    }
+    for (index, item) in new.into_iter().enumerate() {
+        if model.items()[index].key() != item.key() {
+            // Further down, as the keys are the same.
+            let from = model.items()[index..].iter().position(|i| i.key() == item.key()).map(|p| p + index);
+            if let Some(from) = from {
+                model.remove(from);
+                model.insert(index, item);
+                continue;
+            }
+        }
+        if model.items()[index] != item {
+            model.set(index, item);
+        }
+    }
+}
+
+macro_rules! vec_model {
+    ($model:ident, $item:ty) => {
+        #[derive(Default)]
+        pub struct $model {
+            items: Vec<$item>,
+            staged: Vec<$item>,
+        }
+
+        #[qobject(Base = QListModel, NoQmlElement)]
+        impl $model {}
+
+        impl QListModel for $model {
+            type Item = $item;
+
+            fn len(&self) -> usize {
+                self.items.len()
+            }
+            fn get(&self, index: usize) -> Option<&$item> {
+                self.items.get(index)
+            }
+            fn set_unnotified(&mut self, index: usize, value: $item) -> bool {
+                match self.items.get_mut(index) {
+                    Some(slot) => {
+                        *slot = value;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            fn insert_unnotified(&mut self, index: usize, value: $item) {
+                self.items.insert(index, value);
+            }
+            fn remove_unnotified(&mut self, index: usize) -> $item {
+                self.items.remove(index)
+            }
+            fn reset_unnotified(&mut self) {
+                self.items = std::mem::take(&mut self.staged);
+            }
+        }
+
+        impl VecModel for $model {
+            fn items(&self) -> &[$item] {
+                &self.items
+            }
+            fn stage(&mut self, items: Vec<$item>) {
+                self.staged = items;
+            }
+        }
+    };
+}
+
+vec_model!(SidebarModel, SideItem);
+vec_model!(ChatModel, ChatItem);
+
+// ---- The session: everything QML reads that isn't a list
+
+#[derive(Default)]
+pub struct Session {
+    /// The thread the chat shows; empty when none.
+    thread_id: String,
+    thread_title: String,
+    /// `working`, `active`, `settled`; empty for a thread not sent to yet.
+    thread_state: String,
+    thread_project: String,
+    thread_needs_user: bool,
+    /// Opened with "+": it exists once its first message is sent.
+    thread_is_new: bool,
+    /// It has a conversation with its provider, and stays with it.
+    thread_has_session: bool,
+    /// `ProviderInfo[]` as the service sends it.
+    providers: Value,
+    /// The open thread's `ModelChoice`, or what a new one starts with.
+    model: Value,
+    /// `fullAccess`, `acceptEdits`, `ask`.
+    permission_mode: String,
+    /// The `ModelChoice` that writes titles, or null.
+    title_model: Value,
+    /// How many threads are working now.
+    working_count: i32,
+    /// Why Kapelle can't do its job; empty when it can.
+    problem: String,
+}
+
+#[qobject(NoQmlElement, ConvertToCamelCase)]
+impl Session {
+    qproperty!("threadId", Member = thread_id, Notify = thread_changed);
+    qproperty!("threadTitle", Member = thread_title, Notify = thread_changed);
+    qproperty!("threadState", Member = thread_state, Notify = thread_changed);
+    qproperty!("threadProject", Member = thread_project, Notify = thread_changed);
+    qproperty!("threadNeedsUser", Member = thread_needs_user, Notify = thread_changed);
+    qproperty!("threadIsNew", Member = thread_is_new, Notify = thread_changed);
+    qproperty!("threadHasSession", Member = thread_has_session, Notify = thread_changed);
+    qproperty!("providers", Member = providers, Notify = providers_changed);
+    qproperty!("model", Member = model, Notify = options_changed);
+    qproperty!("permissionMode", Member = permission_mode, Notify = options_changed);
+    qproperty!("titleModel", Member = title_model, Notify = settings_changed);
+    qproperty!("workingCount", Member = working_count, Notify = counts_changed);
+    qproperty!("problem", Member = problem, Notify = problem_changed);
+
+    #[qsignal]
+    fn thread_changed(&mut self);
+
+    #[qsignal]
+    fn providers_changed(&mut self);
+
+    #[qsignal]
+    fn options_changed(&mut self);
+
+    #[qsignal]
+    fn settings_changed(&mut self);
+
+    #[qsignal]
+    fn counts_changed(&mut self);
+
+    #[qsignal]
+    fn problem_changed(&mut self);
+
+    /// A message wasn't taken: `text` goes back into the composer.
+    #[qsignal]
+    fn send_failed(&mut self, text: String, message: String);
+
+    /// Kapelle was started again: show the window and bring it forward.
+    #[qsignal]
+    fn show_requested(&mut self);
+}
+
+fn permission_name(mode: PermissionMode) -> String {
+    serde_json::to_value(mode).ok().and_then(|value| value.as_str().map(String::from)).unwrap_or_default()
+}
+
+// ---- What the backend and the pump share
+
+/// The state both sides of the bridge work on: `Backend` when QML calls,
+/// `Pump` when the service says something.
+struct Ui {
+    session: Rc<RefCell<Session>>,
+    sidebar: Rc<RefCell<SidebarModel>>,
+    chat: Rc<RefCell<ChatModel>>,
+    /// The open thread as rows.
+    view: RefCell<ChatView>,
+    open: Cell<Option<Id>>,
+    /// The project of the open thread while it is new.
+    new_in: Cell<Option<Id>>,
+    projects: RefCell<Vec<Project>>,
+    threads: RefCell<Vec<ThreadView>>,
+    folds: RefCell<Folds>,
+    ui_file: PathBuf,
+    settings: RefCell<Option<SettingsView>>,
+    /// The model and mode the next message of the open thread goes with.
+    picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
+    /// Open the thread last active when the threads first arrive.
+    open_newest: Cell<bool>,
+    commands: RefCell<Option<Handle>>,
+}
+
+impl Ui {
+    fn send(&self, command: Command) {
+        if let Some(service) = &*self.commands.borrow() {
+            service.send(command);
+        }
+    }
+
+    /// Something the service said.
+    fn handle(&self, event: UiEvent) {
+        match event {
+            UiEvent::Opened { thread, view } => {
+                if self.open.get() == Some(thread) {
+                    *self.view.borrow_mut() = *view;
+                    self.reset_chat();
+                }
+            }
+            UiEvent::Show(request) => {
+                if let Some(token) = request.activation_token {
+                    // QML shows and activates the window right after this.
+                    // SAFETY: on the Qt thread, read and unset by Qt there.
+                    unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token) };
+                }
+                self.session.borrow_mut().show_requested();
+            }
+            UiEvent::Service(event) => self.service_event(event),
+        }
+    }
+
+    fn service_event(&self, event: Event) {
+        let open = self.open.get();
+        match event {
+            Event::Sidebar { projects, threads } => {
+                *self.projects.borrow_mut() = projects;
+                *self.threads.borrow_mut() = threads;
+                self.refresh_sidebar();
+                if self.open_newest.take() {
+                    let newest = self.threads.borrow().iter().max_by_key(|view| view.thread.last_activity_at).map(|view| view.thread.id);
+                    if let Some(newest) = newest {
+                        return self.open_thread(newest);
+                    }
+                }
+                self.refresh_thread();
+            }
+            // Its rows were built on the service's thread: see `Opened`.
+            Event::ThreadOpened { .. } => {}
+            Event::ItemAdded { item } if Some(item.thread) == open => {
+                let ops = self.view.borrow_mut().item_added(item);
+                self.apply(ops);
+            }
+            Event::ItemChanged { item } if Some(item.thread) == open => {
+                let ops = self.view.borrow_mut().item_changed(item);
+                self.apply(ops);
+            }
+            Event::TextAppended { thread, item, delta } if Some(thread) == open => {
+                let ops = self.view.borrow_mut().text_appended(item, &delta);
+                self.apply(ops);
+            }
+            Event::QueueChanged { thread, queue } if Some(thread) == open => {
+                let ops = self.view.borrow_mut().queue_changed(queue);
+                self.apply(ops);
+            }
+            Event::ItemAdded { .. } | Event::ItemChanged { .. } | Event::TextAppended { .. } | Event::QueueChanged { .. } => {}
+            Event::Providers { providers } => {
+                let mut session = self.session.borrow_mut();
+                session.providers = serde_json::to_value(providers).unwrap_or_default();
+                session.providers_changed();
+            }
+            Event::Settings { settings } => {
+                {
+                    let mut session = self.session.borrow_mut();
+                    session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
+                    session.settings_changed();
+                }
+                *self.settings.borrow_mut() = Some(settings);
+                self.refresh_thread();
+            }
+            Event::SendFailed { thread, text, message } => {
+                if Some(thread) == open {
+                    self.session.borrow_mut().send_failed(text, message);
+                } else {
+                    self.set_problem(message);
+                }
+            }
+            Event::Problem { message } => self.set_problem(message),
+            // The reader comes with a later task.
+            Event::FileOpened { .. } => {}
+        }
+    }
+
+    fn set_problem(&self, message: String) {
+        let mut session = self.session.borrow_mut();
+        session.problem = message;
+        session.problem_changed();
+    }
+
+    /// The sidebar's rows from what the service last said and what is folded.
+    fn refresh_sidebar(&self) {
+        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow());
+        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
+        sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
+        let mut session = self.session.borrow_mut();
+        if session.working_count != working {
+            session.working_count = working;
+            session.counts_changed();
+        }
+    }
+
+    /// What the session says of the open thread, from what is known of it.
+    fn refresh_thread(&self) {
+        let known = self.open.get().and_then(|id| self.threads.borrow().iter().find(|view| view.thread.id == id).cloned());
+        let defaults = self.settings.borrow().as_ref().map(|s| (s.default_model.clone(), s.default_permission_mode));
+        let (thread, options) = match (&known, self.open.get()) {
+            (Some(view), _) => {
+                // It exists now, whoever made it.
+                self.new_in.set(None);
+                let state = match view.state {
+                    ThreadState::Working => "working",
+                    ThreadState::Active => "active",
+                    ThreadState::Settled => "settled",
+                };
+                (
+                    (
+                        view.thread.id.to_string(),
+                        view.thread.title.clone(),
+                        state,
+                        view.thread.project.to_string(),
+                        view.needs_user,
+                        false,
+                        view.thread.session.is_some(),
+                    ),
+                    Some((view.thread.model.clone(), view.thread.permission_mode)),
+                )
+            }
+            (None, Some(id)) => {
+                let project = self.new_in.get().map(|project| project.to_string()).unwrap_or_default();
+                // What was picked for it so far stays; else it starts with the defaults.
+                let picked = self.picked.borrow().clone();
+                ((id.to_string(), "New thread".into(), "", project, false, true, false), picked.or(defaults))
+            }
+            (None, None) => ((String::new(), String::new(), "", String::new(), false, false, false), defaults),
+        };
+        *self.picked.borrow_mut() = options.clone();
+        let mut session = self.session.borrow_mut();
+        let now = (
+            session.thread_id.clone(),
+            session.thread_title.clone(),
+            session.thread_state.as_str(),
+            session.thread_project.clone(),
+            session.thread_needs_user,
+            session.thread_is_new,
+            session.thread_has_session,
+        );
+        if now != (thread.0.clone(), thread.1.clone(), thread.2, thread.3.clone(), thread.4, thread.5, thread.6) {
+            session.thread_id = thread.0;
+            session.thread_title = thread.1;
+            session.thread_state = thread.2.into();
+            session.thread_project = thread.3;
+            session.thread_needs_user = thread.4;
+            session.thread_is_new = thread.5;
+            session.thread_has_session = thread.6;
+            session.thread_changed();
+        }
+        let (model, mode) = match options {
+            Some((model, mode)) => (serde_json::to_value(model).unwrap_or_default(), permission_name(mode)),
+            None => (Value::Null, String::new()),
+        };
+        if session.model != model || session.permission_mode != mode {
+            session.model = model;
+            session.permission_mode = mode;
+            session.options_changed();
+        }
+    }
+
+    /// Shows a thread: its rows come when the service has read it.
+    fn open_thread(&self, thread: Id) {
+        self.open.set(Some(thread));
+        self.new_in.set(None);
+        *self.picked.borrow_mut() = None;
+        *self.view.borrow_mut() = ChatView::new(SPEAKER);
+        self.reset_chat();
+        self.refresh_thread();
+        self.send(Command::OpenThread { thread });
+    }
+
+    /// Replaces the chat's rows with the view's.
+    fn reset_chat(&self) {
+        let rows: Vec<ChatItem> = self.view.borrow().rows().into_iter().map(ChatItem::from).collect();
+        let mut chat = self.chat.borrow_mut();
+        chat.stage(rows);
+        chat.reset();
+    }
+
+    /// Makes the changes to the chat's rows that the view worked out.
+    fn apply(&self, ops: Vec<RowOp>) {
+        let mut chat = self.chat.borrow_mut();
+        for op in ops {
+            match op {
+                RowOp::Set(at, row) => {
+                    chat.set(at, row.into());
+                }
+                RowOp::Insert(at, row) => chat.insert(at, row.into()),
+                RowOp::Remove(at) => {
+                    chat.remove(at);
+                }
+            }
+        }
+    }
+
+    fn save_folds(&self) {
+        let text = serde_json::to_string_pretty(&*self.folds.borrow()).unwrap_or_default();
+        let saved = self.ui_file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.ui_file, text));
+        if let Err(err) = saved {
+            log::warn!("couldn't save {}: {err}", self.ui_file.display());
+        }
+    }
+}
+
+fn load_folds(path: &Path) -> Folds {
+    std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+}
+
+fn id(text: &str) -> Option<Id> {
+    text.parse().ok()
+}
+
+/// A folder as a dialog hands it over (`file:///a%20b`), as a path.
+fn path_from_url(url: &str) -> PathBuf {
+    let Some(rest) = url.strip_prefix("file://") else { return url.into() };
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut rest = rest.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let hex = |pair: &[u8]| std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (first, tail.get(..2).and_then(hex)) {
+            (b'%', Some(byte)) => {
+                bytes.push(byte);
+                rest = &tail[2..];
+            }
+            _ => {
+                bytes.push(*first);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
+// ---- From the service's thread to Qt's
+
+enum UiEvent {
+    Service(Event),
+    /// A thread was read: its rows, built where they were read.
+    Opened { thread: Id, view: Box<ChatView> },
+    /// Another Kapelle with this profile started.
+    Show(instance::ShowRequest),
+}
+
+/// Applies what the service says, on the Qt thread.
+pub struct Pump {
+    queue: Arc<Mutex<Vec<UiEvent>>>,
+    scheduled: Arc<AtomicBool>,
+    ui: Rc<Ui>,
+}
+
+#[qobject(NoQmlElement)]
+impl Pump {
+    #[qslot]
+    fn pump(&self) {
+        self.scheduled.store(false, Ordering::Release);
+        let events = std::mem::take(&mut *self.queue.lock().unwrap());
+        for event in events {
+            self.ui.handle(event);
+        }
+    }
+}
+
+// ---- What QML calls
+
+pub struct Backend {
+    session: Rc<RefCell<Session>>,
+    sidebar: Rc<RefCell<SidebarModel>>,
+    chat: Rc<RefCell<ChatModel>>,
+    ui: Rc<Ui>,
+    _pump: Rc<RefCell<Pump>>,
+}
+
+impl Default for Backend {
+    fn default() -> Backend {
+        let start = START.lock().unwrap().take().expect("ui::START must be set before QML loads");
+        let session = Session::default_with_attached_qobject();
+        let sidebar = SidebarModel::default_with_attached_qobject();
+        let chat = ChatModel::default_with_attached_qobject();
+        let ui = Rc::new(Ui {
+            session: session.clone(),
+            sidebar: sidebar.clone(),
+            chat: chat.clone(),
+            view: RefCell::new(ChatView::new(SPEAKER)),
+            open: Cell::new(None),
+            new_in: Cell::new(None),
+            projects: RefCell::default(),
+            threads: RefCell::default(),
+            folds: RefCell::new(load_folds(&start.ui_file)),
+            ui_file: start.ui_file,
+            settings: RefCell::default(),
+            picked: RefCell::default(),
+            open_newest: Cell::new(start.open_newest),
+            commands: RefCell::default(),
+        });
+
+        let queue: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
+        let scheduled = Arc::new(AtomicBool::new(false));
+        let pump = Rc::new(RefCell::new(Pump { queue: queue.clone(), scheduled: scheduled.clone(), ui: ui.clone() }));
+        Pump::attach_qobject(&pump);
+        // Posts `pump` to the Qt thread. A panic in it must not unwind into
+        // Qt's event loop: it is caught here and said.
+        let handle = pump.borrow().get_thread_handle();
+        let deliver: Arc<dyn Fn(UiEvent) + Send + Sync> = Arc::new(move |event: UiEvent| {
+            queue.lock().unwrap().push(event);
+            if !scheduled.swap(true, Ordering::AcqRel) {
+                handle.invoke(|pump| {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pump.pump())).is_err() {
+                        eprintln!("kapelle: applying the service's events panicked; the ones it held are lost");
+                    }
+                });
+            }
+        });
+        let sink: EventSink = {
+            let deliver = deliver.clone();
+            Arc::new(move |event| {
+                deliver(match event {
+                    // Parsed here, on the service's thread, so that opening a
+                    // long thread doesn't hold up the window.
+                    Event::ThreadOpened { thread, items, queue } => {
+                        UiEvent::Opened { thread, view: Box::new(ChatView::open(SPEAKER, items, queue)) }
+                    }
+                    event => UiEvent::Service(event),
+                });
+            })
+        };
+        match service::spawn(start.service, sink) {
+            Ok(service) => *ui.commands.borrow_mut() = Some(service),
+            Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),
+        }
+        start.instance.serve(move |request| deliver(UiEvent::Show(request)));
+        Backend { session, sidebar, chat, ui, _pump: pump }
+    }
+}
+
+#[qobject(Singleton, ConvertToCamelCase)]
+impl Backend {
+    qproperty!("session", Member = session, Constant);
+    qproperty!("sidebar", Member = sidebar, Constant);
+    qproperty!("chat", Member = chat, Constant);
+
+    // -- Projects
+
+    #[qslot]
+    fn add_project(&self, url: String) {
+        self.ui.send(Command::AddProject { path: path_from_url(&url) });
+    }
+
+    #[qslot]
+    fn rename_project(&self, project: String, title: String) {
+        if let Some(project) = id(&project) {
+            self.ui.send(Command::RenameProject { project, title });
+        }
+    }
+
+    #[qslot]
+    fn remove_project(&self, project: String) {
+        if let Some(project) = id(&project) {
+            self.ui.send(Command::RemoveProject { project });
+        }
+    }
+
+    /// How many threads a project has, for the question before removing it.
+    #[qslot]
+    fn thread_count(&self, project: String) -> i32 {
+        let project = id(&project);
+        self.ui.threads.borrow().iter().filter(|view| Some(view.thread.project) == project).count() as i32
+    }
+
+    /// Folds or unfolds a project, or a project's "Settled" group.
+    #[qslot]
+    fn toggle_fold(&self, row: String) {
+        let Some((what, project)) = row.split_once(':').and_then(|(what, project)| Some((what, id(project)?))) else { return };
+        {
+            let mut folds = self.ui.folds.borrow_mut();
+            let set = match what {
+                "project" => &mut folds.closed_projects,
+                "settled" => &mut folds.open_settled,
+                _ => return,
+            };
+            if !set.remove(&project) {
+                set.insert(project);
+            }
+        }
+        self.ui.save_folds();
+        self.ui.refresh_sidebar();
+    }
+
+    // -- Threads
+
+    #[qslot]
+    fn open_thread(&self, thread: String) {
+        if let Some(thread) = id(&thread)
+            && self.ui.open.get() != Some(thread)
+        {
+            self.ui.open_thread(thread);
+        }
+    }
+
+    /// An empty chat in a project; the thread is made by its first message.
+    #[qslot]
+    fn new_thread(&self, project: String) {
+        let Some(project) = id(&project) else { return };
+        let thread = Id::new();
+        self.ui.open_thread(thread);
+        self.ui.new_in.set(Some(project));
+        self.ui.refresh_thread();
+    }
+
+    #[qslot]
+    fn close_thread(&self) {
+        self.ui.open.set(None);
+        self.ui.new_in.set(None);
+        *self.ui.view.borrow_mut() = ChatView::new(SPEAKER);
+        self.ui.reset_chat();
+        self.ui.refresh_thread();
+        self.ui.send(Command::CloseThread);
+    }
+
+    /// The user's message for the open thread, with what is picked for it.
+    #[qslot]
+    fn send(&self, text: String) {
+        let Some(thread) = self.ui.open.get() else { return };
+        let project = self
+            .ui
+            .threads
+            .borrow()
+            .iter()
+            .find(|view| view.thread.id == thread)
+            .map(|view| view.thread.project)
+            .or(self.ui.new_in.get());
+        let picked = self.ui.picked.borrow().clone();
+        match (project, picked) {
+            (Some(project), Some((model, permission_mode))) => {
+                self.ui.send(Command::Send { thread, project, text, model, permission_mode });
+            }
+            _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into()),
+        }
+    }
+
+    #[qslot]
+    fn stop(&self) {
+        if let Some(thread) = self.ui.open.get() {
+            self.ui.send(Command::Stop { thread });
+        }
+    }
+
+    #[qslot]
+    fn settle(&self, thread: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.send(Command::Settle { thread });
+        }
+    }
+
+    #[qslot]
+    fn unsettle(&self, thread: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.send(Command::Unsettle { thread });
+        }
+    }
+
+    #[qslot]
+    fn rename_thread(&self, thread: String, title: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.send(Command::RenameThread { thread, title });
+        }
+    }
+
+    #[qslot]
+    fn regenerate_title(&self, thread: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.send(Command::RegenerateTitle { thread });
+        }
+    }
+
+    #[qslot]
+    fn delete_thread(&self, thread: String) {
+        let Some(thread) = id(&thread) else { return };
+        if self.ui.open.get() == Some(thread) {
+            self.close_thread();
+        }
+        self.ui.send(Command::DeleteThread { thread });
+    }
+
+    // -- The chat's rows
+
+    /// Opens or closes a tool call or reasoning.
+    #[qslot]
+    fn toggle_row(&self, item: String) {
+        if let Some(item) = id(&item) {
+            let ops = self.ui.view.borrow_mut().toggle(item);
+            self.ui.apply(ops);
+        }
+    }
+
+    /// Shows all of a tool's output.
+    #[qslot]
+    fn show_all(&self, item: String) {
+        if let Some(item) = id(&item) {
+            let ops = self.ui.view.borrow_mut().show_all(item);
+            self.ui.apply(ops);
+        }
+    }
+
+    /// A message's Markdown, for copying; empty for anything else.
+    #[qslot]
+    fn message_markdown(&self, item: String) -> String {
+        id(&item).and_then(|item| self.ui.view.borrow().markdown_of(item)).unwrap_or_default()
+    }
+
+    /// `answers`: an object, by question text, of the labels chosen or one
+    /// free text.
+    #[qslot]
+    fn answer_question(&self, item: String, answers: Value) {
+        let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) else { return };
+        if let Ok(answers) = serde_json::from_value(answers) {
+            self.ui.send(Command::AnswerQuestion { thread, item, answers });
+        }
+    }
+
+    #[qslot]
+    fn answer_approval(&self, item: String, allow: bool) {
+        if let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) {
+            self.ui.send(Command::AnswerApproval { thread, item, allow });
+        }
+    }
+
+    // -- What the next message goes with
+
+    /// `choice`: `{provider, model, options}`.
+    #[qslot]
+    fn set_model(&self, choice: Value) {
+        let Ok(model) = serde_json::from_value::<ModelChoice>(choice) else { return };
+        let mode = self.ui.picked.borrow().as_ref().map_or(PermissionMode::FullAccess, |(_, mode)| *mode);
+        self.pick(model, mode);
+    }
+
+    /// `mode`: `fullAccess`, `acceptEdits` or `ask`.
+    #[qslot]
+    fn set_permission_mode(&self, mode: String) {
+        let Ok(mode) = serde_json::from_value::<PermissionMode>(json!(mode)) else { return };
+        let Some(model) = self.ui.picked.borrow().as_ref().map(|(model, _)| model.clone()) else { return };
+        self.pick(model, mode);
+    }
+
+    // -- Messages waiting their turn
+
+    #[qslot]
+    fn send_queued_now(&self, queued: String) {
+        if let (Some(thread), Some(queued)) = (self.ui.open.get(), id(&queued)) {
+            self.ui.send(Command::SendQueuedNow { thread, queued });
+        }
+    }
+
+    #[qslot]
+    fn remove_queued(&self, queued: String) {
+        if let (Some(thread), Some(queued)) = (self.ui.open.get(), id(&queued)) {
+            self.ui.send(Command::RemoveQueued { thread, queued });
+        }
+    }
+
+    /// Takes a waiting message out of the queue and hands back its text,
+    /// for editing in the composer.
+    #[qslot]
+    fn take_queued(&self, queued: String) -> String {
+        let text = self
+            .ui
+            .view
+            .borrow()
+            .rows()
+            .into_iter()
+            .find(|row| row.kind == RowKind::Queued && row.item == queued)
+            .map(|row| row.text)
+            .unwrap_or_default();
+        self.remove_queued(queued);
+        text
+    }
+
+    // -- Settings
+
+    /// `choice`: the `ModelChoice` that writes titles, or null for none.
+    #[qslot]
+    fn set_title_model(&self, choice: Value) {
+        let model = serde_json::from_value::<Option<ModelChoice>>(choice).ok().flatten();
+        self.ui.send(Command::SetTitleModel { model });
+    }
+
+    /// Stops the service and its agents; returns when they are gone.
+    #[qslot]
+    fn quit(&self) {
+        drop(self.ui.commands.borrow_mut().take());
+    }
+}
+
+impl Backend {
+    /// The model and mode for the open thread's next message.
+    fn pick(&self, model: ModelChoice, permission_mode: PermissionMode) {
+        *self.ui.picked.borrow_mut() = Some((model.clone(), permission_mode));
+        let exists = self.ui.open.get().filter(|thread| self.ui.threads.borrow().iter().any(|view| view.thread.id == *thread));
+        match exists {
+            // The service keeps it with the thread, and says so in the sidebar.
+            Some(thread) => self.ui.send(Command::SetThreadOptions { thread, model, permission_mode }),
+            None => {
+                let mut session = self.session.borrow_mut();
+                session.model = serde_json::to_value(model).unwrap_or_default();
+                session.permission_mode = permission_name(permission_mode);
+                session.options_changed();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_urls_become_paths() {
+        assert_eq!(path_from_url("file:///home/me/my%20code"), PathBuf::from("/home/me/my code"));
+        assert_eq!(path_from_url("file:///a/%C3%A9"), PathBuf::from("/a/é"));
+        assert_eq!(path_from_url("/plain/path"), PathBuf::from("/plain/path"));
+        assert_eq!(path_from_url("file:///odd%2"), PathBuf::from("/odd%2"));
+    }
+
+    #[test]
+    fn rows_keep_their_names_for_qml() {
+        let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: 12, removed: -1, depth: 2, ..ChatRow::default() });
+        assert_eq!((item.kind.as_str(), item.depth, &item.extra), ("tool", 2, &json!({"added": 12, "removed": -1})));
+        let item = ChatItem::from(ChatRow { kind: RowKind::Detail, hidden_lines: 60, ..ChatRow::default() });
+        assert_eq!(item.extra, json!({"hiddenLines": 60}));
+        let item = ChatItem::from(ChatRow { kind: RowKind::Question, data: json!({"questions": []}), ..ChatRow::default() });
+        assert_eq!(item.extra, json!({"questions": []}));
+        let side = SideItem::from(SideRow {
+            id: "settled:x".into(),
+            kind: SideKind::SettledHeader,
+            project: "x".into(),
+            thread: String::new(),
+            title: "Settled".into(),
+            needs_user: false,
+            failed: false,
+            count: 4,
+            open: true,
+        });
+        assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
+        assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
+    }
+}
