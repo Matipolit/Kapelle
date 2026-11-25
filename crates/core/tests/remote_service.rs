@@ -58,6 +58,32 @@ async fn hello_and_ping() {
 }
 
 #[tokio::test]
+async fn status_has_gpus_and_the_new_requests_are_answered() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _service) = start_service(dir.path());
+        let (_, mut r, mut w) = hello(&paths, Id::new()).await;
+        let call = call_id();
+        w.send(&ToPc::Call { call, request: Request::Status }).await;
+        let (_, outcome) = r.result().await;
+        // Whatever this machine has; the field is there either way.
+        assert!(matches!(outcome, Outcome::Done(Reply::Status(_))), "{outcome:?}");
+        for request in [
+            Request::Tool { session: Id::new(), dir: "/".into(), name: "Read".into(), input: "{}".into() },
+            Request::ProjectContext { dir: "/".into() },
+            Request::ListDir { path: "~".into() },
+        ] {
+            let call = call_id();
+            w.send(&ToPc::Call { call, request }).await;
+            let (got, outcome) = r.result().await;
+            assert_eq!(got, call);
+            assert_eq!(outcome, Outcome::Failed { message: "Not supported yet.".into() });
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn another_protocol_is_answered_then_closed() {
     local(async {
         let dir = tempfile::tempdir().unwrap();

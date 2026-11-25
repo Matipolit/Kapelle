@@ -383,6 +383,8 @@ impl Server {
                 let (jobs, more) = self.list_jobs(ended_since, page.unwrap_or(0));
                 Outcome::Done(Reply::Jobs { jobs, more })
             }
+            // Answered by the tools' handlers, which come later.
+            Request::Tool { .. } | Request::ProjectContext { .. } | Request::ListDir { .. } => Outcome::Failed { message: "Not supported yet.".into() },
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
                 Ok((bytes, ended)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -688,7 +690,41 @@ fn machine_status(kapelle: &str) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus().to_vec() }
+}
+
+/// The GPUs' names, looked for once per service start.
+fn gpus() -> &'static [String] {
+    static GPUS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    GPUS.get_or_init(|| {
+        let run = |program: &str, args: &[&str]| {
+            let output = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        if let Some(names) = run("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"]).map(|text| nvidia_names(&text)).filter(|names| !names.is_empty()) {
+            return names;
+        }
+        run("lspci", &["-mm"]).map(|text| lspci_gpus(&text)).unwrap_or_default()
+    })
+}
+
+/// The lines of `nvidia-smi --query-gpu=name --format=csv,noheader`.
+fn nvidia_names(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+}
+
+/// The device names of the display controllers in `lspci -mm`: each line is
+/// `slot "class" "vendor" "device" ...`, with quoted fields.
+fn lspci_gpus(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('"').skip(1).step_by(2);
+            let class = fields.next()?;
+            let _vendor = fields.next()?;
+            let device = fields.next()?;
+            (class.starts_with("VGA") || class.starts_with("3D") || class.starts_with("Display")).then(|| device.to_owned())
+        })
+        .collect()
 }
 
 /// `PRETTY_NAME` from an os-release file.
@@ -707,5 +743,12 @@ mod tests {
         assert_eq!(pretty_name("NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 43 (KDE Plasma)\"\n"), Some("Fedora Linux 43 (KDE Plasma)".into()));
         assert_eq!(pretty_name("PRETTY_NAME=Arch Linux\n"), Some("Arch Linux".into()));
         assert_eq!(pretty_name("NAME=x\n"), None);
+    }
+
+    #[test]
+    fn gpus_are_read_from_either_tool() {
+        assert_eq!(nvidia_names("NVIDIA GeForce RTX 4090\nNVIDIA GeForce RTX 3080\n\n"), ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3080"]);
+        let lspci = "00:02.0 \"VGA compatible controller\" \"Intel Corporation\" \"UHD Graphics 630\" -r02 \"Dell\" \"0a\"\n01:00.0 \"3D controller\" \"NVIDIA Corporation\" \"GA102 [RTX 3090]\" -ra1 \"x\" \"y\"\n00:1f.3 \"Audio device\" \"Intel\" \"Smart Sound\" \"a\" \"b\"\n";
+        assert_eq!(lspci_gpus(lspci), ["UHD Graphics 630", "GA102 [RTX 3090]"]);
     }
 }
