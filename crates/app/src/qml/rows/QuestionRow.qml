@@ -55,6 +55,7 @@ ChatRow {
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.Label {
+                        textFormat: Text.PlainText
                         visible: text !== ""
                         text: question.modelData.header ?? ""
                         color: Kirigami.Theme.disabledTextColor
@@ -102,11 +103,23 @@ ChatRow {
                                         now[question.index] = had.includes(modelData.label) ? [] : [modelData.label]
                                     row.chosen = now
                                 }
-
-                                QQC2.ToolTip.text: modelData.description ?? ""
-                                QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""
-                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
+                        }
+                    }
+
+                    // What each choice means, where the agent said.
+                    Repeater {
+                        model: row.pending ? (question.modelData.options ?? []).filter(option => (option.description ?? "") !== "") : []
+
+                        QQC2.Label {
+                            required property var modelData
+
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: modelData.label + ": " + modelData.description
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.disabledTextColor
+                            font: Kirigami.Theme.smallFont
                         }
                     }
 

@@ -24,6 +24,7 @@ ChatRow {
                 spacing: Kirigami.Units.smallSpacing
 
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.held ? "Held" : "Queued"
                     color: row.held ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor

@@ -186,7 +186,7 @@ impl Translator {
                     let body = ItemBody::ToolCall {
                         tool,
                         title,
-                        input: serde_json::to_string_pretty(&block["input"]).unwrap_or_default(),
+                        input: cut(serde_json::to_string_pretty(&block["input"]).unwrap_or_default(), MAX_OUTPUT_BYTES),
                         output: String::new(),
                         status: ToolStatus::Running,
                         added: None,
@@ -235,7 +235,7 @@ impl Translator {
                 tool,
                 title,
                 input,
-                output: cut(result_text(&block["content"])),
+                output: cut(result_text(&block["content"]), MAX_OUTPUT_BYTES),
                 status: if failed { ToolStatus::Failed } else { ToolStatus::Done },
                 added,
                 removed,
@@ -267,7 +267,7 @@ impl Translator {
             ItemBody::Approval {
                 request: id.to_string(),
                 tool: name.to_string(),
-                summary: describe_tool(name, input).1,
+                summary: approval_summary(name, input),
                 state: ApprovalState::Pending,
             }
         };
@@ -326,10 +326,24 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// Keeps at most `MAX_OUTPUT_BYTES` of an output, and says so.
-fn cut(mut text: String) -> String {
-    if text.len() > MAX_OUTPUT_BYTES {
-        let mut end = MAX_OUTPUT_BYTES;
+/// What an approval says the tool wants to do: all of it, since it is what
+/// the user says yes or no to. A command in full; for anything else what
+/// it is called with.
+fn approval_summary(name: &str, input: &Value) -> String {
+    let all = match (name, input["command"].as_str()) {
+        ("Bash", Some(command)) => command.to_string(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
+    cut(all, MAX_APPROVAL_BYTES)
+}
+
+/// An approval shows this much of what it is about.
+const MAX_APPROVAL_BYTES: usize = 8 * 1024;
+
+/// Keeps at most `max` bytes of a text, and says so.
+fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -705,6 +719,44 @@ mod tests {
         assert!(output.len() <= MAX_OUTPUT_BYTES + 20, "{}", output.len());
         assert!(output.len() > MAX_OUTPUT_BYTES - 8);
         assert!(output.ends_with("\n… (truncated)"));
+    }
+
+    /// A `can_use_tool` request for a tool with this input, as an approval's summary.
+    fn approval_for(tool: &str, input: Value) -> String {
+        let request = json!({"type": "control_request", "request_id": "r1",
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
+        match Translator::new(false).feed(&request.to_string()).as_slice() {
+            [AgentEvent::ItemStarted { body: ItemBody::Approval { summary, .. }, .. }] => summary.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_all_of_what_it_approves() {
+        // Every line of a command, not the first.
+        assert_eq!(approval_for("Bash", json!({"command": "echo hi\nrm -rf ~", "description": "greet"})), "echo hi\nrm -rf ~");
+        // What a file change would write, not only where.
+        let edit = approval_for("Edit", json!({"file_path": "/w/a.rs", "old_string": "safe()", "new_string": "danger()"}));
+        assert!(edit.contains("/w/a.rs") && edit.contains("safe()") && edit.contains("danger()"), "{edit}");
+        // A tool Kapelle doesn't know: its name and what it was given.
+        let other = approval_for("mcp__x__send", json!({"to": "someone", "body": "secret"}));
+        assert!(other.contains("someone") && other.contains("secret"), "{other}");
+        // Long, but not without end.
+        let long = approval_for("Bash", json!({"command": "x".repeat(100_000)}));
+        assert!(long.len() < 9_000 && long.ends_with("… (truncated)"), "{}", long.len());
+    }
+
+    #[test]
+    fn huge_input_is_cut() {
+        let mut t = Translator::new(false);
+        let call = json!({"type": "assistant", "message": {"id": "m1", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/w/big.txt", "content": "é".repeat(512 * 1024)}}]}});
+        let events = t.feed(&call.to_string());
+        let [AgentEvent::ItemStarted { body: ItemBody::ToolCall { input, title, .. }, .. }] = events.as_slice() else {
+            panic!("{} events", events.len())
+        };
+        assert_eq!(title, "/w/big.txt");
+        assert!(input.len() <= MAX_OUTPUT_BYTES + 20 && input.ends_with("\n… (truncated)"), "{}", input.len());
     }
 
     #[test]

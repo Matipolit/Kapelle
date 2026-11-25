@@ -200,3 +200,84 @@ fn deleting_a_thread_closes_its_agent() {
     h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.is_empty()));
     eventually("the agent's stdin is closed", || closed_processes(&h) == 1);
 }
+
+#[test]
+fn what_an_unclean_end_left_running_is_brought_to_rest() {
+    let mut h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    h.stop();
+    // As a crash or a logout mid-turn leaves it: a reply still arriving, a tool still running, a question still asked.
+    {
+        let store = Store::open(&h.database()).unwrap();
+        let item = |body: ItemBody| Item { id: Id::new(), thread: t, parent: None, created_at: 5, updated_at: 5, body };
+        store.append_item(&item(ItemBody::AssistantMessage { text: "half a rep".into(), streaming: true })).unwrap();
+        store
+            .append_item(&item(ItemBody::ToolCall {
+                tool: ToolKind::Command,
+                title: "sleep 60".into(),
+                input: String::new(),
+                output: String::new(),
+                status: kapelle_core::model::ToolStatus::Running,
+                added: None,
+                removed: None,
+            }))
+            .unwrap();
+        store
+            .append_item(&item(ItemBody::Question {
+                request: "r".into(),
+                questions: vec![],
+                state: kapelle_core::model::RequestState::Pending,
+                answers: Default::default(),
+            }))
+            .unwrap();
+    }
+    h.restart();
+    let bodies: Vec<ItemBody> = items(&h, t).into_iter().map(|i| i.body).collect();
+    assert_eq!(bodies[2], ItemBody::AssistantMessage { text: "half a rep".into(), streaming: false });
+    assert!(matches!(bodies[3], ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Failed, .. }), "{bodies:?}");
+    assert!(matches!(bodies[4], ItemBody::Question { state: kapelle_core::model::RequestState::Cancelled, .. }), "{bodies:?}");
+    assert_eq!(bodies[5], ItemBody::Notice { text: "Kapelle ended while this was running.".into() });
+    assert_eq!(bodies.len(), 6);
+    // Once: opening it again changes nothing more.
+    assert_eq!(items(&h, t).len(), 6);
+    h.stop();
+    let stored = Store::open(&h.database()).unwrap().items(t).unwrap();
+    assert!(matches!(stored[2].body, ItemBody::AssistantMessage { streaming: false, .. }));
+}
+
+#[test]
+fn a_session_that_is_replaced_leaves_nothing_looking_busy() {
+    let h = Harness::new("background");
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(send(t, h.project(), "use a subagent"));
+    // The first turn is over; its subagent is in the middle of a command.
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if item.parent.is_some() && matches!(item.body, ItemBody::ToolCall { .. })));
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.settle(Duration::from_millis(150));
+    // Another model: the next message goes to a new process, and the old one's work ends with it.
+    let haiku = kapelle_core::model::ModelChoice { provider: "claude".into(), model: "haiku".into(), options: Default::default() };
+    h.send(Command::Send {
+        thread: t,
+        project: h.project(),
+        text: "never mind".into(),
+        model: haiku,
+        permission_mode: kapelle_core::model::PermissionMode::FullAccess,
+    });
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if item.body == ItemBody::UserMessage { text: "never mind".into() }));
+    let before: Vec<Item> = h
+        .history()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ItemChanged { item } if item.parent.is_some() => Some(item),
+            _ => None,
+        })
+        .collect();
+    // The subagent's command was told to stop being "running".
+    assert!(
+        before.iter().any(|i| matches!(i.body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Failed, .. })),
+        "{before:#?}"
+    );
+}

@@ -10,6 +10,7 @@ ChatRow {
     implicitHeight: label.implicitHeight + Kirigami.Units.largeSpacing * 1.5
 
     QQC2.Label {
+        textFormat: Text.PlainText
         id: label
 
         y: Kirigami.Units.largeSpacing

@@ -18,7 +18,8 @@ const TEXT_TIMEOUT: Duration = Duration::from_secs(120);
 /// and nothing else, so nothing is billed.
 pub(super) async fn describe(adapter: &ClaudeAdapter) -> Result<(String, Vec<ModelInfo>), AgentError> {
     let mut command = adapter.command();
-    command.args(STREAMING).args(["--permission-mode", "manual", "--model", "default"]).current_dir(std::env::temp_dir());
+    let folder = adapter.scratch_folder().map_err(|err| adapter.start_error(err))?;
+    command.args(STREAMING).args(["--permission-mode", "manual", "--model", "default"]).current_dir(folder);
     let mut child = command.spawn().map_err(|err| adapter.start_error(err))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
@@ -57,7 +58,7 @@ pub(super) async fn generate_text(adapter: &ClaudeAdapter, request: TextRequest)
         .args(["-p", "--model", &request.model, "--output-format", "json", "--tools", ""])
         .args(["--system-prompt", &request.instructions])
         .args(["--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
-        .current_dir(std::env::temp_dir());
+        .current_dir(adapter.scratch_folder().map_err(|err| adapter.start_error(err))?);
     let mut child = command.spawn().map_err(|err| adapter.start_error(err))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let run = async {

@@ -419,6 +419,7 @@ struct Ui {
     open: Cell<Option<Id>>,
     /// The project of the open thread while it is new.
     new_in: Cell<Option<Id>>,
+    new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
     folds: RefCell<Folds>,
@@ -741,6 +742,29 @@ fn path_from_url(url: &str) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
+/// Threads opened with "+" and not sent to yet, by project. "+" on the
+/// same project gives the same thread again, so that what was typed for it
+/// before looking elsewhere is still its draft.
+#[derive(Default)]
+struct NewThreads {
+    by_project: std::collections::HashMap<Id, Id>,
+}
+
+impl NewThreads {
+    /// The thread "+" opens in `project`. `exists`: whether a thread has
+    /// been sent to, and so is no longer new.
+    fn for_project(&mut self, project: Id, exists: impl Fn(Id) -> bool) -> Id {
+        match self.by_project.get(&project) {
+            Some(thread) if !exists(*thread) => *thread,
+            _ => {
+                let thread = Id::new();
+                self.by_project.insert(project, thread);
+                thread
+            }
+        }
+    }
+}
+
 // ---- From the service's thread to Qt's
 
 enum UiEvent {
@@ -811,6 +835,7 @@ impl Default for Backend {
             view: RefCell::new(ChatView::new(SPEAKER)),
             open: Cell::new(None),
             new_in: Cell::new(None),
+            new_threads: RefCell::default(),
             projects: RefCell::default(),
             threads: RefCell::default(),
             folds: RefCell::new(load_folds(&start.ui_file)),
@@ -936,7 +961,10 @@ impl Backend {
     #[qslot]
     fn new_thread(&self, project: String) {
         let Some(project) = id(&project) else { return };
-        let thread = Id::new();
+        let thread = {
+            let threads = self.ui.threads.borrow();
+            self.ui.new_threads.borrow_mut().for_project(project, |thread| threads.iter().any(|view| view.thread.id == thread))
+        };
         self.ui.open_thread(thread);
         self.ui.new_in.set(Some(project));
         self.ui.refresh_thread();
@@ -1173,6 +1201,21 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_thread_keeps_its_id_until_it_is_sent_to() {
+        let (a, b) = (Id::new(), Id::new());
+        let mut pending = NewThreads::default();
+        let first = pending.for_project(a, |_| false);
+        // "+" again on the same project, after looking elsewhere: the same thread, so its draft is still there.
+        assert_eq!(pending.for_project(a, |_| false), first);
+        // Another project has its own.
+        assert_ne!(pending.for_project(b, |_| false), first);
+        // Once it was sent to, it is a thread like any other, and "+" starts a fresh one.
+        let next = pending.for_project(a, |thread| thread == first);
+        assert_ne!(next, first);
+        assert_eq!(pending.for_project(a, |thread| thread == first), next);
+    }
 
     #[test]
     fn dialog_urls_become_paths() {

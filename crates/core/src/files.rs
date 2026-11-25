@@ -2,6 +2,7 @@
 //! means, reading it, and quoting a passage of it back into a message.
 //! Nothing here writes.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::protocol::FileBody;
@@ -82,13 +83,22 @@ pub fn read(path: &Path) -> FileBody {
     if about.is_dir() {
         return FileBody::Unreadable { message: "It is a folder.".into() };
     }
+    // A pipe would never finish and a device might never end: only what is
+    // a file is read.
+    if !about.is_file() {
+        return FileBody::Unreadable { message: "It isn't a regular file.".into() };
+    }
     if about.len() > MAX_FILE_BYTES {
         return FileBody::TooLarge { bytes: about.len() };
     }
-    match std::fs::read(path) {
+    // No more than the limit, whatever the file has grown to since it was asked.
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
+    match read {
         Err(err) => unreadable(err),
-        Ok(bytes) if bytes.contains(&0) => FileBody::NotText,
-        Ok(bytes) => String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text }),
+        Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => FileBody::TooLarge { bytes: bytes.len() as u64 },
+        Ok(_) if bytes.contains(&0) => FileBody::NotText,
+        Ok(_) => String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text }),
     }
 }
 
@@ -177,6 +187,23 @@ mod tests {
         assert!(matches!(read(&file("fits", &big[1..])), FileBody::Text { text } if text.len() as u64 == MAX_FILE_BYTES));
         assert_eq!(read(&dir.path().join("nope")), FileBody::Missing);
         assert!(matches!(read(dir.path()), FileBody::Unreadable { message } if !message.is_empty()));
+    }
+
+    #[test]
+    fn what_is_not_a_plain_file_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a path of our own, as a C string.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // Reading a pipe nobody writes to would never return; an endless device would never end.
+        let (done, waiting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send((read(&pipe), read(Path::new("/dev/zero"))));
+        });
+        let (pipe, zero) = waiting.recv_timeout(std::time::Duration::from_secs(5)).expect("reading must not hang");
+        assert!(matches!(pipe, FileBody::Unreadable { .. }), "{pipe:?}");
+        assert!(matches!(zero, FileBody::Unreadable { .. }), "{zero:?}");
     }
 
     #[test]

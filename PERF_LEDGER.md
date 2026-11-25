@@ -36,8 +36,9 @@ service's thread; see `ui.rs`).
   missed, 113 MB. 62 MB of it is Kapelle's own memory; 51 MB is its share
   of the libraries it maps (Qt, Kirigami, KSyntaxHighlighting). T3 Code's
   window, which this replaces, took about 700 MB.
-- **No wake-ups when nothing is streaming:** met whenever the text cursor
-  isn't blinking, missed while it is. With the composer focused the window
+- **No wake-ups when nothing is streaming:** met with the settings or the
+  reader in front (0.0); nearly met with nothing open (2 a second, not yet
+  looked into); missed while the text cursor blinks. With the composer focused the window
   is drawn again at every frame: the Breeze style fades its text cursor
   with an animation that never ends (`org/kde/breeze/impl/CursorDelegate.qml`,
   an `OpacityAnimator` in an infinite loop), which costs 8% of a core and
