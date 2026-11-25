@@ -25,7 +25,7 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
 After the last step it exits 0 once stdin is closed. With $FAKE_CLAUDE_LOG set
 it appends there, as JSON lines: {"argv": [...], "cwd": "..."} at the start,
 {"stdin": <the line, parsed>} (or {"stdin_text": "..."}) for each line read,
-and {"eof": true} when stdin closes.
+and {"eof": true} when stdin closes; every entry also has the process's "pid".
 """
 import json
 import os
@@ -42,7 +42,7 @@ log_lock = threading.Lock()
 def log(entry):
     if LOG:
         with log_lock, open(LOG, "a") as out:
-            out.write(json.dumps(entry) + "\n")
+            out.write(json.dumps({**entry, "pid": os.getpid()}) + "\n")
 
 
 def contains(value, wanted):

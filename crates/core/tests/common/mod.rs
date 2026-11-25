@@ -42,6 +42,27 @@ pub fn argvs(log: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The command lines of the conversations the fake was started for: not
+/// the runs that only ask for the models or for one piece of text.
+pub fn session_argvs(log: &Path) -> Vec<Vec<String>> {
+    argvs(log).into_iter().filter(|argv| is_session(argv)).collect()
+}
+
+fn is_session(argv: &[String]) -> bool {
+    argv.iter().any(|arg| arg == "--session-id" || arg == "--resume")
+}
+
+/// How many of the fake's conversation processes had their stdin closed.
+pub fn closed_sessions(log: &Path) -> usize {
+    let entries = read_log(log);
+    let sessions: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["argv"].as_array().is_some_and(|argv| argv.iter().any(|arg| arg == "--session-id" || arg == "--resume")))
+        .map(|entry| &entry["pid"])
+        .collect();
+    entries.iter().filter(|entry| entry["eof"] == true && sessions.contains(&&entry["pid"])).count()
+}
+
 /// Whether `argv` has `flag` followed by `value`.
 pub fn has_pair(argv: &[String], flag: &str, value: &str) -> bool {
     argv.windows(2).any(|pair| pair[0] == flag && pair[1] == value)
@@ -282,4 +303,13 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) ->
     )
     .expect("the service starts");
     (handle, events)
+}
+
+/// Waits, for up to two seconds, until `done` says so.
+pub fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !done() {
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

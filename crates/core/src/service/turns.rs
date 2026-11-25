@@ -22,11 +22,19 @@ pub(super) struct Live {
     pub turn_running: bool,
     /// The last turn failed; cleared by the next message.
     pub failed: bool,
+    /// The user asked for what is running to stop.
+    pub stopping: bool,
+    /// The message a just-started process was sent and hasn't begun on: if
+    /// it turns out to have lost the conversation, the message goes to a
+    /// fresh one.
+    pub unanswered: Option<String>,
 }
 
 impl Live {
     pub fn working(&self) -> bool {
-        self.turn_running || self.needs_user() || self.session.as_ref().is_some_and(|session| session.background > 0)
+        self.turn_running
+            || self.needs_user()
+            || self.session.as_ref().is_some_and(|session| session.background > 0 || session.turn_expected.is_some())
     }
 
     /// The agent waits for an answer.
@@ -58,7 +66,19 @@ pub(super) struct Session {
     dirty: HashSet<Id>,
     /// Background tasks (subagents) the agent has running.
     pub background: u32,
+    /// Its background work just ended: the agent is about to begin a turn
+    /// of its own on what came of it. Until then, or until this moment
+    /// passes, the thread still counts as working.
+    pub turn_expected: Option<Instant>,
+    /// When it last did or was told anything.
+    pub last_active: Instant,
+    /// It was told to end.
+    pub closing: bool,
 }
+
+/// How long after its background work ended an agent is given to begin
+/// the turn that reports on it, before the thread counts as idle.
+const TURN_EXPECTED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Whether more is to come for an item.
 fn changeable(body: &ItemBody) -> bool {
@@ -116,9 +136,9 @@ impl Service {
         if self.check(stored).is_none() {
             return refuse(self, text, "The message couldn't be saved.".into());
         }
-        if self.live.get(&thread).is_none_or(|live| live.session.is_none())
-            && let Err(err) = self.start_session(thread)
-        {
+        // A process that was told to end is as good as gone.
+        let fresh = self.live.get(&thread).and_then(|live| live.session.as_ref()).is_none_or(|session| session.closing);
+        if fresh && let Err(err) = self.start_session(thread) {
             // As if it had never been sent.
             let undone = if is_new { self.store.delete_thread(thread) } else { self.store.delete_item(item.id) };
             self.check(undone);
@@ -135,7 +155,10 @@ impl Service {
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
-        if let Some(session) = &live.session {
+        live.stopping = false;
+        live.unanswered = fresh.then(|| text.clone());
+        if let Some(session) = &mut live.session {
+            session.last_active = Instant::now();
             session.handle.send(SessionCommand::User { text });
         }
         self.projects[project].last_used_at = now;
@@ -146,7 +169,7 @@ impl Service {
 
     /// Starts the agent's process for a thread, carrying on its
     /// conversation if it has one.
-    fn start_session(&mut self, thread: Id) -> Result<(), AgentError> {
+    pub(super) fn start_session(&mut self, thread: Id) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
@@ -180,6 +203,9 @@ impl Service {
             pending: Vec::new(),
             dirty: HashSet::new(),
             background: 0,
+            turn_expected: None,
+            last_active: Instant::now(),
+            closing: false,
         });
         Ok(())
     }
@@ -191,6 +217,7 @@ impl Service {
         let Some(live) = self.live.get_mut(&thread) else { return };
         // From a process this thread no longer uses.
         let Some(session) = live.session.as_mut().filter(|session| session.epoch == epoch) else { return };
+        session.last_active = Instant::now();
         match event {
             AgentEvent::SessionStarted { session: name } => {
                 if let Some(known) = self.threads.get_mut(&thread) {
@@ -201,6 +228,8 @@ impl Service {
                 }
             }
             AgentEvent::TurnStarted => {
+                live.unanswered = None;
+                session.turn_expected = None;
                 if !live.turn_running {
                     live.turn_running = true;
                     self.sidebar_dirty = true;
@@ -269,20 +298,15 @@ impl Service {
                 self.check(stored);
             }
             AgentEvent::Background { running } => {
+                if running == 0 && session.background > 0 && !live.turn_running {
+                    session.turn_expected = Some(Instant::now() + TURN_EXPECTED);
+                }
                 session.background = running;
                 self.sidebar_dirty = true;
             }
             AgentEvent::TurnFinished { outcome } => self.finish_turn(thread, outcome),
-            // Handled with the session's lifetime.
-            AgentEvent::SessionMissing => {}
-            AgentEvent::Exited { .. } => {
-                self.persist();
-                if let Some(live) = self.live.get_mut(&thread) {
-                    live.session = None;
-                    live.turn_running = false;
-                }
-                self.sidebar_dirty = true;
-            }
+            AgentEvent::SessionMissing => self.session_missing(thread),
+            AgentEvent::Exited { detail } => self.session_exited(thread, detail),
         }
     }
 
@@ -293,7 +317,10 @@ impl Service {
         self.settle_items(thread, completed);
         match outcome {
             TurnOutcome::Completed => {}
-            TurnOutcome::Stopped => self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() }),
+            TurnOutcome::Stopped => {
+                self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+                self.stopped(thread);
+            }
             TurnOutcome::Failed(message) => {
                 self.append_note(thread, ItemBody::Error { message });
                 if let Some(live) = self.live.get_mut(&thread) {
