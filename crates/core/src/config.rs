@@ -255,7 +255,7 @@ mod tests {
         std::fs::write(&path, r#"{"machines":[{"name":"PC","ssh":"rtx"}]}"#).unwrap();
         let mut c = Config::load(&path);
         assert_eq!(c.machines, vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }]);
-        c.machines.push(MachineConfig { name: "Lab".into(), ssh: "lab -p 2222".into(), profile: Some("work".into()), id: Some(Id::new()) });
+        c.machines.push(MachineConfig { name: "Lab".into(), ssh: "lab".into(), profile: Some("work".into()), id: Some(Id::new()) });
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path), c);
     }
