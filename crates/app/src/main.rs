@@ -1,5 +1,6 @@
 mod instance;
 mod qml_cache;
+mod remote_modes;
 mod ui;
 
 use std::path::PathBuf;
@@ -33,6 +34,14 @@ Options:
                      (default: the config's, or `claude` on PATH)
   --headless         No window: only the part that runs the agents, until
                      it is told to stop (Ctrl+C, SIGTERM)
+  --serve            What ssh runs on a PC for another computer's Kapelle:
+                     connects it to this PC's Kapelle service, starting the
+                     service if needed
+  --check-machine <ssh destination>
+                     Try reaching another computer's Kapelle over ssh and
+                     say what is there
+  --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
+                     one line per message
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -52,10 +61,14 @@ struct Args {
     /// `--send <text>`: and sent this message (for measuring).
     send: Option<String>,
     headless: bool,
+    serve: bool,
+    remote_service: bool,
+    decode: Option<PathBuf>,
+    check_machine: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None, open_newest: false, send: None, headless: false };
+    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -85,6 +98,11 @@ fn parse_args() -> Result<Args, String> {
             }
             "--open-file" => args.open_file = Some(value("--open-file")?),
             "--headless" => args.headless = true,
+            "--serve" => args.serve = true,
+            // Internal: what `--serve` starts on the PC.
+            "--remote-service" => args.remote_service = true,
+            "--decode" => args.decode = Some(value("--decode")?.into()),
+            "--check-machine" => args.check_machine = Some(value("--check-machine")?),
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             // Main.qml opens the settings page (for pictures).
@@ -116,6 +134,29 @@ fn main() {
         }
     };
     let paths = Paths::for_profile(&args.profile);
+    // These load no Qt and leave the instance claim alone.
+    let remote = if args.serve {
+        Some(remote_modes::serve_mode(&paths, &args.profile))
+    } else if args.remote_service {
+        Some(remote_modes::service_mode(&paths))
+    } else if let Some(file) = &args.decode {
+        Some(remote_modes::decode_mode(file))
+    } else if let Some(destination) = &args.check_machine {
+        Some(remote_modes::check_machine_mode(&paths, &args.profile, destination))
+    } else {
+        None
+    };
+    if let Some(done) = remote {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        match done {
+            Ok(()) => std::process::exit(0),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
     }
