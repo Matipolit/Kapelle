@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kapelle
+Comment=Work with coding agents
+Exec=kapelle
+Icon=kapelle
+Terminal=false
+Categories=Development;

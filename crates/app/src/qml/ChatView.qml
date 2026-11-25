@@ -105,113 +105,118 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
 
-        QQC2.ScrollView {
+        ListView {
+            id: list
+
             anchors.fill: parent
-            visible: list.count > 0
+            visible: count > 0
+            // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
+            // high-resolution wheel (see WheelScroller).
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
-            ListView {
-                id: list
+            // Whether the view stays with the newest row as rows come and
+            // grow. The user scrolling away from the end turns it off;
+            // scrolling back turns it on.
+            property bool follow: true
+            // The view is being moved by us, not by the user.
+            property bool adjusting: false
 
-                // Whether the view stays with the newest row as rows come and
-                // grow. The user scrolling away from the end turns it off;
-                // scrolling back turns it on.
-                property bool follow: true
-                // The view is being moved by us, not by the user.
-                property bool adjusting: false
+            function toEnd() {
+                adjusting = true
+                positionViewAtEnd()
+                adjusting = false
+            }
 
-                function toEnd() {
-                    adjusting = true
-                    positionViewAtEnd()
-                    adjusting = false
+            model: Backend.chat
+            reuseItems: true
+            clip: true
+            spacing: 0
+            topMargin: Kirigami.Units.largeSpacing
+            bottomMargin: Kirigami.Units.largeSpacing
+            boundsBehavior: Flickable.StopAtBounds
+
+            onContentYChanged: {
+                if (!adjusting)
+                    follow = atYEnd
+            }
+            // Only when it isn't there already: a list of rows of many
+            // heights keeps re-estimating its length, and following
+            // every estimate would redraw without end.
+            onContentHeightChanged: {
+                if (follow && !atYEnd)
+                    toEnd()
+            }
+            onHeightChanged: {
+                if (follow && !atYEnd)
+                    toEnd()
+            }
+
+            WheelScroller {
+                target: list
+            }
+
+            Connections {
+                target: Backend.chat
+
+                // Another thread's rows: start at its end.
+                function onModelReset() {
+                    list.follow = true
+                    Qt.callLater(list.toEnd)
                 }
+            }
 
-                model: Backend.chat
-                reuseItems: true
-                clip: true
-                spacing: 0
-                topMargin: Kirigami.Units.largeSpacing
-                bottomMargin: Kirigami.Units.largeSpacing
-                boundsBehavior: Flickable.StopAtBounds
+            delegate: DelegateChooser {
+                role: "kind"
 
-                onContentYChanged: {
-                    if (!adjusting)
-                        follow = atYEnd
+                DelegateChoice {
+                    roleValue: "speaker"
+                    Rows.SpeakerRow {}
                 }
-                // Only when it isn't there already: a list of rows of many
-                // heights keeps re-estimating its length, and following
-                // every estimate would redraw without end.
-                onContentHeightChanged: {
-                    if (follow && !atYEnd)
-                        toEnd()
-                }
-                onHeightChanged: {
-                    if (follow && !atYEnd)
-                        toEnd()
-                }
-
-                Connections {
-                    target: Backend.chat
-
-                    // Another thread's rows: start at its end.
-                    function onModelReset() {
-                        list.follow = true
-                        Qt.callLater(list.toEnd)
+                DelegateChoice {
+                    roleValue: "text"
+                    Rows.TextRow {
+                        onCopyRequested: text => root.copy(text)
                     }
                 }
-
-                delegate: DelegateChooser {
-                    role: "kind"
-
-                    DelegateChoice {
-                        roleValue: "speaker"
-                        Rows.SpeakerRow {}
+                DelegateChoice {
+                    roleValue: "code"
+                    Rows.CodeRow {
+                        onCopyRequested: text => root.copy(text)
                     }
-                    DelegateChoice {
-                        roleValue: "text"
-                        Rows.TextRow {
-                            onCopyRequested: text => root.copy(text)
-                        }
+                }
+                DelegateChoice {
+                    roleValue: "rule"
+                    Rows.RuleRow {}
+                }
+                DelegateChoice {
+                    roleValue: "thinking"
+                    Rows.ThinkingRow {}
+                }
+                DelegateChoice {
+                    roleValue: "tool"
+                    Rows.ToolRow {}
+                }
+                DelegateChoice {
+                    roleValue: "detail"
+                    Rows.DetailRow {}
+                }
+                DelegateChoice {
+                    roleValue: "question"
+                    Rows.QuestionRow {}
+                }
+                DelegateChoice {
+                    roleValue: "approval"
+                    Rows.ApprovalRow {}
+                }
+                DelegateChoice {
+                    roleValue: "queued"
+                    Rows.QueuedRow {
+                        onEditRequested: text => root.editRequested(text)
                     }
-                    DelegateChoice {
-                        roleValue: "code"
-                        Rows.CodeRow {
-                            onCopyRequested: text => root.copy(text)
-                        }
-                    }
-                    DelegateChoice {
-                        roleValue: "rule"
-                        Rows.RuleRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "thinking"
-                        Rows.ThinkingRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "tool"
-                        Rows.ToolRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "detail"
-                        Rows.DetailRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "question"
-                        Rows.QuestionRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "approval"
-                        Rows.ApprovalRow {}
-                    }
-                    DelegateChoice {
-                        roleValue: "queued"
-                        Rows.QueuedRow {
-                            onEditRequested: text => root.editRequested(text)
-                        }
-                    }
-                    // Errors and notices.
-                    DelegateChoice {
-                        Rows.NoteRow {}
-                    }
+                }
+                // Errors and notices.
+                DelegateChoice {
+                    Rows.NoteRow {}
                 }
             }
         }

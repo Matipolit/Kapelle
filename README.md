@@ -22,6 +22,21 @@ cargo run -p kapelle -- --help        # all options
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Nothing can talk to it yet; that comes with remote access.
 
+### Debian package
+
+Build on a Debian or Ubuntu release with Qt 6.10 or newer using the
+distribution's Qt build dependencies listed below, plus `dpkg-dev`,
+`pkg-config`, and Python 3. The package uses Qt private APIs, so build it
+against the same Qt version as the destination system.
+
+```sh
+tools/build-deb.py
+sudo apt install ./target/debian/kapelle_0.1.0-1_$(dpkg --print-architecture).deb
+```
+
+The build script prints the package path. Once installed, open **Kapelle**
+from the Plasma application launcher or run `kapelle` from a terminal.
+
 ## What works
 
 - **Projects** are folders: add one, rename it, remove it (nothing in the

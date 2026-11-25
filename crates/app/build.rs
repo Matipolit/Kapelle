@@ -11,8 +11,9 @@ fn main() {
     for ext in ["rs", "cpp", "h"] {
         println!("cargo::rerun-if-changed=src/qml_cache.{ext}");
     }
+    println!("cargo::rerun-if-changed=src/app_icon.h");
     let qt = QtInstallation::default();
-    let mut build = cxx_build::bridges(["src/qml_cache.rs"]);
+    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs"]);
     build.std("c++17").file("src/qml_cache.cpp");
     qt.configure_builder(&mut build);
     let modules = vec!["Core", "Gui", "Qml"];

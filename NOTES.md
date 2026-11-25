@@ -71,6 +71,14 @@ went wrong on the way and what to watch for.
 - Qt's rich text: tables need `border-collapse: collapse` or every cell is
   drawn with its own border beside its neighbour's; a task-list item keeps
   its bullet before the box.
+- **A fast high-resolution wheel stalls a `QQC2.ScrollView`.** Breeze's
+  ScrollView scrolls with Kirigami's `WheelHandler` (6.24, unchanged on
+  master), which starts its animation over from where the view is at every
+  wheel event; events coming faster than frames keep it where it is until
+  the wheel slows. Qt's own Flickable wheel is worse (it barely moves). The
+  chat and the reader are bare views with `WheelScroller.qml` and an
+  attached `QQC2.ScrollBar`; `crates/app/tests/qml/tst_wheel_scroller.qml`
+  turns a synthetic wheel at several speeds.
 - The chat follows its end only when it isn't there already
   (`follow && !atYEnd`): a list of rows of many heights keeps re-estimating
   its length.
@@ -86,6 +94,9 @@ went wrong on the way and what to watch for.
 - The QML module is all that is used; no KDE headers are needed to build.
 
 ## Tests
+
+- QML units are tested with Qt's `qmltestrunner`: `tools/qml-tests.sh`
+  (on the desktop, or with `QT_QPA_PLATFORM=offscreen`).
 
 - The fake `claude` (`crates/core/tests/fake_claude.py`) follows a scenario
   and replays the recordings in `tests/fixtures/claude/`. Its log has the

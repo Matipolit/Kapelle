@@ -12,6 +12,15 @@ use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
 use kapelle_core::store::Store;
 use qtbridge::QApp;
 
+#[cxx::bridge(namespace = "kapelle")]
+mod ffi {
+    unsafe extern "C++" {
+        include!("kapelle/src/app_icon.h");
+
+        fn set_app_icon();
+    }
+}
+
 const USAGE: &str = "\
 kapelle - a desktop app for working with coding agents
 
@@ -142,6 +151,8 @@ fn main() {
     // `QML_DIRS`) and as source.
     qml_cache::register();
     qtbridge::include_bytes_qml!("qml", "kapelle");
+    qtbridge::include_bytes_qml!("icons/kapelle.svg", "kapelle");
+    ffi::set_app_icon();
     app.application_name("kapelle").register::<ui::Backend>().load_qml_from_file("qrc:/kapelle/qml/Main.qml");
     let code = app.run();
     // Dropping the app tears down QML and with it the backend, which stops
