@@ -1,0 +1,8 @@
+{"resume": [
+  {"replay": "missing"}, {"exit": 1, "stderr": "No conversation found with session ID: x\n"}
+],
+"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}}
+]}

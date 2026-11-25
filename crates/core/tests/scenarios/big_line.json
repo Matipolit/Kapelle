@@ -1,0 +1,7 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cat big"}}]}}},
+  {"big_result": {"tool": "t1", "bytes": 5242880}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "result": "done"}}
+]}
