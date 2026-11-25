@@ -1,9 +1,9 @@
 # Claude Code 2.1.332: the streaming JSON mode Kapelle drives
 
-Probed on 2026-11-25 against the installed `claude` 2.1.332 with a trivial
-prompt on Haiku, in a scratch directory. "Verified" means seen in that
-output; "not verified" means known from the Agent SDK's behaviour or the
-`--help` text but not yet tried. The raw output isn't kept: the
+Probed on 2026-11-25 against the installed `claude` 2.1.332 with tiny
+prompts on Haiku, in temporary folders. Everything below was seen in that
+output unless it says "not verified". `tools/probe_claude.py` repeats the
+probes (a few cents); its raw output isn't kept, because the
 `initialize` reply carries the account's e-mail.
 
 ## Starting it
@@ -15,9 +15,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
        [--session-id <uuid> | --resume <session id>]
 ```
 
-- Verified: all of the above except `--effort`, `--session-id` and
-  `--resume` (they are in `--help`; `--effort` takes low, medium, high,
-  xhigh, max).
+- `--effort` takes low, medium, high, xhigh, max. `--session-id <uuid>`
+  is honoured (`system/init` reports that id). `--resume <id>` continues
+  the conversation and keeps the same session id.
 - `--permission-mode` choices: acceptEdits, auto, bypassPermissions,
   manual, dontAsk, plan.
 - Stdin and stdout carry one JSON object per line. `--verbose` is required
@@ -42,10 +42,26 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 {"type":"control_response","response":{"subtype":"success","request_id":"<theirs>","response":{…}}}
 ```
 
-Not verified: further user messages on the same process for later turns
-(the SDK's streaming-input mode does this); `{"subtype":"interrupt"}`,
-`set_model` and `set_permission_mode` control requests; image content
-blocks in a user message.
+- **Several turns on one process work.** After a `result`, another `user`
+  line starts the next turn in the same session. Each turn begins with
+  its own `system/init`.
+- **Closing stdin** ends the process with exit code 0, also right after
+  `initialize` with no prompt sent (models arrive in about 1 s, nothing
+  is billed).
+- **Interrupt.** `{"type":"control_request","request_id":"…","request":{"subtype":"interrupt"}}`
+  is answered with a `control_response` (`response: {"still_queued": []}`),
+  a `user` message with the text `[Request interrupted by user]`, and
+  within about 0.1 s a `result` with `subtype: "error_during_execution"`,
+  `is_error: true` and an empty `result`. The process stays usable: the
+  next `user` line runs normally. So a `result` with `is_error` that
+  follows our own interrupt is a stop, not an error.
+- **A session that doesn't exist.** `--resume <unknown id>`: one `result`
+  with `subtype: "error_during_execution"`, `is_error: true`,
+  `num_turns: 0`; exit code 1; stderr
+  `No conversation found with session ID: <id>`.
+
+Not verified: `set_model` and `set_permission_mode` control requests;
+image content blocks in a user message.
 
 ## Claude Code to host (stdout), in the order seen
 
@@ -95,11 +111,82 @@ text to the chosen label:
 ```
 
 Claude Code then emits the tool result ("Your questions have been
-answered: …") and carries on. Not verified: the answer's shape for
-`multiSelect` and for a free-text answer; a permission prompt for another
-tool (same `can_use_tool` request; the SDK's replies are
-`{"behavior":"allow","updatedInput":<input>}` and
-`{"behavior":"deny","message":"…"}`).
+answered: …") and carries on.
+
+- **Several choices** (`multiSelect: true`): the labels joined with
+  `", "` as one string: `"answers": {"<question>": "Tea, Water"}`.
+- **A free-text answer**: any string that isn't one of the labels:
+  `"answers": {"<question>": "Neither, I drink mate"}`. The tool result
+  then reads `The user answered: …`.
+
+A permission prompt for an ordinary tool (seen with
+`--permission-mode manual` and a Bash command) is the same request:
+
+```jsonc
+{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+ "input":{"command":"echo kapelle-probe > probe.txt","description":"Write …"},
+ "description":"Write …","permission_suggestions":[…],"blocked_path":"…","tool_use_id":"toolu_…"}
+```
+
+- Allow: `"response": {"behavior":"allow","updatedInput":<the input, unchanged>}`;
+  the tool runs.
+- Deny: `"response": {"behavior":"deny","message":"The user said no."}`;
+  the tool result is that message with `is_error`, and the turn carries
+  on (the model said it was denied and stopped).
+
+## The one-off run for titles
+
+```
+claude -p --model haiku --output-format json --tools "" --no-session-persistence \
+       --strict-mcp-config --setting-sources "" --system-prompt "<instructions>"   < text
+```
+
+prints one JSON object with `result` (the text), `is_error` and
+`total_cost_usd`. Seen: 0.9 s, 930 input tokens, $0.0003.
+
+## Tool calls, as recorded in `crates/core/tests/fixtures/claude/tools.ndjson`
+
+- Every `assistant` event carries exactly one content block; a message
+  with several blocks arrives as several events with the same
+  `message.id`, which equals the `api_message_id` of its `stream_event`s.
+- Inputs: `Write {file_path, content}`, `Read {file_path}`,
+  `Edit {file_path, old_string, new_string, replace_all}`,
+  `Bash {command, description}`, `Agent {description, subagent_type, prompt}`.
+- A `user` event with a tool result also has a top-level
+  `tool_use_result`: for `Write` and `Edit` an object with
+  `structuredPatch` (hunks whose `lines` start with `+`, `-` or a space),
+  for `Bash` `{stdout, stderr, interrupted, …}`, for a failure a string.
+  The `tool_result` block's `is_error` marks a failed call.
+
+## Reasoning (`thinking.ndjson`)
+
+`content_block_start` with a `thinking` block, `thinking_delta`s and a
+`signature_delta`, then an `assistant` event with a `thinking` block. On
+this setup the thinking text is empty throughout (only
+`system/thinking_tokens` estimates arrive), so there is nothing to show
+but that reasoning happened.
+
+## Subagents and background work (`subagent.ndjson`)
+
+The subagent tool is `Agent`, and it runs in the background:
+
+1. `assistant` with `tool_use` `Agent`; `system/background_tasks_changed`
+   with `tasks: [{task_id, task_type: "local_agent", subagent_type, description}]`;
+   `system/task_started {task_id, tool_use_id, is_backgrounded: true, …}`;
+   the tool's result ("Async agent launched successfully…").
+2. The parent turn goes on and ends with its own `result` while the
+   subagent still runs.
+3. The subagent's `assistant` and `user` events arrive with
+   `parent_tool_use_id` set to the `Agent` call's id (and `agent_id` on
+   the `user` ones), before and after that `result`.
+   `system/task_progress` reports its last tool.
+4. `system/task_updated {patch: {status: "completed"}}`,
+   `system/task_notification {status, summary, tool_use_id}`,
+   `system/background_tasks_changed {tasks: []}`.
+5. Claude Code then starts a new turn by itself: `system/init`, an
+   `assistant` message, a `result`.
+
+Not verified: whether `interrupt` stops a background subagent.
 
 ## Cost of a process
 

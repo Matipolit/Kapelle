@@ -150,8 +150,15 @@ reads one per line from its stdout.
   preview of a block; the `assistant` message that follows is the final
   word for it. `tool_use` blocks become tool rows; `tool_result` blocks in
   `user` messages complete them. Messages with a `parent_tool_use_id`
-  belong to a subagent and nest under its `Task` row.
-- **End of a turn** is the `result` message; `is_error` makes an error row.
+  belong to a subagent and nest under its `Agent` row.
+- **End of a turn** is the `result` message; `is_error` makes an error
+  row, except after Kapelle's own interrupt, where it means "stopped".
+- **Background work** (found while probing). Claude Code runs subagents
+  in the background: the turn that started one can end while it still
+  runs, its messages keep arriving, and when it finishes Claude Code
+  starts the next turn by itself. `system/background_tasks_changed` lists
+  what is running. A thread counts as working while that list isn't
+  empty, and its process is never closed for idleness then.
 - **Stop** sends the `interrupt` control request; if no `result` follows in
   5 s, the process is closed. The thread can be continued afterwards.
 - **Questions and permission prompts** arrive as `can_use_tool` control
@@ -169,12 +176,12 @@ reads one per line from its stdout.
   new thread; for "Regenerate title", the user messages and the
   assistant's final replies, newest kept, cut to about 4,000 characters.
   The reply is trimmed to one line of at most 60 characters.
-- **Things to verify first in the build** (not yet tried live): several
-  turns on one process, `interrupt`, `--resume`, `--effort`, the answer
-  shape for multi-select and free-text questions, a permission prompt for
-  an ordinary tool, a failed `--resume` (how it reports a missing
-  session), and what a title run really costs with those flags. If several turns on one process doesn't hold, the fallback is
-  a process per turn with `--resume`.
+- **Verified on 2026-11-25** against 2.1.332 (the research notes have the
+  details; `tools/probe_claude.py` repeats it): several turns on one
+  process, `interrupt`, `--resume`, `--session-id`, `--effort`, the answer
+  shapes for multi-select and free-text questions, allowing and denying a
+  permission prompt, a `--resume` of a session that's gone, an
+  `initialize`-only run, and a title run (0.9 s, $0.0003).
 - **When it isn't there.** No `claude` on `PATH` (or at the path given in
   the settings file): the window says what it looked for. Not logged in,
   or any other start failure: Claude Code's own error text is shown with
@@ -237,8 +244,9 @@ stage 5's import is a mapping:
 
 As T3 Code does it, without its pull-request rules:
 
-- **Working**: a turn is running, or the agent is waiting for an answer
-  (shown with a "needs you" mark).
+- **Working**: a turn is running, the agent has background work running
+  (a subagent), or the agent is waiting for an answer (shown with a
+  "needs you" mark).
 - **Active**: not working and not settled.
 - **Settled**: done with. A thread settles when the user settles it, or
   after 7 days without activity (T3's default; changeable in the settings
@@ -298,7 +306,9 @@ Rename and Remove.
 
 - *User message*: its text, rendered as Markdown like a reply.
 - *Assistant message*: Markdown (below), with a cursor while streaming.
-- *Reasoning*: one folded "Thinking" row; opens to its text.
+- *Reasoning*: one folded "Thinking" row; opens to its text. (Claude
+  Code sends the reasoning's text empty on this setup; the row then just
+  says "Thinking" and doesn't open.)
 - *Tool call*: one row: the kind's icon, a title (the command for a
   command; the file for a read or change, with +added −removed when
   known; the pattern for a search; the description for a subagent; the
