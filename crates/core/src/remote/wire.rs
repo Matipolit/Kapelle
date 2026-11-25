@@ -484,6 +484,37 @@ mod tests {
         assert_eq!(decode::<JobInfo>(&bytes).unwrap(), Decoded::Message(v1));
     }
 
+    /// `JobInfo` as an older peer would send it, before an optional id at a later number existed.
+    #[derive(Encode, Decode, Debug)]
+    struct Before {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        id: JobId,
+        #[n(1)]
+        label: String,
+    }
+
+    #[derive(Encode, Decode, Debug, PartialEq)]
+    struct After {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        id: JobId,
+        #[n(1)]
+        label: String,
+        #[n(2)]
+        #[cbor(with = "id_opt")]
+        parent: Option<Id>,
+    }
+
+    #[test]
+    fn an_optional_id_added_later_is_none_from_an_older_peer() {
+        let bytes = minicbor::to_vec(Before { id: id(1), label: "build".into() }).unwrap();
+        assert_eq!(decode::<After>(&bytes).unwrap(), Decoded::Message(After { id: id(1), label: "build".into(), parent: None }));
+        // And a newer peer leaves it out when it has none, as an older one would.
+        assert_eq!(encode(&After { id: id(1), label: "build".into(), parent: None }), bytes);
+        round(After { id: id(1), label: "build".into(), parent: Some(id(2)) });
+    }
+
     #[derive(Encode, Decode, Debug)]
     enum ToLaptopV2 {
         #[n(0)]
