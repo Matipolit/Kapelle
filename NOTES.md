@@ -498,6 +498,20 @@ Numbers are in `PERF_LEDGER.md`.
 - **No smem, perf or strace on rtx**, and nothing was installed: memory is
   from `ps -o rss` and `/proc/<pid>/smaps_rollup`, wakeups from
   `voluntary_ctxt_switches` in `/proc/<pid>/task/*/status`.
-- **Step 4 (the laptop's lid closed during a job): NOT YET RUN.** The
-  controller fills in the result here: `link_probe rtx run 'sleep 120; echo
-  survived'`, lid closed for a minute.
+- **Lid closed during a job.** Recorded by the controller with the user,
+  2026-11-25, 22:55-23:05. `link_probe rtx run 'sleep 300; echo survived'`
+  started 22:58:03 and the user closed the laptop's lid. The laptop slept
+  about 19 s: the probe's monotonic clock read 281.3 s when the result came
+  at 23:03:03, against 300 s on the wall clock. No disconnect was logged:
+  ssh's keepalive (ServerAliveInterval=15, CountMax=2, so about 30 s of
+  silence) wasn't exceeded and the TCP connection resumed after the sleep.
+  The result arrived as normal, `Exited { code: 0, ... }` and `survived`. An
+  earlier 120 s run had finished before the lid was closed and showed
+  nothing. Not tried: a sleep long enough to cause a real disconnect (the lid
+  would have to stay closed longer than about 45 s).
+- **A real disconnect over real ssh.** `link_probe rtx run 'sleep 40; echo
+  survived'`, the probe's ssh child killed with signal 9 at 9.8 s. stderr:
+  `[9.771s] disconnected: The connection to rtx ended.`, then `[10.904s]
+  connected (Kapelle 0.1.0)`, about 1.1 s later (the first backoff step). The
+  result, `[40.192s] Exited { code: 0 }` and `survived`, arrived over the new
+  connection. The job ran once; nothing was left on rtx afterwards.
