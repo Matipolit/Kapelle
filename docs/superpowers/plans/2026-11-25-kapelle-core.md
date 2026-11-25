@@ -6,7 +6,7 @@
 
 **Architecture:** One process. A Rust service thread (single-threaded tokio) owns the SQLite store and the `claude` child processes and talks to the Qt Quick interface only through serde-able `Command`s and `Event`s, as qtcord does. Everything that isn't Qt lives in the `kapelle-core` crate; the `kapelle` crate is the qtbridge/QML shell on top.
 
-**Tech Stack:** Rust 2024, qtbridge 0.4.1 (with qtcord's vendored `qtbridge-interfaces`), Qt ≥ 6.10 Quick Controls, Kirigami and Kirigami Addons, KSyntaxHighlighting's QML module, tokio, rusqlite (bundled), pulldown-cmark, serde, uuid.
+**Tech Stack:** Rust 2024, qtbridge 0.4.1, Qt ≥ 6.10 Quick Controls, Kirigami and Kirigami Addons, KSyntaxHighlighting's QML module, tokio, rusqlite (bundled), pulldown-cmark, serde, uuid.
 
 **Spec:** `docs/superpowers/specs/2026-11-25-kapelle-core-design.md`. Protocol facts: `docs/research/claude-code-2.1.332-stream-json.md`. Read both before any task. qtcord (`~/Personal-projects/qtcord`) is the pattern to copy where a task says so.
 
@@ -43,8 +43,7 @@ The spec says Markdown for rows far off-screen is parsed when they come near. Th
 ## File Structure
 
 ```
-Cargo.toml                         workspace, [patch.crates-io], profiles
-vendor/qtbridge-interfaces/        copied from qtcord
+Cargo.toml                         workspace, profiles
 crates/core/                       package kapelle-core (no Qt)
   src/lib.rs
   src/model.rs                     ids, projects, threads, items, thread_state, first_line_title
@@ -86,12 +85,11 @@ README.md  NOTES.md  PERF_LEDGER.md
 
 **Files:**
 - Create: `Cargo.toml`, `crates/core/Cargo.toml`, `crates/core/src/lib.rs`, `crates/app/Cargo.toml`, `crates/app/build.rs`, `crates/app/src/main.rs`, `crates/app/src/qml_cache.{rs,cpp,h}`, `crates/app/src/qml/Main.qml`, `tools/qml-smoke.sh`, `README.md`
-- Copy: `~/Personal-projects/qtcord/vendor/qtbridge-interfaces` → `vendor/qtbridge-interfaces`
 
 **Interfaces:**
 - Produces: binary `kapelle`; QML embedded under `qrc:/kapelle/qml/` (`qtbridge::include_bytes_qml!("qml", "kapelle")`, QML import name `kapelle`); `tools/qml-smoke.sh` (exit 0 when the window loads without QML errors).
 
-- [ ] **Step 1: Write the workspace manifests.** Root `Cargo.toml`: `[workspace] members = ["crates/core", "crates/app"]`, `resolver = "3"`, qtcord's `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`) and `[profile.dev.package."*"] opt-level = 2`, and `[patch.crates-io] qtbridge-interfaces = { path = "vendor/qtbridge-interfaces" }`. `crates/core`: edition 2024, no dependencies yet. `crates/app`: package `kapelle`, depends on `kapelle-core`, `qtbridge = { version = "0.4.1", features = ["serde_json"] }`, `cxx = "1"`, `libloading = "0.8"`, `log`, `env_logger`, `dirs = "6"`; build-dependencies `cxx-build = "1"`, `qtbridge-build-utils = "0.4.1"`.
+- [ ] **Step 1: Write the workspace manifests.** Root `Cargo.toml`: `[workspace] members = ["crates/core", "crates/app"]`, `resolver = "3"`, qtcord's `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`) and `[profile.dev.package."*"] opt-level = 2`. `crates/core`: edition 2024, no dependencies yet. `crates/app`: package `kapelle`, depends on `kapelle-core`, `qtbridge = { version = "0.4.1", features = ["serde_json"] }`, `cxx = "1"`, `libloading = "0.8"`, `log`, `env_logger`, `dirs = "6"`; build-dependencies `cxx-build = "1"`, `qtbridge-build-utils = "0.4.1"`.
 - [ ] **Step 2: Port the QML compile step.** `build.rs`, `qml_cache.rs`, `qml_cache.cpp`, `qml_cache.h` from qtcord, reduced to the one C++ unit `qml_cache` and `QML_DIRS = [("src/qml", "/kapelle/qml")]`; C++ namespace `kapelle`; Qt modules `Core`, `Gui`, `Qml`.
 - [ ] **Step 3: `main.rs`.** `env_logger` init (default filter `info`), `QApp::new()` (no Controls style is set anywhere: the platform's wins, which is Breeze on Plasma), `qml_cache::register()`, `include_bytes_qml!`, `app.application_name("kapelle")`, load `qrc:/kapelle/qml/Main.qml`, exit with the app's code. Command-line arguments are accepted and ignored until Task 12.
 - [ ] **Step 4: `Main.qml`.** A `Kirigami.ApplicationWindow` (`import org.kde.kirigami as Kirigami`; 1100×720, `title: "Kapelle"`), `QtQuick.Controls` imported with no style named, `pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None`, and `pageStack.initialPage` a `Kirigami.Page` with `padding: 0` holding a `SplitView` with two `Pane`s: the sidebar's (`SplitView.preferredWidth: Kirigami.Units.gridUnit * 16`) and the chat's, which for now holds a `Kirigami.PlaceholderMessage { text: "No thread open" }`. Later tasks open full-window pages with `pageStack.layers.push(…)`.

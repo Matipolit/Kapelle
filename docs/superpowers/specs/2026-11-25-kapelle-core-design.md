@@ -458,8 +458,7 @@ interface sends it commands and renders the events it sends back. `ui.rs`
 turns those into qtbridge models for QML. QML is compiled at build time
 with qmlcachegen.
 
-- **Crates:** qtcord's stack where it applies (qtbridge 0.4.1 with
-  qtcord's vendored panic guard, tokio with `process`, serde, serde_json,
+- **Crates:** qtcord's stack where it applies (qtbridge 0.4.1 as published, tokio with `process`, serde, serde_json,
   dirs, log, env_logger, chrono). New: `rusqlite` (bundled),
   `pulldown-cmark`, `uuid`.
 - **Modules:** `agent` (the adapter interface and the neutral items),

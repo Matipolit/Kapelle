@@ -1,0 +1,17 @@
+[package]
+name = "kapelle"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kapelle-core = { path = "../core" }
+qtbridge = { version = "0.4.1", features = ["serde_json"] }
+# The C++ side of handing Qt the QML compiled ahead of time (`src/qml_cache.rs`).
+cxx = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[build-dependencies]
+cxx-build = "1"
+# What qtbridge itself builds its C++ with: finds the Qt it uses.
+qtbridge-build-utils = "0.4.1"
