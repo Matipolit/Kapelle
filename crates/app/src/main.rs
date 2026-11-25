@@ -22,6 +22,8 @@ Options:
                      (default: \"default\")
   --claude <path>    The Claude Code program to run, for this start only
                      (default: the config's, or `claude` on PATH)
+  --headless         No window: only the part that runs the agents, until
+                     it is told to stop (Ctrl+C, SIGTERM)
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -36,10 +38,15 @@ struct Args {
     shot: bool,
     /// `--open-file <target>`: with `--shot`, that file in the reader.
     open_file: Option<String>,
+    /// `--open-newest`: the thread last active is opened at start.
+    open_newest: bool,
+    /// `--send <text>`: and sent this message (for measuring).
+    send: Option<String>,
+    headless: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None };
+    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None, open_newest: false, send: None, headless: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -64,6 +71,9 @@ fn parse_args() -> Result<Args, String> {
                 value("--shot-delay")?;
             }
             "--open-file" => args.open_file = Some(value("--open-file")?),
+            "--headless" => args.headless = true,
+            "--open-newest" => args.open_newest = true,
+            "--send" => args.send = Some(value("--send")?),
             // Main.qml opens the settings page (for pictures).
             "--settings" => {}
             "-h" | "--help" => {
@@ -105,17 +115,24 @@ fn main() {
         }
     };
     let claude = args.claude.or_else(|| Config::load(&paths.config_file).claude_path).unwrap_or_else(|| "claude".into());
+    let ui_file = paths.config_file.with_file_name("ui.json");
+    let service = ServiceConfig {
+        paths,
+        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>],
+        clock: Arc::new(SystemClock),
+        timings: Timings::default(),
+    };
+    if args.headless {
+        // Nothing of Qt is touched from here on.
+        headless(service, listener);
+    }
     *ui::START.lock().unwrap() = Some(ui::Start {
-        ui_file: paths.config_file.with_file_name("ui.json"),
-        service: ServiceConfig {
-            paths,
-            adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>],
-            clock: Arc::new(SystemClock),
-            timings: Timings::default(),
-        },
+        ui_file,
+        service,
         instance: listener,
-        open_newest: args.shot,
+        open_newest: args.shot || args.open_newest,
         open_file: args.open_file,
+        send: args.send,
     });
 
     // No Qt Quick Controls style is picked here or in the QML: the
@@ -131,6 +148,55 @@ fn main() {
     // the service and its agents before we exit.
     drop(app);
     std::process::exit(code);
+}
+
+/// `--headless`: the service alone, until a signal says to stop. Nothing
+/// talks to it yet; that comes with remote access.
+fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
+    let service = match kapelle_core::service::spawn(config, Arc::new(|event| log::debug!("{event:?}"))) {
+        Ok(service) => service,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    };
+    // There is no window to show to a Kapelle started again; it still learns that this one runs.
+    instance.serve(|_| log::info!("another Kapelle was started with this profile; this one has no window to show"));
+    log::info!("running without a window; Ctrl+C stops it");
+    wait_for_signal();
+    // Stops the agents and waits for them.
+    drop(service);
+    std::process::exit(0);
+}
+
+/// Where the signal handler writes, to wake `wait_for_signal`.
+static WAKE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+extern "C" fn on_signal(_signal: libc::c_int) {
+    let pipe = WAKE.load(std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: `write` may be called from a signal handler; the pipe stays open.
+    unsafe { libc::write(pipe, [1u8].as_ptr().cast(), 1) };
+}
+
+/// Returns once SIGINT or SIGTERM has arrived.
+fn wait_for_signal() {
+    let mut pipe = [0 as libc::c_int; 2];
+    // SAFETY: plain calls on file descriptors of our own. Close-on-exec, so
+    // that the agents don't inherit the pipe; handlers aren't inherited
+    // across exec either, so a signal still ends an agent as usual.
+    unsafe {
+        if libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return log::error!("couldn't wait for a signal; stopping");
+        }
+        WAKE.store(pipe[1], std::sync::atomic::Ordering::Relaxed);
+        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+        let mut byte = [0u8];
+        while libc::read(pipe[0], byte.as_mut_ptr().cast(), 1) < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+    }
 }
 
 /// `--seed-demo`: a project "demo" on the current folder, with made-up

@@ -1,18 +1,80 @@
 # Kapelle
 
 A desktop app for working with coding agents, in Rust with a Qt Quick
-interface through [qtbridge](https://crates.io/crates/qtbridge). It runs
-the agent tools already installed on the machine (Claude Code first) itself;
-there is no server to start and nothing to sign up for.
+interface through [qtbridge](https://crates.io/crates/qtbridge) and KDE's
+Kirigami. It runs the agent tools already installed on the machine itself
+(Claude Code so far); there is no server to start and nothing to sign up
+for, and Kapelle sends nothing anywhere of its own.
 
-It is being built in stages; `docs/superpowers/specs/` has the design and
-`docs/superpowers/plans/` the plan for the stage in progress.
+It is built in stages; `docs/superpowers/specs/` has the designs and
+`docs/superpowers/plans/` the plans. Stage 1, the core, is what is here.
 
 ## Running
 
 ```sh
-cargo run -p kapelle
+cargo run --release -p kapelle
+cargo run -p kapelle -- --help        # all options
 ```
+
+- `--profile <name>` keeps separate projects, threads and settings side by
+  side. A second Kapelle on the same profile shows the first and exits.
+- `--claude <path>` runs that Claude Code for this start.
+- `--headless` runs only the part that runs the agents, with no window,
+  until Ctrl+C. Nothing can talk to it yet; that comes with remote access.
+
+## What works
+
+- **Projects** are folders: add one, rename it, remove it (nothing in the
+  folder is touched).
+- **Threads** with Claude Code: replies stream in, tool calls are one row
+  each that opens to what went in and came out, a subagent's doings sit
+  under its row, a running turn can be stopped, any earlier thread can be
+  carried on. A message sent while the agent is busy waits its turn; after
+  a stop or a failure it is held until you say what becomes of it.
+- **Working, active, settled:** what is working is listed on top; a thread
+  settles when you settle it or after 7 days left alone, and a message
+  wakes it.
+- **Markdown** with code highlighted by KDE's KSyntaxHighlighting (what
+  Kate uses); the composer takes Markdown and colours it as you type.
+- **The model, its effort and the permission mode** are picked under the
+  composer, per thread.
+- **Questions and permission prompts** from an agent are answered in the
+  chat.
+- **Titles** are written by a model you choose (Settings), can be typed
+  over, and regenerated.
+- **The reader:** a file an agent mentions opens over the whole window, a
+  Markdown file rendered, anything else as source with numbered lines. A
+  passage selected there is quoted into your message with Mention (Ctrl+M).
+  F11 gives the window the whole screen.
+
+Not there yet: Codex and other agents, attachments, a full-screen composer,
+subagents across providers, secret requests, importing T3 Code's chats,
+remote access. The design lists them as stages 2 to 6.
+
+## Settings without a screen
+
+`~/.config/kapelle/config.json` (for another profile:
+`~/.config/kapelle/profiles/<name>/config.json`). Missing keys take these
+defaults:
+
+```json
+{
+  "claudePath": null,
+  "autoSettleDays": 7,
+  "idleCloseMinutes": 10,
+  "defaultModel": { "provider": "claude", "model": "default", "options": { "effort": "high" } },
+  "defaultPermissionMode": "fullAccess",
+  "titleModel": { "provider": "claude", "model": "haiku", "options": {} }
+}
+```
+
+`claudePath`: `null` means `claude` on `PATH`. `autoSettleDays`: 0 turns
+settling by inactivity off. `idleCloseMinutes`: how long an agent's process
+is kept with nothing to do (each is 150–200 MB; a closed one comes back
+when you send the next message). `titleModel`: `null` for the first line of
+your first message.
+
+The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
 ## What it needs
 
@@ -22,6 +84,25 @@ qt6-declarative-dev qt6-declarative-private-dev qt6-declarative-dev-tools`).
 
 To run: the QML modules `org.kde.kirigami`, `org.kde.kirigamiaddons` and
 `org.kde.syntaxhighlighting` (on Plasma they are there already), and
-`claude` on `PATH`.
+`claude` on `PATH`, logged in.
 
 Linux only for now.
+
+## Developing
+
+```sh
+cargo test --workspace          # no test runs the real claude
+tools/qml-smoke.sh              # the window, the settings and the reader load without QML complaints
+tools/shot.sh out.png           # a picture of the window with made-up threads
+tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
+```
+
+After Claude Code updates:
+
+```sh
+tools/check-claude.sh                                               # its flags and model list; free
+KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored  # a real turn on Haiku; about a cent
+tools/probe_claude.py                                               # the behaviours behind the recorded fixtures; a few cents
+```
+
+`NOTES.md` has what was learned on the way, `PERF_LEDGER.md` what it costs.

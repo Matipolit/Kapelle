@@ -38,6 +38,8 @@ pub struct Start {
     pub open_newest: bool,
     /// Then open this file in the reader (`--open-file`).
     pub open_file: Option<String>,
+    /// Then send this message to it (`--send`, for measuring).
+    pub send: Option<String>,
 }
 
 /// What assistant messages are headed with. One provider for now.
@@ -408,6 +410,10 @@ struct Ui {
     reading: RefCell<Option<(Id, Id, String)>>,
     /// Open this file once a thread is open (`--open-file`).
     open_file: RefCell<Option<String>>,
+    /// Send this once a thread is open (`--send`).
+    send_first: RefCell<Option<String>>,
+    /// When the thread being opened was asked for, to say how long it took.
+    opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
     open: Cell<Option<Id>>,
@@ -439,6 +445,9 @@ impl Ui {
                 if self.open.get() == Some(thread) {
                     *self.view.borrow_mut() = *view;
                     self.reset_chat();
+                    if let Some(asked) = self.opening.take() {
+                        log::debug!("thread opened: {} rows in {:?}", self.view.borrow().rows().len(), asked.elapsed());
+                    }
                 }
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
@@ -499,6 +508,17 @@ impl Ui {
                         self.open_thread(newest);
                         if let Some(target) = self.open_file.take() {
                             self.read_file(target);
+                        }
+                        let first = self.send_first.take();
+                        let known = self.threads.borrow().iter().find(|view| view.thread.id == newest).map(|view| view.thread.clone());
+                        if let (Some(text), Some(known)) = (first, known) {
+                            self.send(Command::Send {
+                                thread: known.id,
+                                project: known.project,
+                                text,
+                                model: known.model,
+                                permission_mode: known.permission_mode,
+                            });
                         }
                         return;
                     }
@@ -650,6 +670,7 @@ impl Ui {
     /// Shows a thread: its rows come when the service has read it.
     fn open_thread(&self, thread: Id) {
         self.open.set(Some(thread));
+        self.opening.set(Some(std::time::Instant::now()));
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
         *self.view.borrow_mut() = ChatView::new(SPEAKER);
@@ -785,6 +806,8 @@ impl Default for Backend {
             reader: reader.clone(),
             reading: RefCell::default(),
             open_file: RefCell::new(start.open_file),
+            send_first: RefCell::new(start.send),
+            opening: Cell::new(None),
             view: RefCell::new(ChatView::new(SPEAKER)),
             open: Cell::new(None),
             new_in: Cell::new(None),
