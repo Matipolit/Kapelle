@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::markdown::{Block, blocks};
+use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, ThreadState, ToolKind, ToolStatus,
 };
@@ -429,6 +429,33 @@ fn diff(old: &[ChatRow], new: &[ChatRow], offset: usize) -> Vec<RowOp> {
     ops.extend(new[shared..].iter().enumerate().map(|(n, row)| RowOp::Insert(at + shared + n, row.clone())));
     ops.extend((shared..old.len()).map(|_| RowOp::Remove(at + shared)));
     ops
+}
+
+/// A block of a Markdown file in the reader, with the lines it is from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReaderRow {
+    /// Text, Code or Rule.
+    pub kind: RowKind,
+    /// Text: HTML. Code: plain text.
+    pub text: String,
+    pub lang: String,
+    pub first_line: u32,
+    pub last_line: u32,
+}
+
+/// A Markdown file as the reader shows it.
+pub fn reader_rows(source: &str) -> Vec<ReaderRow> {
+    placed_blocks(source)
+        .into_iter()
+        .map(|placed| {
+            let (kind, text, lang) = match placed.block {
+                Block::Text { html } => (RowKind::Text, html, String::new()),
+                Block::Code { lang, text } => (RowKind::Code, text, lang),
+                Block::Rule => (RowKind::Rule, String::new(), String::new()),
+            };
+            ReaderRow { kind, text, lang, first_line: placed.first_line, last_line: placed.last_line }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -912,6 +939,18 @@ mod tests {
         // A thread whose project is gone isn't shown.
         let stray = thread(&project("gone", 1), "x", 1, ThreadState::Active, false);
         assert_eq!(shape(&sidebar(&[a], &[stray], &Folds::default())), [(SideKind::Project, "A")]);
+    }
+
+    #[test]
+    fn reader_rows_know_their_lines() {
+        let rows = reader_rows("# T\n\npara\nmore\n\n```rs\nx\n```\n\n---\n");
+        assert_eq!(
+            rows.iter().map(|r| (r.kind, r.first_line, r.last_line)).collect::<Vec<_>>(),
+            [(RowKind::Text, 1, 1), (RowKind::Text, 3, 4), (RowKind::Code, 6, 8), (RowKind::Rule, 10, 10)]
+        );
+        assert_eq!((rows[2].lang.as_str(), rows[2].text.as_str()), ("rs", "x\n"));
+        assert_eq!(rows[0].text, "<h1>T</h1>");
+        assert!(reader_rows("").is_empty());
     }
 
     #[test]
