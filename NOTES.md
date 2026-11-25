@@ -136,3 +136,87 @@ went wrong on the way and what to watch for.
 - Recordings are made with `tools/probe_claude.py --raw DIR` and made safe
   to commit with `tools/scrub_fixture.py` (the account's e-mail is in the
   `initialize` reply).
+
+## Projects on another machine (spikes, 2026-11-25)
+
+### Claude Code with its tools replaced by MCP ones
+
+Run on this laptop with Claude Code 2.1.332 on Haiku, the core design's
+streaming flags plus `--tools`, `--mcp-config`, `--append-system-prompt`,
+in an empty "stand-in" folder; a stdio MCP server in Python served `Read`,
+`Bash`, `Sleep` and `Shot` for another folder. About three cents in all.
+Everything below worked the first time.
+
+- **The built-in tools** (`system/init` `tools`, no `--tools` flag):
+  `Task`, `AskUserQuestion`, `Bash`, `CronCreate`, `CronDelete`,
+  `CronList`, `DesignSync`, `Edit`, `EnterPlanMode`, `EnterWorktree`,
+  `ExitPlanMode`, `ExitWorktree`, `ListAgents`, `Monitor`, `NotebookEdit`,
+  `Read`, `RemoteTrigger`, `ReportFindings`, `ScheduleWakeup`,
+  `SendMessage`, `Skill`, `TaskStop`, `ToolSearch`, `WebFetch`,
+  `WebSearch`, `Workflow`, `Write`. There is no `Glob`, `Grep`, `BashOutput`
+  or `KillShell` in this version, and no language-server tool.
+- **Kept for PC projects (Plan 2's `--tools`):**
+  `Task,AskUserQuestion,CronCreate,CronDelete,CronList,EnterPlanMode,ExitPlanMode,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger`.
+  Turned off: `Bash`, `Read`, `Edit`, `Write`, `NotebookEdit`, and also
+  `Monitor` (runs a shell command here), `EnterWorktree`, `ExitWorktree`
+  (git on this machine), `DesignSync` and `Workflow` (not tried; they look
+  like they touch this machine's files, so they are off until someone
+  checks). `ToolSearch` must stay: the MCP tools' schemas are deferred, and
+  the model fetched them with `ToolSearch select:mcp__kapelle__Read,...`
+  before its first call (every run did).
+- **Names in the stream:** `mcp__kapelle__Read`, `mcp__kapelle__Bash`,
+  `mcp__kapelle__Sleep`, `mcp__kapelle__Shot`. `--tools` didn't have to
+  list them; `init` showed them next to the kept built-ins, with
+  `mcp_servers: [{"name":"kapelle","status":"connected"}]`. The turn
+  "Read notes.txt and tell me its second line, then run `uname -a`" made
+  one `ToolSearch`, then `mcp__kapelle__Read` and `mcp__kapelle__Bash`; no
+  built-in was tried (none exist in the list). The model passed absolute
+  paths in the target folder in one run and the bare `notes.txt` in
+  others; the server has to take both.
+- **Subagents get the MCP tools.** "Use the Explore agent to find which file
+  mentions `kapelle-spike`": the Explore agent's messages (with
+  `parent_tool_use_id`) show its own `ToolSearch`, then two
+  `mcp__kapelle__Bash` calls (`grep -rn`, `find`), and the right answer
+  (`other.md`). Note the tool is called `Agent` in the stream, `Task` in
+  the `--tools` list. So the design's fallback wording isn't needed.
+- **Permission prompts arrive for MCP tools** in `manual` (default) and
+  `acceptEdits`: a `can_use_tool` control request for `mcp__kapelle__Read`
+  and another for `mcp__kapelle__Bash` (`acceptEdits` doesn't wave MCP
+  tools through, since they aren't Claude Code's own edits). In
+  `bypassPermissions` there is none. `plan` was not tried.
+- **The MCP timeout isn't a problem.** A 700 s `Sleep` returned its answer
+  after 700 s, with no `MCP_TOOL_TIMEOUT` set and with
+  `MCP_TOOL_TIMEOUT=3600000`; Claude Code did not give up in either run (so
+  the default is above 700 s). The variable is read: with
+  `MCP_TOOL_TIMEOUT=5000` a 20 s `Sleep` came back as an error result
+  (`MCP server "kapelle" tool "Sleep" timed out after 5s`), and the model
+  tried once more. Plan 2 sets `MCP_TOOL_TIMEOUT=3600000` anyway. The
+  default's real value and what happens past 3 600 s were not measured.
+- **Images work.** `Shot` returned `{"type":"image","data":<base64>,
+  "mimeType":"image/png"}`; it reached the stream as a `tool_result` block
+  `{"type":"image","source":{"type":"base64","media_type":"image/png",...}}`
+  and Haiku described the plain red 64x64 PNG as "a plain, solid red
+  square".
+- **Resume keeps the first prompt.** Resumed with another
+  `--append-system-prompt` (machine `OTHER`, folder `/srv/other-project`),
+  the model said it was in the first folder, the one from the original
+  prompt. This is documented in `claude --help`: the system prompt is
+  recorded on the conversation's first request and later launches' text is
+  ignored. So a PC project's machine and folder can't change under a
+  session; a changed folder needs a new session. `--tools` and
+  `--mcp-config` are not recorded: they were passed again on resume and
+  worked.
+- **The server got more than the four calls.** Claude Code first sends
+  `server/discover` (a newer-protocol probe), then `initialize`
+  (protocolVersion `2025-11-25`), `notifications/initialized` and
+  `tools/list`. The server answered the probe with a JSON-RPC error
+  (-32601) and nothing went wrong.
+- The runs used `--strict-mcp-config --setting-sources ""` as
+  `tools/probe_claude.py` does, so the account's own MCP servers, hooks and
+  settings were out of the way; runs with them on were not tried.
+
+**Decisions for Plan 2:** `--tools` as above; subagents need no workaround;
+offer `manual` and `acceptEdits` and `bypassPermissions` (a prompt arrives
+in the first two; none in the last); set `MCP_TOOL_TIMEOUT=3600000`;
+results with images are supported (Plan 4); a session's "where you are"
+text is fixed at its first turn.
