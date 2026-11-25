@@ -1,11 +1,15 @@
 //! The binary's remote modes, end to end: `--check-machine` through a fake ssh that runs
 //! `kapelle --serve` here, which starts `kapelle --remote-service`.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use kapelle_core::model::Id;
+use kapelle_core::remote::PROTOCOL_VERSION;
+use kapelle_core::remote::wire::{Hello, encode};
 
 struct Env {
     dir: tempfile::TempDir,
@@ -65,15 +69,24 @@ fn check_machine_reports_the_other_side() {
     assert!(text.lines().any(|line| line.starts_with("lingering: ")), "{text}");
 }
 
+/// The processes of `kapelle --remote-service` of this temp dir.
+fn services(dir: &Path) -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            let environ = std::fs::read(entry.path().join("environ")).unwrap_or_default();
+            let has = |hay: &[u8], needle: &[u8]| !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle);
+            has(&cmdline, b"--remote-service") && has(&environ, dir.to_string_lossy().as_bytes())
+        })
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
 /// Whether a `kapelle --remote-service` of this temp dir is running.
 fn service_running(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
-    entries.flatten().any(|entry| {
-        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
-        let environ = std::fs::read(entry.path().join("environ")).unwrap_or_default();
-        let has = |hay: &[u8], needle: &[u8]| !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle);
-        has(&cmdline, b"--remote-service") && has(&environ, dir.to_string_lossy().as_bytes())
-    })
+    !services(dir).is_empty()
 }
 
 #[test]
@@ -110,4 +123,47 @@ fn serve_needs_no_display() {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn serve_ends_when_the_service_goes_away_though_its_input_stays_open() {
+    let env = Env::new();
+    // Its stdin is a pipe this test keeps open and never writes to, as ssh's would be.
+    let mut child = env.kapelle(&["--serve", "--profile", "t"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A hello, and the service's hello back, so the relay is connected to the service.
+    let hello = encode(&Hello { machine: Id::new(), kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION });
+    stdin.write_all(&(hello.len() as u32).to_be_bytes()).unwrap();
+    stdin.write_all(&hello).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (got, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut header = [0u8; 4];
+        let _ = got.send(stdout.read_exact(&mut header).map(|()| stdout));
+    });
+    let _stdout = answered.recv_timeout(Duration::from_secs(10)).expect("no hello back in time").expect("no hello back");
+    let pids = services(env.dir.path());
+    assert!(!pids.is_empty(), "no service process");
+    for pid in pids {
+        // SAFETY: a signal to a process this test started.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    let stopped = Instant::now();
+    let ended = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if stopped.elapsed() > Duration::from_secs(3) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let took = stopped.elapsed();
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    drop(stdin);
+    let status = ended.unwrap_or_else(|| panic!("--serve still runs 3 s after its service went away: {}", String::from_utf8_lossy(&output.stderr)));
+    // The service needs a moment to see the signal and close its connections.
+    assert!(took < Duration::from_millis(1500), "--serve took {took:?} to end");
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }

@@ -47,12 +47,17 @@ pub fn serve_mode(paths: &Paths, profile: &str) -> Result<(), String> {
     } else {
         Box::new(SystemdStarter { exe, profile: profile.to_owned() })
     };
-    block_on(async {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("couldn't start: {err}"))?;
+    let done = LocalSet::new().block_on(&runtime, async {
         let mut stdout = tokio::io::stdout();
         let done = relay(paths, starter.as_ref(), tokio::io::stdin(), &mut stdout).await;
         let _ = stdout.flush().await;
         done.map_err(|err| err.to_string())
-    })?
+    });
+    // Reading stdin is a blocking read nothing can cancel, and dropping the runtime would wait for it:
+    // the relay would stay, ssh with it, and the laptop would think it was still connected.
+    runtime.shutdown_background();
+    done
 }
 
 /// `--remote-service`: the service itself, until it has been idle for a while.
