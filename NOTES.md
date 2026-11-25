@@ -333,3 +333,64 @@ fallback case.**
   `windowId` for its content (raw pixels). Listing windows is open.
 - Stop: kill the virtual `kwin_wayland --virtual` by pid; `dbus-run-session`
   then ends with it and takes the private bus down.
+
+### A service on the PC outliving ssh
+
+Run on `rtx` (Arch, logged in to Plasma) with `ssh -T -o BatchMode=yes rtx '...'`.
+The remote login shell is zsh and the user is `matip`.
+
+- **`systemd-run --user` survives ssh.** `systemd-run --user
+  --unit=kapelle-spike --collect --quiet sleep 900; echo started` printed
+  `/run/user/1000` for `$XDG_RUNTIME_DIR` and `started`. A new ssh session
+  3 s later: `is-active` said `active`, `Main PID: 4590`, parent pid 1304
+  (the user's systemd), own session. It was stopped with
+  `systemctl --user stop kapelle-spike` after the check; the 900 s were not
+  waited out.
+- **`setsid -f` survives ssh, but only if its output is redirected.**
+  `ssh rtx 'setsid -f sleep 900; echo started'` printed `started` and then the
+  ssh command did not return (120 s timeout hit): the `sleep` still held the
+  session's stdout. The sleep itself was alive afterwards with parent pid 1
+  and its own session. With `setsid -f sleep 900 </dev/null >/dev/null 2>&1`
+  ssh returned in 0.12 s and the sleep was alive 3 s later in a new ssh
+  session (pid 4644, parent 1, own session). Killed by pid afterwards.
+- **Lingering is off.** `test -e /var/lib/systemd/linger/$USER` is false;
+  `loginctl show-user` says `Linger=no`, `State=active` (the desktop session).
+- **Logged out: pending: needs the user to log out of rtx.** Not tried.
+  Since lingering is off, the user's systemd manager and everything in it
+  (the `systemd-run --user` unit) is expected to be stopped when the last
+  session ends; the `setsid -f` process is in the user's cgroup too, so it
+  is probably stopped as well (`KillUserProcesses` was not checked). Both
+  are guesses until the logout test is done.
+- **`PATH`, and `cargo`:**
+  - Plain ssh command (non-login, non-interactive zsh):
+    `/usr/local/sbin:/usr/local/bin:/usr/bin`; `cargo` is `/usr/bin/cargo`.
+  - `bash -lc` over ssh adds `/opt/cuda/bin`, flatpak, jvm, perl dirs,
+    `~/.local/share/pnpm/bin`, `/opt/rocm/bin`, `/usr/lib/rustup/bin`;
+    `cargo` is `/usr/bin/cargo`.
+  - `systemd-run --user --wait --pipe bash -lc 'echo $PATH; command -v cargo'`
+    gives the same list plus `/home/matip/.local/bin` at the end; `cargo` is
+    `/usr/bin/cargo`. The same with plain `bash -c` (no `-l`) gives the
+    identical `PATH`: the user manager's own environment
+    (`systemctl --user show-environment`) already carries it, so units get the
+    login `PATH` without `-l`.
+  - `~/.cargo/bin` exists but is on none of these; `cargo` here is the
+    `/usr/bin` rustup proxy. A machine with a rustup-in-`~/.cargo/bin` install
+    was not tried.
+- **Clean-up:** `kapelle-spike` stopped, both sleeps killed, the two
+  transient `-path` units ended on their own. `pgrep -af "sleep 900"` found
+  only its own shell and `systemctl --user list-units 'kapelle*' --all` listed
+  0 units. Lingering and other settings were not touched.
+
+**Decision for Task 10 (the logged-out case is still to be confirmed):**
+
+- Start the service with `systemd-run --user --unit=kapelle-remote-<profile>
+  --collect --quiet <exe> --remote-service --profile <profile>`. It survives
+  the ssh session ending; `systemctl --user is-active` and `stop` give status
+  and stop; the unit gets the login `PATH` without `bash -lc`.
+- If `systemd-run` fails, `setsid -f <exe> --remote-service --profile
+  <profile> </dev/null >/dev/null 2>&1` is a working fallback while the
+  desktop session stays logged in. The redirects are required, or the ssh
+  command never returns.
+- While logged out, nothing is promised: with lingering off, both are
+  expected to die at logout. Step 4 decides whether the app has to tell the
+  user to run `loginctl enable-linger` (not done by us).
