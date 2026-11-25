@@ -1,0 +1,5 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "subagent", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "subagent", "until": {"type": "result"}},
+  {"sleep_ms": 600}, {"replay": "subagent"}
+]}

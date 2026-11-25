@@ -1,0 +1,202 @@
+//! How long an agent's process is kept, and what Kapelle does when one is
+//! stopped, has lost its conversation, or is gone.
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::Service;
+use super::turns::{Live, Session};
+use crate::agent::SessionCommand;
+use crate::model::{Id, ItemBody};
+
+/// The spec's words for a conversation Claude Code no longer has.
+const LOST: &str = "Claude Code no longer has this conversation; the agent starts without the earlier context.";
+
+impl Service {
+    /// How long a process with nothing to do is kept.
+    fn idle_time(&self) -> Duration {
+        self.timings.idle_close.unwrap_or_else(|| Duration::from_secs(u64::from(self.config.idle_close_minutes) * 60))
+    }
+
+    /// Whether a thread's process is doing nothing and waiting for nothing.
+    fn is_idle(live: &Live, session: &Session) -> bool {
+        !session.closing && !live.working()
+    }
+
+    /// When the first idle process is due to be closed.
+    pub(super) fn idle_deadline(&self) -> Option<Instant> {
+        let idle = self.idle_time();
+        self.live
+            .values()
+            .filter_map(|live| live.session.as_ref().filter(|session| Self::is_idle(live, session)))
+            .map(|session| session.last_active + idle)
+            .min()
+    }
+
+    /// When a turn that was expected after background work is given up on.
+    pub(super) fn expectation_deadline(&self) -> Option<Instant> {
+        self.live.values().filter_map(|live| live.session.as_ref()?.turn_expected).min()
+    }
+
+    /// Stops waiting for turns that didn't come.
+    pub(super) fn drop_expectations(&mut self, now: Instant) {
+        for session in self.live.values_mut().filter_map(|live| live.session.as_mut()) {
+            if session.turn_expected.is_some_and(|until| until <= now) {
+                session.turn_expected = None;
+                session.last_active = now;
+                self.sidebar_dirty = true;
+            }
+        }
+    }
+
+    /// Closes the processes that have been idle long enough. Their
+    /// conversations are resumed by the next message.
+    pub(super) fn close_idle(&mut self, now: Instant) {
+        let idle = self.idle_time();
+        for live in self.live.values_mut() {
+            let due = live.session.as_ref().is_some_and(|session| Self::is_idle(live, session) && session.last_active + idle <= now);
+            if due && let Some(session) = &mut live.session {
+                session.closing = true;
+                session.handle.send(SessionCommand::Close);
+            }
+        }
+    }
+
+    /// The user wants what a thread is doing to stop.
+    pub(super) fn stop(&mut self, thread: Id) {
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        if !live.working() {
+            return;
+        }
+        let Some(session) = &mut live.session else { return };
+        live.stopping = true;
+        session.last_active = Instant::now();
+        if live.turn_running {
+            session.handle.send(SessionCommand::Stop);
+        } else {
+            // Nothing to interrupt, only background work: it ends with the process.
+            self.end_stopped(thread);
+        }
+    }
+
+    /// A turn ended because the user stopped it. Background work the agent
+    /// still has running wasn't stopped by that; closing the process is
+    /// what ends it.
+    pub(super) fn stopped(&mut self, thread: Id) {
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        live.stopping = false;
+        if let Some(session) = &mut live.session
+            && session.background > 0
+        {
+            session.background = 0;
+            session.turn_expected = None;
+            session.closing = true;
+            session.handle.send(SessionCommand::Close);
+        }
+    }
+
+    /// Stops a thread that has no turn to interrupt.
+    fn end_stopped(&mut self, thread: Id) {
+        self.settle_items(thread, false);
+        self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+        self.stopped(thread);
+        self.sidebar_dirty = true;
+    }
+
+    /// The conversation a thread's process was to carry on is gone. A new
+    /// one is started in its place, and says so.
+    pub(super) fn session_missing(&mut self, thread: Id) {
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        // The process that found nothing is ending by itself.
+        live.session = None;
+        let text = live.unanswered.take();
+        if let Some(known) = self.threads.get_mut(&thread) {
+            known.session = None;
+            let stored = self.store.put_thread(known);
+            self.check(stored);
+        }
+        self.append_note(thread, ItemBody::Notice { text: LOST.into() });
+        match self.start_session(thread) {
+            Ok(()) => {
+                if let (Some(text), Some(live)) = (text, self.live.get_mut(&thread))
+                    && let Some(session) = &live.session
+                {
+                    live.unanswered = Some(text.clone());
+                    session.handle.send(SessionCommand::User { text });
+                }
+            }
+            Err(err) => self.fail(thread, format!("Couldn't start Claude Code: {err}")),
+        }
+        self.sidebar_dirty = true;
+    }
+
+    /// A thread's process is gone.
+    pub(super) fn session_exited(&mut self, thread: Id, detail: String) {
+        self.persist();
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        let (was_working, stopping) = (live.working(), live.stopping);
+        if !was_working {
+            // It was idle, or told to end: nothing to say.
+            live.session = None;
+            return;
+        }
+        // Items are settled while the session still holds them.
+        self.settle_items(thread, false);
+        if let Some(live) = self.live.get_mut(&thread) {
+            live.session = None;
+            live.turn_running = false;
+            live.stopping = false;
+        }
+        if stopping {
+            // The agent ignored the stop and was ended for it.
+            self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+        } else {
+            let detail = detail.trim();
+            self.fail(
+                thread,
+                if detail.is_empty() {
+                    "Claude Code stopped unexpectedly.".into()
+                } else {
+                    format!("Claude Code stopped unexpectedly: {detail}")
+                },
+            );
+        }
+        if let Some(known) = self.threads.get_mut(&thread) {
+            known.last_activity_at = self.clock.now();
+            let stored = self.store.put_thread(known);
+            self.check(stored);
+        }
+        self.sidebar_dirty = true;
+    }
+
+    /// Ends a thread's turn with an error.
+    fn fail(&mut self, thread: Id, message: String) {
+        self.append_note(thread, ItemBody::Error { message });
+        if let Some(live) = self.live.get_mut(&thread) {
+            live.turn_running = false;
+            live.failed = true;
+        }
+        self.sidebar_dirty = true;
+    }
+
+    /// Kapelle is quitting: what was running is stopped where it is, and
+    /// says why.
+    pub(super) fn stop_for_quitting(&mut self) {
+        let working: Vec<Id> = self.live.iter().filter(|(_, live)| live.working()).map(|(thread, _)| *thread).collect();
+        for thread in working {
+            self.settle_items(thread, false);
+            self.append_note(thread, ItemBody::Notice { text: "Stopped because Kapelle quit.".into() });
+        }
+    }
+
+    pub(super) fn delete_thread(&mut self, thread: Id) {
+        if !self.threads.contains_key(&thread) {
+            return;
+        }
+        self.forget_thread(thread);
+        let deleted = self.store.delete_thread(thread);
+        self.check(deleted);
+        self.sidebar_dirty = true;
+    }
+}

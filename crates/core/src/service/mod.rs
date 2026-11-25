@@ -23,6 +23,7 @@ use crate::model::{Id, ModelInfo, Project, ProviderInfo, Thread, Ts, thread_stat
 use crate::protocol::{Command, Event, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
 
+mod lifetime;
 mod turns;
 
 use turns::Live;
@@ -236,6 +237,8 @@ impl Service {
             Command::Send { thread, project, text, model, permission_mode } => {
                 self.send(thread, project, text, model, permission_mode)
             }
+            Command::Stop { thread } => self.stop(thread),
+            Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
             // The rest arrives with the tasks that give it meaning.
             _ => {}
@@ -251,7 +254,7 @@ impl Service {
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at].into_iter().flatten().min()
+        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline()].into_iter().flatten().min()
     }
 
     fn on_deadline(&mut self) {
@@ -262,10 +265,13 @@ impl Service {
         if self.persist_at.is_some_and(|at| at <= now) {
             self.persist();
         }
+        self.drop_expectations(now);
+        self.close_idle(now);
     }
 
     /// Ends every agent and waits for them to be gone.
     async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>) {
+        self.stop_for_quitting();
         self.persist();
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.

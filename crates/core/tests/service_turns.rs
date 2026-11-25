@@ -170,7 +170,7 @@ fn a_missing_folder_fails_the_send_and_keeps_the_text() {
     assert_eq!((thread, text.as_str()), (t, "do the thing"));
     assert!(message.contains("folder is missing") && message.contains("project"), "{message}");
     assert!(h.sidebar().1.is_empty());
-    assert!(argvs(&h.log()).iter().all(|argv| !argv.contains(&"--session-id".to_string())));
+    assert!(session_argvs(&h.log()).is_empty());
 }
 
 #[test]
