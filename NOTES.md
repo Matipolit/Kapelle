@@ -333,6 +333,11 @@ fallback case.**
   `windowId` for its content (raw pixels). Listing windows is open.
 - Stop: kill the virtual `kwin_wayland --virtual` by pid; `dbus-run-session`
   then ends with it and takes the private bus down.
+- Lesson from Task 3 Step 4: stopping the screen must kill the whole
+  private session tree, not only `kwin_wayland`. A stray
+  `/usr/lib/knighttimed` from this spike's private KWin/D-Bus session
+  survived 2 h in an abandoned ssh session scope (`session-6`) and kept the
+  user "logged in" to logind.
 
 ### A service on the PC outliving ssh
 
@@ -355,12 +360,18 @@ The remote login shell is zsh and the user is `matip`.
   session (pid 4644, parent 1, own session). Killed by pid afterwards.
 - **Lingering is off.** `test -e /var/lib/systemd/linger/$USER` is false;
   `loginctl show-user` says `Linger=no`, `State=active` (the desktop session).
-- **Logged out: pending: needs the user to log out of rtx.** Not tried.
-  Since lingering is off, the user's systemd manager and everything in it
-  (the `systemd-run --user` unit) is expected to be stopped when the last
-  session ends; the `setsid -f` process is in the user's cgroup too, so it
-  is probably stopped as well (`KillUserProcesses` was not checked). Both
-  are guesses until the logout test is done.
+- **Logged out (Step 4, done with the user, 22:33-22:37, rtx logged out at
+  sddm):**
+  - A stray `/usr/lib/knighttimed` from Task 2's private KWin/D-Bus session
+    had survived 2 h in an abandoned ssh session scope (`session-6`),
+    keeping the user "logged in" to logind. It was killed. Lesson for Plan 4:
+    stopping the invisible screen must kill the whole private session tree.
+  - With linger off and no session left, the user manager stopped: the
+    `systemd-run` test unit and the `kapelle-remote` service both died
+    within 75 s.
+  - A `setsid -f` process survived with no session left. It holds its ssh
+    session "closing", which keeps the user manager alive. This is because
+    `KillUserProcesses` is off (the Arch default).
 - **`PATH`, and `cargo`:**
   - Plain ssh command (non-login, non-interactive zsh):
     `/usr/local/sbin:/usr/local/bin:/usr/bin`; `cargo` is `/usr/bin/cargo`.
@@ -381,7 +392,7 @@ The remote login shell is zsh and the user is `matip`.
   only its own shell and `systemctl --user list-units 'kapelle*' --all` listed
   0 units. Lingering and other settings were not touched.
 
-**Decision for Task 10 (the logged-out case is still to be confirmed):**
+**Decision for Task 10:**
 
 - Start the service with `systemd-run --user
   --unit=kapelle-remote-<profile>-<pid of the relay> -p KillMode=process
@@ -389,7 +400,7 @@ The remote login shell is zsh and the user is `matip`.
   the ssh session ending; `systemctl --user is-active` and `stop` give status
   and stop; the unit gets the login `PATH` without `bash -lc`.
 - `-p KillMode=process` and a unit per start were found by the final review
-  (to be confirmed on rtx with the user). By default (`KillMode=control-group`)
+  (`KillMode=process` is now what the service runs with). By default (`KillMode=control-group`)
   the jobs live in the service's cgroup, so when the service ends (crash,
   OOM, `systemctl --user stop`) systemd kills every job with it and the next
   service has nothing to adopt; tried on the laptop, the child died with the
@@ -402,6 +413,63 @@ The remote login shell is zsh and the user is `matip`.
   <profile> </dev/null >/dev/null 2>&1` is a working fallback while the
   desktop session stays logged in. The redirects are required, or the ssh
   command never returns.
-- While logged out, nothing is promised: with lingering off, both are
-  expected to die at logout. Step 4 decides whether the app has to tell the
-  user to run `loginctl enable-linger` (not done by us).
+- Logged out: `systemd-run` stays the primary start (now with
+  `KillMode=process`), but it does not survive the last session ending with
+  linger off: the unit and the service died within 75 s. `setsid -f`
+  survived logout only because of the logind default `KillUserProcesses=no`
+  (it holds its ssh session "closing", which keeps the user manager alive);
+  that is a machine setting, not a promise. Lingering (`loginctl
+  enable-linger`, not done by us) is the proper answer, and the app can tell
+  the user to run it.
+
+### waypipe from Kapelle
+
+For "Show me": a GUI app the agent runs on the PC, its window on the
+laptop. Run 2026-11-25, 22:45-22:50, laptop to `rtx` on the same LAN. Kapelle
+never installs waypipe; it was installed on both machines by the user.
+
+- **Versions:** laptop 0.11.0 (`/usr/bin/waypipe`), rtx 0.11.3. Neither
+  `--help` mentions reconnecting (`grep -iE "reconnect|control"` found
+  nothing).
+- **A window opens, started without a terminal.** `setsid -f sh -c 'exec
+  waypipe ssh -o BatchMode=yes rtx kcalc' </dev/null >log 2>&1`, started
+  22:45:31. On rtx this ran `waypipe --unlink-socket --threads 0 --compress
+  lz4 --socket /tmp/waypipe-server-*.sock --display wayland-* server kcalc`,
+  `kcalc`, and `waypipe -s ... server-conn`. The log stayed empty. The user:
+  "a fully working, very responsive KCalculator window is now on my laptop,
+  latency basically indistinguishable from native". Time to open was not
+  measured.
+- **A GPU app works.** `waypipe ssh -o BatchMode=yes rtx vkcube --wsi
+  wayland`, the same way. vkcube's log: "Selected GPU 0: NVIDIA GeForce RTX
+  5070 Ti, type: DiscreteGpu". `nvidia-smi` listed `vkcube` (15 MiB) and
+  `waypipe` (10 MiB) as GPU compute apps (waypipe moves frames as GPU
+  buffers). The user: "there's a spinning cube, it looks fully smooth,
+  60fps".
+- **A short network drop is survived.** The user turned the laptop's Wi-Fi
+  off for about 10 s and back on. The user: "the window froze, became
+  unresponsive, but after i reconnected it became responsive again almost
+  instantly" (the rest of their message was cut off). Afterwards both
+  waypipe clients on the laptop, both waypipe servers on rtx, `kcalc` and
+  `vkcube` were all still running: the TCP connection just resumed.
+- **A real disconnect ends the app.** Killing kcalc's `waypipe ssh` client
+  on the laptop left kcalc running on rtx at first; it ended, with its
+  waypipe server, about 41-45 s later (polled every 5 s), when the server
+  side noticed the connection was gone. So an app started this way lives as
+  long as its connection, plus up to about a minute. There is no reconnect.
+- **Not tried:** outages longer than about 10 s, a changed IP address, a slow
+  or lossy network (only the same LAN), apps other than kcalc and vkcube,
+  and the job's folder (the app was started in the login directory).
+- **Clean-up:** nothing of the spike left on either machine (checked with
+  `pgrep`).
+
+**Decision for Plan 4: "Show me" is `waypipe ssh`.**
+
+- From a process without a terminal: `waypipe ssh -o BatchMode=yes
+  <destination> <command>`, with stdin from `/dev/null` and stdout and stderr
+  redirected, as in the first bullet.
+- It has to run in the job's folder, so the command `cd`s there itself, for
+  example `waypipe ssh ... <destination> sh -c 'cd <dir> && exec bash -lc
+  <command>'`. This form was not tried; it is to be settled in Plan 4.
+- Works with waypipe 0.11 on both ends, GPU apps included, and survives
+  short network drops. No reconnect after a real disconnect, and the app on
+  the PC ends up to about a minute after one.
