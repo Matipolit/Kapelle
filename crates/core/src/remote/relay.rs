@@ -33,10 +33,15 @@ pub struct SystemdStarter {
 
 impl SystemdStarter {
     /// The programs to try in turn, each with its arguments, until one succeeds.
+    ///
+    /// `KillMode=process` stops only the service with its unit, so its jobs outlive it and the next
+    /// service adopts them. A unit left loaded by such a job would refuse its name again, so each
+    /// start has a unit of its own, named after this relay; the service's lock keeps it to one per profile.
     pub fn commands(&self) -> Vec<(String, Vec<String>)> {
         let exe = self.exe.to_string_lossy().into_owned();
         let service = vec!["--remote-service".to_owned(), "--profile".to_owned(), self.profile.clone()];
-        let mut systemd = vec!["--user".to_owned(), format!("--unit=kapelle-remote-{}", self.profile), "--collect".to_owned(), "--quiet".to_owned(), exe.clone()];
+        let unit = format!("--unit=kapelle-remote-{}-{}", self.profile, std::process::id());
+        let mut systemd = vec!["--user".to_owned(), unit, "-p".to_owned(), "KillMode=process".to_owned(), "--collect".to_owned(), "--quiet".to_owned(), exe.clone()];
         systemd.extend(service.iter().cloned());
         let mut setsid = vec!["-f".to_owned(), exe];
         setsid.extend(service);
