@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ModelChoice, PermissionMode};
+use crate::model::{Id, ModelChoice, PermissionMode};
 
 /// The database is `data_dir/kapelle.sqlite`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paths {
     pub data_dir: PathBuf,
     pub config_file: PathBuf,
+    /// Where the service's socket and lock are: private to the user, and gone with the session.
+    pub runtime_dir: PathBuf,
 }
 
 pub const DATABASE_FILE: &str = "kapelle.sqlite";
@@ -19,17 +21,68 @@ pub const DATABASE_FILE: &str = "kapelle.sqlite";
 impl Paths {
     /// `default` lives in `~/.local/share/kapelle` and `~/.config/kapelle`;
     /// any other profile in `profiles/<name>` under each, side by side.
+    /// The runtime folder is `$XDG_RUNTIME_DIR/kapelle/<profile>`.
     pub fn for_profile(profile: &str) -> Paths {
+        Paths::for_profile_in(profile, dirs::runtime_dir())
+    }
+
+    /// Like `for_profile`, with the base of the runtime folder given; `None`: `data_dir/run`.
+    pub fn for_profile_in(profile: &str, runtime_base: Option<PathBuf>) -> Paths {
         let place = |base: Option<PathBuf>| {
             let dir = base.unwrap_or_else(|| PathBuf::from(".")).join("kapelle");
             if profile == "default" { dir } else { dir.join("profiles").join(profile) }
         };
-        Paths { data_dir: place(dirs::data_dir()), config_file: place(dirs::config_dir()).join("config.json") }
+        let data_dir = place(dirs::data_dir());
+        let runtime_dir = match runtime_base {
+            Some(base) => base.join("kapelle").join(profile),
+            None => data_dir.join("run"),
+        };
+        Paths { data_dir, config_file: place(dirs::config_dir()).join("config.json"), runtime_dir }
     }
 
     pub fn database(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
     }
+
+    /// The socket the service listens on, for the ssh link to reach.
+    pub fn remote_socket(&self) -> PathBuf {
+        self.runtime_dir.join("remote.sock")
+    }
+
+    /// Held by the running service, so only one runs per profile.
+    pub fn remote_lock(&self) -> PathBuf {
+        self.runtime_dir.join("remote.lock")
+    }
+
+    /// The service's own database, apart from the app's.
+    pub fn remote_database(&self) -> PathBuf {
+        self.data_dir.join("remote.sqlite")
+    }
+
+    /// The folder with one log per job.
+    pub fn job_logs(&self) -> PathBuf {
+        self.data_dir.join("jobs")
+    }
+}
+
+/// Creates the folder (and its parents) and makes it readable by the user alone, also when it existed.
+pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+/// A machine with a Kapelle service the user can reach over ssh.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineConfig {
+    pub name: String,
+    /// What ssh is given to reach it: a host from `~/.ssh/config`, or `user@host`.
+    pub ssh: String,
+    /// The profile to use on that machine; `None`: `default`.
+    pub profile: Option<String>,
+    /// The service's id, once seen; `None` until the first connection.
+    pub id: Option<Id>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -47,6 +100,9 @@ pub struct Config {
     pub title_model: Option<ModelChoice>,
     /// The chat's text size in points; `None`: the system's.
     pub text_size: Option<u32>,
+    pub machines: Vec<MachineConfig>,
+    /// The program that runs ssh.
+    pub ssh_command: String,
 }
 
 impl Config {
@@ -92,6 +148,8 @@ impl Default for Config {
             default_permission_mode: PermissionMode::FullAccess,
             title_model: Some(choice("haiku", &[])),
             text_size: None,
+            machines: Vec::new(),
+            ssh_command: "ssh".into(),
         }
     }
 }
@@ -136,6 +194,8 @@ mod tests {
             default_permission_mode: PermissionMode::Ask,
             title_model: None,
             text_size: Some(14),
+            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }],
+            ssh_command: "/usr/bin/ssh".into(),
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
@@ -151,5 +211,52 @@ mod tests {
         let other = Paths::for_profile("work");
         assert!(other.data_dir.ends_with("kapelle/profiles/work"));
         assert!(other.config_file.ends_with("kapelle/profiles/work/config.json"));
+    }
+
+    #[test]
+    fn runtime_paths_per_profile() {
+        let run = PathBuf::from("/run/user/1000");
+        let default = Paths::for_profile_in("default", Some(run.clone()));
+        assert_eq!(default.runtime_dir, run.join("kapelle/default"));
+        assert_eq!(default.remote_socket(), run.join("kapelle/default/remote.sock"));
+        assert_eq!(default.remote_lock(), run.join("kapelle/default/remote.lock"));
+        let other = Paths::for_profile_in("t", Some(run.clone()));
+        assert_eq!(other.remote_socket(), run.join("kapelle/t/remote.sock"));
+        assert!(other.remote_database().ends_with("kapelle/profiles/t/remote.sqlite"));
+        assert!(other.job_logs().ends_with("kapelle/profiles/t/jobs"));
+        let without = Paths::for_profile_in("t", None);
+        assert_eq!(without.runtime_dir, without.data_dir.join("run"));
+    }
+
+    #[test]
+    fn private_dirs_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let fresh = dir.path().join("a/b");
+        ensure_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        let old = dir.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
+    }
+
+    #[test]
+    fn machines_load_and_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"autoSettleDays": 3}"#).unwrap();
+        let c = Config::load(&path);
+        assert!(c.machines.is_empty());
+        assert_eq!(c.ssh_command, "ssh");
+
+        std::fs::write(&path, r#"{"machines":[{"name":"PC","ssh":"rtx"}]}"#).unwrap();
+        let mut c = Config::load(&path);
+        assert_eq!(c.machines, vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }]);
+        c.machines.push(MachineConfig { name: "Lab".into(), ssh: "lab -p 2222".into(), profile: Some("work".into()), id: Some(Id::new()) });
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path), c);
     }
 }

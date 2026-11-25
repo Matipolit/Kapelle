@@ -294,7 +294,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) ->
         .scratch(dir.join("scratch"))
         .graces(Graces { stop: GRACE, close: GRACE });
     let config = ServiceConfig {
-        paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json") },
+        paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json"), runtime_dir: dir.join("run") },
         adapters: vec![Arc::new(adapter) as Arc<dyn Adapter>],
         clock,
         timings: Timings {
