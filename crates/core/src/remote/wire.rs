@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
     }
 
-    /// A build that knows only the requests 0 to 5.
+    /// A build that doesn't know requests 6 and up: all this test needs of it is `Ping`, so it declares only that.
     #[derive(Encode, Decode, Debug, PartialEq)]
     enum RequestV1 {
         #[n(0)]

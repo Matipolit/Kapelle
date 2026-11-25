@@ -125,6 +125,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let store = Rc::new(JobStore::open(&paths.remote_database()).map_err(|err| ServeError::Store(err.to_string()))?);
     let (ended_sender, ended) = unbounded_channel();
     let mut jobs = Jobs::new(store.clone(), paths.job_logs(), config.clock.clone(), ended_sender);
+    find_gpus();
     jobs.adopt_on_start();
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -690,22 +691,57 @@ fn machine_status(kapelle: &str) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus().to_vec() }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus() }
 }
 
-/// The GPUs' names, looked for once per service start.
-fn gpus() -> &'static [String] {
-    static GPUS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    GPUS.get_or_init(|| {
-        let run = |program: &str, args: &[&str]| {
-            let output = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-        };
-        if let Some(names) = run("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"]).map(|text| nvidia_names(&text)).filter(|names| !names.is_empty()) {
-            return names;
+static GPUS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Starts looking for the GPUs' names on a thread of its own (once per process); `gpus` has them when it's done.
+fn find_gpus() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("gpu-names".into()).spawn(|| {
+            let names = run_for_five_seconds("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
+                .map(|text| nvidia_names(&text))
+                .filter(|names| !names.is_empty())
+                .or_else(|| run_for_five_seconds("lspci", &["-mm"]).map(|text| lspci_gpus(&text)))
+                .unwrap_or_default();
+            let _ = GPUS.set(names);
+        });
+        if let Err(err) = spawned {
+            log::warn!("remote: couldn't start looking for GPUs: {err}");
         }
-        run("lspci", &["-mm"]).map(|text| lspci_gpus(&text)).unwrap_or_default()
-    })
+    });
+}
+
+/// The GPUs' names if they are found already, else none.
+fn gpus() -> Vec<String> {
+    GPUS.get().cloned().unwrap_or_default()
+}
+
+/// A program's output if it succeeds within 5 s; past that it is killed.
+fn run_for_five_seconds(program: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let mut bytes = Vec::new();
+        if stdout.read_to_end(&mut bytes).is_ok() {
+            text = String::from_utf8_lossy(&bytes).into_owned();
+        }
+        let _ = sender.send(text);
+    });
+    match receiver.recv_timeout(Duration::from_secs(5)) {
+        Ok(text) => child.wait().ok()?.success().then_some(text),
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
 }
 
 /// The lines of `nvidia-smi --query-gpu=name --format=csv,noheader`.
