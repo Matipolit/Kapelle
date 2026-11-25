@@ -543,6 +543,185 @@ Numbers are in `PERF_LEDGER.md`.
   result, `[40.192s] Exited { code: 0 }` and `survived`, arrived over the new
   connection. The job ran once; nothing was left on rtx afterwards.
 
+## Claude Code's file and shell tools (2.1.332)
+
+Recorded on 2026-11-25 (plan 2, Task 1) so the `kapelle` MCP tools can copy
+Claude Code's own. The corpus is `crates/core/tests/corpus/claude-2.1.332/`
+(its README gives the format and placeholders); `tools/probe_claude.py --raw
+DIR tools` remakes it: Haiku (`claude-haiku-5-5`), `bypassPermissions`, the PC
+`--tools` list (then still with EnterPlanMode and ExitPlanMode) plus
+`Read,Edit,Write,Bash`, one exact call per turn, the turn interrupted as soon
+as the result is in. About six cents a run.
+
+- **Where the texts come from.** A session's transcript
+  (`~/.claude/projects/<folder>/<session>.jsonl`) records every API request:
+  `api-request-shape` has the tool definitions sent, `api-request-blob` the
+  messages, `attachment` entries the reminders with their `rendered` text. The
+  probe reads it (it holds the account's e-mail: never commit it). Every
+  tool_result in the stream was identical to the one in the API request. The
+  edit and write groups were also run in `acceptEdits`: identical. Two runs
+  of each group gave the same text once ids and paths were replaced.
+- **Definitions.** Read, Edit, Write and Bash in `crates/core/src/tools/schemas.json`
+  are the ones the probe's stream-json session sent, with these changes:
+  "from the local filesystem" and the like became "on the project's machine
+  (the PC). Every path is on that machine, not on this computer."; Read loses
+  `pages` and the PDF and notebook sentence; Bash loses `dangerouslyDisableSandbox`,
+  and its `run_in_background` text names JobOutput/JobStop/Jobs instead of
+  the background timeout (default 1 800 000, max 7 200 000 ms), Monitor and
+  TaskStop. `allow_large` is kept: 2.1.332 has it and acts on it (below). A
+  `claude -p` text run, caught by pointing `ANTHROPIC_BASE_URL` at a local
+  server that answered 400, sent the same four definitions except Bash's
+  background default (600 000 there). The definitions Claude Code gave the
+  agent doing Task 1 have the same fields and nearly the same text. Glob and Grep are not in 2.1.332: their
+  entries are rebuilt from the earlier built-in tools' documented schemas
+  with the fields the plan lists, not recorded. The three job tools are new.
+
+**Read**
+
+- Each line is `{n}\t{text}`, numbers unpadded, from 1. A file ending in `\n`
+  gets one more, empty, numbered line (`1\talpha\n2\tbeta\n3\tgamma\n4\t`),
+  and counts it ("The file has 4 lines"). `offset` is the first line's number.
+- No 2 000-line limit and no long-line cut: a 2 500-line file came whole
+  (2 501 numbered lines), a 30 000-character line came whole, neither with a
+  note. The description still says "Reads up to 2000 lines by default".
+- What cuts is a token count. A 152 KB file (Claude Code counted 92 007
+  tokens) came as lines 1–462 and nothing else in the result; the note came
+  beside it as a `<system-reminder>`: `[Truncated: PARTIAL view — PATH: showing
+  lines 1-462 of 2001 total (92007 tokens, cap 25000). Call Read with
+  offset=463 limit=462 for the next page, ...]`. With `allow_large: true`:
+  438 lines, "allow_large had room for 85995 tokens this turn". The counts
+  come from Anthropic's tokenizer (the corpus marks these steps
+  `exact: false`). An MCP tool can't send a reminder, so Kapelle has to end
+  the result with the note.
+- Over 256 KB without `offset`/`limit`: an error, `File content (293KB) exceeds
+  maximum allowed size (256KB). Use offset and limit parameters ...`; with
+  them it reads.
+- Not errors: an empty file, `<system-reminder>Warning: the file exists but
+  the contents are empty.</system-reminder>`; an offset past the end,
+  `<system-reminder>Warning: the file exists but is shorter than the provided
+  offset (10). The file has 4 lines.</system-reminder>`.
+- Errors: missing, `File does not exist. Note: your current working directory
+  is $DIR.`; a folder, `EISDIR: illegal operation on a directory, read
+  '$DIR/folder'`; a `.bin` file, `<tool_use_error>This tool cannot read
+  binary files. The file appears to be a binary .bin file. ...`.
+- `\r\n` shows as `\n`; tabs and UTF-8 come through as they are; a relative
+  path is taken from the working folder; reading an unchanged file twice gives
+  the whole text twice.
+- A PNG is one image block, no text: the file's own base64 when small. A
+  3.96 MB PNG (1200x1100, black, stored uncompressed) came back re-encoded as
+  a 7.7 KB RGBA PNG of the same size, not refused. So plan 2's "refused with
+  Claude Code's size message" has no message to copy: Task 4 re-encodes or
+  writes its own refusal.
+
+**Edit and Write**
+
+- **Reading first is not enforced.** Edit on a file never read succeeded
+  (`The file PATH has been updated successfully.`, without the usual
+  `(file state is current in your context — no need to Read it back)`);
+  Write over a file never read succeeded. The tool descriptions still say
+  both fail. The same in `acceptEdits`.
+- **Changed on disk since the read:** Edit applied, keeping the other change,
+  and said so: `... updated successfully. (note: the file had been modified on
+  disk since you last read it — the edit applied cleanly, but the file
+  contains other changes not in your context. Read it before edits that
+  depend on surrounding content.)`. Write was refused: `<tool_use_error>File
+  has been modified since read, either by the user or by a linter. Read it
+  again before attempting to write it.</tool_use_error>`. A new mtime with
+  the same content counted as unchanged. (Plan 2's review focus 5 expects
+  Edit to be refused; it isn't.)
+- Errors, all in `<tool_use_error>`: `String to replace not found in
+  file.\nString: delta`; `Found 2 matches of the string to replace, but
+  replace_all is false. ...\nString: x = 1`; `No changes to make: old_string
+  and new_string are exactly the same.`; an empty `old_string` on a file with
+  text, `Cannot create new file - file already exists.`; a missing file,
+  `File does not exist. Note: your current working directory is $DIR.`
+- An empty `old_string` creates a missing file, and fills an empty one.
+  `replace_all`: `The file PATH has been updated. All occurrences were
+  successfully replaced. (file state ...)`.
+- A relative path works, and the result repeats it as given (`The file
+  rel-edit.txt has been updated successfully. ...`).
+- An Edit with `\n` in `old_string`/`new_string` matched a `\r\n` file and
+  kept `\r\n`. Write of `\n` text over a `\r\n` file wrote `\n`.
+- Write makes missing parent folders. New file: `File created successfully
+  at: PATH (file state ...)`; existing: `The file PATH has been updated
+  successfully. (file state ...)`. After a Write, Edit works with no Read.
+- The model added `"replace_all": false` to every Edit by itself.
+
+**Bash**
+
+- stdout and stderr come as one text, in order, with leading and trailing
+  blank lines trimmed. Nothing printed: `(Bash completed with no output)`.
+  Exit code N: `Exit code N` then a newline and the output, `is_error` true.
+  Output on stderr alone is not an error.
+- More than 30 000 characters (29 800 came inline, 30 400 didn't):
+  `<persisted-output>\nOutput too large (29.7KB). Full output saved to:
+  PATH\n\nPreview (first 2KB):\n` + preview + `\n...\n</persisted-output>`.
+  KB is characters / 1024 with one decimal; the preview is the first 2 000
+  characters cut back to the last newline (62 rows of 32 = 1 984), or 2 000
+  characters and a `\n` when there is none. PATH is on the laptop; for
+  Kapelle it is the job's log on the PC.
+- **A timeout moves the command to the background**, unless it is a bare
+  `sleep`. `sleep 5` with `timeout: 1000` was killed: `Exit code 143\nCommand
+  timed out after 1s`, an error. `echo before; sleep 5; echo after` and a
+  Python sleep kept running: the result (not an error) was `before\n` then
+  `Command did not complete within its 1s timeout and was moved to the
+  background (ID: X). Output is being written to: PATH. You will be notified
+  when it completes. If it is still running after 30m in the background, it
+  will be stopped and you will be notified. It is running now: do not start a
+  second copy while it runs. If it is no longer needed, stop it with
+  TaskStop. To check interim output, use Read on that file path.` Plan 2
+  kills the group at the timeout; Task 6 has to choose.
+- `timeout: 700000`, over the stated maximum, was accepted and ran.
+- `run_in_background: true` answered `Command running in background with ID:
+  X. Output is being written to: PATH. You will be notified when it
+  completes. To check interim output, use Read on that file path.` When the
+  job ended, Claude Code put a user message in the conversation,
+  `<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n...<task-notification>`
+  with `task-id`, `tool-use-id`, `output-file`, `status` `completed` and
+  `summary` `Background command "CMD" completed (exit code 0)`, and started
+  a turn by itself (stream: `system` `task_updated`, `task_notification`,
+  `background_tasks_changed`, then a new `init` and a `result` whose
+  `origin.kind` is `task-notification`). The jobs moved to the background by
+  a timeout ended the same way.
+- `cd sub`, then `pwd` in the next call: `$DIR/sub`. `cd /` answered `Shell
+  cwd was reset to $DIR`, and the next `pwd` said `$DIR`: a `cd` out of the
+  project folder is undone after the call. Plan 2's wrap keeps any folder;
+  Task 6 has to add the reset and its message.
+
+**With the user's real settings (Step 4).** No `--setting-sources ""`, no
+`--strict-mcp-config`, `--tools` as in plan 2, `--mcp-config` with a stub
+`kapelle` server (one tool, `Echo`), `MCP_TOOL_TIMEOUT=3600000`, Haiku,
+stream-json, in an empty folder.
+
+- `init` listed exactly the 17 kept built-ins, `mcp__kapelle__Echo`, and the
+  tools of the user's own servers (atlassian, canopy and the connected
+  claude.ai connectors; the ones needing sign-in were listed as `needs-auth`
+  in `mcp_servers`, without tools): 155 tools. The superpowers plugin's
+  SessionStart hook ran. No plugin added a built-in.
+- `manual`: a `can_use_tool` request for `mcp__kapelle__Echo`; allowed, it
+  answered `echo: hi`.
+- `plan`: also a `can_use_tool` request for `mcp__kapelle__Echo`. Plan mode
+  asks about MCP tools rather than blocking them. It also ran the turn on
+  `claude-sonnet-5-5` although `--model haiku` was given (12 cents for that
+  one turn, against 0.6 for `manual`).
+- **EnterPlanMode and ExitPlanMode act on this laptop's files, so they are
+  out of the list.** Plan mode's reminder tells the model to write its plan
+  to `~/.claude/plans/<name>.md` "using the Write tool", and ExitPlanMode's
+  description says it "does NOT take the plan content as a parameter - it
+  will read the plan from the file you wrote". A PC session has no Write; the
+  model's `mcp__kapelle__Write` would put the file on the PC, and
+  ExitPlanMode would read the laptop's. PC projects don't offer plan mode
+  anyway. `--tools` for PC sessions is now
+  `Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger`;
+  `init` with it listed exactly these 15 plus the MCP tools.
+- Kept after reading their definitions: `Skill` loads skill text from the
+  laptop's `~/.claude` and plugins (instructions only; a skill's own scripts
+  sit on the laptop, out of the PC Bash's reach); `CronCreate` with
+  `durable: true` writes `.claude/scheduled_tasks.json` in the stand-in
+  folder, Claude Code's own state for prompts that run in this session;
+  `ScheduleWakeup` and `RemoteTrigger` (claude.ai's API) touch no files.
+  `TaskStop` stops Claude Code's own background tasks and agents, not PC jobs.
+
 ## Projects on another machine: left for plans 2–4
 
 Found while building plan 1 (the link) and its reviews, not fixed there.
@@ -568,7 +747,9 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
   - The Task 1 spike ran with `--setting-sources ""`: re-check the tool list
     and permission modes with the user's real settings, and try `plan` mode;
     decide about kept tools that act on the laptop (`Skill`, `CronCreate`,
-    `ScheduleWakeup`, `RemoteTrigger`).
+    `ScheduleWakeup`, `RemoteTrigger`). Done in plan 2's Task 1: see "Claude
+    Code's file and shell tools (2.1.332)" (EnterPlanMode and ExitPlanMode
+    left the list; the four named here stay).
 - **Plan 3 (the window):** save the machine id from `Connected` into
   `MachineConfig.id`; a hello deadline and an ssh `ConnectTimeout`;
   `reconnect_now` while connecting; reset the backoff only after a
