@@ -1,19 +1,27 @@
-//! What the tests of the remote service share: a service in a temp folder, and a client that talks
-//! frames to its socket directly.
+//! What the tests of the remote service share: a service in a temp folder, a client that talks
+//! frames to its socket directly, and a way to reach it whose connection can be cut on cue.
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kapelle_core::config::Paths;
 use kapelle_core::model::Id;
 use kapelle_core::remote::PROTOCOL_VERSION;
 use kapelle_core::remote::frame::{read_frame, write_frame};
+use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
 use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -88,6 +96,15 @@ impl FramedRead {
         timeout(Duration::from_secs(10), self.recv()).await.expect("a message in time")
     }
 
+    /// The laptop's next message within 5 s, for a test playing the PC; `None` once the stream has ended.
+    pub async fn laptop_says(&mut self) -> Option<ToPc> {
+        let body = timeout(Duration::from_secs(5), self.frame()).await.expect("a message in time")?;
+        match decode::<ToPc>(&body).expect("a message that decodes") {
+            Decoded::Message(msg) => Some(msg),
+            Decoded::Skipped => panic!("a message this build doesn't know"),
+        }
+    }
+
     /// The next result, skipping job output and ends.
     pub async fn result(&mut self) -> (CallId, Outcome) {
         loop {
@@ -117,26 +134,91 @@ impl FramedWrite {
         write_frame(&mut self.0, &encode(msg)).await.expect("the message is sent");
     }
 
+    /// Sends a message to the laptop, for a test playing the PC.
+    pub async fn reply(&mut self, msg: &ToLaptop) {
+        write_frame(&mut self.0, &encode(msg)).await.expect("the message is sent");
+    }
+
     /// Sends raw bytes as a frame.
     pub async fn send_frame(&mut self, body: &[u8]) {
         write_frame(&mut self.0, body).await.expect("the frame is sent");
     }
 }
 
-/// A connection to the service's socket, waiting up to 5 s for it to listen. Nothing is sent.
-pub async fn connect(paths: &Paths) -> (FramedRead, FramedWrite) {
-    let started = Instant::now();
-    let stream = loop {
-        match UnixStream::connect(paths.remote_socket()).await {
-            Ok(stream) => break stream,
-            Err(err) => {
-                assert!(started.elapsed() < Duration::from_secs(5), "the service never listened: {err}");
-                sleep(Duration::from_millis(10)).await;
-            }
-        }
-    };
+/// Both ends of a socket, framed.
+pub fn framed(stream: UnixStream) -> (FramedRead, FramedWrite) {
     let (read, write) = stream.into_split();
     (FramedRead(read), FramedWrite(write))
+}
+
+/// A connection to the socket, waiting up to 5 s for it to listen.
+async fn connect_to(socket: &Path) -> io::Result<UnixStream> {
+    let started = Instant::now();
+    loop {
+        match UnixStream::connect(socket).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) if started.elapsed() >= Duration::from_secs(5) => return Err(err),
+            Err(_) => sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
+/// A connection to the service's socket, waiting up to 5 s for it to listen. Nothing is sent.
+pub async fn connect(paths: &Paths) -> (FramedRead, FramedWrite) {
+    let stream = connect_to(&paths.remote_socket()).await.unwrap_or_else(|err| panic!("the service never listened: {err}"));
+    framed(stream)
+}
+
+/// Reaches a service's socket, and severs the connection on cue the way a network does: the
+/// laptop's end sees it end at once, while the PC's end stays open and unaware until the laptop's
+/// next hello replaces it.
+pub struct Cut {
+    socket: PathBuf,
+    /// Cuts the current connection.
+    current: Mutex<Option<oneshot::Sender<()>>>,
+    /// The PC's ends of the connections cut, kept open.
+    lingering: Arc<Mutex<Vec<UnixStream>>>,
+    dials: AtomicUsize,
+}
+
+impl Cut {
+    pub fn new(paths: &Paths) -> Arc<Cut> {
+        Arc::new(Cut { socket: paths.remote_socket(), current: Mutex::new(None), lingering: Arc::default(), dials: AtomicUsize::new(0) })
+    }
+
+    /// Severs the current connection.
+    pub fn cut(&self) {
+        if let Some(cut) = self.current.lock().unwrap().take() {
+            let _ = cut.send(());
+        }
+    }
+
+    /// How many times the link has dialed.
+    pub fn dials(&self) -> usize {
+        self.dials.load(Ordering::SeqCst)
+    }
+}
+
+impl Dial for Cut {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        let (cut, on_cut) = oneshot::channel();
+        *self.current.lock().unwrap() = Some(cut);
+        let socket = self.socket.clone();
+        let lingering = self.lingering.clone();
+        Box::pin(async move {
+            let mut stream = connect_to(&socket).await?;
+            let (laptop, mut far) = duplex(64 * 1024);
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = copy_bidirectional(&mut far, &mut stream) => {}
+                    Ok(()) = on_cut => lingering.lock().unwrap().push(stream),
+                }
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
 }
 
 /// A connection that said hello as `laptop`, and the service's hello.
