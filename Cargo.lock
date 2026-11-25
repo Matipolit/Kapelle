@@ -835,6 +835,7 @@ dependencies = [
  "dirs",
  "futures-core",
  "globset",
+ "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "ignore",

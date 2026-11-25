@@ -156,7 +156,7 @@ fn grep_multiline() {
     let plain = run(&t, "Grep", json!({"pattern": pat}));
     assert!(plain.is_error || text(&plain).starts_with("No files found"), "{}", text(&plain));
     let got = ok(&t, "Grep", json!({"pattern": pat, "multiline": true}));
-    assert_eq!(got, format!("Found 1 files\n{}", p(&t, "a.rs")));
+    assert_eq!(got, format!("Found 1 file\n{}", p(&t, "a.rs")));
     let got = ok(&t, "Grep", json!({"pattern": r"alpha.*Needle", "multiline": true, "output_mode": "content"}));
     assert_eq!(got, format!("{f}:1:fn alpha() {{}}\n{f}:2:let Needle = 1;", f = p(&t, "a.rs")));
 }
@@ -165,9 +165,9 @@ fn grep_multiline() {
 fn grep_type_and_glob_filters() {
     let t = tree();
     let got = ok(&t, "Grep", json!({"pattern": "needle", "type": "rust"}));
-    assert_eq!(got, format!("Found 1 files\n{}", p(&t, "src/b.rs")));
+    assert_eq!(got, format!("Found 1 file\n{}", p(&t, "src/b.rs")));
     let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "*.txt"}));
-    assert_eq!(got, format!("Found 1 files\n{}", p(&t, "notes.txt")));
+    assert_eq!(got, format!("Found 1 file\n{}", p(&t, "notes.txt")));
     let out = run(&t, "Grep", json!({"pattern": "needle", "type": "nosuchtype"}));
     assert!(out.is_error);
 }
@@ -181,9 +181,9 @@ fn grep_head_limit_and_offset() {
     let got = ok(&t, "Grep", json!({"pattern": "needle", "output_mode": "content", "offset": 1, "head_limit": 1}));
     assert_eq!(got, format!("{f}:2:two needle"));
     let got = ok(&t, "Grep", json!({"pattern": "needle", "head_limit": 1, "offset": 1}));
-    assert_eq!(got, format!("Found 1 files\n{f}"));
+    assert_eq!(got, format!("Found 1 file\n{f}"));
     let got = ok(&t, "Grep", json!({"pattern": "needle", "output_mode": "count", "head_limit": 1}));
-    assert_eq!(got, format!("{}:1\n\nFound 1 total occurrences across 1 files.", p(&t, "notes.txt")));
+    assert_eq!(got, format!("{}:1\n\nFound 1 total occurrence across 1 file.", p(&t, "notes.txt")));
 }
 
 #[test]
@@ -207,4 +207,104 @@ fn grep_bad_regex_and_missing_path_are_errors() {
     assert!(out.is_error && text(&out).starts_with("Invalid regex pattern"), "{}", text(&out));
     let out = run(&t, "Grep", json!({"pattern": "x", "path": "/no/such/dir"}));
     assert!(out.is_error && text(&out).contains("does not exist"));
+}
+
+#[test]
+fn grep_long_lines_are_replaced_and_output_is_capped() {
+    let t = tree();
+    let long = format!("needle {} needle", "x".repeat(600));
+    put(&t.dir, "long.txt", format!("{long}\nshort needle\n{}\n", "y".repeat(700)).as_bytes(), 10);
+    let f = p(&t, "long.txt");
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "path": "long.txt", "output_mode": "content", "-A": 2}));
+    assert_eq!(got, format!("{f}:1:[Omitted long line with 2 matches]\n{f}:2:short needle\n{f}-3-[Omitted long context line]"));
+    // 3 000 matching lines of 80 bytes pass the 100 000 cap.
+    let many: String = (0..3000).map(|i| format!("needle {i:070}\n")).collect();
+    put(&t.dir, "many.txt", many.as_bytes(), 10);
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "path": "many.txt", "output_mode": "content"}));
+    assert!(got.len() <= 100_100 && got.len() > 90_000, "{}", got.len());
+    assert!(got.ends_with("\n(Results are truncated. Use head_limit or a narrower pattern.)"));
+    // With a head_limit that fits, no note.
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "path": "many.txt", "output_mode": "content", "head_limit": 5}));
+    assert_eq!(got.lines().count(), 5);
+    assert!(!got.contains("truncated"));
+}
+
+#[test]
+fn star_does_not_cross_a_slash() {
+    let t = tree();
+    put(&t.dir, "src/deep/c.rs", b"needle\n", 5);
+    let got = ok(&t, "Glob", json!({"pattern": "src/*.rs"}));
+    assert_eq!(got, p(&t, "src/b.rs"));
+    let got = ok(&t, "Glob", json!({"pattern": "src/**/*.rs"}));
+    assert_eq!(got, format!("{}\n{}", p(&t, "src/deep/c.rs"), p(&t, "src/b.rs")));
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "src/*.rs"}));
+    assert_eq!(got, format!("Found 1 file\n{}", p(&t, "src/b.rs")));
+}
+
+#[test]
+fn grep_glob_lists_braces_and_negation() {
+    let t = tree();
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "*.{rs,txt}"}));
+    assert_eq!(got, format!("Found 2 files\n{}\n{}", p(&t, "notes.txt"), p(&t, "src/b.rs")));
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "*.txt,*.rs"}));
+    assert!(got.starts_with("Found 2 files"), "{got}");
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "*.rs *.txt !src/*"}));
+    assert_eq!(got, format!("Found 1 file\n{}", p(&t, "notes.txt")));
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "!*.txt"}));
+    assert!(!got.contains("notes.txt") && got.contains("b.rs"), "{got}");
+}
+
+#[test]
+fn glob_brace_list() {
+    let t = tree();
+    let got = ok(&t, "Glob", json!({"pattern": "**/*.{rs,txt}"}));
+    assert_eq!(got.lines().count(), 3);
+}
+
+#[test]
+fn grep_plurals() {
+    let t = tree();
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "path": "notes.txt", "output_mode": "count"}));
+    assert_eq!(got, format!("{}:1\n\nFound 1 total occurrence across 1 file.", p(&t, "notes.txt")));
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "path": "src/b.rs", "output_mode": "count"}));
+    assert!(got.ends_with("Found 2 total occurrences across 1 file."), "{got}");
+}
+
+#[test]
+fn glob_absolute_patterns() {
+    let t = tree();
+    let under = format!("{}/**/*.rs", t.dir.display());
+    let got = ok(&t, "Glob", json!({"pattern": under}));
+    assert_eq!(got, format!("{}\n{}", p(&t, "src/b.rs"), p(&t, "a.rs")));
+    let got = ok(&t, "Glob", json!({"pattern": format!("{}/*.rs", t.dir.display())}));
+    assert_eq!(got, p(&t, "a.rs"));
+    // Outside the search root: its own leading folder is the root.
+    let other = tree();
+    let got = ok(&t, "Glob", json!({"pattern": format!("{}/src/*.rs", other.dir.display()), "path": "src"}));
+    assert_eq!(got, p(&other, "src/b.rs"));
+}
+
+#[test]
+fn grep_anchors_without_multiline() {
+    let t = tree();
+    let got = ok(&t, "Grep", json!({"pattern": "^two", "path": "src/b.rs", "output_mode": "content"}));
+    assert_eq!(got, format!("{}:2:two needle", p(&t, "src/b.rs")));
+    let got = ok(&t, "Grep", json!({"pattern": "needle$", "path": "src/b.rs", "output_mode": "count"}));
+    assert!(got.contains(":2\n"), "{got}");
+    let got = ok(&t, "Grep", json!({"pattern": "^needle$", "path": "src/b.rs"}));
+    assert_eq!(got, "No files found");
+}
+
+#[test]
+fn unreadable_files_are_counted() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let t = tree();
+    put(&t.dir, "secret.txt", b"needle\n", 5);
+    fs::set_permissions(t.dir.join("secret.txt"), fs::Permissions::from_mode(0)).unwrap();
+    let got = ok(&t, "Grep", json!({"pattern": "needle", "glob": "*.txt"}));
+    assert_eq!(got, format!("Found 1 file\n{}\n(1 file couldn't be read.)", p(&t, "notes.txt")));
+    fs::set_permissions(t.dir.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
 }
