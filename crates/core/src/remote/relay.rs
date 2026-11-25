@@ -1,0 +1,100 @@
+//! What `kapelle --serve` runs when ssh starts it: it connects to the service's socket, starting the
+//! service first if it isn't running, and copies bytes both ways until either side ends. It reads
+//! nothing it copies, so a newer relay works with an older running service.
+
+use std::io;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, copy};
+use tokio::net::UnixStream;
+use tokio::time::{Instant, sleep};
+
+use crate::config::Paths;
+
+/// How often the connection is tried again once the service has been asked to start.
+const RETRY_EVERY: Duration = Duration::from_millis(50);
+/// How long the service gets to start listening.
+const START_WAIT: Duration = Duration::from_secs(5);
+
+/// Something that starts the service on this machine.
+pub trait Starter {
+    /// Asks for the service to start; it needn't be listening when this returns.
+    fn start(&self) -> io::Result<()>;
+}
+
+/// Starts the service so that it outlives the ssh session: as a transient systemd user unit, or
+/// failing that, as a process of its own.
+pub struct SystemdStarter {
+    pub exe: PathBuf,
+    pub profile: String,
+}
+
+impl SystemdStarter {
+    /// The programs to try in turn, each with its arguments, until one succeeds.
+    pub fn commands(&self) -> Vec<(String, Vec<String>)> {
+        let exe = self.exe.to_string_lossy().into_owned();
+        let service = vec!["--remote-service".to_owned(), "--profile".to_owned(), self.profile.clone()];
+        let mut systemd = vec!["--user".to_owned(), format!("--unit=kapelle-remote-{}", self.profile), "--collect".to_owned(), "--quiet".to_owned(), exe.clone()];
+        systemd.extend(service.iter().cloned());
+        let mut setsid = vec!["-f".to_owned(), exe];
+        setsid.extend(service);
+        vec![("systemd-run".to_owned(), systemd), ("setsid".to_owned(), setsid)]
+    }
+}
+
+impl Starter for SystemdStarter {
+    fn start(&self) -> io::Result<()> {
+        let mut last = io::Error::other("no way to start the service");
+        for (program, args) in self.commands() {
+            // The standard streams must not be ssh's, or the ssh command never returns.
+            let status = Command::new(&program).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            match status {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => last = io::Error::other(format!("{program} failed: {status}")),
+                Err(err) => last = io::Error::new(err.kind(), format!("{program} couldn't run: {err}")),
+            }
+        }
+        Err(last)
+    }
+}
+
+/// Starts the service by running a function, for tests.
+pub struct DirectStarter(pub Box<dyn Fn() -> io::Result<()>>);
+
+impl Starter for DirectStarter {
+    fn start(&self) -> io::Result<()> {
+        (self.0)()
+    }
+}
+
+/// Connects to the service, starting it if the first try fails.
+async fn connect(paths: &Paths, starter: &dyn Starter) -> io::Result<UnixStream> {
+    let socket = paths.remote_socket();
+    if let Ok(stream) = UnixStream::connect(&socket).await {
+        return Ok(stream);
+    }
+    starter.start()?;
+    let started = Instant::now();
+    loop {
+        match UnixStream::connect(&socket).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) if started.elapsed() >= START_WAIT => {
+                return Err(io::Error::new(err.kind(), format!("The Kapelle service didn't start listening within {} seconds: {err}", START_WAIT.as_secs())));
+            }
+            Err(_) => sleep(RETRY_EVERY).await,
+        }
+    }
+}
+
+/// Passes bytes between `input`/`output` and the service until either side ends. The service keeps
+/// running when this returns.
+pub async fn relay<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(paths: &Paths, starter: &dyn Starter, mut input: R, mut output: W) -> io::Result<()> {
+    let stream = connect(paths, starter).await?;
+    let (mut from_service, mut to_service) = stream.into_split();
+    tokio::select! {
+        done = copy(&mut input, &mut to_service) => done.map(drop),
+        done = copy(&mut from_service, &mut output) => done.map(drop),
+    }
+}

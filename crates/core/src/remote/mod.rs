@@ -3,6 +3,7 @@
 
 pub mod decode;
 pub mod frame;
+pub mod relay;
 pub mod server;
 pub mod wire;
 
