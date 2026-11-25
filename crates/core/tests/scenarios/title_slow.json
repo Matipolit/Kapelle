@@ -1,0 +1,9 @@
+{"oneoff": [
+  {"sleep_ms": 400},
+  {"stdout": "{\"type\":\"result\",\"is_error\":false,\"result\":\"Member list jumps\"}\n"}
+],
+"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}}
+]}

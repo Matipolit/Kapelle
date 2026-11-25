@@ -176,9 +176,10 @@ fn a_dying_process_fails_the_thread() {
 fn quitting_stops_working_threads() {
     let mut h = Harness::new("hang");
     let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
     h.send(send(t, h.project(), "a"));
-    h.wait_thread(t, |v| v.state == ThreadState::Working);
-    h.settle(Duration::from_millis(150));
+    // The reply has begun to stream.
+    h.wait(|e| matches!(e, Event::TextAppended { .. }));
     let asked = Instant::now();
     h.stop();
     // Stopping waits for the agents to be gone, within their graces.
