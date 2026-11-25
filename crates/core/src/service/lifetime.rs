@@ -101,6 +101,7 @@ impl Service {
         self.settle_items(thread, false);
         self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
         self.stopped(thread);
+        self.hold_queue(thread);
         self.sidebar_dirty = true;
     }
 
@@ -167,6 +168,7 @@ impl Service {
             let stored = self.store.put_thread(known);
             self.check(stored);
         }
+        self.hold_queue(thread);
         self.sidebar_dirty = true;
     }
 

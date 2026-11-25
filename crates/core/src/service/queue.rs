@@ -1,0 +1,140 @@
+//! Settling threads, by hand and by the calendar, and the messages that
+//! wait while an agent is busy.
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::Service;
+use crate::model::{Id, QueuedMessage, settles_at};
+use crate::protocol::Event;
+
+impl Service {
+    // ---- Settled
+
+    /// The user is done with a thread. Not while it is working.
+    pub(super) fn settle(&mut self, thread: Id) {
+        if self.live.get(&thread).is_some_and(|live| live.working()) {
+            return;
+        }
+        let now = self.clock.now();
+        self.change_thread(thread, |known| known.settled_at = Some(now));
+    }
+
+    pub(super) fn unsettle(&mut self, thread: Id) {
+        let now = self.clock.now();
+        self.change_thread(thread, |known| {
+            known.settled_at = None;
+            known.unsettled_at = Some(now);
+        });
+    }
+
+    /// Changes a thread, writes it down and has the sidebar sent.
+    pub(super) fn change_thread(&mut self, thread: Id, change: impl FnOnce(&mut crate::model::Thread)) {
+        let Some(known) = self.threads.get_mut(&thread) else { return };
+        change(known);
+        let stored = self.store.put_thread(known);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    /// When each thread that is left alone settles by itself, for those
+    /// that haven't yet as far as the window was told.
+    fn settling(&self) -> impl Iterator<Item = i64> + '_ {
+        let shown = self.sidebar_sent_at.get();
+        self.threads
+            .values()
+            .filter(|thread| thread.settled_at.is_none())
+            .filter_map(|thread| settles_at(thread, self.config.auto_settle_days))
+            .filter(move |at| *at > shown)
+    }
+
+    /// The next moment a thread settles by itself: the sidebar is sent then.
+    pub(super) fn settle_deadline(&self) -> Option<Instant> {
+        let now = self.clock.now();
+        let next = self.settling().min()?;
+        Some(Instant::now() + Duration::from_millis((next - now).max(0) as u64))
+    }
+
+    /// Has the sidebar sent if a thread settled since it last was.
+    pub(super) fn show_newly_settled(&mut self) {
+        let now = self.clock.now();
+        if self.settling().any(|at| at <= now) {
+            self.sidebar_dirty = true;
+        }
+    }
+
+    // ---- The queue
+
+    /// A message for an agent that is busy.
+    pub(super) fn enqueue(&mut self, thread: Id, text: String) {
+        let message = QueuedMessage { id: Id::new(), thread, text, held: false, created_at: self.clock.now() };
+        let stored = self.store.put_queued(&message);
+        self.check(stored);
+        self.emit_queue(thread);
+    }
+
+    /// The agent is free: the message that waited longest goes to it,
+    /// unless it is held for the user.
+    pub(super) fn send_next_queued(&mut self, thread: Id) {
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        if let Some(next) = queue.into_iter().find(|message| !message.held) {
+            self.send_queued(next);
+        }
+    }
+
+    /// The user wants a held message sent now. Not while a turn is running.
+    pub(super) fn send_queued_now(&mut self, thread: Id, queued: Id) {
+        if self.live.get(&thread).is_some_and(|live| live.turn_running) {
+            return;
+        }
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        if let Some(message) = queue.into_iter().find(|message| message.id == queued) {
+            self.send_queued(message);
+        }
+    }
+
+    /// Takes a message out of the queue and delivers it. If it can't be
+    /// delivered it stays, held, and the thread says why.
+    fn send_queued(&mut self, mut message: QueuedMessage) {
+        let thread = message.thread;
+        let removed = self.store.delete_queued(message.id);
+        self.check(removed);
+        if let Err(why) = self.deliver(thread, &message.text) {
+            message.held = true;
+            let kept = self.store.put_queued(&message);
+            self.check(kept);
+            self.emit(Event::SendFailed { thread, text: String::new(), message: why });
+        }
+        self.emit_queue(thread);
+    }
+
+    pub(super) fn remove_queued(&mut self, thread: Id, queued: Id) {
+        let removed = self.store.delete_queued(queued);
+        self.check(removed);
+        self.emit_queue(thread);
+    }
+
+    /// What waits for a thread's agent waits for the user from now on.
+    pub(super) fn hold_queue(&mut self, thread: Id) {
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let mut changed = false;
+        for mut message in queue.into_iter().filter(|message| !message.held) {
+            message.held = true;
+            let stored = self.store.put_queued(&message);
+            self.check(stored);
+            changed = true;
+        }
+        if changed {
+            self.emit_queue(thread);
+        }
+    }
+
+    /// Tells the window a thread's queue, if it is the one it shows.
+    fn emit_queue(&self, thread: Id) {
+        if self.open == Some(thread) {
+            let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+            self.emit(Event::QueueChanged { thread, queue });
+        }
+    }
+}
