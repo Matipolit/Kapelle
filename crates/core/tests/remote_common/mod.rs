@@ -1,0 +1,178 @@
+//! What the tests of the remote service share: a service in a temp folder, and a client that talks
+//! frames to its socket directly.
+#![allow(dead_code)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use kapelle_core::config::Paths;
+use kapelle_core::model::Id;
+use kapelle_core::remote::PROTOCOL_VERSION;
+use kapelle_core::remote::frame::{read_frame, write_frame};
+use kapelle_core::remote::server::store::JobStore;
+use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
+use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+/// The machine id every test service has.
+pub const MACHINE: Id = Id(uuid::Uuid::from_bytes([0x5e; 16]));
+
+/// A profile's places inside `dir`.
+pub fn paths_in(dir: &Path) -> Paths {
+    Paths { data_dir: dir.join("data"), config_file: dir.join("config.json"), runtime_dir: dir.join("run") }
+}
+
+/// A service's settings with its places inside `dir`.
+pub fn config_in(dir: &Path) -> ServerConfig {
+    ServerConfig::new(paths_in(dir), MACHINE)
+}
+
+/// Runs `serve` on the current `LocalSet`.
+pub fn spawn_service(config: ServerConfig) -> JoinHandle<Result<(), ServeError>> {
+    tokio::task::spawn_local(serve(config))
+}
+
+/// A service in `dir`, on the current `LocalSet`. Aborting the handle is the service dying at once.
+pub fn start_service(dir: &Path) -> (Paths, JoinHandle<()>) {
+    let config = config_in(dir);
+    let paths = config.paths.clone();
+    let handle = tokio::task::spawn_local(async move {
+        if let Err(err) = serve(config).await {
+            panic!("the service stopped: {err}");
+        }
+    });
+    (paths, handle)
+}
+
+/// A new call id that every test can tell apart.
+pub fn call_id() -> CallId {
+    Id::new()
+}
+
+/// The laptop's end of a connection, reading.
+pub struct FramedRead(OwnedReadHalf);
+
+/// The laptop's end of a connection, writing.
+pub struct FramedWrite(OwnedWriteHalf);
+
+impl FramedRead {
+    /// The next frame's body; `None` once the stream has ended.
+    pub async fn frame(&mut self) -> Option<Vec<u8>> {
+        read_frame(&mut self.0).await.ok().flatten()
+    }
+
+    pub async fn recv_hello(&mut self) -> Hello {
+        let body = timeout(Duration::from_secs(5), self.frame()).await.expect("a hello in time").expect("a hello before the end");
+        match decode::<Hello>(&body).expect("a hello that decodes") {
+            Decoded::Message(hello) => hello,
+            Decoded::Skipped => panic!("a hello this build doesn't know"),
+        }
+    }
+
+    /// The next message; `None` once the stream has ended.
+    pub async fn recv(&mut self) -> Option<ToLaptop> {
+        loop {
+            let body = self.frame().await?;
+            match decode::<ToLaptop>(&body).expect("a message that decodes") {
+                Decoded::Message(msg) => return Some(msg),
+                Decoded::Skipped => continue,
+            }
+        }
+    }
+
+    /// The next message within 10 s.
+    pub async fn next(&mut self) -> Option<ToLaptop> {
+        timeout(Duration::from_secs(10), self.recv()).await.expect("a message in time")
+    }
+
+    /// The next result, skipping job output and ends.
+    pub async fn result(&mut self) -> (CallId, Outcome) {
+        loop {
+            match self.next().await.expect("a result before the end") {
+                ToLaptop::Result { call, outcome } => return (call, outcome),
+                _ => continue,
+            }
+        }
+    }
+
+    /// Whether the stream ends within `within`.
+    pub async fn ends_within(&mut self, within: Duration) -> bool {
+        timeout(within, async {
+            while self.frame().await.is_some() {}
+        })
+        .await
+        .is_ok()
+    }
+}
+
+impl FramedWrite {
+    pub async fn send_hello(&mut self, hello: &Hello) {
+        write_frame(&mut self.0, &encode(hello)).await.expect("the hello is sent");
+    }
+
+    pub async fn send(&mut self, msg: &ToPc) {
+        write_frame(&mut self.0, &encode(msg)).await.expect("the message is sent");
+    }
+
+    /// Sends raw bytes as a frame.
+    pub async fn send_frame(&mut self, body: &[u8]) {
+        write_frame(&mut self.0, body).await.expect("the frame is sent");
+    }
+}
+
+/// A connection to the service's socket, waiting up to 5 s for it to listen. Nothing is sent.
+pub async fn connect(paths: &Paths) -> (FramedRead, FramedWrite) {
+    let started = Instant::now();
+    let stream = loop {
+        match UnixStream::connect(paths.remote_socket()).await {
+            Ok(stream) => break stream,
+            Err(err) => {
+                assert!(started.elapsed() < Duration::from_secs(5), "the service never listened: {err}");
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    let (read, write) = stream.into_split();
+    (FramedRead(read), FramedWrite(write))
+}
+
+/// A connection that said hello as `laptop`, and the service's hello.
+pub async fn hello(paths: &Paths, laptop: Id) -> (Hello, FramedRead, FramedWrite) {
+    let (mut r, mut w) = connect(paths).await;
+    w.send_hello(&Hello { machine: laptop, kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION }).await;
+    let theirs = r.recv_hello().await;
+    assert_eq!(theirs.protocol, PROTOCOL_VERSION);
+    (theirs, r, w)
+}
+
+/// A connection that said hello as `laptop`.
+pub async fn raw_client(paths: &Paths, laptop: Id) -> (FramedRead, FramedWrite) {
+    let (_, r, w) = hello(paths, laptop).await;
+    (r, w)
+}
+
+/// The process of the one job the service's store has running, waiting up to 5 s for it.
+pub async fn running_pid(paths: &Paths) -> i32 {
+    let started = Instant::now();
+    loop {
+        let store = JobStore::open(&paths.remote_database()).expect("the service's store opens");
+        if let Some((_, Some((pid, _)))) = store.running().into_iter().next() {
+            return pid;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "no job started");
+        drop(store);
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Kills a job's whole group.
+pub fn kill_group(pgid: i32) {
+    assert!(pgid > 1);
+    // SAFETY: a signal to a test job's own process group.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
