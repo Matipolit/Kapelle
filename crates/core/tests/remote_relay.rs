@@ -149,7 +149,9 @@ fn the_systemd_starter_runs_what_the_spike_recorded() {
     let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].0, "systemd-run");
-    assert_eq!(attempts[0].1, args(&["--user", "--unit=kapelle-remote-work", "--collect", "--quiet", "/opt/kapelle", "--remote-service", "--profile", "work"]));
+    // A unit per start, named after the relay, and only the service's own process stopped with it, so its jobs outlive it.
+    let unit = format!("--unit=kapelle-remote-work-{}", std::process::id());
+    assert_eq!(attempts[0].1, args(&["--user", &unit, "-p", "KillMode=process", "--collect", "--quiet", "/opt/kapelle", "--remote-service", "--profile", "work"]));
     assert_eq!(attempts[1].0, "setsid");
     assert_eq!(attempts[1].1, args(&["-f", "/opt/kapelle", "--remote-service", "--profile", "work"]));
 }

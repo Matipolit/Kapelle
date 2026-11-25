@@ -383,10 +383,21 @@ The remote login shell is zsh and the user is `matip`.
 
 **Decision for Task 10 (the logged-out case is still to be confirmed):**
 
-- Start the service with `systemd-run --user --unit=kapelle-remote-<profile>
+- Start the service with `systemd-run --user
+  --unit=kapelle-remote-<profile>-<pid of the relay> -p KillMode=process
   --collect --quiet <exe> --remote-service --profile <profile>`. It survives
   the ssh session ending; `systemctl --user is-active` and `stop` give status
   and stop; the unit gets the login `PATH` without `bash -lc`.
+- `-p KillMode=process` and a unit per start were found by the final review
+  (to be confirmed on rtx with the user). By default (`KillMode=control-group`)
+  the jobs live in the service's cgroup, so when the service ends (crash,
+  OOM, `systemctl --user stop`) systemd kills every job with it and the next
+  service has nothing to adopt; tried on the laptop, the child died with the
+  default and survived with `KillMode=process`. A unit whose job outlived
+  its service stays loaded, so `systemd-run` would refuse the same name
+  again and every later start would fall back to `setsid`: each start gets
+  its own unit, named after the relay's pid. The service's lock still keeps
+  one service per profile.
 - If `systemd-run` fails, `setsid -f <exe> --remote-service --profile
   <profile> </dev/null >/dev/null 2>&1` is a working fallback while the
   desktop session stays logged in. The redirects are required, or the ssh
