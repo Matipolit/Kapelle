@@ -157,37 +157,103 @@ fn read_whole(path: &Path) -> io::Result<(Metadata, Vec<u8>)> {
 /// Records are kept by the file's real path, so a relative path, an absolute one and a symlink are
 /// one file.
 fn key(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    fs::canonicalize(path).or_else(|_| link_target(path)).unwrap_or_else(|_| path.to_owned())
+}
+
+/// The file a write to `path` lands in: `path` itself, or the end of its chain of symlinks, which
+/// may not exist yet (a link to a file still to be made stays a link).
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut at = path.to_owned();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let to = fs::read_link(&at)?;
+                at = at.parent().unwrap_or(Path::new("/")).join(to);
+            }
+            Ok(_) => return Ok(at),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(at),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::ELOOP))
 }
 
 /// Replaces the file at `path` (through symlinks) with `bytes` by a rename, so a reader sees the
-/// old file or the new one, never half; the file keeps its mode. Missing parent folders are made.
-/// Where no file can be made beside it (a folder this user can't write), it is written in place.
+/// old file or the new one, never half; the file keeps its mode, owner and group. Missing parent
+/// folders are made. A file this user may not write is refused (a rename needs only the folder's
+/// permission). Where the new file can't be made beside it or given the old one's owner, it is
+/// written in place.
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let target = link_target(path)?;
     let parent = target.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(parent)?;
-    let mode = fs::metadata(&target).ok().map(|m| m.permissions().mode() & 0o7777);
+    let old = fs::metadata(&target).ok();
+    if old.is_some() && !writable(&target) {
+        return Err(io::Error::from_raw_os_error(libc::EACCES));
+    }
+    let mode = old.as_ref().map(|m| m.permissions().mode() & 0o7777);
     let name = target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let tmp = parent.join(format!(".{name}.{}.kapelle", &Id::new().0.simple().to_string()[..8]));
     let file = fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(0o666)).open(&tmp);
     let mut file = match file {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return fs::write(&target, bytes),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(libc::ENAMETOOLONG) => {
+            return write_in_place(&target, bytes);
+        }
         Err(e) => return Err(e),
     };
-    let done = (|| {
+    // Ok(false): the new file can't have the old one's owner.
+    let renamed = (|| {
+        if let Some(old) = &old
+            && std::os::unix::fs::fchown(&file, Some(old.uid()), Some(old.gid())).is_err()
+        {
+            return Ok(false);
+        }
         file.write_all(bytes)?;
         if let Some(mode) = mode {
+            // After the chown, which may clear set-id bits.
             file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
         file.sync_all()?;
-        fs::rename(&tmp, &target)
+        fs::rename(&tmp, &target).map(|()| true)
     })();
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
+    match renamed {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            let _ = fs::remove_file(&tmp);
+            write_in_place(&target, bytes)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    done
+}
+
+fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `c` is a NUL-terminated path that lives through the call.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Writes over the file without replacing it: the new content first, then the length cut to it, so
+/// a failure part way (a full disk) leaves the new text over the old, never the old text cut short.
+fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::options().write(true).create(true).truncate(false).mode(0o666).open(path)?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
+}
+
+/// A pipe or a device would block the tool for good; only regular files (and missing ones) pass.
+fn irregular(path: &Path, verb: &str) -> Result<(), ToolOutput> {
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() && !meta.is_dir() => {
+            Err(ToolOutput::error(format!("This tool can only {verb} regular files; '{}' is not one.", path.display())))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// An I/O error as Claude Code (Node) words it: `EACCES: permission denied, open '/x'`.
@@ -281,6 +347,19 @@ impl<'a> Args<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_writes_over_the_same_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("f.txt");
+        fs::write(&f, "a longer old text\n").unwrap();
+        let inode = fs::metadata(&f).unwrap().ino();
+        write_in_place(&f, b"short\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "short\n");
+        write_in_place(&f, b"now longer than before\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "now longer than before\n");
+        assert_eq!(fs::metadata(&f).unwrap().ino(), inode);
+    }
 
     #[test]
     fn hash_is_the_same_in_pieces() {

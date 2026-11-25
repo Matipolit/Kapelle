@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Args, FileStamp, Freshness, ToolContext, fs_error, missing_file, read_whole, resolve, tool_use_error, write_file};
+use super::{Args, FileStamp, Freshness, ToolContext, fs_error, irregular, missing_file, read_whole, resolve, tool_use_error, write_file};
 use crate::remote::wire::ToolOutput;
 
 /// Ends a result when the session's context has the file as it now is.
@@ -24,6 +24,7 @@ pub(super) fn edit(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
         return Err(tool_use_error("No changes to make: old_string and new_string are exactly the same."));
     }
     let path = resolve(ctx.dir, given);
+    irregular(&path, "edit")?;
     let existing = match read_whole(&path) {
         Ok(found) => Some(found),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -40,24 +41,27 @@ pub(super) fn edit(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
             if old.is_empty() && !text.trim().is_empty() {
                 return Err(tool_use_error("Cannot create new file - file already exists."));
             }
-            // A file mostly of `\r\n` lines is edited with `\n` and written back with `\r\n`.
+            // In a file mostly of `\r\n` lines, the model's `\n` stand for `\r\n`: the strings are
+            // matched and put in with `\r\n` (as they were, where only that matches); the rest of
+            // the file is left as it is.
             let crlf = text.matches("\r\n").count();
             let crlf = crlf > 0 && crlf * 2 > text.matches('\n').count();
-            let text = if crlf { text.replace("\r\n", "\n") } else { text.to_owned() };
+            let to_crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
             let edited = if old.is_empty() {
-                new.to_owned()
+                if crlf { to_crlf(new) } else { new.to_owned() }
             } else {
-                match text.matches(old).count() {
+                let (old_crlf, new_crlf) = (to_crlf(old), to_crlf(new));
+                let (find, put) = if crlf && text.contains(&old_crlf) { (old_crlf.as_str(), new_crlf.as_str()) } else { (old, new) };
+                match text.matches(find).count() {
                     0 => return Err(tool_use_error(&format!("String to replace not found in file.\nString: {old}"))),
                     n if n > 1 && !replace_all => {
                         return Err(tool_use_error(&format!(
                             "Found {n} matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: {old}"
                         )));
                     }
-                    _ => text.replace(old, new),
+                    _ => text.replace(find, put),
                 }
             };
-            let edited = if crlf { edited.replace('\n', "\r\n") } else { edited };
             (edited, Some(ctx.records.check(ctx.session, &path, &FileStamp::new(meta, bytes))))
         }
     };
@@ -76,6 +80,7 @@ pub(super) fn write(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, Tool
     let given = args.string("file_path")?;
     let content = args.string("content")?;
     let path = resolve(ctx.dir, given);
+    irregular(&path, "write")?;
     let existed = match read_whole(&path) {
         Ok((meta, bytes)) => {
             if ctx.records.check(ctx.session, &path, &FileStamp::new(&meta, &bytes)) == Freshness::Changed {

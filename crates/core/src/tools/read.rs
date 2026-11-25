@@ -8,7 +8,7 @@ use image::{DynamicImage, ImageFormat};
 use minicbor::bytes::ByteVec;
 use serde_json::Value;
 
-use super::{Args, ContentHash, FileStamp, ToolContext, fs_error, missing_file, resolve, tool_use_error};
+use super::{Args, ContentHash, FileStamp, ToolContext, fs_error, irregular, missing_file, resolve, tool_use_error};
 use crate::remote::wire::{Block, ToolOutput};
 
 /// Without `offset` or `limit`, a bigger file is refused.
@@ -53,10 +53,7 @@ pub(super) fn read(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
     if meta.is_dir() {
         return Err(ToolOutput::error(format!("EISDIR: illegal operation on a directory, read '{}'", path.display())));
     }
-    if !meta.is_file() {
-        // A pipe or a device would block the reader for good.
-        return Err(ToolOutput::error(format!("This tool can only read regular files; '{}' is not one.", path.display())));
-    }
+    irregular(&path, "read")?;
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
         return read_image(&path, ctx);
@@ -81,9 +78,9 @@ pub(super) fn read(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
 ///
 /// What cuts a read is its size in tokens. Kapelle has no Anthropic tokenizer, so it estimates
 /// each numbered line (with its newline) as `ceil(bytes / 4)` tokens and stops before the line that
-/// takes the running estimate past the cap (at least one line is always shown). Claude Code sends
-/// the note on a cut beside the result as a reminder; an MCP tool can only answer with the result,
-/// so the note ends it, after a blank line.
+/// takes the running estimate past the cap. The first line is always shown, cut to `cap * 4` bytes
+/// when it alone is over the cap. Claude Code sends the note on a cut beside the result as a
+/// reminder; an MCP tool can only answer with the result, so the note ends it, after a blank line.
 fn read_text(path: &Path, offset: Option<u64>, limit: Option<u64>, allow_large: bool, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> {
     let io_error = |e: std::io::Error| ToolOutput::error(fs_error(&e, "read", path));
     let file = fs::File::open(path).map_err(|e| ToolOutput::error(fs_error(&e, "open", path)))?;
@@ -110,7 +107,7 @@ fn read_text(path: &Path, offset: Option<u64>, limit: Option<u64>, allow_large: 
             }
         }
         if (start..end).contains(&lines) {
-            let line = format!("{}\t{}", lines + 1, String::from_utf8_lossy(&buf));
+            let mut line = format!("{}\t{}", lines + 1, String::from_utf8_lossy(&buf));
             let estimate = (line.len() + 1).div_ceil(4);
             tokens += estimate;
             if !cut && shown > 0 && kept + estimate > cap {
@@ -119,6 +116,10 @@ fn read_text(path: &Path, offset: Option<u64>, limit: Option<u64>, allow_large: 
             if !cut {
                 if shown > 0 {
                     text.push('\n');
+                } else if estimate > cap {
+                    // One line over the cap on its own: its start, and the note.
+                    line.truncate(line.floor_char_boundary(cap * 4));
+                    cut = true;
                 }
                 text += &line;
                 kept += estimate;
@@ -247,6 +248,21 @@ mod tests {
         assert_eq!(file_size(1280), "1.3KB");
         assert_eq!(file_size(900), "900 bytes");
         assert_eq!(file_size(3 * 1024 * 1024 / 2), "1.5MB");
+    }
+
+    #[test]
+    fn one_line_over_the_cap_is_cut() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("one.txt"), format!("{}\nend\n", "ż".repeat(75_000))).unwrap();
+        let records = ReadRecords::default();
+        let ctx = ToolContext { session: Id::new(), dir: tmp.path(), records: &records };
+        let out = read(&serde_json::json!({"file_path": "one.txt"}), &ctx).unwrap();
+        let crate::remote::wire::Block::Text(text) = &out.blocks[0] else { panic!() };
+        let (body, note) = text.split_once("\n\n<system-reminder>\n").unwrap();
+        // "1\t" and 49 999 two-byte letters: the most of it within 100 000 bytes.
+        assert_eq!(body.len(), 99_998 + 2);
+        assert!(body.starts_with("1\tżż") && !body.contains('\n'));
+        assert!(note.contains(": showing lines 1-1 of 3 total (") && note.contains("offset=2 limit=1 "), "{note}");
     }
 
     #[test]
