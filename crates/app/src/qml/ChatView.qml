@@ -136,12 +136,15 @@ ColumnLayout {
                     if (!adjusting)
                         follow = atYEnd
                 }
+                // Only when it isn't there already: a list of rows of many
+                // heights keeps re-estimating its length, and following
+                // every estimate would redraw without end.
                 onContentHeightChanged: {
-                    if (follow)
+                    if (follow && !atYEnd)
                         toEnd()
                 }
                 onHeightChanged: {
-                    if (follow)
+                    if (follow && !atYEnd)
                         toEnd()
                 }
 
