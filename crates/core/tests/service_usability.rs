@@ -58,6 +58,8 @@ fn how_full_the_context_is_stays_with_the_thread() {
     assert!(context.used > 0 && context.used < context.window);
     assert!(!view.turn_running);
     h.restart();
+    // The restarted service's first sidebar, before looking at it.
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
     assert_eq!(h.wait_thread(t, |_| true).thread.context, Some(context));
 }
 
