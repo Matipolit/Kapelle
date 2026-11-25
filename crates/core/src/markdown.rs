@@ -161,7 +161,10 @@ impl Writer {
             Tag::List(None) => self.html.push_str("<ul>"),
             Tag::List(Some(_)) => self.html.push_str("<ol>"),
             Tag::Item => self.html.push_str("<li>"),
-            Tag::Table(_) => self.html.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">"),
+            // Collapsed: Qt would draw every cell's border beside its neighbour's.
+            Tag::Table(_) => {
+                self.html.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse: collapse\">");
+            }
             Tag::TableHead => {
                 self.in_head = true;
                 self.html.push_str("<tr>");
