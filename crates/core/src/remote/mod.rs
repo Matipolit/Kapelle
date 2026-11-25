@@ -3,6 +3,7 @@
 
 pub mod decode;
 pub mod frame;
+pub mod server;
 pub mod wire;
 
 /// The version of the protocol this build speaks. Fields and variants are only ever added.
