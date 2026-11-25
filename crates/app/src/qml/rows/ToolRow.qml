@@ -77,6 +77,7 @@ ChatRow {
             }
 
             QQC2.Label {
+                textFormat: Text.PlainText
                 visible: row.added >= 0 && row.removed >= 0
                 text: "+" + row.added
                 color: Kirigami.Theme.positiveTextColor
@@ -84,6 +85,7 @@ ChatRow {
             }
 
             QQC2.Label {
+                textFormat: Text.PlainText
                 visible: row.added >= 0 && row.removed >= 0
                 text: "−" + row.removed
                 color: Kirigami.Theme.negativeTextColor

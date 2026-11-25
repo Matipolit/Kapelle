@@ -26,6 +26,7 @@ ChatRow {
             }
 
             QQC2.Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.streaming ? "Thinking…" : "Thinking"
                 font.italic: true

@@ -50,6 +50,7 @@ ChatRow {
             }
 
             QQC2.Label {
+                textFormat: Text.PlainText
                 visible: row.status !== "pending"
                 text: row.outcomes[row.status] ?? ""
                 color: row.status === "allowed" ? Kirigami.Theme.positiveTextColor : row.status === "denied" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor

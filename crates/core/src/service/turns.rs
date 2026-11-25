@@ -82,6 +82,31 @@ pub(super) struct Session {
 /// the turn that reports on it, before the thread counts as idle.
 const TURN_EXPECTED: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Ends what is unfinished about an item: text no longer arriving, a
+/// question no longer asked, and, unless the turn completed, a tool no
+/// longer running. Says whether anything changed.
+fn bring_to_rest(body: &mut ItemBody, completed: bool) -> bool {
+    match body {
+        ItemBody::AssistantMessage { streaming, .. } | ItemBody::Reasoning { streaming, .. } if *streaming => {
+            *streaming = false;
+            true
+        }
+        ItemBody::ToolCall { status, .. } if !completed && *status == ToolStatus::Running => {
+            *status = ToolStatus::Failed;
+            true
+        }
+        ItemBody::Question { state, .. } if *state == RequestState::Pending => {
+            *state = RequestState::Cancelled;
+            true
+        }
+        ItemBody::Approval { state, .. } if *state == ApprovalState::Pending => {
+            *state = ApprovalState::Cancelled;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Whether more is to come for an item.
 fn changeable(body: &ItemBody) -> bool {
     match body {
@@ -179,6 +204,10 @@ impl Service {
         }
         // A process that was told to end is as good as gone.
         let fresh = self.live.get(&thread).and_then(|live| live.session.as_ref()).is_none_or(|session| session.closing);
+        if fresh {
+            // What the process being replaced still had going ends with it.
+            self.settle_items(thread, false);
+        }
         if fresh && let Err(err) = self.start_session(thread) {
             let undone = self.store.delete_item(item.id);
             self.check(undone);
@@ -397,26 +426,7 @@ impl Service {
             if completed && item.parent.is_some() {
                 continue;
             }
-            let changed = match &mut item.body {
-                ItemBody::AssistantMessage { streaming, .. } | ItemBody::Reasoning { streaming, .. } if *streaming => {
-                    *streaming = false;
-                    true
-                }
-                ItemBody::ToolCall { status, .. } if !completed && *status == ToolStatus::Running => {
-                    *status = ToolStatus::Failed;
-                    true
-                }
-                ItemBody::Question { state, .. } if *state == RequestState::Pending => {
-                    *state = RequestState::Cancelled;
-                    true
-                }
-                ItemBody::Approval { state, .. } if *state == ApprovalState::Pending => {
-                    *state = ApprovalState::Cancelled;
-                    true
-                }
-                _ => false,
-            };
-            if changed {
+            if bring_to_rest(&mut item.body, completed) {
                 item.updated_at = now;
                 settled.push(item.clone());
             }
@@ -520,6 +530,33 @@ impl Service {
                 }
             }
             session.pending.clear();
+        }
+        // What looks unfinished and has no process behind it was left that
+        // way by a Kapelle that ended without the chance to tidy up (a
+        // crash, a logout): nothing more will come for it.
+        let now = self.clock.now();
+        let behind = self.live.get(&thread).and_then(|live| live.session.as_ref());
+        let mut left_over = false;
+        for item in &mut items {
+            if behind.is_none_or(|session| !session.active.contains_key(&item.id)) && bring_to_rest(&mut item.body, false) {
+                item.updated_at = now;
+                let stored = self.store.update_item(item);
+                self.check(stored);
+                left_over = true;
+            }
+        }
+        if left_over {
+            let notice = Item {
+                id: Id::new(),
+                thread,
+                parent: None,
+                created_at: now,
+                updated_at: now,
+                body: ItemBody::Notice { text: "Kapelle ended while this was running.".into() },
+            };
+            let stored = self.store.append_item(&notice);
+            self.check(stored);
+            items.push(notice);
         }
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
         self.emit(Event::ThreadOpened { thread, items, queue });

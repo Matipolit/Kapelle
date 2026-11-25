@@ -28,12 +28,30 @@ pub struct ClaudeAdapter {
     program: PathBuf,
     env: Vec<(String, String)>,
     graces: Graces,
+    /// Where the runs that aren't conversations are started.
+    scratch: PathBuf,
 }
 
 impl ClaudeAdapter {
     /// `program`: `claude`, to be found on `PATH`, or a path to it.
     pub fn new(program: PathBuf) -> ClaudeAdapter {
-        ClaudeAdapter { program, env: Vec::new(), graces: Graces::default() }
+        // A folder of our own: Claude Code reads settings and instructions
+        // from where it is started, and the shared temporary folder is
+        // anyone's to put some in.
+        let scratch = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("kapelle").join("empty");
+        ClaudeAdapter { program, env: Vec::new(), graces: Graces::default(), scratch }
+    }
+
+    /// The folder the runs that aren't conversations are started in.
+    pub fn scratch(mut self, folder: PathBuf) -> ClaudeAdapter {
+        self.scratch = folder;
+        self
+    }
+
+    /// That folder, made if it wasn't there.
+    fn scratch_folder(&self) -> std::io::Result<&std::path::Path> {
+        std::fs::create_dir_all(&self.scratch)?;
+        Ok(&self.scratch)
     }
 
     /// More environment for the processes started.

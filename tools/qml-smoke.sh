@@ -2,6 +2,8 @@
 # Starts Kapelle off-screen for a few seconds, on throwaway data and the fake
 # claude, and fails if QML complained.
 root=$(cd "$(dirname "$0")/.." && pwd)
+# No label may guess the format of text that came from outside.
+"$root/tools/check-qml-text.py" || exit 1
 tmp=$(mktemp -d)
 out=$(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \

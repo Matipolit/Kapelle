@@ -29,6 +29,7 @@ ChatRow {
                 spacing: Kirigami.Units.smallSpacing
 
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.lang !== "" ? row.lang : "text"
                     color: Kirigami.Theme.disabledTextColor

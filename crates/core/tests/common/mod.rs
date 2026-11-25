@@ -25,6 +25,7 @@ pub fn fake_adapter(name: &str, log: &Path) -> ClaudeAdapter {
     ClaudeAdapter::new(fake_program())
         .env("FAKE_CLAUDE_SCENARIO", scenario(name).to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", log.to_str().unwrap())
+        .scratch(log.with_file_name("scratch"))
         .graces(Graces { stop: GRACE, close: GRACE })
 }
 
@@ -290,6 +291,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) ->
     let adapter = ClaudeAdapter::new(program.to_path_buf())
         .env("FAKE_CLAUDE_SCENARIO", self::scenario(scenario).to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", dir.join("fake.log").to_str().unwrap())
+        .scratch(dir.join("scratch"))
         .graces(Graces { stop: GRACE, close: GRACE });
     let config = ServiceConfig {
         paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json") },

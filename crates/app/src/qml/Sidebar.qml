@@ -84,6 +84,7 @@ ColumnLayout {
                             }
 
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 visible: root.renaming !== projectRow.row_id
                                 text: projectRow.title
@@ -142,6 +143,7 @@ ColumnLayout {
                             }
 
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: "Settled (" + settledRow.count + ")"
                                 color: Kirigami.Theme.disabledTextColor
@@ -174,6 +176,7 @@ ColumnLayout {
                             spacing: Kirigami.Units.smallSpacing
 
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 visible: root.renaming !== threadRow.row_id
                                 text: threadRow.title

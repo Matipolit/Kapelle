@@ -39,6 +39,7 @@ ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
 
             Kirigami.Heading {
+                textFormat: Text.PlainText
                 id: title
 
                 Layout.fillWidth: true

@@ -197,6 +197,8 @@ async fn describe_lists_models_without_a_prompt() {
     assert!(has_pair(argv, "--output-format", "stream-json") && has_pair(argv, "--permission-mode", "manual"));
     assert!(!argv.contains(&"--resume".to_string()) && !argv.contains(&"--session-id".to_string()));
     assert!(user_texts(&log).is_empty());
+    let cwd = read_log(&log)[0]["cwd"].as_str().unwrap().to_string();
+    assert_ne!(Path::new(&cwd).canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
     assert!(ClaudeAdapter::new("/nonexistent/claude".into()).describe().await.is_err());
 }
 
@@ -221,6 +223,8 @@ async fn one_off_text() {
     let entries = read_log(&log);
     let cwd = Path::new(entries[0]["cwd"].as_str().unwrap());
     assert!(!cwd.starts_with(env!("CARGO_MANIFEST_DIR")), "{cwd:?}");
+    // Not the shared temporary folder either, where anyone can leave settings for Claude Code to pick up.
+    assert_ne!(cwd.canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
     let sent: Vec<&str> = entries.iter().filter_map(|e| e["stdin_text"].as_str()).collect();
     assert_eq!(sent, ["the text", "of it"]);
 }

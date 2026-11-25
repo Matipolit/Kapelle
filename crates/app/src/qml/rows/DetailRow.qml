@@ -14,6 +14,7 @@ ChatRow {
         spacing: Kirigami.Units.smallSpacing
 
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: row.title !== ""
             text: row.title
             color: Kirigami.Theme.disabledTextColor
