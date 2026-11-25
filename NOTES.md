@@ -473,3 +473,31 @@ never installs waypipe; it was installed on both machines by the user.
 - Works with waypipe 0.11 on both ends, GPU apps included, and survives
   short network drops. No reconnect after a real disconnect, and the app on
   the PC ends up to about a minute after one.
+
+### The link against the real PC
+
+Run 2026-11-25, laptop to `rtx` (Arch, 16 CPUs, RTX 5070 Ti) on the same
+LAN, Kapelle 0.1.0 installed there as the Arch package of commit ea66472.
+Numbers are in `PERF_LEDGER.md`.
+
+- **`--check-machine rtx`** printed the four lines; `lingering: off`, as
+  Task 3 found.
+- **A ping through the link is 2.0 ms at the median**, 2.6-2.8 ms at the
+  95th percentile; a plain `ssh` with a shared connection takes 12 ms per
+  call, nearly all of it starting the ssh process. The link keeps one
+  connection and one process, so the design's 5 ms is met with room.
+  The network itself is not quiet: ICMP to rtx over this Wi-Fi was 1.0 ms at
+  best and 4.5 ms on average (20 pings), so the link adds little beyond it.
+- **The idle service is one thread and doesn't wake.** 60 s of a service
+  with no client and no job: voluntary context switches 15 before and 15
+  after, the process having one thread. It
+  counts little as a share of memory (PSS 9.0 MB), but its RSS is 33 MB,
+  over the 20 MB target: 30 MB of the RSS is file pages of the 7.7 MB
+  `/usr/bin/kapelle` and the libraries it maps, 25 MB of those shared with
+  other processes; only 3.1 MB is its own memory.
+- **No smem, perf or strace on rtx**, and nothing was installed: memory is
+  from `ps -o rss` and `/proc/<pid>/smaps_rollup`, wakeups from
+  `voluntary_ctxt_switches` in `/proc/<pid>/task/*/status`.
+- **Step 4 (the laptop's lid closed during a job): NOT YET RUN.** The
+  controller fills in the result here: `link_probe rtx run 'sleep 120; echo
+  survived'`, lid closed for a minute.

@@ -61,3 +61,40 @@ changes one row.
 - Each live Claude Code process is 150–200 MB of its own (PSS, measured
   on this machine before the build); Kapelle only decides how long one is
   kept (10 minutes idle).
+
+## The link to a PC, 2026-11-25
+
+command: `cargo build --release -p kapelle-core --examples`, then
+  `target/release/examples/link_probe rtx ping 100` (three runs; the
+  first, untimed ping waits for the connection), and for comparison 100
+  times `ssh -o ControlMaster=auto -o ControlPath=/tmp/kp-%C
+  -o ControlPersist=60 rtx true` after a first one (three runs, timed with
+  `date +%s%N` around each). The service: `ps -o rss`,
+  `/proc/<pid>/smaps_rollup` and `voluntary_ctxt_switches` of
+  `kapelle --remote-service --profile default` on rtx, 60 s, started by a
+  `--check-machine rtx` a minute before, no client connected, no job.
+machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
+  rtx (Arch, 16 CPUs, RTX 5070 Ti), Kapelle 0.1.0 at commit ea66472 from
+  the Arch package. smem, perf and strace aren't on rtx and weren't installed.
+
+| what | result |
+|---|---|
+| Ping through the link, median of 100 | 2.03, 2.01, 2.03 ms |
+| Ping through the link, 95th percentile | 2.56, 2.65, 2.79 ms |
+| Plain ssh round trip (shared connection), median | 12.3, 11.9, 11.9 ms |
+| Plain ssh round trip, 95th percentile | 17.6, 14.2, 13.3 ms |
+| Idle service on rtx: RSS | 33.1 MB (29.9 file, 3.1 anon) |
+| Idle service on rtx: PSS | 9.0 MB (5.8 file, 3.1 anon) |
+| Idle service on rtx: threads, wake-ups in 60 s | 1 thread, 0 (15 voluntary switches before and after) |
+| Job survives the laptop's lid closing (Step 4) | PLACEHOLDER: the controller fills in the result of `link_probe rtx run 'sleep 120; echo survived'` |
+
+### Against the targets
+
+- **Under 5 ms added per call:** met. 2.0 ms for the whole round trip,
+  about a sixth of what a plain ssh call costs.
+- **Idle service under 20 MB:** met by PSS (9.0 MB), missed by RSS (33 MB):
+  30 MB of RSS is the mapped executable's file pages, most of them shared.
+  Its own memory is 3.1 MB.
+- **No wake-ups while idle:** met. The service has one thread and had no
+  context switches in 60 s (the ssh connection of a client isn't there when
+  idle).

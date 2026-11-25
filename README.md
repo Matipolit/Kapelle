@@ -121,6 +121,23 @@ your first message. `textSize`: the chat's text size in points, 7 to 24;
 
 The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
+## Another machine
+
+`kapelle --check-machine <ssh destination>` connects to a Kapelle on another
+machine (say `kapelle --check-machine rtx`), starts its service there if it
+isn't running, and prints what answered: Kapelle's version, the machine's id,
+its system and CPU count, and whether lingering is on. It uses no window and
+needs no display on either side. What the other machine needs:
+
+- **Kapelle installed**, from the same version: `tools/build-arch.py` or
+  `tools/build-deb.py` on that machine builds a package. Kapelle never
+  installs itself there.
+- **ssh key login with an agent**: Kapelle runs ssh without a terminal and
+  never asks for a password.
+- **Lingering** (`loginctl enable-linger`) to keep working while nobody is
+  logged in. Without it the service and its jobs end when the last session
+  does; `--check-machine` says `lingering: off` in that case.
+
 ## What it needs
 
 To build: Rust, Qt ≥ 6.10 with `qmake` on `PATH`, Qt's private headers and
