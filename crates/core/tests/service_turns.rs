@@ -176,7 +176,7 @@ fn a_missing_folder_fails_the_send_and_keeps_the_text() {
 #[test]
 fn a_claude_that_is_not_there() {
     let mut h = Harness::with_program("turn", "/nonexistent/claude".into());
-    let missing = h.wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.available)));
+    let missing = h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.available)));
     let Event::Providers { providers } = missing else { unreachable!() };
     assert_eq!((providers[0].id.as_str(), providers[0].name.as_str()), ("claude", "Claude"));
     assert!(providers[0].problem.contains("didn't find it"), "{}", providers[0].problem);
@@ -194,15 +194,17 @@ fn a_claude_that_is_not_there() {
 #[test]
 fn providers_are_listed_and_cached() {
     let mut h = Harness::new("oneoff");
-    let listed = h.wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
+    let listed = h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
     let Event::Providers { providers } = listed else { unreachable!() };
     assert!(providers[0].available);
     assert_eq!(providers[0].account, "user@example.com");
     assert_eq!(providers[0].models.len(), 5);
     assert_eq!(providers[0].permission_modes.len(), 3);
     h.restart();
-    let first = h.wait(|e| matches!(e, Event::Providers { .. }));
+    // The very first thing said after a restart: the providers as last known.
+    let first = h.wait(|_| true);
     assert!(matches!(first, Event::Providers { providers } if providers[0].models.len() == 5));
-    // The settings come at the start too.
-    assert!(h.history().iter().chain([&h.wait(|e| matches!(e, Event::Sidebar { .. }))]).any(|e| matches!(e, Event::Settings { .. } | Event::Sidebar { .. })));
+    // The settings and the sidebar follow.
+    h.wait(|e| matches!(e, Event::Settings { .. }));
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
 }
