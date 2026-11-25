@@ -6,18 +6,19 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kapelle_core::config::Paths;
-use kapelle_core::model::Id;
+use kapelle_core::model::{Id, Ts};
 use kapelle_core::remote::PROTOCOL_VERSION;
 use kapelle_core::remote::frame::{read_frame, write_frame};
 use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
 use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use kapelle_core::service::Clock;
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -53,6 +54,47 @@ pub fn start_service(dir: &Path) -> (Paths, JoinHandle<()>) {
         }
     });
     (paths, handle)
+}
+
+/// A clock the test moves.
+pub struct TestClock(pub AtomicI64);
+
+impl TestClock {
+    pub fn at(now: Ts) -> Arc<TestClock> {
+        Arc::new(TestClock(AtomicI64::new(now)))
+    }
+
+    pub fn set(&self, now: Ts) {
+        self.0.store(now, Ordering::SeqCst);
+    }
+
+    pub fn advance(&self, by: Ts) {
+        self.0.fetch_add(by, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Ts {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Waits up to 5 s for a stopped service's lock to be free. A child another test has just forked
+/// holds a copy of every descriptor until it execs, the lock's among them, so a service started at
+/// once after another was aborted can find the profile still taken.
+pub async fn lock_released(paths: &Paths) {
+    use std::os::fd::AsRawFd;
+    let started = Instant::now();
+    loop {
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(paths.remote_lock()).expect("the lock file opens");
+        // SAFETY: flock on a descriptor this function owns; closing it lets go of the lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "the stopped service's lock is still held");
+        drop(file);
+        sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// A new call id that every test can tell apart.
@@ -241,8 +283,8 @@ pub async fn running_pid(paths: &Paths) -> i32 {
     let started = Instant::now();
     loop {
         let store = JobStore::open(&paths.remote_database()).expect("the service's store opens");
-        if let Some((_, Some((pid, _)))) = store.running().into_iter().next() {
-            return pid;
+        if let Some((_, Some(process))) = store.running().into_iter().next() {
+            return process.pid;
         }
         assert!(started.elapsed() < Duration::from_secs(5), "no job started");
         drop(store);

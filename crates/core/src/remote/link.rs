@@ -31,7 +31,7 @@ use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, Outcome, Request, ToLaptop, ToPc};
 use crate::service::{Clock, SystemClock};
 
-/// The answer to a call that has waited longer than the PC keeps results.
+/// The answer to a call whose result the PC no longer has (`Outcome::Expired`).
 pub const RESULT_GONE: &str = "The PC no longer has this result (kept 7 days).";
 /// The waits, in seconds, before each reconnect after a failure; after the last, `LAST_WAIT`.
 const WAITS: [u64; 6] = [1, 2, 4, 8, 16, 32];
@@ -168,8 +168,8 @@ pub struct LinkConfig {
     /// This Kapelle's version.
     pub kapelle: String,
     pub clock: Arc<dyn Clock>,
-    /// How long the PC keeps a result. After the link has been away longer than this, a call sent
-    /// before is given up rather than sent again, since the PC would have forgotten it and run it again.
+    /// How long the PC keeps a result: a result taken is remembered as long, so one the PC sends
+    /// again is acknowledged, not delivered twice.
     pub keep_days: u32,
     /// Where each connection's frames are written, for `kapelle --decode`.
     pub capture: Option<PathBuf>,
@@ -261,7 +261,6 @@ pub fn spawn_link(config: LinkConfig, dial: Arc<dyn Dial>, events: UnboundedSend
         connection: None,
         retry_at: None,
         failures: 0,
-        disconnected_at: None,
     };
     tokio::spawn(link.run(receiver));
     LinkHandle { orders }
@@ -315,8 +314,6 @@ struct Link {
     retry_at: Option<Instant>,
     /// Failures since the last connection that said hello.
     failures: usize,
-    /// When the last connection that said hello ended, until the next hello.
-    disconnected_at: Option<Ts>,
 }
 
 impl Link {
@@ -353,9 +350,7 @@ impl Link {
 
     /// A connection was lost or couldn't be made: another is tried after a wait that grows with each failure.
     fn lost(&mut self, reason: String) {
-        if self.connection.take().is_some() {
-            self.disconnected_at = Some(self.config.clock.now());
-        }
+        self.connection = None;
         let wait = WAITS.get(self.failures).copied().unwrap_or(LAST_WAIT);
         self.failures = self.failures.saturating_add(1);
         self.retry_at = Some(Instant::now() + Duration::from_secs(wait));
@@ -385,31 +380,19 @@ impl Link {
         // From now on this link talks to this computer alone.
         self.config.expected.get_or_insert(theirs.machine);
         self.failures = 0;
-        let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
         let reading = AbortOnDrop(tokio::spawn(read_frames(reader, frames_sender, name)));
         self.connection = Some(Connection { writer: Some(writer), frames, _reading: reading, capture });
         let _ = self.events.send(LinkEvent::Connected { machine: theirs.machine, kapelle: theirs.kapelle });
-        self.catch_up(away_since).await;
+        self.catch_up().await;
     }
 
     /// After a hello: every call still waiting is sent again, in order, and every watch from where it
-    /// was. `away_since` is when the previous connection ended, if there was one.
-    async fn catch_up(&mut self, away_since: Option<Ts>) {
-        let now = self.config.clock.now();
-        self.forget_old_results(now);
-        // While connected, the PC sends a result as soon as it exists, so a result still awaited came
-        // after the disconnect and is kept for `keep_days` from then. Away longer, the PC has
-        // forgotten the calls it was sent, and sent again they would run again. Calls it never saw
-        // are safe to send.
-        let away_too_long = away_since.is_some_and(|at| now - at > self.keep());
-        let (gone, waiting) = std::mem::take(&mut self.calls).into_iter().partition::<Vec<_>, _>(|pending| away_too_long && pending.sent);
-        self.calls = waiting;
-        for pending in gone {
-            log::info!("remote: away from {} longer than it keeps results, so call {} is given up", self.config.name, pending.call);
-            self.done.insert(pending.call, now);
-            let _ = pending.reply.send(Outcome::Failed { message: RESULT_GONE.into() });
-        }
+    /// was. However long the link was away, the PC remembers the calls it was sent longer than it
+    /// keeps their results: one it has seen isn't run again, and one whose result is gone is
+    /// answered `Expired`.
+    async fn catch_up(&mut self) {
+        self.forget_old_results(self.config.clock.now());
         for at in 0..self.calls.len() {
             let (call, request, cancelled) = (self.calls[at].call, self.calls[at].request.clone(), self.calls[at].cancelled);
             if self.send(ToPc::Call { call, request }).await {
@@ -524,6 +507,10 @@ impl Link {
     async fn result(&mut self, call: CallId, outcome: Outcome) {
         if let Some(at) = self.calls.iter().position(|pending| pending.call == call) {
             let pending = self.calls.remove(at);
+            let outcome = match outcome {
+                Outcome::Expired => Outcome::Failed { message: RESULT_GONE.into() },
+                outcome => outcome,
+            };
             let _ = pending.reply.send(outcome);
             let now = self.config.clock.now();
             self.forget_old_results(now);

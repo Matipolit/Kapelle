@@ -4,7 +4,7 @@
 //!
 //! All its state lives on one task. Each connection has a task that writes to it and one that reads
 //! from it, and they talk to the state's task by channel. Nothing wakes the service but a message, a
-//! job's end, SIGTERM or the idle deadline.
+//! job's end, SIGTERM, the idle deadline or the sweep's.
 
 pub mod jobs;
 pub mod store;
@@ -29,11 +29,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinHandle, LocalSet, spawn_local};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::config::{Paths, ensure_private_dir};
 use crate::model::{Id, Ts};
-use crate::remote::PROTOCOL_VERSION;
+use crate::remote::{MAX_FRAME, PROTOCOL_VERSION};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc};
@@ -43,6 +43,13 @@ use store::{CallRecord, JobStore};
 
 /// The answer to a call whose job was running when the service stopped.
 const STOPPED_WHILE_RUNNING: &str = "The PC's Kapelle stopped while this ran; what happened to it is unknown.";
+/// The answer to a call cancelled before it came.
+const CANCELLED: &str = "Cancelled.";
+/// The answer to a call whose result wouldn't fit in a frame.
+const TOO_LARGE: &str = "The reply was too large to send.";
+/// What a `ToLaptop::Result` adds around its outcome: its variant and the call's id, with room to spare.
+const RESULT_OVERHEAD: usize = 64;
+const HOUR_MS: Ts = 3_600_000;
 /// How much of the end of a foreground job's output comes with its result.
 const TAIL: u64 = 64 * 1024;
 /// The most a Unix socket's path may hold: `sun_path` is 108 bytes with a closing NUL.
@@ -142,6 +149,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         running,
         foreground: HashMap::new(),
         idle_since: None,
+        sweep_at: None,
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
@@ -226,12 +234,17 @@ struct Server {
     foreground: HashMap<JobId, CallId>,
     /// Since when there has been no connection and no running job.
     idle_since: Option<Instant>,
+    /// When to let go of old jobs and results next, by the clock: the whole hour after the first
+    /// job end since the last sweep.
+    sweep_at: Option<Ts>,
 }
 
 impl Server {
     async fn run(&mut self, listener: UnixListener, mut events: UnboundedReceiver<Event>, mut ended: UnboundedReceiver<JobInfo>, mut terminate: Signal) {
         loop {
             let deadline = self.idle_since.map(|since| since + self.config.idle_quit);
+            // Computed again on each wake-up, so a clock that moved is followed.
+            let sweep_in = self.sweep_at.map(|at| Duration::from_millis(u64::try_from(at - self.config.clock.now()).unwrap_or(0)));
             tokio::select! {
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => self.accept(stream),
@@ -247,6 +260,7 @@ impl Server {
                     log::info!("remote: nothing to do for {} minutes, quitting", self.config.idle_quit.as_secs() / 60);
                     break;
                 }
+                () = sleep(sweep_in.unwrap_or_default()), if sweep_in.is_some() => self.sweep_if_due(),
             }
             self.note_idle();
         }
@@ -322,12 +336,7 @@ impl Server {
         match msg {
             ToPc::Call { call, request } => self.call(laptop, call, request),
             ToPc::Ack { calls } => self.ack(&calls),
-            ToPc::Cancel { call } => {
-                // Only a foreground call's job; background jobs are stopped by StopJob alone.
-                if let Some((job, _)) = self.foreground.iter().find(|(_, waiting)| **waiting == call) {
-                    self.jobs.stop(*job);
-                }
-            }
+            ToPc::Cancel { call } => self.cancel(call),
             ToPc::Watch { job, from } => {
                 if !self.clients.contains_key(&key) {
                     return;
@@ -354,13 +363,10 @@ impl Server {
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
             Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle))),
-            Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground) {
+            Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
                     self.running.insert(info.id);
-                    if let Err(err) = self.store.record_call(call, Some(info.id)) {
-                        log::error!("remote: couldn't note call {call}: {err}");
-                    }
                     if foreground {
                         // Answered when the job ends.
                         self.foreground.insert(info.id, call);
@@ -373,7 +379,10 @@ impl Server {
                 self.jobs.stop(job);
                 Outcome::Done(Reply::Stopped)
             }
-            Request::ListJobs { ended_since } => Outcome::Done(Reply::Jobs { jobs: self.list_jobs(ended_since) }),
+            Request::ListJobs { ended_since, page } => {
+                let (jobs, more) = self.list_jobs(ended_since, page.unwrap_or(0));
+                Outcome::Done(Reply::Jobs { jobs, more })
+            }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
                 Ok((bytes, ended)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -385,27 +394,56 @@ impl Server {
         self.deliver(call, outcome);
     }
 
+    /// Stops a foreground call's job; background jobs are stopped by StopJob alone. A call not seen
+    /// yet is remembered, and answered `Cancelled.` when it comes, without running.
+    fn cancel(&mut self, call: CallId) {
+        let job = match self.store.call(call) {
+            // Answered already, a background job's start among them.
+            Some(CallRecord { result: Some(_), .. } | CallRecord { expired: true, .. }) => return,
+            Some(record) => record.job,
+            None => None,
+        };
+        if let Err(err) = self.store.cancel(call, self.config.clock.now()) {
+            log::error!("remote: couldn't note that call {call} was cancelled: {err}");
+        }
+        // A job without its call's result is a foreground one.
+        if let Some(job) = job.filter(|job| self.running.contains(job)) {
+            self.jobs.stop(job);
+        }
+    }
+
     /// A call this service has seen before is never run again.
     fn call_again(&mut self, call: CallId, record: CallRecord) {
         match record {
             CallRecord { result: Some(outcome), .. } => self.send_result(call, outcome),
+            // Its result has gone; its id is kept longer, so it isn't run again.
+            CallRecord { expired: true, .. } => self.send_result(call, Outcome::Expired),
             // A foreground call whose job still runs, maybe from before a restart: answered when it ends.
-            CallRecord { job: Some(job), result: None } if self.running.contains(&job) => {
+            CallRecord { job: Some(job), result: None, .. } if self.running.contains(&job) => {
                 self.foreground.insert(job, call);
             }
-            CallRecord { job: Some(job), result: None } => {
+            CallRecord { job: Some(job), result: None, .. } => {
                 let outcome = match self.store.job(job) {
                     Some(info) if !matches!(info.status, JobStatus::Running | JobStatus::Lost { .. }) => self.finished(info),
                     _ => Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() },
                 };
                 self.deliver(call, outcome);
             }
-            CallRecord { job: None, result: None } => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
+            CallRecord { job: None, cancelled: true, .. } => self.deliver(call, Outcome::Failed { message: CANCELLED.into() }),
+            CallRecord { job: None, .. } => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
         }
     }
 
-    /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected.
+    /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected. One
+    /// too large for a frame is a failure instead, or it would end the connection each time it is sent.
     fn deliver(&mut self, call: CallId, outcome: Outcome) {
+        let size = wire::encode(&outcome).len();
+        let outcome = if size + RESULT_OVERHEAD > MAX_FRAME {
+            log::warn!("remote: the result of call {call} takes {size} bytes, more than a frame holds");
+            Outcome::Failed { message: TOO_LARGE.into() }
+        } else {
+            outcome
+        };
         if let Err(err) = self.store.finish_call(call, &outcome, self.config.clock.now()) {
             log::error!("remote: couldn't keep the result of call {call}: {err}");
         }
@@ -444,7 +482,20 @@ impl Server {
             };
             self.deliver(call, outcome);
         }
-        if let Err(err) = self.store.sweep(self.config.clock.now(), &self.config.paths.job_logs(), self.config.keep_days, self.config.max_log_bytes) {
+        // Jobs end often, one per command; sweeping after each would read every log's size each time.
+        if self.sweep_at.is_none() {
+            let now = self.config.clock.now();
+            self.sweep_at = Some((now.div_euclid(HOUR_MS) + 1) * HOUR_MS);
+        }
+    }
+
+    fn sweep_if_due(&mut self) {
+        let now = self.config.clock.now();
+        if self.sweep_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.sweep_at = None;
+        if let Err(err) = self.store.sweep(now, &self.config.paths.job_logs(), self.config.keep_days, self.config.max_log_bytes) {
             log::error!("remote: couldn't let go of old jobs and results: {err}");
         }
     }
@@ -462,12 +513,12 @@ impl Server {
     }
 
     /// The jobs, with what running ones have written so far.
-    fn list_jobs(&self, ended_since: Option<Ts>) -> Vec<JobInfo> {
-        let mut jobs = self.store.jobs(ended_since);
+    fn list_jobs(&self, ended_since: Option<Ts>, page: u32) -> (Vec<JobInfo>, bool) {
+        let (mut jobs, more) = self.store.jobs_page(ended_since, page);
         for job in jobs.iter_mut().filter(|job| job.status == JobStatus::Running) {
             job.output_bytes = std::fs::metadata(self.config.paths.job_logs().join(format!("{}.log", job.id))).map_or(0, |meta| meta.len());
         }
-        jobs
+        (jobs, more)
     }
 }
 
@@ -597,9 +648,14 @@ async fn write_messages(mut writer: OwnedWriteHalf, mut outgoing: UnboundedRecei
             },
         };
         log::debug!("remote: to laptop: {}", describe(&msg));
-        if let Err(err) = write_frame(&mut writer, &wire::encode(&msg)).await {
-            log::debug!("remote: a connection broke: {err}");
-            return;
+        match write_frame(&mut writer, &wire::encode(&msg)).await {
+            Ok(()) => {}
+            // Too large for a frame, refused before anything was written: the connection is fine.
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => log::error!("remote: a message wasn't sent: {err}"),
+            Err(err) => {
+                log::debug!("remote: a connection broke: {err}");
+                return;
+            }
         }
     }
 }
