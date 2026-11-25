@@ -92,10 +92,13 @@ pub enum Request {
         #[cbor(with = "id_cbor")]
         job: JobId,
     },
+    /// The jobs, newest first, `JOBS_PER_PAGE` at a time; `page` counts from 0 (`None` is 0).
     #[n(4)]
     ListJobs {
         #[n(0)]
         ended_since: Option<Ts>,
+        #[n(1)]
+        page: Option<u32>,
     },
     #[n(5)]
     ReadOutput {
@@ -133,6 +136,10 @@ pub enum Reply {
     Jobs {
         #[n(0)]
         jobs: Vec<JobInfo>,
+        /// Whether a later page has more.
+        #[n(1)]
+        #[cbor(default)]
+        more: bool,
     },
     #[n(5)]
     Output {
@@ -222,6 +229,10 @@ pub struct JobInfo {
     pub status: JobStatus,
     #[n(7)]
     pub output_bytes: u64,
+    /// Whether the call that started it waits for its end.
+    #[n(8)]
+    #[cbor(default)]
+    pub foreground: bool,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -372,7 +383,7 @@ mod tests {
     }
 
     fn info(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42 }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false }
     }
 
     fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
@@ -389,8 +400,8 @@ mod tests {
             Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: Some(id(2)), foreground: true },
             Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: None, foreground: false },
             Request::StopJob { job: id(3) },
-            Request::ListJobs { ended_since: Some(5) },
-            Request::ListJobs { ended_since: None },
+            Request::ListJobs { ended_since: Some(5), page: Some(2) },
+            Request::ListJobs { ended_since: None, page: None },
             Request::ReadOutput { job: id(3), from: 7, max: 100 },
         ];
         for r in &requests {
@@ -418,7 +429,8 @@ mod tests {
             Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true }),
             Reply::JobStarted { job: id(7) },
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
-            Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect() },
+            Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
+            Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
             Reply::Stopped,
         ];
@@ -473,15 +485,57 @@ mod tests {
         #[n(7)]
         output_bytes: u64,
         #[n(8)]
+        foreground: bool,
+        #[n(9)]
         gpu: String,
     }
 
     #[test]
     fn newer_fields_are_skipped() {
         let v1 = info(1, JobStatus::Exited { code: 2, ended_at: 3 });
-        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, gpu: "rtx".into() };
+        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, foreground: false, gpu: "rtx".into() };
         let bytes = minicbor::to_vec(&v2).unwrap();
         assert_eq!(decode::<JobInfo>(&bytes).unwrap(), Decoded::Message(v1));
+    }
+
+    /// `JobInfo` and `Reply::Jobs` as plan 1's build sent them.
+    #[derive(Encode, Decode, Debug)]
+    struct JobInfoV1 {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        id: JobId,
+        #[n(1)]
+        dir: String,
+        #[n(2)]
+        command: String,
+        #[n(3)]
+        label: String,
+        #[n(4)]
+        #[cbor(with = "id_opt")]
+        thread: Option<Id>,
+        #[n(5)]
+        started_at: Ts,
+        #[n(6)]
+        status: JobStatus,
+        #[n(7)]
+        output_bytes: u64,
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    enum ReplyV1 {
+        #[n(4)]
+        Jobs {
+            #[n(0)]
+            jobs: Vec<JobInfoV1>,
+        },
+    }
+
+    #[test]
+    fn fields_added_later_default_from_an_older_peer() {
+        let v1 = JobInfoV1 { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0 };
+        let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
+        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false };
+        assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
     }
 
     /// `JobInfo` as an older peer would send it, before an optional id at a later number existed.

@@ -2,16 +2,24 @@
 
 mod remote_common;
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use kapelle_core::model::Id;
-use kapelle_core::remote::wire::{Hello, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
-use kapelle_core::remote::server::{ServeError, serve};
+use kapelle_core::config::Paths;
+use kapelle_core::model::{Id, Ts};
+use kapelle_core::remote::server::store::JobStore;
+use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
+use kapelle_core::remote::wire::{Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::service::{Clock, SystemClock};
 use remote_common::*;
-use tokio::task::LocalSet;
-use tokio::time::{sleep, timeout};
+use tokio::task::{JoinHandle, LocalSet};
+use tokio::time::{Instant, sleep, timeout};
+
+const HOUR_MS: Ts = 3_600_000;
+const DAY_MS: Ts = 24 * HOUR_MS;
 
 async fn local<F: Future>(body: F) -> F::Output {
     LocalSet::new().run_until(body).await
@@ -462,6 +470,244 @@ async fn never_idles_out_with_a_job_running() {
         sleep(Duration::from_secs(40 * 60)).await;
         assert!(!service.is_finished(), "still running with a job running");
         kill_group(pid);
+    })
+    .await;
+}
+
+/// A service in `dir` on the test's clock, with `adjust` applied to its settings.
+fn service_at(dir: &Path, clock: &Arc<TestClock>, adjust: impl FnOnce(&mut ServerConfig)) -> (Paths, JoinHandle<Result<(), ServeError>>) {
+    let mut config = config_in(dir);
+    config.clock = clock.clone();
+    adjust(&mut config);
+    let paths = config.paths.clone();
+    (paths, spawn_service(config))
+}
+
+/// A Ping's round trip: everything sent before it has been handled. What came before its result is returned.
+async fn ping(r: &mut FramedRead, w: &mut FramedWrite) -> Vec<ToLaptop> {
+    let call = call_id();
+    w.send(&ToPc::Call { call, request: Request::Ping }).await;
+    let mut before = Vec::new();
+    loop {
+        match r.next().await.expect("a message before the end") {
+            ToLaptop::Result { call: of, outcome } if of == call => {
+                assert_eq!(outcome, Outcome::Done(Reply::Pong));
+                return before;
+            }
+            other => before.push(other),
+        }
+    }
+}
+
+/// A finished job's row, as an earlier run of the service left it.
+fn finished_row(n: usize, command: String, at: Ts) -> JobInfo {
+    JobInfo {
+        id: Id::new(),
+        dir: "/".into(),
+        command,
+        label: format!("job {n}"),
+        thread: None,
+        started_at: at + n as Ts,
+        status: JobStatus::Exited { code: 0, ended_at: at + n as Ts },
+        output_bytes: 0,
+        foreground: false,
+    }
+}
+
+#[tokio::test]
+async fn call_ids_outlive_results() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::at(100 * DAY_MS);
+        let (paths, service) = service_at(dir.path(), &clock, |_| {});
+        let count = dir.path().join("count");
+        let laptop = Id::new();
+        let call = call_id();
+        let msg = ToPc::Call { call, request: run_job(dir.path(), &format!("echo x >> {}", count.display()), true) };
+        let (mut r, mut w) = raw_client(&paths, laptop).await;
+        w.send(&msg).await;
+        let (_, outcome) = r.result().await;
+        assert!(matches!(outcome, Outcome::Done(Reply::JobFinished { .. })), "{outcome:?}");
+        drop((r, w));
+        service.abort();
+        let _ = service.await;
+
+        // Eight days on, the result has gone, but not the call.
+        clock.advance(8 * DAY_MS);
+        lock_released(&paths).await;
+        let (paths, _service) = service_at(dir.path(), &clock, |_| {});
+        let (mut r, mut w) = raw_client(&paths, laptop).await;
+        w.send(&msg).await;
+        assert_eq!(r.result().await, (call, Outcome::Expired));
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "x\n", "the command ran once");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sweep_runs_at_deadline_not_per_job() {
+    local(async {
+        const JOBS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::at(100 * HOUR_MS + 10 * 60_000);
+        // Every finished job's log is over the limit, so a sweep removes them all.
+        let (paths, _service) = service_at(dir.path(), &clock, |config| config.max_log_bytes = 0);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        for _ in 0..JOBS {
+            w.send(&ToPc::Call { call: call_id(), request: run_job(dir.path(), "echo x", false) }).await;
+        }
+        let (mut jobs, mut ended) = (HashSet::new(), HashSet::new());
+        while jobs.len() < JOBS || ended.len() < JOBS {
+            match r.next().await.expect("a message before the end") {
+                ToLaptop::Result { outcome, .. } => jobs.insert(started(outcome)),
+                ToLaptop::JobEnded { job } => ended.insert(job.id),
+                ToLaptop::Output { .. } => false,
+            };
+        }
+        let logs = || jobs.iter().filter(|job| paths.job_logs().join(format!("{job}.log")).exists()).count();
+        ping(&mut r, &mut w).await;
+        assert_eq!(logs(), JOBS, "nothing is swept as jobs end");
+
+        clock.set(101 * HOUR_MS - 60_000);
+        ping(&mut r, &mut w).await;
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(logs(), JOBS, "nor before the next whole hour");
+
+        clock.set(101 * HOUR_MS);
+        ping(&mut r, &mut w).await;
+        let at = Instant::now();
+        while logs() > 0 {
+            assert!(at.elapsed() < Duration::from_secs(5), "{} logs left after the hour", logs());
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversize_reply_fails_the_call() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        {
+            // 20 MB of command lines, more than a frame holds.
+            let store = JobStore::open(&paths.remote_database()).unwrap();
+            let now = SystemClock.now();
+            for n in 0..100 {
+                store.put_job(&finished_row(n, "x".repeat(200 * 1024), now), None).unwrap();
+            }
+        }
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let call = call_id();
+        w.send(&ToPc::Call { call, request: Request::ListJobs { ended_since: None, page: None } }).await;
+        assert_eq!(r.result().await, (call, Outcome::Failed { message: "The reply was too large to send.".into() }));
+        ping(&mut r, &mut w).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_jobs_pages() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        {
+            let store = JobStore::open(&paths.remote_database()).unwrap();
+            let now = SystemClock.now();
+            for n in 0..450 {
+                store.put_job(&finished_row(n, "true".into(), now), None).unwrap();
+            }
+        }
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let mut labels = Vec::new();
+        for (page, want, want_more) in [(None, 200, true), (Some(1), 200, true), (Some(2), 50, false)] {
+            let call = call_id();
+            w.send(&ToPc::Call { call, request: Request::ListJobs { ended_since: None, page } }).await;
+            match r.result().await {
+                (of, Outcome::Done(Reply::Jobs { jobs, more })) if of == call => {
+                    assert_eq!((jobs.len(), more), (want, want_more), "page {page:?}");
+                    labels.extend(jobs.into_iter().map(|job| job.label));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let newest_first: Vec<String> = (0..450).rev().map(|n| format!("job {n}")).collect();
+        assert_eq!(labels, newest_first);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancel_is_remembered() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _service) = start_service(dir.path());
+        let count = dir.path().join("count");
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let call = call_id();
+        // As after a reconnect, where the Cancel can come before the call it cancels.
+        w.send(&ToPc::Cancel { call }).await;
+        w.send(&ToPc::Call { call, request: run_job(dir.path(), &format!("echo x >> {}", count.display()), true) }).await;
+        assert_eq!(r.result().await, (call, Outcome::Failed { message: "Cancelled.".into() }));
+        ping(&mut r, &mut w).await;
+        assert!(!count.exists(), "the command never started");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn call_recorded_before_job_starts() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        drop(JobStore::open(&paths.remote_database()).unwrap());
+        // A database that won't take the call.
+        let db = rusqlite::Connection::open(paths.remote_database()).unwrap();
+        db.execute_batch("CREATE TRIGGER no_calls BEFORE INSERT ON calls BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        drop(db);
+        let (paths, _service) = start_service(dir.path());
+        let count = dir.path().join("count");
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let call = call_id();
+        w.send(&ToPc::Call { call, request: run_job(dir.path(), &format!("echo x >> {}", count.display()), true) }).await;
+        match r.result().await {
+            (of, Outcome::Failed { message }) if of == call => assert!(message.contains("the disk is full"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        ping(&mut r, &mut w).await;
+        assert!(!count.exists(), "a job whose call couldn't be noted never starts");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_service_killed_after_starting_a_job_reports_its_result() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, service) = start_service(dir.path());
+        let laptop = Id::new();
+        let call = call_id();
+        let msg = ToPc::Call { call, request: run_job(dir.path(), "sleep 1; echo done", true) };
+        let (r, mut w) = raw_client(&paths, laptop).await;
+        w.send(&msg).await;
+        running_pid(&paths).await;
+        service.abort();
+        let _ = service.await;
+        drop((r, w));
+
+        lock_released(&paths).await;
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, laptop).await;
+        w.send(&msg).await;
+        match r.result().await {
+            (of, Outcome::Done(Reply::JobFinished { job, tail })) if of == call => {
+                assert!(matches!(job.status, JobStatus::EndedUnknown { .. }), "{job:?}");
+                assert_eq!(tail.as_slice(), b"done\n");
+            }
+            other => panic!("{other:?}"),
+        }
     })
     .await;
 }

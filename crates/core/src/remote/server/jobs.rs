@@ -7,6 +7,7 @@
 //! inside a `LocalSet`.
 
 use std::collections::HashMap;
+use std::ffi::c_int;
 use std::fs::{File, OpenOptions};
 use std::future::{Future, poll_fn};
 use std::io;
@@ -17,22 +18,23 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use inotify::{EventStream, Inotify, WatchMask};
+use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
 use crate::config::ensure_private_dir;
 use crate::model::Id;
-use crate::remote::server::store::JobStore;
-use crate::remote::wire::{JobId, JobInfo, JobStatus};
+use crate::remote::server::store::{JobStore, Process};
+use crate::remote::wire::{CallId, JobId, JobInfo, JobStatus};
 use crate::remote::{MAX_READ, OUTPUT_PIECE};
 use crate::service::Clock;
 
@@ -52,17 +54,21 @@ pub struct Jobs {
     clock: Arc<dyn Clock>,
     ended: mpsc::UnboundedSender<JobInfo>,
     live: HashMap<JobId, Live>,
+    /// This boot's id, if the system says.
+    boot: Option<String>,
+    /// What tells watchers that a log grew, made when first needed.
+    notifier: Option<Notifier>,
 }
 
 impl Jobs {
     /// Jobs keep their output in `logs`; every job's end is sent on `ended`.
     pub fn new(store: Rc<JobStore>, logs: PathBuf, clock: Arc<dyn Clock>, ended: mpsc::UnboundedSender<JobInfo>) -> Jobs {
-        Jobs { store, logs, clock, ended, live: HashMap::new() }
+        Jobs { store, logs, clock, ended, live: HashMap::new(), boot: boot_id(), notifier: None }
     }
 
-    /// Starts `command` in `dir`. Foreground and background jobs run alike; only the caller waits
-    /// differently.
-    pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, _foreground: bool) -> Result<JobInfo, String> {
+    /// Starts `command` in `dir` for `call`. Foreground and background jobs run alike; only the
+    /// caller waits differently.
+    pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
         if !Path::new(dir).is_dir() {
             return Err(format!("No folder {dir} on this machine."));
         }
@@ -73,19 +79,6 @@ impl Jobs {
         let path = log_path(&self.logs, id);
         let log = OpenOptions::new().append(true).create(true).mode(0o600).open(&path).map_err(keep_error)?;
         let log_too = log.try_clone().map_err(keep_error)?;
-        let mut child = Command::new("bash")
-            .arg("-lc")
-            .arg(command)
-            .current_dir(dir)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(log_too)
-            .spawn()
-            .map_err(|err| {
-                let _ = std::fs::remove_file(&path);
-                format!("Couldn't start bash: {err}")
-            })?;
         let info = JobInfo {
             id,
             dir: dir.to_owned(),
@@ -95,11 +88,37 @@ impl Jobs {
             started_at: self.clock.now(),
             status: JobStatus::Running,
             output_bytes: 0,
+            foreground,
+        };
+        // Before the job starts: a service that dies right after starting it still knows the call
+        // ran, and what it started.
+        if let Err(err) = self.store.start_job(&info, call) {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("Couldn't note the job on this machine, so it wasn't started: {err}"));
+        }
+        let spawned = Command::new("bash")
+            .arg("-lc")
+            .arg(command)
+            .current_dir(dir)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(log_too)
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) => {
+                let _ = std::fs::remove_file(&path);
+                if let Err(err) = self.store.forget_job(id) {
+                    log::error!("remote: couldn't forget job {id}, which didn't start: {err}");
+                }
+                return Err(format!("Couldn't start bash: {err}"));
+            }
         };
         let pid = child.id().and_then(|pid| i32::try_from(pid).ok());
-        let process = pid.and_then(|pid| Some((pid, start_time(pid)?)));
-        if let Err(err) = self.store.put_job(&info, process) {
-            log::error!("remote: couldn't note that job {id} started: {err}");
+        let process = pid.and_then(|pid| Some(Process { pid, start: start_time(pid)?, boot: self.boot.clone() }));
+        if let Err(err) = self.store.put_job(&info, process.as_ref()) {
+            log::error!("remote: couldn't note job {id}'s process: {err}");
         }
         let exit = async move { child.wait().await.ok() };
         self.keep(info.clone(), pid.unwrap_or(0), exit);
@@ -115,11 +134,17 @@ impl Jobs {
     }
 
     /// Takes over the jobs an earlier run of the service left running. A job whose process is still
-    /// there (the same process, by its start time) is watched until it ends; how it ended is unknown
-    /// then. The others are lost.
+    /// there (the same process, by its boot and start time) is watched until it ends; how it ended is
+    /// unknown then. The others are lost.
     pub fn adopt_on_start(&mut self) {
         for (info, process) in self.store.running() {
-            match process.and_then(|(pid, start)| Some((pid, watch_process(pid, start)?))) {
+            // A process from another boot is gone, whatever has its pid now.
+            let this_boot = |process: &Process| match (&process.boot, &self.boot) {
+                (Some(then), Some(now)) => then == now,
+                _ => true,
+            };
+            let process = process.filter(this_boot);
+            match process.and_then(|Process { pid, start, .. }| Some((pid, watch_process(pid, start)?))) {
                 Some((pid, process)) => {
                     let exit = async move {
                         let _ = process.readable().await;
@@ -140,8 +165,18 @@ impl Jobs {
     pub fn watch(&mut self, job: JobId, from: u64) -> JobOutput {
         let (sender, pieces) = mpsc::channel(1);
         let done = self.live.get(&job).map(|live| live.done.clone());
-        tokio::spawn(follow(log_path(&self.logs, job), from, done, sender));
+        // Only a running job's log grows.
+        let notifier = done.as_ref().and_then(|_| self.notifier());
+        tokio::spawn(follow(log_path(&self.logs, job), from, done, notifier, sender));
         JobOutput { pieces }
+    }
+
+    /// The notifier, made if there is none or the one there stopped working.
+    fn notifier(&mut self) -> Option<Notifier> {
+        if self.notifier.as_ref().is_none_or(|notifier| !notifier.works()) {
+            self.notifier = Notifier::new().inspect_err(|err| log::warn!("remote: output of jobs shows up only when they end: {err}")).ok();
+        }
+        self.notifier.clone()
     }
 
     /// At most `min(max, MAX_READ)` bytes of the job's output from `from`, and whether the job has
@@ -155,6 +190,12 @@ impl Jobs {
         bytes.truncate(n);
         let at_end = ended && from + n as u64 >= file.metadata()?.len();
         Ok((bytes, at_end))
+    }
+
+    /// How many jobs' processes are still guarded: a guard outlives its job while a stop's SIGKILL is
+    /// due to what is left of the job's group.
+    pub fn guards(&self) -> usize {
+        self.live.values().filter(|live| !live.stop.is_closed()).count()
     }
 
     /// Watches a job's process until `exit` says it is gone, carrying out stops on the way.
@@ -219,8 +260,11 @@ async fn guard(exit: impl Future<Output = Option<ExitStatus>>, pgid: i32, mut st
     };
     finish(&end.store, &end.logs, &end.ended, end.info, status);
     end.done.send_replace(true);
-    // A stop reaches what is left of the group after its leader has gone.
-    if let Some(kill_at) = kill_at {
+    // A stop reaches what is left of the group after its leader has gone; with nothing left, the
+    // SIGKILL is called off, so it can't reach a group that took the id since.
+    if let Some(kill_at) = kill_at
+        && group_exists(pgid)
+    {
         sleep_until(kill_at).await;
         signal_group(pgid, libc::SIGKILL);
     }
@@ -239,7 +283,7 @@ fn finish(store: &JobStore, logs: &Path, ended: &mpsc::UnboundedSender<JobInfo>,
 
 /// Sends the log from `offset` on to `pieces`, one piece at a time, waking when inotify says the file
 /// changed or when the job ends. `done` is `None` for a job not running here.
-async fn follow(path: PathBuf, mut offset: u64, mut done: Option<watch::Receiver<bool>>, pieces: mpsc::Sender<(u64, Vec<u8>)>) {
+async fn follow(path: PathBuf, mut offset: u64, mut done: Option<watch::Receiver<bool>>, notifier: Option<Notifier>, pieces: mpsc::Sender<(u64, Vec<u8>)>) {
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(err) => {
@@ -247,16 +291,10 @@ async fn follow(path: PathBuf, mut offset: u64, mut done: Option<watch::Receiver
             return;
         }
     };
-    let mut changes = match done {
-        Some(_) => match changes_of(&path) {
-            Ok(changes) => Some(changes),
-            Err(err) => {
-                log::warn!("remote: output of {} shows up only when the job ends: {err}", path.display());
-                None
-            }
-        },
-        None => None,
-    };
+    // Before the first read, so no change after it is missed.
+    let mut changes = notifier.and_then(|notifier| {
+        notifier.follow(&path).inspect_err(|err| log::warn!("remote: output of {} shows up only when the job ends: {err}", path.display())).ok()
+    });
     let mut buffer = vec![0; OUTPUT_PIECE];
     loop {
         // Whether the job had ended is known before the read, so a read that comes up empty after
@@ -290,24 +328,116 @@ async fn follow(path: PathBuf, mut offset: u64, mut done: Option<watch::Receiver
     }
 }
 
-type Changes = EventStream<[u8; 1024]>;
-
-fn changes_of(path: &Path) -> io::Result<Changes> {
-    let inotify = Inotify::init()?;
-    inotify.watches().add(path, WatchMask::MODIFY | WatchMask::CLOSE_WRITE)?;
-    inotify.into_event_stream([0; 1024])
+/// The file's next change; never, without inotify.
+async fn changed(changes: &mut Option<Following>) {
+    let Some(following) = changes else { return std::future::pending().await };
+    if following.changes.changed().await.is_err() {
+        log::warn!("remote: stopped noticing a job's output as it grows");
+        *changes = None;
+    }
 }
 
-/// The file's next change; never, without inotify.
-async fn changed(changes: &mut Option<Changes>) {
-    let Some(stream) = changes else { return std::future::pending().await };
-    match poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await {
-        Some(Ok(_)) => {}
-        Some(Err(err)) => {
-            log::warn!("remote: stopped noticing a job's output as it grows: {err}");
-            *changes = None;
+/// One inotify instance for every log followed: one each would run into the per-user limit on
+/// instances (128 by default) with that many jobs watched. A task reads its events and tells each
+/// file's followers.
+#[derive(Clone)]
+struct Notifier {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    watches: Mutex<Watches>,
+    /// The files followed, by watch; `None` once the instance stopped working.
+    files: Arc<Mutex<Option<HashMap<c_int, Followed>>>>,
+    _reading: AbortOnDrop,
+}
+
+struct Followed {
+    followers: usize,
+    /// Marked changed at each of the file's changes.
+    changes: watch::Sender<()>,
+}
+
+/// A file followed; dropping it stops following.
+struct Following {
+    shared: Arc<Shared>,
+    watch: WatchDescriptor,
+    changes: watch::Receiver<()>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Notifier {
+    /// Must be called on a tokio runtime, which runs the task reading its events.
+    fn new() -> io::Result<Notifier> {
+        let mut events = Inotify::init()?.into_event_stream([0; 4096])?;
+        let watches = events.watches();
+        let files = Arc::new(Mutex::new(Some(HashMap::<c_int, Followed>::new())));
+        let reading = files.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                match poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
+                    Some(Ok(event)) => {
+                        let files = locked(&reading);
+                        let Some(files) = files.as_ref() else { return };
+                        // Events were dropped: any file may have changed.
+                        if event.mask.contains(EventMask::Q_OVERFLOW) {
+                            files.values().for_each(|file| file.changes.send_replace(()));
+                        } else if let Some(file) = files.get(&event.wd.get_watch_descriptor_id()) {
+                            file.changes.send_replace(());
+                        }
+                    }
+                    Some(Err(err)) => {
+                        log::warn!("remote: stopped noticing jobs' output as it grows: {err}");
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            // Its followers hear that it stopped.
+            *locked(&reading) = None;
+        });
+        Ok(Notifier { shared: Arc::new(Shared { watches: Mutex::new(watches), files, _reading: AbortOnDrop(task) }) })
+    }
+
+    fn works(&self) -> bool {
+        locked(&self.shared.files).is_some()
+    }
+
+    fn follow(&self, path: &Path) -> io::Result<Following> {
+        let mut files = locked(&self.shared.files);
+        let files = files.as_mut().ok_or_else(|| io::Error::other("inotify stopped working"))?;
+        // A file followed twice has one watch, so the watch is counted.
+        let watch = locked(&self.shared.watches).add(path, WatchMask::MODIFY | WatchMask::CLOSE_WRITE)?;
+        let followed = files.entry(watch.get_watch_descriptor_id()).or_insert_with(|| Followed { followers: 0, changes: watch::channel(()).0 });
+        followed.followers += 1;
+        Ok(Following { shared: self.shared.clone(), watch, changes: followed.changes.subscribe() })
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let mut files = locked(&self.shared.files);
+        let Some(files) = files.as_mut() else { return };
+        let id = self.watch.get_watch_descriptor_id();
+        let Some(followed) = files.get_mut(&id) else { return };
+        followed.followers -= 1;
+        if followed.followers == 0 {
+            files.remove(&id);
+            // Fails when the file has gone, which took its watch with it.
+            let _ = locked(&self.shared.watches).remove(self.watch.clone());
         }
-        None => *changes = None,
+    }
+}
+
+/// Ends a task when dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -338,6 +468,13 @@ fn start_time(pid: i32) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// This boot's id: a process noted in another boot is gone, whatever has its pid now.
+fn boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
 /// A handle that becomes readable when the process ends, if `pid` is still the process that
 /// started at `start`.
 fn watch_process(pid: i32, start: u64) -> Option<AsyncFd<OwnedFd>> {
@@ -357,6 +494,12 @@ fn watch_process(pid: i32, start: u64) -> Option<AsyncFd<OwnedFd>> {
     }
     // SAFETY: the AsyncFd owns the descriptor, which stays open and the same until it is dropped.
     unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.inspect_err(|err| log::warn!("remote: can't watch process {pid}: {err}")).ok()
+}
+
+/// Whether any process is left in the group.
+fn group_exists(pgid: i32) -> bool {
+    // SAFETY: signal 0 to a job's process group only asks whether it exists.
+    pgid > 1 && unsafe { libc::kill(-pgid, 0) } == 0
 }
 
 fn signal_group(pgid: i32, signal: i32) {

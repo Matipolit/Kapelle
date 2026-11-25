@@ -1,6 +1,7 @@
 //! Jobs on the PC: commands whose output goes to disk and which outlive whoever started them.
 
 use std::future::{Future, poll_fn};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use futures_core::Stream;
 use kapelle_core::model::Id;
 use kapelle_core::remote::server::jobs::Jobs;
-use kapelle_core::remote::server::store::JobStore;
+use kapelle_core::remote::server::store::{JobStore, Process};
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
 use kapelle_core::remote::{MAX_READ, OUTPUT_PIECE};
 use kapelle_core::service::SystemClock;
@@ -43,7 +44,7 @@ impl Setup {
 
     fn start(&mut self, command: &str) -> JobInfo {
         let work = self.work();
-        self.jobs.start(&work, command, "test", None, false).unwrap()
+        self.jobs.start(&work, command, "test", None, false, None).unwrap()
     }
 
     fn log_path(&self, job: Id) -> PathBuf {
@@ -61,7 +62,7 @@ impl Setup {
 
     /// The process the store has for a running job.
     fn pid(&self, job: Id) -> i32 {
-        self.store.running().into_iter().find(|(info, _)| info.id == job).and_then(|(_, process)| process).expect("a running job with a process").0
+        self.store.running().into_iter().find(|(info, _)| info.id == job).and_then(|(_, process)| process).expect("a running job with a process").pid
     }
 
     /// Waits until the job's output holds `needle`.
@@ -228,7 +229,7 @@ async fn stop_escalates_to_sigkill() {
 async fn a_missing_folder_is_refused() {
     local(async {
         let mut s = Setup::new();
-        assert_eq!(s.jobs.start("/nonexistent", "true", "test", None, false), Err("No folder /nonexistent on this machine.".to_owned()));
+        assert_eq!(s.jobs.start("/nonexistent", "true", "test", None, false, None), Err("No folder /nonexistent on this machine.".to_owned()));
         assert!(s.store.jobs(None).is_empty());
     })
     .await;
@@ -247,13 +248,14 @@ async fn jobs_of_a_service_that_died_are_lost_or_adopted() {
             started_at: 1,
             status: JobStatus::Running,
             output_bytes: 0,
+            foreground: false,
         };
         let mut sleeper = std::process::Command::new("sleep").arg("1000").spawn().unwrap();
         let pid = sleeper.id() as i32;
         let alive = row("sleep 1000");
         let gone = row("make");
-        s.store.put_job(&alive, Some((pid, start_time(pid)))).unwrap();
-        s.store.put_job(&gone, Some((999_999, 1))).unwrap();
+        s.store.put_job(&alive, Some(&Process { pid, start: start_time(pid), boot: None })).unwrap();
+        s.store.put_job(&gone, Some(&Process { pid: 999_999, start: 1, boot: None })).unwrap();
 
         s.jobs.adopt_on_start();
         let lost = s.ended().await;
@@ -285,6 +287,108 @@ async fn reading_stops_at_the_limit() {
         assert_eq!((bytes.len(), ended), (MAX_READ, false));
         let (bytes, ended) = s.jobs.read(job.id, SIZE - 10, u32::MAX).unwrap();
         assert_eq!((bytes.len(), ended), (10, true));
+    })
+    .await;
+}
+
+/// A job row as an earlier run of the service left it, running.
+fn running_row(command: &str) -> JobInfo {
+    JobInfo { id: Id::new(), dir: "/".into(), command: command.into(), label: "old".into(), thread: None, started_at: 1, status: JobStatus::Running, output_bytes: 0, foreground: false }
+}
+
+#[tokio::test]
+async fn reboot_marks_lost_by_boot_id() {
+    local(async {
+        let mut s = Setup::new();
+        let mut sleeper = std::process::Command::new("sleep").arg("1000").spawn().unwrap();
+        let pid = sleeper.id() as i32;
+        let this_boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap().trim().to_owned();
+        // The same pid and start time, once noted in this boot and once in another.
+        let here = running_row("sleep 1000");
+        let other_boot = running_row("sleep 1000");
+        s.store.put_job(&here, Some(&Process { pid, start: start_time(pid), boot: Some(this_boot) })).unwrap();
+        s.store.put_job(&other_boot, Some(&Process { pid, start: start_time(pid), boot: Some("00000000-0000-0000-0000-000000000000".into()) })).unwrap();
+
+        s.jobs.adopt_on_start();
+        let lost = timeout(Duration::from_secs(2), s.ended.recv()).await.ok().flatten();
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+        let lost = lost.expect("the job from another boot is lost at once");
+        assert_eq!(lost.id, other_boot.id);
+        assert!(matches!(lost.status, JobStatus::Lost { .. }), "{lost:?}");
+        let ended = s.ended().await;
+        assert_eq!(ended.id, here.id, "the one from this boot was taken over");
+        assert!(matches!(ended.status, JobStatus::EndedUnknown { .. }), "{ended:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn kill_deadline_cancelled_when_group_gone() {
+    local(async {
+        let mut s = Setup::new();
+        // A group of one process: once it has ended, nothing is left for a SIGKILL.
+        let job = s.start("echo ready; exec sleep 1000");
+        s.wait_for(job.id, b"ready").await;
+        s.jobs.stop(job.id);
+        let ended = s.ended().await;
+        assert!(matches!(ended.status, JobStatus::Killed { signal: 15, .. }), "{ended:?}");
+        let at = Instant::now();
+        while s.jobs.guards() > 0 {
+            assert!(at.elapsed() < Duration::from_secs(2), "the SIGKILL is still due to a group that has gone");
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// How many inotify instances this process has open.
+fn inotify_instances() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target.to_str() == Some("anon_inode:inotify"))
+        .count()
+}
+
+#[tokio::test]
+async fn one_inotify_instance() {
+    local(async {
+        // More than the per-user limit of inotify instances, 128 by default.
+        const JOBS: usize = 130;
+        let mut s = Setup::new();
+        let gate = s.dir.path().join("gate");
+        let held = std::fs::File::create(&gate).unwrap();
+        // SAFETY: a lock on a file this test owns; the jobs wait for it.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let command = format!("echo ready; flock -s {} true; echo out; exec sleep 60", gate.display());
+        let jobs: Vec<JobInfo> = (0..JOBS).map(|_| s.start(&command)).collect();
+        for job in &jobs {
+            s.wait_for(job.id, b"ready\n").await;
+        }
+        let mut outputs: Vec<_> = jobs.iter().map(|job| s.jobs.watch(job.id, 0)).collect();
+        for output in &mut outputs {
+            let piece = timeout(Duration::from_secs(5), next(output)).await.expect("the output so far").expect("a piece");
+            assert_eq!(piece, (0, b"ready\n".to_vec()));
+        }
+        let instances = inotify_instances();
+        // Each job now writes while it runs, and its watcher hears of it.
+        drop(held);
+        let mut heard = 0;
+        for output in &mut outputs {
+            if let Ok(Some(piece)) = timeout(Duration::from_secs(10), next(output)).await {
+                assert_eq!(piece, (6, b"out\n".to_vec()));
+                heard += 1;
+            }
+        }
+        for job in &jobs {
+            s.jobs.stop(job.id);
+        }
+        for _ in 0..JOBS {
+            s.ended().await;
+        }
+        assert_eq!(heard, JOBS, "every watcher heard of its job's output while it ran");
+        assert!(instances < 20, "{instances} inotify instances for {JOBS} watched jobs");
     })
     .await;
 }
