@@ -1,0 +1,351 @@
+//! What Kapelle keeps: projects, threads and the items of a conversation,
+//! in a form no provider owns. Everything here can be written as JSON,
+//! because the window, and later a remote Kapelle, gets it that way.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Milliseconds since the Unix epoch.
+pub type Ts = i64;
+
+const DAY_MS: i64 = 86_400_000;
+/// A thread's first title is cut to this many characters.
+pub const TITLE_CHARS: usize = 60;
+
+/// Unique everywhere, so that threads from several machines can share a
+/// sidebar one day.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(transparent)]
+pub struct Id(pub Uuid);
+
+impl Id {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Id {
+        Id(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for Id {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Id, uuid::Error> {
+        Uuid::parse_str(s).map(Id)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    /// The agent asks for nothing.
+    FullAccess,
+    /// File edits go through; the rest asks.
+    AcceptEdits,
+    /// Everything that can ask, asks.
+    Ask,
+}
+
+/// A provider's model with the options picked for it (`effort` → `high`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub provider: String,
+    pub model: String,
+    pub options: BTreeMap<String, String>,
+}
+
+/// A folder the agents work in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: Id,
+    /// The installation it lives on.
+    pub machine: Id,
+    pub title: String,
+    pub path: PathBuf,
+    pub created_at: Ts,
+    pub last_used_at: Ts,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TitleSource {
+    /// The first line of the first message.
+    FirstLine,
+    /// Written by the title model.
+    Generated,
+    /// Typed by the user; never replaced automatically.
+    Manual,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub id: Id,
+    pub project: Id,
+    pub title: String,
+    pub title_source: TitleSource,
+    pub provider: String,
+    /// The provider's own name for the conversation, once it has one.
+    pub session: Option<String>,
+    pub model: ModelChoice,
+    pub permission_mode: PermissionMode,
+    pub created_at: Ts,
+    pub last_activity_at: Ts,
+    /// Settled by the user.
+    pub settled_at: Option<Ts>,
+    /// Un-settled by the user: inactivity counts from here if it is later
+    /// than the last activity.
+    pub unsettled_at: Option<Ts>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadState {
+    Working,
+    Active,
+    Settled,
+}
+
+/// `working`: a turn or a background task is running, or the agent waits
+/// for an answer. `auto_settle_days` of 0 turns settling by inactivity off.
+pub fn thread_state(thread: &Thread, working: bool, now: Ts, auto_settle_days: u32) -> ThreadState {
+    if working {
+        return ThreadState::Working;
+    }
+    if thread.settled_at.is_some() {
+        return ThreadState::Settled;
+    }
+    match settles_at(thread, auto_settle_days) {
+        Some(at) if now >= at => ThreadState::Settled,
+        _ => ThreadState::Active,
+    }
+}
+
+/// When a thread left alone settles by itself; `None` if it never does.
+pub fn settles_at(thread: &Thread, auto_settle_days: u32) -> Option<Ts> {
+    if auto_settle_days == 0 {
+        return None;
+    }
+    let since = thread.last_activity_at.max(thread.unsettled_at.unwrap_or(Ts::MIN));
+    Some(since.saturating_add(i64::from(auto_settle_days) * DAY_MS))
+}
+
+/// A thread's title until a better one comes: the first line with anything
+/// on it, cut to `TITLE_CHARS`.
+pub fn first_line_title(text: &str) -> String {
+    match text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        Some(line) => line.chars().take(TITLE_CHARS).collect(),
+        None => "New thread".into(),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: Id,
+    pub thread: Id,
+    /// The tool call of the subagent this belongs to.
+    pub parent: Option<Id>,
+    pub created_at: Ts,
+    pub updated_at: Ts,
+    pub body: ItemBody,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ItemBody {
+    UserMessage { text: String },
+    /// Markdown.
+    AssistantMessage { text: String, streaming: bool },
+    Reasoning { text: String, streaming: bool },
+    ToolCall {
+        tool: ToolKind,
+        title: String,
+        input: String,
+        output: String,
+        status: ToolStatus,
+        /// Lines added and removed by a file change, when known.
+        added: Option<u32>,
+        removed: Option<u32>,
+    },
+    Question {
+        /// The provider's name for the request, for answering it.
+        request: String,
+        questions: Vec<Question>,
+        state: RequestState,
+        /// By question text.
+        answers: BTreeMap<String, Vec<String>>,
+    },
+    Approval { request: String, tool: String, summary: String, state: ApprovalState },
+    Error { message: String },
+    Notice { text: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolKind {
+    Command,
+    FileRead,
+    FileChange,
+    Search,
+    Web,
+    Subagent,
+    Other,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    pub multi_select: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestState {
+    Pending,
+    Answered,
+    Cancelled,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalState {
+    Pending,
+    Allowed,
+    Denied,
+    Cancelled,
+}
+
+/// A message sent while the agent was busy, waiting its turn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    pub id: Id,
+    pub thread: Id,
+    pub text: String,
+    /// Not sent until the user says so.
+    pub held: bool,
+    pub created_at: Ts,
+}
+
+/// Something to pick for a model, such as its effort.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub values: Vec<String>,
+    pub default: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub options: Vec<ModelOption>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub account: String,
+    pub available: bool,
+    /// Why it isn't available, for the user.
+    pub problem: String,
+    pub models: Vec<ModelInfo>,
+    pub permission_modes: Vec<PermissionMode>,
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn choice(provider: &str, model: &str, options: &[(&str, &str)]) -> ModelChoice {
+        ModelChoice {
+            provider: provider.into(),
+            model: model.into(),
+            options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    pub(crate) fn thread_at(at: Ts) -> Thread {
+        Thread {
+            id: Id::new(),
+            project: Id::new(),
+            title: "t".into(),
+            title_source: TitleSource::FirstLine,
+            provider: "claude".into(),
+            session: None,
+            model: choice("claude", "default", &[("effort", "high")]),
+            permission_mode: PermissionMode::FullAccess,
+            created_at: at,
+            last_activity_at: at,
+            settled_at: None,
+            unsettled_at: None,
+        }
+    }
+
+    #[test]
+    fn title_is_the_first_line_cut_at_60() {
+        assert_eq!(first_line_title("\n  fix the list  \nmore"), "fix the list");
+        assert_eq!(first_line_title(&"é".repeat(80)).chars().count(), 60);
+        assert_eq!(first_line_title("  \n "), "New thread");
+    }
+
+    #[test]
+    fn states() {
+        let day = 86_400_000;
+        let t = thread_at(1_000);
+        assert_eq!(thread_state(&t, true, 1_000 + 30 * day, 7), ThreadState::Working);
+        assert_eq!(thread_state(&t, false, 1_000 + 7 * day - 1, 7), ThreadState::Active);
+        assert_eq!(thread_state(&t, false, 1_000 + 7 * day, 7), ThreadState::Settled);
+        // 0 turns settling by inactivity off.
+        assert_eq!(thread_state(&t, false, 1_000 + 99 * day, 0), ThreadState::Active);
+        assert_eq!(thread_state(&Thread { settled_at: Some(2_000), ..t.clone() }, false, 3_000, 7), ThreadState::Settled);
+        // Un-settled by hand, long after the last activity.
+        let woken = Thread { unsettled_at: Some(1_000 + 30 * day), ..t.clone() };
+        assert_eq!(thread_state(&woken, false, 1_000 + 31 * day, 7), ThreadState::Active);
+        // A clock that went backwards.
+        assert_eq!(thread_state(&t, false, 0, 7), ThreadState::Active);
+    }
+
+    #[test]
+    fn ids_print_and_parse() {
+        let id = Id::new();
+        assert_eq!(id.to_string().parse::<Id>().unwrap(), id);
+        assert_eq!(serde_json::to_value(id).unwrap(), id.to_string());
+    }
+}
