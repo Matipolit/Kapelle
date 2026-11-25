@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kapelle_core::model::Id;
-use kapelle_core::remote::PROTOCOL_VERSION;
+use kapelle_core::remote::{MAX_FRAME, PROTOCOL_VERSION};
 use kapelle_core::remote::decode::decode_stream;
 use kapelle_core::remote::link::{Dial, LinkConfig, LinkEvent, SshDial, Streams, spawn_link};
 use kapelle_core::remote::server::store::JobStore;
@@ -498,6 +498,42 @@ async fn link_always_resends() {
     let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
     assert_eq!(outcome, Outcome::Failed { message: "The PC no longer has this result (kept 7 days).".into() });
     assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![call] }));
+}
+
+#[tokio::test]
+async fn a_call_waiting_while_the_link_was_away_longer_than_the_pc_remembers_calls_is_given_up() {
+    let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
+    let request = run_job(Path::new("/work"), "make", true);
+    let (call, result) = link.call(request.clone());
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    // Longer than the PC remembers a call: sent again, it could run again.
+    clock.advance(31 * DAY_MS);
+    // The PC never saw this one, so sending it is safe.
+    let (later, _later_result) = link.call(Request::Ping);
+    link.reconnect_now();
+    let (mut r, _w) = answer(&mut ends, pc_hello()).await;
+    let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "The PC no longer has this result (kept 7 days).".into() });
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: later, request: Request::Ping }));
+    assert!(timeout(Duration::from_millis(200), r.laptop_says()).await.is_err(), "the given-up call isn't sent again");
+}
+
+#[tokio::test]
+async fn a_request_too_large_to_send_fails_its_call() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, _events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    let (_, result) = link.call(run_job(Path::new("/work"), &"x".repeat(MAX_FRAME), true));
+    let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "The request was too large to send.".into() });
+    // The link still works, and the large call was never sent.
+    let (ping, pong) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+    w.reply(&ToLaptop::Result { call: ping, outcome: Outcome::Done(Reply::Pong) }).await;
+    assert_eq!(timeout(Duration::from_secs(5), pong).await.unwrap().unwrap(), Outcome::Done(Reply::Pong));
 }
 
 #[tokio::test]

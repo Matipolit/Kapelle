@@ -9,6 +9,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{Id, Ts};
+use crate::remote::CALL_ID_DAYS;
 use crate::remote::wire::{self, CallId, Decoded, JobId, JobInfo, JobStatus, Outcome};
 
 const SCHEMA: &str = "
@@ -38,9 +39,6 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 const DAY_MS: i64 = 86_400_000;
-/// How long the service remembers a call it has seen, so one sent again isn't run again; longer than
-/// it keeps results.
-pub const CALL_ID_DAYS: u32 = 30;
 /// The most jobs one `ListJobs` reply holds.
 pub const JOBS_PER_PAGE: u32 = 200;
 
