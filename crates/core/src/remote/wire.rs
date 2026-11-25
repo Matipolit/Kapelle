@@ -110,6 +110,31 @@ pub enum Request {
         #[n(2)]
         max: u32,
     },
+    /// A tool call of the session `session`, run in the project's folder `dir`; `input` is the call's JSON.
+    #[n(6)]
+    Tool {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        session: Id,
+        #[n(1)]
+        dir: String,
+        #[n(2)]
+        name: String,
+        #[n(3)]
+        input: String,
+    },
+    /// The project's instructions (its CLAUDE.md files) and the machine's status.
+    #[n(7)]
+    ProjectContext {
+        #[n(0)]
+        dir: String,
+    },
+    /// The folders in `path`; "" or "~" is the home folder.
+    #[n(8)]
+    ListDir {
+        #[n(0)]
+        path: String,
+    },
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -152,6 +177,68 @@ pub enum Reply {
     },
     #[n(6)]
     Stopped,
+    #[n(7)]
+    Tool(#[n(0)] ToolOutput),
+    #[n(8)]
+    ProjectContext {
+        #[n(0)]
+        files: Vec<InstructionFile>,
+        #[n(1)]
+        status: MachineStatus,
+    },
+    #[n(9)]
+    Dir {
+        /// Absolute and canonical.
+        #[n(0)]
+        path: String,
+        /// Names, sorted, hidden ones last.
+        #[n(1)]
+        folders: Vec<String>,
+    },
+}
+
+/// What a tool call gave back.
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct ToolOutput {
+    #[n(0)]
+    pub blocks: Vec<Block>,
+    #[n(1)]
+    pub is_error: bool,
+    /// The job a foreground call left running, if it outlived its request.
+    #[n(2)]
+    #[cbor(with = "id_opt")]
+    pub job: Option<JobId>,
+}
+
+impl ToolOutput {
+    pub fn text(text: impl Into<String>) -> ToolOutput {
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: false, job: None }
+    }
+
+    pub fn error(text: impl Into<String>) -> ToolOutput {
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: true, job: None }
+    }
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum Block {
+    #[n(0)]
+    Text(#[n(0)] String),
+    #[n(1)]
+    Image {
+        #[n(0)]
+        mime: String,
+        #[n(1)]
+        data: ByteVec,
+    },
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct InstructionFile {
+    #[n(0)]
+    pub path: String,
+    #[n(1)]
+    pub text: String,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -207,6 +294,10 @@ pub struct MachineStatus {
     /// Whether the service keeps running after its ssh session ends.
     #[n(3)]
     pub lingering: bool,
+    /// The GPUs' names; empty if none was found.
+    #[n(4)]
+    #[cbor(default)]
+    pub gpus: Vec<String>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -403,6 +494,9 @@ mod tests {
             Request::ListJobs { ended_since: Some(5), page: Some(2) },
             Request::ListJobs { ended_since: None, page: None },
             Request::ReadOutput { job: id(3), from: 7, max: 100 },
+            Request::Tool { session: id(2), dir: "/w".into(), name: "Read".into(), input: "{\"file_path\":\"/w/a\"}".into() },
+            Request::ProjectContext { dir: "/w".into() },
+            Request::ListDir { path: "~".into() },
         ];
         for r in &requests {
             round(r.clone());
@@ -426,13 +520,17 @@ mod tests {
         }
         let replies = vec![
             Reply::Pong,
-            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true }),
+            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()] }),
             Reply::JobStarted { job: id(7) },
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
             Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
             Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
             Reply::Stopped,
+            Reply::Tool(ToolOutput::text("hi")),
+            Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)) }),
+            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![] } },
+            Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
         ];
         for r in &replies {
             round(r.clone());
@@ -601,6 +699,43 @@ mod tests {
         assert_eq!(skipped_call(&encode(&ToLaptop::Result { call, outcome: Outcome::Expired })), Some(call));
         assert_eq!(skipped_call(&encode(&ToPc::Cancel { call })), None);
         assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
+    }
+
+    /// A build that knows only the requests 0 to 5.
+    #[derive(Encode, Decode, Debug, PartialEq)]
+    enum RequestV1 {
+        #[n(0)]
+        Ping,
+    }
+
+    #[test]
+    fn a_tool_call_is_skipped_by_a_build_that_does_not_know_it() {
+        let bytes = encode(&Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() });
+        assert_eq!(decode::<RequestV1>(&bytes).unwrap(), Decoded::Skipped);
+        // Written by hand: variant 6 holding four fields.
+        let mut by_hand = vec![0x82, 0x06, 0x84, 0x50];
+        by_hand.extend([1; 16]);
+        by_hand.extend([0x62, b'/', b'w', 0x64, b'R', b'e', b'a', b'd', 0x62, b'{', b'}']);
+        assert_eq!(decode::<RequestV1>(&by_hand).unwrap(), Decoded::Skipped);
+        assert_eq!(decode::<Request>(&by_hand).unwrap(), Decoded::Message(Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() }));
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    struct MachineStatusV1 {
+        #[n(0)]
+        kapelle: String,
+        #[n(1)]
+        os: String,
+        #[n(2)]
+        cpus: u32,
+        #[n(3)]
+        lingering: bool,
+    }
+
+    #[test]
+    fn a_status_without_gpus_has_none() {
+        let bytes = minicbor::to_vec(MachineStatusV1 { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true }).unwrap();
+        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![] }));
     }
 
     #[test]
