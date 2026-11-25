@@ -7,6 +7,12 @@ import kapelle
 ChatRow {
     id: row
 
+    // What is selected in it, for the reader.
+    readonly property alias selectedText: edit.selectedText
+    function deselect() {
+        edit.deselect()
+    }
+
     signal copyRequested(string text)
 
     TextEdit {
@@ -24,8 +30,10 @@ ChatRow {
         font: Kirigami.Theme.defaultFont
 
         onLinkActivated: link => {
-            // Files open in the reader, which comes later.
-            if (!link.startsWith("kapelle-file:"))
+            // A file opens in the reader; the rest is the browser's.
+            if (link.startsWith("kapelle-file:"))
+                Backend.openFile(decodeURIComponent(link.slice("kapelle-file:".length)))
+            else
                 Qt.openUrlExternally(link)
         }
 
@@ -56,6 +64,9 @@ ChatRow {
         }
 
         QQC2.MenuItem {
+            // Not in the reader, where a row is no message's.
+            visible: row.item !== ""
+            height: visible ? implicitHeight : 0
             text: "Copy message"
             icon.name: "edit-copy"
             onTriggered: row.copyRequested(Backend.messageMarkdown(row.item))

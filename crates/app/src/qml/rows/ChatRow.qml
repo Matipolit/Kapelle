@@ -23,6 +23,8 @@ Item {
     // The row's content goes here.
     default property alias content: body.data
     property real verticalPadding: Kirigami.Units.smallSpacing
+    // The room left and right of the content.
+    property real sideMargin: Kirigami.Units.largeSpacing * 2
 
     // The system's fixed-width font, for code and commands.
     readonly property font fixedFont: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.defaultFont.pointSize })
@@ -36,8 +38,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: Kirigami.Units.largeSpacing * 2 + row.depth * Kirigami.Units.gridUnit * 1.5
-        anchors.rightMargin: Kirigami.Units.largeSpacing * 2
+        anchors.leftMargin: row.sideMargin + row.depth * Kirigami.Units.gridUnit * 1.5
+        anchors.rightMargin: row.sideMargin
         anchors.topMargin: row.verticalPadding
         height: childrenRect.height
     }

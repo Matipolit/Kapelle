@@ -17,6 +17,9 @@ ColumnLayout {
     // What the composer held for the thread shown before.
     property string shownThread: ""
 
+    // What is written and not sent yet.
+    readonly property alias text: area.text
+
     signal draftChanged(string thread, string text)
 
     spacing: 0
@@ -26,6 +29,18 @@ ColumnLayout {
     // passage quoted from a file).
     function append(text) {
         area.text = area.text === "" ? text : area.text + (area.text.endsWith("\n") ? "" : "\n") + text
+        area.cursorPosition = area.length
+        area.forceActiveFocus()
+    }
+
+    // Puts a passage quoted from a file after what is written, a blank
+    // line before it.
+    function appendQuote(quote) {
+        const before = area.text === "" ? "" : area.text.endsWith("\n\n") ? area.text : area.text.endsWith("\n") ? area.text + "\n" : area.text + "\n\n"
+        area.text = before + quote
+        area.cursorPosition = area.length
+    }
+    function focusEnd() {
         area.cursorPosition = area.length
         area.forceActiveFocus()
     }

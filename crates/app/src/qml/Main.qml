@@ -27,6 +27,51 @@ Kirigami.ApplicationWindow {
         Backend.quit()
         Qt.quit()
     }
+    // A file was read for the reader: it is shown, over everything.
+    Connections {
+        target: window.session
+
+        function onFileOpened() {
+            if (!(window.pageStack.layers.currentItem instanceof Reader))
+                window.pageStack.layers.push(reader)
+        }
+    }
+
+    Component {
+        id: reader
+
+        Reader {
+            session: window.session
+            draft: composer.text
+            onMentioned: quote => composer.appendQuote(quote)
+        }
+    }
+
+    // Back from the reader or the settings: to the message being written.
+    Connections {
+        target: window.pageStack.layers
+
+        function onDepthChanged() {
+            if (window.pageStack.layers.depth === 1)
+                composer.focusEnd()
+        }
+    }
+
+    // The whole screen for the window, and back.
+    property int windowed: Window.Windowed
+    Shortcut {
+        sequences: [StandardKey.FullScreen, "F11"]
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (window.visibility === Window.FullScreen) {
+                window.visibility = window.windowed
+            } else {
+                window.windowed = window.visibility
+                window.visibility = Window.FullScreen
+            }
+        }
+    }
+
     function openSettings() {
         pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
     }

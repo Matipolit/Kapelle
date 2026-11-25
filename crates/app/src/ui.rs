@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, ThreadState};
-use kapelle_core::protocol::{Command, Event, SettingsView, ThreadView};
+use kapelle_core::files;
+use kapelle_core::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
-use kapelle_core::view::{self, ChatRow, ChatView, Folds, RowKind, RowOp, SideKind, SideRow};
+use kapelle_core::view::{self, ChatRow, ChatView, Folds, ReaderRow, RowKind, RowOp, SideKind, SideRow};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -35,6 +36,8 @@ pub struct Start {
     pub instance: instance::Listener,
     /// Open the thread last active once the threads are known (`--shot`).
     pub open_newest: bool,
+    /// Then open this file in the reader (`--open-file`).
+    pub open_file: Option<String>,
 }
 
 /// What assistant messages are headed with. One provider for now.
@@ -143,6 +146,47 @@ impl From<ChatRow> for ChatItem {
     }
 }
 
+/// A block of a Markdown file in the reader: see `view::ReaderRow`. It
+/// has the chat rows' fields too, as the same QML draws both.
+#[derive(QModelItem, Default, Clone, PartialEq)]
+pub struct ReaderItem {
+    row_id: String,
+    item: String,
+    kind: String,
+    depth: i32,
+    text: String,
+    lang: String,
+    title: String,
+    status: String,
+    tool: String,
+    openable: bool,
+    open: bool,
+    streaming: bool,
+    extra: Value,
+    /// The lines of the file the block is from.
+    first_line: i32,
+    last_line: i32,
+}
+
+impl ReaderItem {
+    fn new(index: usize, row: ReaderRow) -> ReaderItem {
+        ReaderItem {
+            row_id: index.to_string(),
+            kind: match row.kind {
+                RowKind::Code => "code",
+                RowKind::Rule => "rule",
+                _ => "text",
+            }
+            .into(),
+            text: row.text,
+            lang: row.lang,
+            first_line: row.first_line as i32,
+            last_line: row.last_line as i32,
+            ..ReaderItem::default()
+        }
+    }
+}
+
 trait Keyed {
     fn key(&self) -> &str;
 }
@@ -246,6 +290,7 @@ macro_rules! vec_model {
 
 vec_model!(SidebarModel, SideItem);
 vec_model!(ChatModel, ChatItem);
+vec_model!(ReaderModel, ReaderItem);
 
 // ---- The session: everything QML reads that isn't a list
 
@@ -274,6 +319,18 @@ pub struct Session {
     working_count: i32,
     /// Why Kapelle can't do its job; empty when it can.
     problem: String,
+    /// The file in the reader: as it is shown and quoted, and in full.
+    reader_display: String,
+    reader_path: String,
+    /// The line to open at; 0 for none.
+    reader_line: i32,
+    reader_markdown: bool,
+    /// `text`, `notText`, `tooLarge`, `missing`, `unreadable`; empty before
+    /// any file was opened.
+    reader_state: String,
+    /// Why it couldn't be read.
+    reader_message: String,
+    reader_text: String,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -291,6 +348,13 @@ impl Session {
     qproperty!("titleModel", Member = title_model, Notify = settings_changed);
     qproperty!("workingCount", Member = working_count, Notify = counts_changed);
     qproperty!("problem", Member = problem, Notify = problem_changed);
+    qproperty!("readerDisplay", Member = reader_display, Notify = reader_changed);
+    qproperty!("readerPath", Member = reader_path, Notify = reader_changed);
+    qproperty!("readerLine", Member = reader_line, Notify = reader_changed);
+    qproperty!("readerMarkdown", Member = reader_markdown, Notify = reader_changed);
+    qproperty!("readerState", Member = reader_state, Notify = reader_changed);
+    qproperty!("readerMessage", Member = reader_message, Notify = reader_changed);
+    qproperty!("readerText", Member = reader_text, Notify = reader_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -314,6 +378,13 @@ impl Session {
     #[qsignal]
     fn send_failed(&mut self, text: String, message: String);
 
+    #[qsignal]
+    fn reader_changed(&mut self);
+
+    /// A file was read for the reader: show it.
+    #[qsignal]
+    fn file_opened(&mut self);
+
     /// Kapelle was started again: show the window and bring it forward.
     #[qsignal]
     fn show_requested(&mut self);
@@ -331,6 +402,12 @@ struct Ui {
     session: Rc<RefCell<Session>>,
     sidebar: Rc<RefCell<SidebarModel>>,
     chat: Rc<RefCell<ChatModel>>,
+    reader: Rc<RefCell<ReaderModel>>,
+    /// The file the reader asked for last, and in which project; an answer
+    /// to an earlier asking is dropped.
+    reading: RefCell<Option<(Id, Id, String)>>,
+    /// Open this file once a thread is open (`--open-file`).
+    open_file: RefCell<Option<String>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
     open: Cell<Option<Id>>,
@@ -364,6 +441,39 @@ impl Ui {
                     self.reset_chat();
                 }
             }
+            UiEvent::File { request, path, display, line, markdown, body, rows } => {
+                if self.reading.borrow().as_ref().is_none_or(|(asked, ..)| *asked != request) {
+                    return;
+                }
+                {
+                    let mut reader = self.reader.borrow_mut();
+                    reader.stage(rows.into_iter().enumerate().map(|(index, row)| ReaderItem::new(index, row)).collect());
+                    reader.reset();
+                }
+                let mut session = self.session.borrow_mut();
+                session.reader_display = display;
+                session.reader_path = path.display().to_string();
+                session.reader_line = line.map_or(0, |line| line as i32);
+                session.reader_markdown = markdown;
+                session.reader_message.clear();
+                session.reader_text.clear();
+                session.reader_state = match body {
+                    FileBody::Text { text } => {
+                        session.reader_text = text;
+                        "text"
+                    }
+                    FileBody::NotText => "notText",
+                    FileBody::TooLarge { .. } => "tooLarge",
+                    FileBody::Missing => "missing",
+                    FileBody::Unreadable { message } => {
+                        session.reader_message = message;
+                        "unreadable"
+                    }
+                }
+                .into();
+                session.reader_changed();
+                session.file_opened();
+            }
             UiEvent::Show(request) => {
                 if let Some(token) = request.activation_token {
                     // QML shows and activates the window right after this.
@@ -386,7 +496,11 @@ impl Ui {
                 if self.open_newest.take() {
                     let newest = self.threads.borrow().iter().max_by_key(|view| view.thread.last_activity_at).map(|view| view.thread.id);
                     if let Some(newest) = newest {
-                        return self.open_thread(newest);
+                        self.open_thread(newest);
+                        if let Some(target) = self.open_file.take() {
+                            self.read_file(target);
+                        }
+                        return;
                     }
                 }
                 self.refresh_thread();
@@ -432,7 +546,7 @@ impl Ui {
                 }
             }
             Event::Problem { message } => self.set_problem(message),
-            // The reader comes with a later task.
+            // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
         }
     }
@@ -521,6 +635,18 @@ impl Ui {
         }
     }
 
+    /// Asks for a file for the reader: the one `target` means in the open
+    /// thread's project.
+    fn read_file(&self, target: String) {
+        let open = self.open.get();
+        let project =
+            self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).map(|view| view.thread.project).or(self.new_in.get());
+        let Some(project) = project else { return };
+        let request = Id::new();
+        *self.reading.borrow_mut() = Some((request, project, target.clone()));
+        self.send(Command::ReadFile { request, project, target });
+    }
+
     /// Shows a thread: its rows come when the service has read it.
     fn open_thread(&self, thread: Id) {
         self.open.set(Some(thread));
@@ -600,6 +726,17 @@ enum UiEvent {
     Service(Event),
     /// A thread was read: its rows, built where they were read.
     Opened { thread: Id, view: Box<ChatView> },
+    /// A file was read: what the service said, and for a Markdown file
+    /// its rows, built where it was read.
+    File {
+        request: Id,
+        path: PathBuf,
+        display: String,
+        line: Option<u32>,
+        markdown: bool,
+        body: FileBody,
+        rows: Vec<ReaderRow>,
+    },
     /// Another Kapelle with this profile started.
     Show(instance::ShowRequest),
 }
@@ -629,6 +766,7 @@ pub struct Backend {
     session: Rc<RefCell<Session>>,
     sidebar: Rc<RefCell<SidebarModel>>,
     chat: Rc<RefCell<ChatModel>>,
+    reader: Rc<RefCell<ReaderModel>>,
     ui: Rc<Ui>,
     _pump: Rc<RefCell<Pump>>,
 }
@@ -639,10 +777,14 @@ impl Default for Backend {
         let session = Session::default_with_attached_qobject();
         let sidebar = SidebarModel::default_with_attached_qobject();
         let chat = ChatModel::default_with_attached_qobject();
+        let reader = ReaderModel::default_with_attached_qobject();
         let ui = Rc::new(Ui {
             session: session.clone(),
             sidebar: sidebar.clone(),
             chat: chat.clone(),
+            reader: reader.clone(),
+            reading: RefCell::default(),
+            open_file: RefCell::new(start.open_file),
             view: RefCell::new(ChatView::new(SPEAKER)),
             open: Cell::new(None),
             new_in: Cell::new(None),
@@ -682,6 +824,13 @@ impl Default for Backend {
                     Event::ThreadOpened { thread, items, queue } => {
                         UiEvent::Opened { thread, view: Box::new(ChatView::open(SPEAKER, items, queue)) }
                     }
+                    Event::FileOpened { request, path, display, line, markdown, body } => {
+                        let rows = match &body {
+                            FileBody::Text { text } if markdown => view::reader_rows(text),
+                            _ => Vec::new(),
+                        };
+                        UiEvent::File { request, path, display, line, markdown, body, rows }
+                    }
                     event => UiEvent::Service(event),
                 });
             })
@@ -691,7 +840,7 @@ impl Default for Backend {
             Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),
         }
         start.instance.serve(move |request| deliver(UiEvent::Show(request)));
-        Backend { session, sidebar, chat, ui, _pump: pump }
+        Backend { session, sidebar, chat, reader, ui, _pump: pump }
     }
 }
 
@@ -700,6 +849,7 @@ impl Backend {
     qproperty!("session", Member = session, Constant);
     qproperty!("sidebar", Member = sidebar, Constant);
     qproperty!("chat", Member = chat, Constant);
+    qproperty!("readerRows", Member = reader, Constant);
 
     // -- Projects
 
@@ -885,6 +1035,31 @@ impl Backend {
         if let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) {
             self.ui.send(Command::AnswerApproval { thread, item, allow });
         }
+    }
+
+    // -- The reader
+
+    /// Opens the file a link means (`src/ui.rs:42`) in the reader; a path
+    /// that isn't absolute is in the open thread's project.
+    #[qslot]
+    fn open_file(&self, target: String) {
+        self.ui.read_file(target);
+    }
+
+    /// Reads the reader's file again.
+    #[qslot]
+    fn reload_file(&self) {
+        let target = self.ui.reading.borrow().as_ref().map(|(_, _, target)| target.clone());
+        if let Some(target) = target {
+            self.ui.read_file(target);
+        }
+    }
+
+    /// A passage of the reader's file as a quote for a message.
+    #[qslot]
+    fn mention_text(&self, first_line: i32, last_line: i32, selected: String) -> String {
+        let display = self.session.borrow().reader_display.clone();
+        files::mention(&display, first_line.max(1) as u32, last_line.max(1) as u32, &selected)
     }
 
     // -- What the next message goes with

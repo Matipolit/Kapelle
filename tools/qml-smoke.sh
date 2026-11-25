@@ -18,6 +18,14 @@ $(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscr
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
       --settings --shot "$tmp/shot.png" --shot-delay 2000 2>&1)"
+    # And the reader, on a Markdown file, a source file and one that isn't there.
+    for file in README.md crates/core/src/model.rs:30 docs/nowhere.md; do
+        out="$out
+$(cd "$root" && XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
+      FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
+      timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
+      --open-file "$file" --shot "$tmp/shot.png" --shot-delay 2000 2>&1)"
+    done
 fi
 rm -rf "$tmp"
 # Anything QML says about one of our files is a complaint. (Kirigami and the
