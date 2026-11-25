@@ -237,6 +237,137 @@ fn edit_is_atomic() {
 }
 
 #[test]
+fn writing_keeps_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let records = ReadRecords::default();
+    let ctx = ToolContext { session: Id::new(), dir: &dir, records: &records };
+    let link = |from: &str, to: &str| std::os::unix::fs::symlink(to, dir.join(from)).unwrap();
+    let is_link = |at: &str| fs::symlink_metadata(dir.join(at)).unwrap().file_type().is_symlink();
+
+    // A link to a file not made yet, by a relative target: the target is made, the link stays.
+    fs::create_dir(dir.join("links")).unwrap();
+    link("links/dangling.txt", "../made/later.txt");
+    let out = call(&ctx, "Write", json!({"file_path": "links/dangling.txt", "content": "hi\n"}));
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert!(is_link("links/dangling.txt"));
+    assert_eq!(fs::read_to_string(dir.join("made/later.txt")).unwrap(), "hi\n");
+
+    // A chain of links, each relative to its own folder, edited through its first.
+    link("first.txt", "links/second.txt");
+    link("links/second.txt", "../made/later.txt");
+    let out = call(&ctx, "Edit", json!({"file_path": "first.txt", "old_string": "hi", "new_string": "HI"}));
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert!(is_link("first.txt") && is_link("links/second.txt"));
+    assert_eq!(fs::read_to_string(dir.join("made/later.txt")).unwrap(), "HI\n");
+
+    // A loop of links is an error, and stays a loop.
+    link("a.txt", "b.txt");
+    link("b.txt", "a.txt");
+    let out = call(&ctx, "Write", json!({"file_path": "a.txt", "content": "x\n"}));
+    assert!(out.is_error);
+    assert!(text_of(&out).starts_with("ELOOP: "), "{}", text_of(&out));
+    assert!(is_link("a.txt") && is_link("b.txt"));
+}
+
+#[test]
+fn writing_keeps_owners_and_protections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let records = ReadRecords::default();
+    let ctx = ToolContext { session: Id::new(), dir: &dir, records: &records };
+    let root = unsafe { libc::geteuid() } == 0;
+
+    // A file this user may not write is refused, though its folder would allow a rename.
+    let locked = dir.join("locked.txt");
+    fs::write(&locked, "keep\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    if !root {
+        for (tool, input) in [("Write", json!({"file_path": "locked.txt", "content": "x\n"})), ("Edit", json!({"file_path": "locked.txt", "old_string": "keep", "new_string": "x"}))] {
+            let out = call(&ctx, tool, input);
+            assert!(out.is_error);
+            assert_eq!(text_of(&out), format!("EACCES: permission denied, open '{}'", locked.display()), "{tool}");
+        }
+        assert_eq!(fs::read_to_string(&locked).unwrap(), "keep\n");
+    }
+
+    // The group is kept (when this user is in a group other than its own to test with).
+    let mut groups = vec![0 as libc::gid_t; 256];
+    let n = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+    let other = groups[..n.max(0) as usize].iter().copied().find(|&g| g != unsafe { libc::getegid() });
+    if let Some(gid) = other {
+        let f = dir.join("shared.txt");
+        fs::write(&f, "one\n").unwrap();
+        std::os::unix::fs::chown(&f, None, Some(gid)).unwrap();
+        assert!(!call(&ctx, "Edit", json!({"file_path": "shared.txt", "old_string": "one", "new_string": "two"})).is_error);
+        let meta = fs::metadata(&f).unwrap();
+        assert_eq!((meta.gid(), meta.uid()), (gid, unsafe { libc::geteuid() }));
+    }
+
+    // A writable file in a folder this user can't write: written in place.
+    if !root {
+        let sub = dir.join("closed");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("f.txt"), "one\n").unwrap();
+        let inode = fs::metadata(sub.join("f.txt")).unwrap().ino();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+        let out = call(&ctx, "Write", json!({"file_path": "closed/f.txt", "content": "two\n"}));
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!out.is_error, "{}", text_of(&out));
+        assert_eq!(fs::read_to_string(sub.join("f.txt")).unwrap(), "two\n");
+        assert_eq!(fs::metadata(sub.join("f.txt")).unwrap().ino(), inode);
+    }
+
+    // A name too long for the file beside it: written in place too.
+    let long = format!("{}.txt", "n".repeat(240));
+    fs::write(dir.join(&long), "one\n").unwrap();
+    let inode = fs::metadata(dir.join(&long)).unwrap().ino();
+    let out = call(&ctx, "Write", json!({"file_path": long, "content": "two\n"}));
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert_eq!(fs::read_to_string(dir.join(&long)).unwrap(), "two\n");
+    assert_eq!(fs::metadata(dir.join(&long)).unwrap().ino(), inode);
+}
+
+#[test]
+fn pipes_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let records = ReadRecords::default();
+    let ctx = ToolContext { session: Id::new(), dir: &dir, records: &records };
+    let fifo = dir.join("pipe");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    for (tool, input, verb) in [
+        ("Read", json!({"file_path": "pipe"}), "read"),
+        ("Edit", json!({"file_path": "pipe", "old_string": "a", "new_string": "b"}), "edit"),
+        ("Write", json!({"file_path": "pipe", "content": "x"}), "write"),
+    ] {
+        let out = call(&ctx, tool, input);
+        assert!(out.is_error);
+        assert_eq!(text_of(&out), format!("This tool can only {verb} regular files; '{}' is not one.", fifo.display()));
+    }
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::symlink_metadata(&fifo).unwrap().file_type()));
+}
+
+#[test]
+fn crlf_edit_touches_only_its_region() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let records = ReadRecords::default();
+    let ctx = ToolContext { session: Id::new(), dir: &dir, records: &records };
+    let f = dir.join("mixed.txt");
+    fs::write(&f, "a\r\nb\nc\r\nd\r\ne\r\n").unwrap();
+    // The model's `\n` and `\r\n` both become `\r\n` (never `\r\r\n`); the lone `\n` after b stays.
+    let out = call(&ctx, "Edit", json!({"file_path": "mixed.txt", "old_string": "c\nd", "new_string": "C\r\nD\nD2"}));
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert_eq!(fs::read_to_string(&f).unwrap(), "a\r\nb\nC\r\nD\r\nD2\r\ne\r\n");
+    // Where only the lone `\n` matches, the strings go in as they are.
+    let out = call(&ctx, "Edit", json!({"file_path": "mixed.txt", "old_string": "b\nC", "new_string": "B\nC"}));
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert_eq!(fs::read_to_string(&f).unwrap(), "a\r\nB\nC\r\nD\r\nD2\r\ne\r\n");
+}
+
+#[test]
 fn image_read_is_an_image_block() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = fs::canonicalize(tmp.path()).unwrap();
