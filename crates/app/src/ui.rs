@@ -227,6 +227,23 @@ impl Keyed for SideItem {
     }
 }
 
+/// `op`, a change to the view's rows, as a change to the chat's, which
+/// holds the same `len` rows the other way round.
+///
+/// The chat is a list laid out from the bottom up with the newest row
+/// first. So it opens at its newest row without laying out the rest: a
+/// list in reading order has to make a delegate for every row of the
+/// thread on its way to the end (they then stay in its pool of delegates
+/// to reuse), which made Kapelle's memory grow with every thread opened.
+/// And a row arriving or growing at the bottom stays in view by itself.
+fn newest_first(op: RowOp, len: usize) -> RowOp {
+    match op {
+        RowOp::Set(at, row) => RowOp::Set(len - 1 - at, row),
+        RowOp::Insert(at, row) => RowOp::Insert(len - at, row),
+        RowOp::Remove(at) => RowOp::Remove(len - 1 - at),
+    }
+}
+
 /// A list model backed by a `Vec`, replaced wholesale via `reset`.
 trait VecModel: QListModelBase {
     fn items(&self) -> &[Self::Item];
@@ -903,9 +920,10 @@ impl Ui {
         self.send(Command::OpenThread { thread });
     }
 
-    /// Replaces the chat's rows with the view's.
+    /// Replaces the chat's rows with the view's (newest first: see
+    /// `newest_first`).
     fn reset_chat(&self) {
-        let rows: Vec<ChatItem> = self.view.borrow().rows().into_iter().map(ChatItem::from).collect();
+        let rows: Vec<ChatItem> = self.view.borrow().rows().into_iter().rev().map(ChatItem::from).collect();
         let mut chat = self.chat.borrow_mut();
         chat.stage(rows);
         chat.reset();
@@ -915,7 +933,8 @@ impl Ui {
     fn apply(&self, ops: Vec<RowOp>) {
         let mut chat = self.chat.borrow_mut();
         for op in ops {
-            match op {
+            let len = chat.len();
+            match newest_first(op, len) {
                 RowOp::Set(at, row) => {
                     chat.set(at, row.into());
                 }
@@ -1309,7 +1328,9 @@ impl Backend {
     /// Where an item's row is in the chat; -1 if it has none.
     #[qslot]
     fn row_index(&self, item: String) -> i32 {
-        id(&item).and_then(|item| self.ui.view.borrow().row_of(item)).map_or(-1, |at| at as i32)
+        let view = self.ui.view.borrow();
+        let rows = self.ui.chat.borrow().len();
+        id(&item).and_then(|item| view.row_of(item)).and_then(|at| rows.checked_sub(at + 1)).map_or(-1, |at| at as i32)
     }
 
     /// Shows all of a tool's output.
@@ -1564,6 +1585,38 @@ mod tests {
         let next = pending.for_project(a, |thread| thread == first);
         assert_ne!(next, first);
         assert_eq!(pending.for_project(a, |thread| thread == first), next);
+    }
+
+    #[test]
+    fn the_chat_holds_the_rows_newest_first() {
+        // A change to the view's rows, made to the chat's (the same rows,
+        // the other way round), keeps the two each other's reverse.
+        let row = |text: &str| ChatRow { text: text.into(), ..ChatRow::default() };
+        let mut view: Vec<ChatRow> = ["a", "b", "c"].map(row).to_vec();
+        let mut chat: Vec<ChatRow> = view.iter().rev().cloned().collect();
+        let ops = [
+            RowOp::Insert(3, row("d")),
+            RowOp::Insert(0, row("first")),
+            RowOp::Insert(2, row("middle")),
+            RowOp::Set(0, row("first, changed")),
+            RowOp::Set(5, row("d, changed")),
+            RowOp::Remove(2),
+            RowOp::Remove(4),
+            RowOp::Remove(0),
+        ];
+        for op in ops {
+            match op.clone() {
+                RowOp::Set(at, row) => view[at] = row,
+                RowOp::Insert(at, row) => view.insert(at, row),
+                RowOp::Remove(at) => drop(view.remove(at)),
+            }
+            match newest_first(op, chat.len()) {
+                RowOp::Set(at, row) => chat[at] = row,
+                RowOp::Insert(at, row) => chat.insert(at, row),
+                RowOp::Remove(at) => drop(chat.remove(at)),
+            }
+            assert_eq!(chat.iter().rev().cloned().collect::<Vec<_>>(), view);
+        }
     }
 
     #[test]

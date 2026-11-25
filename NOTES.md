@@ -92,16 +92,18 @@ went wrong on the way and what to watch for.
   chat and the reader are bare views with `WheelScroller.qml` and an
   attached `QQC2.ScrollBar`; `crates/app/tests/qml/tst_wheel_scroller.qml`
   turns a synthetic wheel at several speeds.
-- The chat follows its end only when it isn't there already
-  (`follow && !atYEnd`): a list of rows of many heights keeps re-estimating
-  its length.
-- **`positionViewAtEnd` stops short by the list's bottom margin.** Short of
-  the end, the list's own next adjustment of `contentY` reads as the user
-  scrolling away and following stops; a row that grows afterwards (an
-  image that has loaded) is then left below the view. `toEnd` sets
-  `contentY` to the end itself when that happens. And when a row grows,
-  `atYEnd` can still say true in `onContentHeightChanged`, before the list
-  has moved its origin: the end is looked at again with `Qt.callLater`.
+- **The chat is laid out from the bottom up, newest row first**
+  (`verticalLayoutDirection: BottomToTop`; `newest_first` in `ui.rs` turns
+  the view's row changes round). In reading order it had to jump to its
+  end when a thread opened, and with rows of unknown heights the list made
+  a delegate for every row on the way; `reuseItems` then kept them all.
+  Memory grew with every thread opened, by its whole length (a 300-row
+  thread opened 60 times: 299 delegates kept, 98 MB at the peak; from the
+  bottom up, 38 and 56 MB; `positionViewAtIndex` was no better, and
+  draining the pool left 190 MB behind). From the bottom up it opens at
+  its newest row with nothing to jump over, a row that arrives or grows
+  (streamed text, an image that has loaded) stays in view, and a view
+  scrolled up stays where it is, with no code to follow the end.
 - **Kirigami Addons' `FormSwitchDelegate` writes its own `checked`** as it
   starts, which breaks a binding to it; `FormSpinBoxDelegate` clamps its
   value to `from` as it is made, which a `onValueChanged` that saves would
