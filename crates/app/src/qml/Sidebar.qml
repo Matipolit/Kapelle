@@ -14,6 +14,8 @@ ColumnLayout {
 
     required property var session
 
+    signal settingsRequested
+
     // The row whose title is being typed over: a project's or a thread's.
     property string renaming: ""
 
@@ -242,6 +244,17 @@ ColumnLayout {
             icon.name: "folder-new"
             text: "Add project"
             onClicked: folderDialog.open()
+        }
+
+        QQC2.ToolButton {
+            icon.name: "configure"
+            display: QQC2.AbstractButton.IconOnly
+            text: "Settings"
+            onClicked: root.settingsRequested()
+
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
     }
 
