@@ -17,7 +17,7 @@ pub const MAX_BYTES: usize = 3_750_000;
 const ALT: &str = "Pasted image";
 
 /// The file name's extension for each media type taken.
-fn extension(media_type: &str) -> Option<&'static str> {
+pub(crate) fn extension(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
