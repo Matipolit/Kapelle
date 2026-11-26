@@ -785,14 +785,26 @@ ssh rtx 'cd ~/kapelle-dev && cargo build --bin kapelle'
 ```
 
 On the laptop, an ssh command that runs that build where Kapelle asks for
-`kapelle` (here `/tmp/kapelle-dev-ssh/ssh`):
+`kapelle` (here `/tmp/kapelle-dev-ssh/ssh`). It runs it only on the PC's
+data `dev`: asked for `kapelle` without `--profile dev`, it stops, so the
+development build never touches the real data there. Other commands (the
+test's `mktemp` and `cat`) go through as they are.
 
 ```sh
 #!/bin/sh
-# ssh, with `kapelle` on the PC being the development build in ~/kapelle-dev.
+# ssh, with `kapelle` on the PC being the development build in ~/kapelle-dev,
+# and only on the PC's data `dev`, so the real data there is left alone.
+dev=
+for arg do
+    [ "$prev" = --profile ] && [ "$arg" = dev ] && dev=1
+    prev=$arg
+done
 for arg do
     shift
-    [ "$arg" = kapelle ] && arg='~/kapelle-dev/target/debug/kapelle'
+    if [ "$arg" = kapelle ]; then
+        [ -n "$dev" ] || { echo "kapelle-dev ssh: kapelle runs only with --profile dev" >&2; exit 1; }
+        arg='~/kapelle-dev/target/debug/kapelle'
+    fi
     set -- "$@" "$arg"
 done
 exec ssh "$@"
