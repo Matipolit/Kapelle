@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.4.0 — 2026-11-26
+
+- Ctrl+V with an image on the clipboard adds it to the message, shown
+  above the text until it is sent. Claude sees it as an image, and the
+  thread keeps it; the files are kept under Kapelle's data folder
+  (`pasted/`).
+
 ## 0.3.2 — 2026-11-26
 
 - A thread where work was done since Kapelle started opens at its newest
