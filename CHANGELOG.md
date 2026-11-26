@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.3.0 — 2026-11-26
+
+- A "Filter threads…" field at the top of the sidebar (Ctrl+K) narrows it
+  to the threads whose title, or project's title, holds every word typed.
+- When Claude Code no longer has a thread's conversation (it deletes those
+  left for a month), the new session is given the thread's history with
+  the message, so the agent carries on knowing what was said.
+
 ## 0.2.1 — 2026-11-26
 
 - `/compact` is told in the chat while it runs and when it is done (how many
