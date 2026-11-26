@@ -84,6 +84,81 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // The sidebar: put away by the user, or by itself while the window is
+    // too narrow for it and a chat; then it opens over the chat instead.
+    readonly property bool narrow: width < Kirigami.Units.gridUnit * 40
+    readonly property bool sidebarShown: !session.sidebarHidden && !narrow
+    readonly property real sidebarWidth: session.sidebarWidth > 0 ? session.sidebarWidth : Kirigami.Units.gridUnit * 16
+    function toggleSidebar() {
+        if (narrow)
+            drawer.opened ? drawer.close() : drawer.open()
+        else
+            Backend.setSidebarHidden(!session.sidebarHidden)
+    }
+    // Shows the sidebar, hidden or not, and puts the cursor in its filter.
+    function filterThreads() {
+        if (narrow)
+            drawer.open()
+        else if (session.sidebarHidden)
+            Backend.setSidebarHidden(false)
+        sidebar.focusFilter()
+    }
+    onNarrowChanged: drawer.close()
+
+    Shortcut {
+        sequences: ["F9"]
+        context: Qt.ApplicationShortcut
+        onActivated: window.toggleSidebar()
+    }
+
+    // Ctrl+K while the sidebar isn't there: brought out, for filtering (its
+    // own field takes Ctrl+K while it is).
+    Shortcut {
+        sequences: ["Ctrl+K"]
+        context: Qt.ApplicationShortcut
+        enabled: !sidebar.visible
+        onActivated: window.filterThreads()
+    }
+
+    QQC2.Drawer {
+        id: drawer
+
+        edge: Qt.LeftEdge
+        modal: true
+        width: Math.min(window.sidebarWidth, window.width * 0.85)
+        height: window.height
+        padding: 0
+
+        Item {
+            id: drawerSlot
+
+            anchors.fill: parent
+        }
+    }
+
+    // Picking a thread, or going to the settings, closes the sidebar
+    // opened over the chat.
+    readonly property string openThread: session.threadId
+    onOpenThreadChanged: drawer.close()
+
+    // One sidebar, in the split view or in the drawer, so what is typed in
+    // its filter and how far it is scrolled stay as they were.
+    Sidebar {
+        id: sidebar
+
+        parent: window.narrow ? drawerSlot : paneSlot
+        anchors.fill: parent
+        session: window.session
+        onSettingsRequested: {
+            drawer.close()
+            window.openSettings()
+        }
+        onImportRequested: {
+            drawer.close()
+            window.openImport()
+        }
+    }
+
     function openSettings() {
         pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
     }
@@ -168,6 +243,13 @@ Kirigami.ApplicationWindow {
     // `--settings`: the settings page is open from the start (for pictures);
     // `--import-t3`: the import from T3 Code.
     Component.onCompleted: {
+        // `--shot-width <pixels>`, `--shot-drawer`: a narrow window, the
+        // sidebar opened over the chat (for pictures).
+        const shotWidth = Number(argument("--shot-width"))
+        if (shotWidth > 0)
+            width = shotWidth
+        if (Qt.application.arguments.includes("--shot-drawer"))
+            Qt.callLater(drawer.open)
         if (Qt.application.arguments.includes("--settings"))
             openSettings()
         if (Qt.application.arguments.includes("--import-t3"))
@@ -211,18 +293,28 @@ Kirigami.ApplicationWindow {
         globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
 
         QQC2.SplitView {
+            id: split
+
             anchors.fill: parent
 
+            // Dragged: the width is kept for the next start.
+            onResizingChanged: {
+                if (!resizing)
+                    Backend.setSidebarWidth(Math.round(sidebarPane.width))
+            }
+
             QQC2.Pane {
-                QQC2.SplitView.preferredWidth: Kirigami.Units.gridUnit * 16
+                id: sidebarPane
+
+                visible: window.sidebarShown
+                QQC2.SplitView.preferredWidth: window.sidebarWidth
                 QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 10
                 padding: 0
 
-                Sidebar {
+                Item {
+                    id: paneSlot
+
                     anchors.fill: parent
-                    session: window.session
-                    onSettingsRequested: window.openSettings()
-                    onImportRequested: window.openImport()
                 }
             }
 
@@ -251,6 +343,8 @@ Kirigami.ApplicationWindow {
                         id: chat
 
                         session: window.session
+                        sidebarShown: window.sidebarShown || drawer.opened
+                        onSidebarToggleRequested: window.toggleSidebar()
                         onEditRequested: text => composer.append(text)
                     }
 

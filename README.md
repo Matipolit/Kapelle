@@ -92,6 +92,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   Kapelle itself.
 - **Images** on this computer that an agent puts in its Markdown are shown
   in the thread (agents are told they can); images on the web stay links.
+- **The sidebar** hides and comes back with the button at the left of the
+  chat's title bar, or F9; in a window too narrow for it and a chat it
+  hides by itself and opens over the chat. While it is away, the button
+  counts the chats waiting for an answer.
 - **Text size** for the chat, the composer and the reader (Settings).
 - **Working, active, settled:** what is working is listed on top; a thread
   settles when you settle it or after 7 days left alone, and a message

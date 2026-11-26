@@ -22,7 +22,7 @@ use kapelle_core::files;
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
-use kapelle_core::view::{self, ChatRow, ChatView, Folds, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe};
+use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe, UiState};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -368,6 +368,12 @@ pub struct Session {
     title_model: Value,
     /// How many threads are working now.
     working_count: i32,
+    /// How many threads wait for the user: a question or a permission prompt.
+    waiting_count: i32,
+    /// The sidebar put away by the user.
+    sidebar_hidden: bool,
+    /// Its width as last dragged; 0 for the default.
+    sidebar_width: i32,
     /// Why Kapelle can't do its job; empty when it can.
     problem: String,
     /// The file in the reader: as it is shown and quoted, and in full.
@@ -423,6 +429,9 @@ impl Session {
     qproperty!("permissionMode", Member = permission_mode, Notify = options_changed);
     qproperty!("titleModel", Member = title_model, Notify = settings_changed);
     qproperty!("workingCount", Member = working_count, Notify = counts_changed);
+    qproperty!("waitingCount", Member = waiting_count, Notify = counts_changed);
+    qproperty!("sidebarHidden", Member = sidebar_hidden, Notify = layout_changed);
+    qproperty!("sidebarWidth", Member = sidebar_width, Notify = layout_changed);
     qproperty!("problem", Member = problem, Notify = problem_changed);
     qproperty!("readerDisplay", Member = reader_display, Notify = reader_changed);
     qproperty!("readerPath", Member = reader_path, Notify = reader_changed);
@@ -461,6 +470,9 @@ impl Session {
 
     #[qsignal]
     fn filter_changed(&mut self);
+
+    #[qsignal]
+    fn layout_changed(&mut self);
 
     #[qsignal]
     fn problem_changed(&mut self);
@@ -535,7 +547,8 @@ struct Ui {
     new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
-    folds: RefCell<Folds>,
+    /// What is kept in `ui.json`: the folds, the sidebar's.
+    state: RefCell<UiState>,
     /// What the sidebar is narrowed to; empty for nothing.
     filter: RefCell<String>,
     ui_file: PathBuf,
@@ -679,6 +692,12 @@ impl Ui {
         reader: Rc<RefCell<ReaderModel>>,
         ui_file: PathBuf,
     ) -> Ui {
+        let state = load_state(&ui_file);
+        {
+            let mut session = session.borrow_mut();
+            session.sidebar_hidden = state.sidebar_hidden;
+            session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
+        }
         Ui {
             session,
             sidebar,
@@ -695,7 +714,7 @@ impl Ui {
             new_threads: RefCell::default(),
             projects: RefCell::default(),
             threads: RefCell::default(),
-            folds: RefCell::new(load_folds(&ui_file)),
+            state: RefCell::new(state),
             filter: RefCell::default(),
             ui_file,
             settings: RefCell::default(),
@@ -996,12 +1015,14 @@ impl Ui {
 
     /// The sidebar's rows from what the service last said and what is folded.
     fn refresh_sidebar(&self) {
-        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow(), &self.filter.borrow());
+        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.state.borrow().folds, &self.filter.borrow());
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
+        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
-        if session.working_count != working {
+        if session.working_count != working || session.waiting_count != waiting {
             session.working_count = working;
+            session.waiting_count = waiting;
             session.counts_changed();
         }
     }
@@ -1136,8 +1157,8 @@ impl Ui {
         }
     }
 
-    fn save_folds(&self) {
-        let text = serde_json::to_string_pretty(&*self.folds.borrow()).unwrap_or_default();
+    fn save_state(&self) {
+        let text = serde_json::to_string_pretty(&*self.state.borrow()).unwrap_or_default();
         let saved = self.ui_file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.ui_file, text));
         if let Err(err) = saved {
             log::warn!("couldn't save {}: {err}", self.ui_file.display());
@@ -1145,7 +1166,7 @@ impl Ui {
     }
 }
 
-fn load_folds(path: &Path) -> Folds {
+fn load_state(path: &Path) -> UiState {
     std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
 }
 
@@ -1377,7 +1398,8 @@ impl Backend {
         }
         let Some((what, project)) = row.split_once(':').and_then(|(what, project)| Some((what, id(project)?))) else { return };
         {
-            let mut folds = self.ui.folds.borrow_mut();
+            let mut state = self.ui.state.borrow_mut();
+            let folds = &mut state.folds;
             let set = match what {
                 "project" => &mut folds.closed_projects,
                 "settled" => &mut folds.open_settled,
@@ -1387,8 +1409,35 @@ impl Backend {
                 set.insert(project);
             }
         }
-        self.ui.save_folds();
+        self.ui.save_state();
         self.ui.refresh_sidebar();
+    }
+
+    /// The sidebar put away, or brought back, by the user.
+    #[qslot]
+    fn set_sidebar_hidden(&self, hidden: bool) {
+        if self.ui.state.borrow().sidebar_hidden == hidden {
+            return;
+        }
+        self.ui.state.borrow_mut().sidebar_hidden = hidden;
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.sidebar_hidden = hidden;
+        session.layout_changed();
+    }
+
+    /// The sidebar's width as dragged, in pixels.
+    #[qslot]
+    fn set_sidebar_width(&self, width: i32) {
+        let Ok(width) = u32::try_from(width) else { return };
+        if width == 0 || self.ui.state.borrow().sidebar_width == Some(width) {
+            return;
+        }
+        self.ui.state.borrow_mut().sidebar_width = Some(width);
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.sidebar_width = width as i32;
+        session.layout_changed();
     }
 
     // -- Threads

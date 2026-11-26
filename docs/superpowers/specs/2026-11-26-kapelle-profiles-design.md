@@ -1,6 +1,6 @@
 # Kapelle: profiles
 
-Date: 2026-11-26 · Status: proposed
+Date: 2026-11-26 · Status: approved
 
 ## Intent
 
