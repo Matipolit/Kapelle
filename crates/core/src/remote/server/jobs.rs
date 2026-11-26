@@ -69,19 +69,18 @@ impl Jobs {
     /// Starts `command` in `dir` for `call`. Foreground and background jobs run alike; only the
     /// caller waits differently.
     pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        self.start_script(dir, Script { command, runs: command }, label, thread, foreground, call)
+        self.start_script(dir, Script { id: Id::new(), command, runs: command }, label, thread, foreground, call)
     }
 
-    /// Starts a job that runs `script.runs` and is known as `script.command`.
+    /// Starts the job `script.id`, which runs `script.runs` and is known as `script.command`.
     pub fn start_script(&mut self, dir: &str, script: Script, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        let Script { command, runs } = script;
+        let Script { id, command, runs } = script;
         if !Path::new(dir).is_dir() {
             return Err(format!("No folder {dir} on this machine."));
         }
         self.live.retain(|_, live| !*live.done.borrow());
         let keep_error = |err: io::Error| format!("Couldn't keep the output of a job in {}: {err}", self.logs.display());
         ensure_private_dir(&self.logs).map_err(keep_error)?;
-        let id = Id::new();
         let path = log_path(&self.logs, id);
         let log = OpenOptions::new().append(true).create(true).mode(0o600).open(&path).map_err(keep_error)?;
         let log_too = log.try_clone().map_err(keep_error)?;
@@ -221,8 +220,10 @@ impl Jobs {
     }
 }
 
-/// What a job runs: `runs`, the script given to bash, for `command`, what the job is listed as.
+/// What a job runs: `runs`, the script given to bash, for `command`, what the job is listed as. The
+/// caller picks the job's id (new), so the script can name files after it.
 pub struct Script<'a> {
+    pub id: JobId,
     pub command: &'a str,
     pub runs: &'a str,
 }

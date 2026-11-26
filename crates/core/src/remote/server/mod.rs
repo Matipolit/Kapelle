@@ -72,6 +72,9 @@ pub struct ServerConfig {
     pub keep_days: u32,
     /// The most the logs of finished jobs may take together.
     pub max_log_bytes: u64,
+    /// How long a Bash job moved to the background at its timeout may run there before it is
+    /// stopped, as Claude Code stops its own. Jobs started in the background run until they end.
+    pub background_limit: Duration,
 }
 
 impl ServerConfig {
@@ -85,6 +88,7 @@ impl ServerConfig {
             idle_quit: Duration::from_secs(30 * 60),
             keep_days: 7,
             max_log_bytes: 1 << 30,
+            background_limit: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -157,6 +161,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         pending: HashSet::new(),
         bash: HashMap::new(),
         output_waits: HashMap::new(),
+        moved: HashMap::new(),
         read_to: HashMap::new(),
         idle_since: None,
         sweep_at: None,
@@ -211,6 +216,8 @@ enum Event {
     BashTimeout { job: JobId },
     /// A blocking JobOutput call's deadline.
     OutputTimeout { job: JobId, call: CallId },
+    /// The end of the time a job moved to the background may run there.
+    BackgroundLimit { job: JobId },
 }
 
 /// How far a session has read a job's output.
@@ -280,6 +287,8 @@ struct Server {
     bash: HashMap<JobId, BashWait>,
     /// The blocking JobOutput calls waiting for each job.
     output_waits: HashMap<JobId, Vec<OutputWait>>,
+    /// The jobs a Bash timeout moved to the background, each with the deadline that stops it.
+    moved: HashMap<JobId, AbortOnDrop>,
     /// How far each session has read each job's output with JobOutput.
     read_to: HashMap<(Id, JobId), u64>,
     /// Since when there has been no connection and no running job.
@@ -355,6 +364,12 @@ impl Server {
                 self.deliver(call, outcome);
             }
             Event::BashTimeout { job } => self.bash_timed_out(job),
+            Event::BackgroundLimit { job } => {
+                if self.moved.contains_key(&job) && self.running.contains(&job) {
+                    log::info!("remote: job {job} ran {} min in the background, so it is stopped", self.config.background_limit.as_secs() / 60);
+                    self.jobs.stop(job);
+                }
+            }
             Event::OutputTimeout { job, call } => {
                 let Some(waits) = self.output_waits.get_mut(&job) else { return };
                 let Some(at) = waits.iter().position(|wait| wait.call == call) else { return };
@@ -581,6 +596,15 @@ impl Server {
         if let Some(wait) = self.bash.remove(&info.id) {
             self.answer_bash(wait.call, wait.session, info.clone());
         }
+        // A job moved to the background leaves the session's folder alone: the folder it recorded goes.
+        if self.moved.remove(&info.id).is_some() {
+            let job_cwd_file = self.job_cwd_file(info.id);
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = std::fs::remove_file(&job_cwd_file) && err.kind() != io::ErrorKind::NotFound {
+                    log::warn!("remote: couldn't remove {}: {err}", job_cwd_file.display());
+                }
+            });
+        }
         for wait in self.output_waits.remove(&info.id).unwrap_or_default() {
             self.answer_output(wait.call, wait.session, info.id, info.status.clone());
         }
@@ -654,6 +678,11 @@ impl Server {
         self.config.paths.remote_shells().join(format!("{session}.cwd"))
     }
 
+    /// The file a foreground Bash job records its final folder in, for its call to carry over.
+    fn job_cwd_file(&self, job: JobId) -> std::path::PathBuf {
+        self.config.paths.remote_shells().join(format!("{job}.cwd"))
+    }
+
     fn log_of(&self, job: JobId) -> std::path::PathBuf {
         self.config.paths.job_logs().join(format!("{job}.log"))
     }
@@ -670,9 +699,13 @@ impl Server {
         if let Err(err) = ensure_private_dir(&shells) {
             return self.deliver(call, failed(format!("Couldn't keep the shell's folder in {}: {err}", shells.display())));
         }
-        let cwd_file = self.cwd_file(session);
-        let runs = if bash.background { bash::wrap_background(&bash.command, &cwd_file, &dir) } else { bash::wrap(&bash.command, &cwd_file, &dir) };
-        let script = Script { command: &bash.command, runs: &runs };
+        let (id, cwd_file) = (Id::new(), self.cwd_file(session));
+        let runs = if bash.background {
+            bash::wrap_background(&bash.command, &cwd_file, &dir)
+        } else {
+            bash::wrap(&bash.command, &cwd_file, &self.job_cwd_file(id), &dir)
+        };
+        let script = Script { id, command: &bash.command, runs: &runs };
         let info = match self.jobs.start_script(&dir, script, &bash.label, Some(session), !bash.background, Some(call)) {
             Ok(info) => info,
             Err(message) => return self.deliver(call, failed(message)),
@@ -693,17 +726,20 @@ impl Server {
 
     /// A foreground Bash call's answer, from its job's log, once the job has ended.
     fn answer_bash(&mut self, call: CallId, session: Id, info: JobInfo) {
-        let (log, cwd_file) = (self.log_of(info.id), self.cwd_file(session));
-        self.off_task(call, move || (Outcome::Done(Reply::Tool(bash::finished(&info, &log, &cwd_file))), None));
+        let (log, cwd_file, job_cwd_file) = (self.log_of(info.id), self.cwd_file(session), self.job_cwd_file(info.id));
+        self.off_task(call, move || (Outcome::Done(Reply::Tool(bash::finished(&info, &log, &cwd_file, &job_cwd_file))), None));
     }
 
-    /// A foreground Bash call still running at its timeout: its job goes on in the background, and
-    /// the call is answered with what it wrote so far.
+    /// A foreground Bash call still running at its timeout: its job goes on in the background, for
+    /// `background_limit` at most, and the call is answered with what it wrote so far.
     fn bash_timed_out(&mut self, job: JobId) {
         let Some(wait) = self.bash.remove(&job) else { return };
         self.jobs.to_background(job);
+        let limit = self.config.background_limit;
+        let deadline = self.after(limit, Event::BackgroundLimit { job });
+        self.moved.insert(job, deadline);
         let log = self.log_of(job);
-        self.off_task(wait.call, move || (Outcome::Done(Reply::Tool(bash::moved_to_background(&log, wait.timeout, job))), None));
+        self.off_task(wait.call, move || (Outcome::Done(Reply::Tool(bash::moved_to_background(&log, wait.timeout, limit, job))), None));
     }
 
     fn job_tool(&mut self, call: CallId, session: Id, dir: &str, job_call: JobCall) {
@@ -756,7 +792,8 @@ impl Server {
     }
 
     /// The jobs of the project in `dir`, newest first, `bash::JOBS_LISTED` at most: the background
-    /// ones and those running. A foreground call that ended was a call, not a job to list.
+    /// ones and every running one, a foreground call's among them (another session may be waiting on
+    /// it). A foreground call that ended was a call, not a job: its output was its answer.
     fn jobs_in(&self, dir: &str) -> Vec<JobInfo> {
         let mut found = Vec::new();
         for page in 0.. {
