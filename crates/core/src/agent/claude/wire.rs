@@ -529,7 +529,7 @@ fn approval_summary(name: &str, input: &Value) -> String {
 const MAX_APPROVAL_BYTES: usize = 8 * 1024;
 
 /// Keeps at most `max` bytes of a text, and says so.
-fn cut(mut text: String, max: usize) -> String {
+pub(crate) fn cut(mut text: String, max: usize) -> String {
     if text.len() > max {
         let mut end = max;
         while !text.is_char_boundary(end) {

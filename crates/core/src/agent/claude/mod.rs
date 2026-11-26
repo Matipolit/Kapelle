@@ -124,7 +124,12 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
         args.extend(["--effort".into(), effort.clone()]);
     }
     match &spec.resume {
-        Some(session) => args.extend(["--resume".into(), session.clone()]),
+        Some(session) => {
+            args.extend(["--resume".into(), session.clone()]);
+            if spec.fork {
+                args.push("--fork-session".into());
+            }
+        }
         None => args.extend(["--session-id".into(), spec.new_session.to_string()]),
     }
     args
@@ -304,4 +309,35 @@ async fn last_lines(stream: impl tokio::io::AsyncRead + Unpin) -> String {
         last.push_back(line);
     }
     Vec::from(last).join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::model::Id;
+
+    fn spec(resume: Option<&str>, fork: bool) -> SessionSpec {
+        SessionSpec {
+            cwd: "/w".into(),
+            model: "m".into(),
+            options: BTreeMap::new(),
+            permission_mode: PermissionMode::FullAccess,
+            resume: resume.map(String::from),
+            fork,
+            new_session: Id::new(),
+        }
+    }
+
+    #[test]
+    fn a_fork_resumes_under_a_new_id() {
+        let forked = session_args(&spec(Some("abc"), true));
+        let at = forked.iter().position(|arg| arg == "--resume").unwrap();
+        assert_eq!(forked[at + 1], "abc");
+        assert!(forked.contains(&"--fork-session".to_string()));
+        assert!(!session_args(&spec(Some("abc"), false)).contains(&"--fork-session".to_string()));
+        let fresh = session_args(&spec(None, true));
+        assert!(!fresh.contains(&"--fork-session".to_string()) && fresh.contains(&"--session-id".to_string()));
+    }
 }

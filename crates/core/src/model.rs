@@ -143,6 +143,23 @@ pub struct Thread {
     /// Where its agent works, instead of its project's folder.
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// Where the thread was imported from, if it was.
+    #[serde(default)]
+    pub imported: Option<Imported>,
+    /// The next session resumes `session` under a new id (`--fork-session`),
+    /// so the original conversation stays as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_session: bool,
+}
+
+/// The conversation an imported thread came from.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    /// The app it came from: `t3`.
+    pub from: String,
+    /// Its id there.
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,6 +434,8 @@ pub(crate) mod tests {
             unsettled_at: None,
             context: None,
             folder: None,
+            imported: None,
+            fork_session: false,
         }
     }
 

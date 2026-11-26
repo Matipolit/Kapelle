@@ -203,6 +203,39 @@ fn a_thread_without_a_session_is_given_its_history() {
 }
 
 #[test]
+fn an_imported_session_is_forked_once() {
+    let mut h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    // As an imported thread comes: a session of its own to fork.
+    h.stop();
+    {
+        let store = Store::open(&h.database()).unwrap();
+        let mut thread = store.threads().unwrap().into_iter().find(|thread| thread.id == t).unwrap();
+        thread.fork_session = true;
+        store.put_thread(&thread).unwrap();
+    }
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(t, h.project(), "b"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let argvs = session_argvs(&h.log());
+    let second = argvs.last().unwrap();
+    assert!(second.contains(&"--resume".to_string()) && second.contains(&"--fork-session".to_string()), "{argvs:?}");
+    assert!(!h.thread(t).fork_session);
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(t, h.project(), "c"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let argvs = session_argvs(&h.log());
+    let third = argvs.last().unwrap();
+    assert!(third.contains(&"--resume".to_string()) && !third.contains(&"--fork-session".to_string()), "{argvs:?}");
+}
+
+#[test]
 fn a_first_message_is_sent_as_it_is() {
     let h = Harness::new("turn");
     let t = Id::new();

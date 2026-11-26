@@ -164,6 +164,25 @@ impl Store {
         Ok(())
     }
 
+    /// The thread and its items, in order, all or none.
+    pub fn import_thread(&self, thread: &Thread, items: &[Item]) -> StoreResult<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body",
+            params![thread.id.to_string(), thread.project.to_string(), json(thread)?],
+        )?;
+        for item in items {
+            tx.execute(
+                "INSERT INTO items (id, thread, position, body)
+                 VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE thread = ?2), ?3)",
+                params![item.id.to_string(), item.thread.to_string(), json(item)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_thread(&self, id: Id) -> StoreResult<()> {
         self.db.execute("DELETE FROM threads WHERE id = ?1", [id.to_string()])?;
         Ok(())
@@ -320,6 +339,34 @@ mod tests {
         assert_eq!(store.projects().unwrap(), [project]);
         assert_eq!(store.threads().unwrap(), [thread.clone()]);
         assert_eq!(store.items(thread.id).unwrap(), items);
+    }
+
+    #[test]
+    fn import_thread_is_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, first) = seeded(&dir.path().join("k.sqlite"));
+        let (a, b) = (item(first.id, "a"), item(first.id, "b"));
+        let mut imported = thread_at(3);
+        imported.project = first.project;
+        let (a, b) = (Item { thread: imported.id, ..a }, Item { thread: imported.id, ..b });
+        store.import_thread(&imported, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(store.items(imported.id).unwrap(), [a, b]);
+
+        let mut broken = thread_at(4);
+        broken.project = first.project;
+        let twice = item(broken.id, "twice");
+        assert!(store.import_thread(&broken, &[twice.clone(), twice]).is_err());
+        assert!(!store.threads().unwrap().iter().any(|thread| thread.id == broken.id));
+        assert!(store.items(broken.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_thread_reads_without_import_fields() {
+        let mut body = serde_json::to_value(thread_at(1)).unwrap();
+        assert!(body.get("forkSession").is_none(), "{body}");
+        body.as_object_mut().unwrap().remove("imported");
+        let read: Thread = serde_json::from_value(body).unwrap();
+        assert_eq!((read.imported, read.fork_session), (None, false));
     }
 
     #[test]
