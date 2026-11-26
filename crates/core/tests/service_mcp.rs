@@ -6,76 +6,14 @@ mod remote_common;
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use common::{Harness, send};
-use kapelle_core::config::{MachineConfig, Paths};
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::Event;
 use kapelle_core::protocol::Command;
-use kapelle_core::remote::link::Dial;
-use kapelle_core::remote::server::ServerConfig;
-use kapelle_core::service::Dialer;
-use remote_common::{Cut, MACHINE, paths_in, spawn_service};
+use remote_common::{MACHINE, Pc};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
-use tokio::task::LocalSet;
-
-/// A PC's service on a thread of its own, in a folder of its own, until dropped.
-struct Pc {
-    dir: tempfile::TempDir,
-    paths: Paths,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Pc {
-    fn start() -> Pc {
-        let dir = tempfile::tempdir().unwrap();
-        let config = ServerConfig::new(paths_in(dir.path()), MACHINE);
-        let paths = config.paths.clone();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            LocalSet::new().block_on(&runtime, async move {
-                let service = spawn_service(config);
-                let _ = stopped.await;
-                service.abort();
-            });
-        });
-        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
-    }
-
-    /// A folder on the PC, made, by its real path.
-    fn folder(&self, name: &str) -> PathBuf {
-        let folder = self.dir.path().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::canonicalize(folder).unwrap()
-    }
-
-    /// Reaches this PC as the machine whose ssh destination is `pc`.
-    fn dialer(&self) -> Dialer {
-        let cut = Cut::new(&self.paths);
-        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
-            if machine.ssh != "pc" {
-                return Err(format!("no way to {}", machine.ssh));
-            }
-            Ok(cut.clone() as Arc<dyn Dial>)
-        })
-    }
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
 
 /// A service whose agent keeps its first turn running, so the thread's session lives as long as
 /// the test; and the PC it can reach as `PC`.
@@ -175,7 +113,7 @@ fn unbase64(text: &str) -> Vec<u8> {
 
 #[test]
 fn mcp_initialize_and_list() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let mut client = Client::connect(&h, &h.mcp_token(thread));
@@ -203,7 +141,7 @@ fn mcp_initialize_and_list() {
 
 #[test]
 fn mcp_call_reads_file_on_pc() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let folder = pc.folder("work");
     std::fs::write(folder.join("notes.txt"), "first\nsecond\n").unwrap();
@@ -222,7 +160,7 @@ fn mcp_call_reads_file_on_pc() {
 
 #[test]
 fn mcp_call_in_a_local_project_is_an_error() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let mut client = Client::connect(&h, &h.mcp_token(thread));
@@ -234,7 +172,7 @@ fn mcp_call_in_a_local_project_is_an_error() {
 
 #[test]
 fn mcp_call_on_a_machine_no_longer_configured_is_an_error() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let mut h = service(&pc);
     let folder = pc.folder("work");
     let project = project_on_pc(&h, &folder);
@@ -253,7 +191,7 @@ fn mcp_call_on_a_machine_no_longer_configured_is_an_error() {
 
 #[test]
 fn mcp_unknown_token_closed() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let token = h.mcp_token(thread);
@@ -264,7 +202,7 @@ fn mcp_unknown_token_closed() {
 
 #[test]
 fn mcp_token_ends_with_the_session() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = Harness::with_config("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
     let thread = Id::new();
     h.send(send(thread, h.project(), "Work."));
@@ -277,7 +215,7 @@ fn mcp_token_ends_with_the_session() {
 
 #[test]
 fn mcp_token_ends_with_its_thread() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let token = h.mcp_token(thread);
@@ -294,7 +232,7 @@ fn mcp_token_ends_with_its_thread() {
 
 #[test]
 fn mcp_unknown_method_error() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let mut client = Client::connect(&h, &h.mcp_token(thread));
@@ -312,7 +250,7 @@ fn mcp_unknown_method_error() {
 
 #[test]
 fn mcp_server_discover_probe_errors() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let thread = thread_in(&h, h.project());
     let mut client = Client::connect(&h, &h.mcp_token(thread));
@@ -324,7 +262,7 @@ fn mcp_server_discover_probe_errors() {
 
 #[test]
 fn mcp_image_result_is_base64() {
-    let pc = Pc::start();
+    let pc = Pc::start(MACHINE);
     let h = service(&pc);
     let folder = pc.folder("work");
     let mut png = Vec::new();

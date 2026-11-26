@@ -5,64 +5,18 @@ mod common;
 mod remote_common;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
 use common::Harness;
-use kapelle_core::config::{MachineConfig, Paths};
+use kapelle_core::config::MachineConfig;
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineView};
 use kapelle_core::remote::link::Dial;
-use kapelle_core::remote::server::ServerConfig;
 use kapelle_core::service::Dialer;
-use remote_common::{Cut, MACHINE, paths_in, spawn_service};
+use remote_common::{Cut, MACHINE, Pc};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
-use tokio::task::LocalSet;
-
-/// A PC's service on a thread of its own, in a folder of its own, until dropped.
-struct Pc {
-    dir: tempfile::TempDir,
-    paths: Paths,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Pc {
-    fn start(machine: Id) -> Pc {
-        let dir = tempfile::tempdir().unwrap();
-        let config = ServerConfig::new(paths_in(dir.path()), machine);
-        let paths = config.paths.clone();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            LocalSet::new().block_on(&runtime, async move {
-                let service = spawn_service(config);
-                let _ = stopped.await;
-                service.abort();
-            });
-        });
-        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
-    }
-
-    /// A folder on the PC, made.
-    fn folder(&self, name: &str) -> PathBuf {
-        let folder = self.dir.path().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
 struct Ways {
