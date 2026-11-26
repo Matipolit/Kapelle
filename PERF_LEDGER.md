@@ -112,7 +112,7 @@ command: `KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live
   service's MCP socket. Then 200 `Ping`s over a second link to the same PC
   service, after 10 untimed. The added time is the bridge's median minus
   the ping's.
-binary: debug builds of commit eebff26 on both sides (on rtx, built in
+binary: debug builds of commit 0b4065a on both sides (on rtx, built in
   `~/kapelle-dev`, data `dev`).
 machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
   rtx (Arch, 16 CPUs). "Local": the PC is the laptop, through `fake_ssh.sh`.
