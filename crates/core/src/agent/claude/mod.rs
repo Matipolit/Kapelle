@@ -126,8 +126,9 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     match &spec.resume {
         Some(session) => {
             args.extend(["--resume".into(), session.clone()]);
+            // The fork under the id Kapelle picks, as a new session is.
             if spec.fork {
-                args.push("--fork-session".into());
+                args.extend(["--fork-session".into(), "--session-id".into(), spec.new_session.to_string()]);
             }
         }
         None => args.extend(["--session-id".into(), spec.new_session.to_string()]),
@@ -332,11 +333,16 @@ mod tests {
 
     #[test]
     fn a_fork_resumes_under_a_new_id() {
-        let forked = session_args(&spec(Some("abc"), true));
+        let spec_forked = spec(Some("abc"), true);
+        let forked = session_args(&spec_forked);
         let at = forked.iter().position(|arg| arg == "--resume").unwrap();
         assert_eq!(forked[at + 1], "abc");
         assert!(forked.contains(&"--fork-session".to_string()));
-        assert!(!session_args(&spec(Some("abc"), false)).contains(&"--fork-session".to_string()));
+        // The fork's id is Kapelle's to choose.
+        let at = forked.iter().position(|arg| arg == "--session-id").expect("an id for the fork");
+        assert_eq!(forked[at + 1], spec_forked.new_session.to_string());
+        let resumed = session_args(&spec(Some("abc"), false));
+        assert!(!resumed.contains(&"--fork-session".to_string()) && !resumed.contains(&"--session-id".to_string()));
         let fresh = session_args(&spec(None, true));
         assert!(!fresh.contains(&"--fork-session".to_string()) && fresh.contains(&"--session-id".to_string()));
     }

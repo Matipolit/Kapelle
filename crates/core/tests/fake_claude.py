@@ -22,7 +22,9 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
   {"exit": 3, "stderr": "why"}
   {"ignore_stdin": true}   stop looking at stdin from here on (act hung)
 
-After the last step it exits 0 once stdin is closed. With $FAKE_CLAUDE_LOG set
+With --session-id given beside --resume (a fork named by Kapelle), every
+line printed that has a "session_id" has that id instead, as Claude Code
+reports a fork. After the last step it exits 0 once stdin is closed. With $FAKE_CLAUDE_LOG set
 it appends there, as JSON lines: {"argv": [...], "cwd": "..."} at the start,
 {"stdin": <the line, parsed>} (or {"stdin_text": "..."}) for each line read,
 and {"eof": true} when stdin closes; every entry also has the process's "pid".
@@ -57,6 +59,17 @@ def emit(text):
     sys.stdout.flush()
 
 
+def named(line, session):
+    """`line` (JSON text) under `session`, when it names a session."""
+    if session is None or '"session_id"' not in line:
+        return line
+    parsed = json.loads(line)
+    if isinstance(parsed, dict) and "session_id" in parsed:
+        parsed["session_id"] = session
+        return json.dumps(parsed)
+    return line
+
+
 def main():
     argv = sys.argv[1:]
     log({"argv": argv, "cwd": os.getcwd()})
@@ -68,6 +81,7 @@ def main():
         steps = scenario["resume"]
     else:
         steps = scenario["default"]
+    fork = argv[argv.index("--session-id") + 1] if "--resume" in argv and "--session-id" in argv else None
 
     lines = queue.Queue()
 
@@ -96,7 +110,7 @@ def main():
             if closed:
                 break
         elif "send" in step:
-            emit(json.dumps(step["send"]) + "\n")
+            emit(named(json.dumps(step["send"]), fork) + "\n")
         elif "replay" in step:
             name = step["replay"]
             if name not in fixtures:
@@ -109,7 +123,7 @@ def main():
             while place[0] < len(place[1]):
                 line = place[1][place[0]]
                 place[0] += 1
-                emit(line + "\n")
+                emit(named(line, fork) + "\n")
                 if "until" in step and contains(json.loads(line), step["until"]):
                     break
         elif "big_result" in step:
