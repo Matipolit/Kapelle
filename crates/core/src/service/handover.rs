@@ -8,6 +8,12 @@ use crate::model::{ApprovalState, Item, ItemBody, RequestState, ToolKind, ToolSt
 /// tokens); the oldest go first.
 pub(super) const HISTORY_BYTES: usize = 400_000;
 
+/// Said in the thread when its history was given to an agent whose session
+/// was missing.
+pub(super) const HANDED_LOST: &str = "Claude Code no longer had this conversation; Kapelle gave the agent the thread's history.";
+/// Said when a thread with history and no session to carry on was given it.
+pub(super) const HANDED: &str = "Kapelle gave the agent the thread's history.";
+
 /// What goes before the user's message: everything shown before the
 /// thread's last user message (the one being sent), wrapped; `None` when
 /// nothing worth giving comes before it.
