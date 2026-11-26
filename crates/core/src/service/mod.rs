@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
 use crate::agent::{Adapter, AgentError, AgentEvent};
@@ -24,6 +25,7 @@ use crate::model::{
     Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
 };
 use crate::files;
+use crate::mcp;
 use crate::profiles::Profile;
 use crate::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
 use crate::remote::link::LinkEvent;
@@ -94,12 +96,22 @@ pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 /// A running service. Dropping it shuts the service down and waits for it.
 pub struct Handle {
     commands: UnboundedSender<Command>,
+    internal: UnboundedSender<Internal>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Handle {
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// For tests: the token the `kapelle --mcp-bridge` of `thread`'s session shows, made if the
+    /// thread has none. Waits for the service.
+    #[doc(hidden)]
+    pub fn mcp_token(&self, thread: Id) -> String {
+        let (reply, token) = oneshot::channel();
+        let _ = self.internal.send(Internal::McpToken { thread, reply });
+        token.blocking_recv().unwrap_or_default()
     }
 }
 
@@ -123,7 +135,7 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
             let service = Service::open(config, sink);
             match (runtime, service) {
                 (Ok(runtime), Ok(service)) => {
-                    let _ = started.send(Ok(()));
+                    let _ = started.send(Ok(service.internal.clone()));
                     runtime.block_on(service.run(receiver));
                 }
                 (Err(err), _) => {
@@ -136,7 +148,7 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
         })
         .map_err(|err| format!("couldn't start the service's thread: {err}"))?;
     match starting.recv() {
-        Ok(Ok(())) => Ok(Handle { commands, thread: Some(thread) }),
+        Ok(Ok(internal)) => Ok(Handle { commands, internal, thread: Some(thread) }),
         Ok(Err(err)) => {
             let _ = thread.join();
             Err(err)
@@ -164,6 +176,17 @@ pub(crate) enum Internal {
     Link { machine: String, event: LinkEvent },
     /// A machine answered a call; `None`: the call was given up.
     Answered { call: CallId, outcome: Option<Outcome> },
+    /// A bridge's connection showed `token`: whether it is a session's.
+    McpHello { token: String, reply: oneshot::Sender<bool> },
+    /// Where the `kapelle` tool calls of the session with `token` go, or why they can't.
+    McpRoute { token: String, reply: oneshot::Sender<Result<mcp::Route, String>> },
+    /// `Handle::mcp_token`.
+    McpToken { thread: Id, reply: oneshot::Sender<String> },
+    /// A `kapelle` tool call of `thread`'s was sent to its machine.
+    ToolCallStarted { thread: Id, call: CallId, name: String },
+    /// It ended: `outcome` is the machine's answer (`None`: the call was given up), and `delivered`
+    /// whether it reached Claude Code (not if the request or its connection went away first).
+    ToolCallEnded { thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool },
 }
 
 pub(crate) struct Service {
@@ -202,6 +225,10 @@ pub(crate) struct Service {
     dialer: Dialer,
     /// The links to other machines, and what is known of them.
     machines: machines::Machines,
+    /// The token each session's bridge shows, and the session's thread.
+    mcp_tokens: HashMap<String, Id>,
+    /// The `kapelle` tool calls sent and not ended: their thread and tool.
+    tool_calls: HashMap<CallId, (Id, String)>,
 }
 
 impl Service {
@@ -265,6 +292,8 @@ impl Service {
             importing: None,
             dialer: config.dialer,
             machines: machines::Machines::new(started_at),
+            mcp_tokens: HashMap::new(),
+            tool_calls: HashMap::new(),
         })
     }
 
@@ -275,6 +304,7 @@ impl Service {
         self.emit_machines();
         self.emit_sidebar();
         self.describe_providers();
+        self.listen_for_tools();
         loop {
             let deadline = self.next_deadline();
             tokio::select! {
@@ -361,6 +391,19 @@ impl Service {
             Internal::T3Read { id, result } => self.t3_read(id, result),
             Internal::Link { machine, event } => self.link_event(machine, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
+            Internal::McpHello { token, reply } => {
+                let _ = reply.send(self.mcp_tokens.contains_key(&token));
+            }
+            Internal::McpRoute { token, reply } => {
+                let _ = reply.send(self.tools_route(&token));
+            }
+            Internal::McpToken { thread, reply } => {
+                let _ = reply.send(self.mcp_token_for(thread));
+            }
+            Internal::ToolCallStarted { thread, call, name } => {
+                self.tool_calls.insert(call, (thread, name));
+            }
+            Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
         }
     }
 
@@ -392,6 +435,11 @@ impl Service {
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.
         self.live.clear();
+        if let Err(err) = std::fs::remove_file(self.paths.mcp_socket())
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("couldn't remove {}: {err}", self.paths.mcp_socket().display());
+        }
         while !ending.is_empty() {
             match tokio::time::timeout(Duration::from_secs(30), internal.recv()).await {
                 Ok(Some(Internal::Agent { epoch, event: AgentEvent::Exited { .. }, .. })) => ending.retain(|e| *e != epoch),
@@ -512,6 +560,7 @@ impl Service {
     /// Drops what is held in memory for a thread; its agent is closed.
     fn forget_thread(&mut self, thread: Id) {
         self.live.remove(&thread);
+        self.drop_mcp_token(thread);
         self.threads.remove(&thread);
         if self.open == Some(thread) {
             self.open = None;
@@ -628,6 +677,60 @@ impl Service {
             self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
         }
         self.emit_settings();
+    }
+
+    // ---- The `kapelle` tools, for sessions of projects on other machines
+
+    /// Listens for the bridges Claude Code starts for the `kapelle` tools (`mcp`). Without them,
+    /// sessions of projects on other machines have no tools; the rest works.
+    fn listen_for_tools(&self) {
+        let socket = self.paths.mcp_socket();
+        match mcp::listen(&socket) {
+            Ok(listener) => {
+                tokio::spawn(mcp::serve(listener, self.internal.clone()));
+            }
+            Err(err) => {
+                log::error!("couldn't listen on {}: {err}", socket.display());
+                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools: {err}", socket.display()) });
+            }
+        }
+    }
+
+    /// The token the bridge of `thread`'s session shows, made the first time; it is dropped when
+    /// the session ends.
+    pub(crate) fn mcp_token_for(&mut self, thread: Id) -> String {
+        if let Some((token, _)) = self.mcp_tokens.iter().find(|(_, known)| **known == thread) {
+            return token.clone();
+        }
+        let token = mcp::new_token();
+        self.mcp_tokens.insert(token.clone(), thread);
+        token
+    }
+
+    /// `thread`'s session ended: its bridge's token is no longer good.
+    pub(super) fn drop_mcp_token(&mut self, thread: Id) {
+        self.mcp_tokens.retain(|_, known| *known != thread);
+    }
+
+    /// Where the tool calls of the session with `token` go: its thread's machine, in its
+    /// project's folder there.
+    fn tools_route(&mut self, token: &str) -> Result<mcp::Route, String> {
+        let thread = *self.mcp_tokens.get(token).ok_or("This Claude Code session has ended in Kapelle.")?;
+        let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
+        let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
+        if !project.is_remote(self.store.machine()) {
+            return Err("This thread's project is on this computer; the kapelle tools are for projects on another machine.".into());
+        }
+        let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());
+        Ok(mcp::Route { thread, link: self.link(machine)?, dir })
+    }
+
+    fn tool_call_ended(&mut self, thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool) {
+        let Some((_, name)) = self.tool_calls.remove(&call) else { return };
+        if !delivered {
+            let answered = if outcome.is_some() { "answered" } else { "given up" };
+            log::info!("mcp: {name} of thread {thread} ended, {answered}, after Claude Code stopped waiting for it");
+        }
     }
 
     // ---- Profiles

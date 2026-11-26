@@ -70,10 +70,12 @@ struct Args {
     remote_service: bool,
     decode: Option<PathBuf>,
     check_machine: Option<String>,
+    /// `--mcp-bridge <socket> <token>`.
+    mcp_bridge: Option<(PathBuf, String)>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -117,6 +119,11 @@ fn parse_args() -> Result<Args, String> {
             "--remote-service" => args.remote_service = true,
             "--decode" => args.decode = Some(value("--decode")?.into()),
             "--check-machine" => args.check_machine = Some(value("--check-machine")?),
+            // Internal: what Claude Code starts for the `kapelle` tools of a project on another machine.
+            "--mcp-bridge" => {
+                let socket = value(&arg)?;
+                args.mcp_bridge = Some((socket.into(), value(&arg)?));
+            }
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             // Main.qml opens the settings page, or the import from T3 Code
@@ -150,7 +157,9 @@ fn main() {
     };
     let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
-    let remote = if args.serve {
+    let remote = if let Some((socket, token)) = &args.mcp_bridge {
+        Some(remote_modes::mcp_bridge_mode(socket, token))
+    } else if args.serve {
         Some(remote_modes::serve_mode(&paths, &args.data))
     } else if args.remote_service {
         Some(remote_modes::service_mode(&paths))
