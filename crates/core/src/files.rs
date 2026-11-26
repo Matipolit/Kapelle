@@ -116,7 +116,7 @@ fn image_type(path: &Path, bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Standard base64, padded.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -126,6 +126,39 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Standard base64 back to its bytes; `None` if it isn't that. Padding
+/// is required, line breaks are not taken.
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |byte: u8| match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let quads = bytes.len() / 4;
+    for (at, quad) in bytes.chunks(4).enumerate() {
+        // `=` only at the end of the last group, at most two.
+        let padding = quad.iter().rev().take_while(|byte| **byte == b'=').count();
+        if padding > 2 || (padding > 0 && at + 1 != quads) {
+            return None;
+        }
+        let mut n = 0u32;
+        for byte in &quad[..4 - padding] {
+            n = (n << 6) | u32::from(value(*byte)?);
+        }
+        n <<= 6 * padding as u32;
+        out.extend_from_slice(&n.to_be_bytes()[1..4 - padding]);
+    }
+    Some(out)
 }
 
 /// `%20` and the like, as bytes; what doesn't decode stays as written.
@@ -213,7 +246,7 @@ pub fn mention(display: &str, first_line: u32, last_line: u32, selected: &str) -
 }
 
 /// `.` and `..` taken out without asking the filesystem.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -239,6 +272,15 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
+    fn base64_decodes() {
+        for bytes in [&b""[..], b"f", b"fo", b"foo", b"foobar", &[0xff, 0xfe, 0x00]] {
+            assert_eq!(base64_decode(&base64(bytes)).as_deref(), Some(bytes));
+        }
+        assert_eq!(base64_decode("not base64!"), None);
+        assert_eq!(base64_decode("Zg="), None);
     }
 
     #[test]
