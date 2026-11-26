@@ -41,6 +41,28 @@ ColumnLayout {
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
     }
 
+    // Narrows the list to the threads whose title, or whose project's
+    // title, holds every word typed (`kapelle_core::view::sidebar`).
+    Kirigami.SearchField {
+        id: filter
+
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        Layout.bottomMargin: Kirigami.Units.smallSpacing
+        placeholderText: "Filter threads…"
+        // Filter as typed, not on Enter.
+        autoAccept: false
+        onTextChanged: Backend.setFilter(text)
+        Keys.onEscapePressed: text = ""
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+K"]
+        context: Qt.ApplicationShortcut
+        onActivated: filter.forceActiveFocus()
+    }
+
     QQC2.ScrollView {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -51,6 +73,13 @@ ColumnLayout {
             model: Backend.sidebar
             clip: true
             reuseItems: false
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 2
+                visible: root.session.filtering && list.count === 0
+                text: "No threads match"
+            }
 
             delegate: DelegateChooser {
                 role: "kind"
