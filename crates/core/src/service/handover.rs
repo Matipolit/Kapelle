@@ -61,21 +61,35 @@ pub(super) fn history(items: &[Item]) -> Option<String> {
         }
     }
     block(&mut blocks, &mut lines, None);
-    // The newest that fit; blocks are joined by a blank line.
-    let mut size = blocks.iter().map(|block| block.len() + 2).sum::<usize>();
-    let mut first = 0;
-    while first < blocks.len() && size > HISTORY_BYTES {
-        size -= blocks[first].len() + 2;
-        first += 1;
+    // The newest that fit, joined by a blank line. A block too long for the
+    // budget on its own is left out by itself; from the first that only
+    // doesn't fit with what is kept, everything older goes.
+    let mut kept: Vec<&str> = Vec::new();
+    let mut size = 0;
+    let mut given = false;
+    for block in blocks.iter().rev() {
+        let cost = block.len() + 2;
+        if cost > HISTORY_BYTES {
+            kept.push(TOO_LONG);
+            size += TOO_LONG.len() + 2;
+        } else if size + cost > HISTORY_BYTES {
+            kept.push("(Earlier parts of the thread are left out.)");
+            break;
+        } else {
+            kept.push(block);
+            size += cost;
+            given = true;
+        }
     }
-    let mut kept: Vec<&str> = blocks[first..].iter().map(String::as_str).collect();
-    if first > 0 {
-        kept.insert(0, "(Earlier parts of the thread are left out.)");
-    } else if kept.is_empty() {
+    if !given {
         return None;
     }
+    kept.reverse();
     Some(format!("<thread-history>\n{PREAMBLE}\n\n{}\n</thread-history>\n\n", kept.join("\n\n")))
 }
+
+/// In place of a message too long for the budget on its own.
+const TOO_LONG: &str = "(A message too long to give is left out.)";
 
 const PREAMBLE: &str = "Claude Code no longer has this conversation, so Kapelle, the app the user talks to you in, gives you the \
 thread's history: what the user and you said, and a line for each tool you used. Carry on from it.";
@@ -207,10 +221,22 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_goes_first_when_too_long() {
+    fn a_message_too_long_for_the_budget_is_left_out_on_its_own() {
+        // Newest, as a pasted log would be: what comes before it still goes.
+        let items = [user("a"), claude(&"x".repeat(500_000)), user("now")];
+        assert_eq!(entries(&history(&items).unwrap()), "User: a\n\n(A message too long to give is left out.)");
+        // In the middle, likewise.
         let items = [user("old"), claude(&"x".repeat(500_000)), user("recent"), claude("kept"), user("now")];
-        let block = history(&items).unwrap();
-        assert_eq!(entries(&block), "(Earlier parts of the thread are left out.)\n\nUser: recent\n\nClaude: kept");
+        assert_eq!(
+            entries(&history(&items).unwrap()),
+            "User: old\n\n(A message too long to give is left out.)\n\nUser: recent\n\nClaude: kept"
+        );
+        // Nothing but it: nothing to give.
+        assert_eq!(history(&[claude(&"x".repeat(500_000)), user("now")]), None);
+    }
+
+    #[test]
+    fn the_oldest_goes_first_when_too_long() {
         // A long recent history is cut to the budget, not dropped whole.
         let many: Vec<Item> = (0..2_000).map(|n| claude(&format!("{n:0>300}"))).chain([user("now")]).collect();
         let block = history(&many).unwrap();
