@@ -717,6 +717,8 @@ pub struct SideRow {
     pub color: i32,
     /// Working: the project's title, shown under the thread's.
     pub project_title: String,
+    /// Project: the one kept for scratch chats.
+    pub scratch: bool,
 }
 
 /// What is folded in the sidebar. Projects are open and "Settled" groups
@@ -730,7 +732,8 @@ pub struct Folds {
 
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
-/// and its settled ones folded away.
+/// and its settled ones folded away. Scratch is left out while it has no
+/// chats.
 pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> Vec<SideRow> {
     let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| {
         let project = projects.iter().find(|project| project.id == view.thread.project).filter(|_| kind == SideKind::Working);
@@ -746,6 +749,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> V
             open: false,
             color: project.and_then(|project| project.color).map_or(-1, i32::from),
             project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
+            scratch: false,
         }
     };
     let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
@@ -760,6 +764,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> V
         open,
         color: -1,
         project_title: String::new(),
+        scratch: false,
     };
     let newest_first = |list: &mut Vec<&ThreadView>| {
         list.sort_by_key(|view| (std::cmp::Reverse(view.thread.last_activity_at), view.thread.id));
@@ -781,10 +786,15 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds) -> V
     let mut projects: Vec<&Project> = projects.iter().collect();
     projects.sort_by_key(|project| (std::cmp::Reverse(project.last_used_at), project.id));
     for project in projects {
+        // Scratch is listed only while it has chats.
+        if project.scratch && !threads.iter().any(|view| view.thread.project == project.id) {
+            continue;
+        }
         let id = project.id.to_string();
         let open = !folds.closed_projects.contains(&project.id);
         rows.push(SideRow {
             color: project.color.map_or(-1, i32::from),
+            scratch: project.scratch,
             ..header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open)
         });
         if !open {
@@ -1287,7 +1297,7 @@ mod tests {
     }
 
     fn project(title: &str, used: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2) }
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false }
     }
 
     fn thread(project: &Project, title: &str, active: Ts, state: ThreadState, needs_user: bool) -> ThreadView {
@@ -1356,6 +1366,24 @@ mod tests {
         // A thread whose project is gone isn't shown.
         let stray = thread(&project("gone", 1), "x", 1, ThreadState::Active, false);
         assert_eq!(shape(&sidebar(&[a], &[stray], &Folds::default())), [(SideKind::Project, "A")]);
+    }
+
+    #[test]
+    fn an_empty_scratch_project_is_not_shown() {
+        let a = project("A", 1);
+        let scratch = Project { scratch: true, ..project("Scratch", 5) };
+        let rows = sidebar(&[a.clone(), scratch], &[thread(&a, "t", 1, ThreadState::Active, false)], &Folds::default());
+        assert_eq!(shape(&rows), [(SideKind::Project, "A"), (SideKind::Thread, "t")]);
+    }
+
+    #[test]
+    fn the_scratch_project_row_says_so() {
+        let a = project("A", 1);
+        let scratch = Project { scratch: true, ..project("Scratch", 5) };
+        let threads = [thread(&scratch, "tv", 5, ThreadState::Active, false), thread(&a, "t", 1, ThreadState::Active, false)];
+        let rows = sidebar(&[a, scratch], &threads, &Folds::default());
+        let flags: Vec<(&str, bool)> = rows.iter().map(|row| (row.title.as_str(), row.scratch)).collect();
+        assert_eq!(flags, [("Scratch", true), ("tv", false), ("A", false), ("t", false)]);
     }
 
     #[test]

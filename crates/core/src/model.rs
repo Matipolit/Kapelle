@@ -78,6 +78,9 @@ pub struct Project {
     /// Its tile's colour, one of `PROJECT_COLORS`; given when it is added.
     #[serde(default)]
     pub color: Option<u8>,
+    /// Kept by Kapelle for chats with no project; can't be renamed or removed.
+    #[serde(default)]
+    pub scratch: bool,
 }
 
 /// How many colours a project's tile can have.
@@ -137,6 +140,9 @@ pub struct Thread {
     /// The context its conversation fills, as last reported.
     #[serde(default)]
     pub context: Option<ContextUse>,
+    /// Where its agent works, instead of its project's folder.
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,11 +384,25 @@ pub(crate) mod tests {
             settled_at: None,
             unsettled_at: None,
             context: None,
+            folder: None,
         }
     }
 
+    #[test]
+    fn bodies_from_before_scratch_still_read() {
+        // A project and a thread as Kapelle wrote them before scratch chats.
+        let project: Project = serde_json::from_value(serde_json::json!({"id": Id::new(), "machine": Id::new(),
+            "title": "p", "path": "/p", "createdAt": 1, "lastUsedAt": 1}))
+        .unwrap();
+        assert!(!project.scratch);
+        let mut old = serde_json::to_value(thread_at(1)).unwrap();
+        old.as_object_mut().unwrap().remove("folder");
+        let thread: Thread = serde_json::from_value(old).unwrap();
+        assert_eq!(thread.folder, None);
+    }
+
     pub(crate) fn project(color: Option<u8>) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color }
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color, scratch: false }
     }
 
     #[test]
