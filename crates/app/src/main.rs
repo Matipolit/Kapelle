@@ -204,6 +204,10 @@ fn main() {
         timings: Timings::default(),
         t3_home: kapelle_core::t3::default_home(),
         dialer: kapelle_core::service::ssh_dialer(),
+        bridge_program: std::env::current_exe().unwrap_or_else(|err| {
+            log::warn!("couldn't tell which program this is, for Claude Code to start as the kapelle tools: {err}");
+            "kapelle".into()
+        }),
     };
     if args.headless {
         // Nothing of Qt is touched from here on.

@@ -42,10 +42,12 @@ pub(crate) struct MachineState {
 }
 
 /// What a call to a machine was made for.
-enum Asked {
+pub(super) enum Asked {
     /// Whether a folder is there, to add it as a project in `profile`.
     Folder { machine: String, profile: Option<Id> },
     Status { machine: String },
+    /// The project's instructions, for `thread`'s session to start with.
+    Context { thread: Id },
 }
 
 pub(crate) struct Machines {
@@ -154,7 +156,7 @@ impl Service {
     }
 
     /// Waits, off the loop, for the answer to `call`, which comes back as `Internal::Answered`.
-    fn ask(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>) {
+    pub(super) fn ask(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>) {
         self.machines.asked.push((call, asked));
         let internal = self.internal.clone();
         tokio::spawn(async move {
@@ -178,14 +180,8 @@ impl Service {
                 }
             }
             (Asked::Folder { .. }, Some(Outcome::Failed { message })) => self.emit(Event::Problem { message }),
-            (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => {
-                let state = self.machines.state_mut(&machine);
-                if state.status.as_ref() != Some(&status) {
-                    let gpus = if status.gpus.is_empty() { "no GPU found".to_owned() } else { status.gpus.join(", ") };
-                    log::info!("remote: {machine} is {}, {gpus}, {} CPUs, Kapelle {}", status.os, status.cpus, status.kapelle);
-                    state.status = Some(status);
-                }
-            }
+            (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.learned_status(&machine, status),
+            (Asked::Context { thread }, outcome) => self.context_answered(thread, call, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -230,6 +226,21 @@ impl Service {
             // Jobs aren't followed yet.
             LinkEvent::Output { .. } | LinkEvent::JobEnded { .. } => {}
         }
+    }
+
+    /// What the machine named `machine` said of itself, the last time.
+    pub(super) fn learned_status(&mut self, machine: &str, status: MachineStatus) {
+        let state = self.machines.state_mut(machine);
+        if state.status.as_ref() != Some(&status) {
+            let gpus = if status.gpus.is_empty() { "no GPU found".to_owned() } else { status.gpus.join(", ") };
+            log::info!("remote: {machine} is {}, {gpus}, {} CPUs, Kapelle {}", status.os, status.cpus, status.kapelle);
+            state.status = Some(status);
+        }
+    }
+
+    /// What the machine named `machine` said of itself when it last did.
+    pub(super) fn machine_status(&self, machine: &str) -> Option<&MachineStatus> {
+        self.machines.state(machine)?.status.as_ref()
     }
 
     /// The first id a machine answered with is the one it keeps: saved in the settings, and a

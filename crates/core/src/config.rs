@@ -58,6 +58,12 @@ impl Paths {
         self.data_dir.join("pasted")
     }
 
+    /// The folder Claude Code is started in for a project on another machine: a stand-in, as the
+    /// project's folder isn't on this computer. Kept for the project's life.
+    pub fn stand_in(&self, project: Id) -> PathBuf {
+        self.data_dir.join("remote").join(project.to_string())
+    }
+
     /// Where files attached to imported chats are kept, a folder each.
     pub fn imported_dir(&self) -> PathBuf {
         self.data_dir.join("imported")
