@@ -218,7 +218,7 @@ fn smaller(img: DynamicImage, photo: bool) -> Option<(String, Vec<u8>)> {
 
 /// Claude Code's way of writing a size: `293KB`, `1.5MB`, `900 bytes` (one decimal, rounded half
 /// up, `.0` left out).
-fn file_size(bytes: u64) -> String {
+pub(super) fn file_size(bytes: u64) -> String {
     let tenths = |unit: u64| (bytes as u128 * 20 + unit as u128) / (2 * unit as u128);
     let show = |t: u128, suffix: &str| match t % 10 {
         0 => format!("{}{suffix}", t / 10),
