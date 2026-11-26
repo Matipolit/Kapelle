@@ -720,7 +720,7 @@ pub struct SideRow {
     pub color: i32,
     /// Working: the project's title, shown under the thread's.
     pub project_title: String,
-    /// Project: the one kept for scratch chats.
+    /// Project: the one kept for scratch chats; a thread: a chat in it.
     pub scratch: bool,
 }
 
@@ -744,6 +744,10 @@ pub struct UiState {
     pub sidebar_hidden: bool,
     /// The sidebar's width in pixels as last dragged; `None`: the default.
     pub sidebar_width: Option<u32>,
+    /// The profile shown last (`crate::profiles`).
+    pub profile: Option<Id>,
+    /// The thread each profile had open when another was shown.
+    pub open_threads: BTreeMap<Id, Id>,
 }
 
 /// The projects and threads of profile `shown` (`crate::profiles::resolve`
@@ -820,7 +824,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
             open: false,
             color: project.and_then(|project| project.color).map_or(-1, i32::from),
             project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
-            scratch: false,
+            scratch: projects.iter().any(|project| project.id == view.thread.project && project.scratch),
         }
     };
     let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
@@ -901,7 +905,7 @@ mod tests {
         assert_eq!(state.folds.closed_projects, [a].into());
         assert!(!state.sidebar_hidden);
         assert_eq!(state.sidebar_width, None);
-        let state = UiState { sidebar_hidden: true, sidebar_width: Some(300), ..state };
+        let state = UiState { sidebar_hidden: true, sidebar_width: Some(300), profile: Some(a), open_threads: [(a, Id::new())].into(), ..state };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains("\"closedProjects\""), "{text}");
         assert_eq!(serde_json::from_str::<UiState>(&text).unwrap(), state);
@@ -1530,7 +1534,8 @@ mod tests {
         let threads = [thread(&scratch, "tv", 5, ThreadState::Active, false), thread(&a, "t", 1, ThreadState::Active, false)];
         let rows = sidebar(&[a, scratch], &threads, &Folds::default(), "");
         let flags: Vec<(&str, bool)> = rows.iter().map(|row| (row.title.as_str(), row.scratch)).collect();
-        assert_eq!(flags, [("Scratch", true), ("tv", false), ("A", false), ("t", false)]);
+        // A scratch chat says so too (its menu moves it between profiles).
+        assert_eq!(flags, [("Scratch", true), ("tv", true), ("A", false), ("t", false)]);
     }
 
     #[test]

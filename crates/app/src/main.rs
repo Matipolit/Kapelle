@@ -1,3 +1,4 @@
+mod activities;
 mod clipboard;
 mod instance;
 mod qml_cache;
@@ -103,9 +104,9 @@ fn parse_args() -> Result<Args, String> {
             "--shot-up" => {
                 value("--shot-up")?;
             }
-            // Main.qml makes the window this wide for the picture.
-            "--shot-width" => {
-                value("--shot-width")?;
+            // Main.qml makes the window this wide, or this high, for the picture.
+            "--shot-width" | "--shot-height" => {
+                value(&arg)?;
             }
             // Main.qml opens the sidebar over the chat (a narrow window).
             "--shot-drawer" => {}
