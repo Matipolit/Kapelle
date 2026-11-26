@@ -881,3 +881,42 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
   kill its whole private session (a `knighttimed` it started outlived the
   spike by two hours).
 
+
+## Projects on another machine: plan 2 left for plans 3–4
+
+Found while building plan 2 (the tools) and in its final review, not fixed
+there.
+
+- **Plan 3, first: PC jobs are known only in the laptop's memory.** Which
+  jobs a thread has running, the notes waiting to be put together, and the
+  "held after Stop" mark are lost when Kapelle quits. After a restart, jobs
+  that ended while it was closed get no note, and a stopped thread can wake.
+  Persist them: a thread field with a serde default, no `SCHEMA_VERSION`
+  bump.
+- **Plan 3 (the window):**
+  - AddProject on a machine that can't be reached (not refused) never
+    answers. The window needs a deadline.
+  - A note waiting for the end of its job's output keeps the thread Working
+    while the PC is away.
+  - A message queued during the 15 s wait for the instructions gives its
+    permission mode to the first message too. Keep the mode in `Starting`.
+- **The PC service never idles out.** Its read records, JobOutput offsets
+  (`read_to`) and `<session>.cwd` files grow until it does. The laptop never
+  closes its link to a machine, though the spec keeps it only while a
+  session or job lives. Close the link when no session, starting session or
+  tracked job of that machine remains.
+- **Jobs:**
+  - Jobs started with `run_in_background` have no log cap and no time
+    limit, as in Claude Code. Only jobs moved there by their timeout stop
+    after 30 minutes.
+  - A restart of the PC service forgets which jobs were moved to the
+    background, so those have no 30-minute stop.
+- **The tools:**
+  - The MCP `accept` loop spins on a persistent error, like the PC side's.
+  - The tool schemas have no `readOnlyHint`. Check whether 2.1.332 runs
+    read-only MCP tools in parallel, and add it if so.
+  - `tools/check-claude.sh` doesn't check that the `--tools` names still
+    exist; the spec asks for it.
+  - A job's note reaches the agent as a plain user message. Consider
+    marking it as Kapelle's, the way Claude Code marks its own
+    notifications.
