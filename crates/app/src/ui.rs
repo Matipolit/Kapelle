@@ -391,6 +391,8 @@ pub struct Session {
     commands: Value,
     /// `BackgroundTask[]` the open thread's agent runs now.
     background: Value,
+    /// The sidebar is narrowed to the threads matching a filter.
+    filtering: bool,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -420,6 +422,7 @@ impl Session {
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
     qproperty!("commands", Member = commands, Notify = commands_changed);
     qproperty!("background", Member = background, Notify = background_changed);
+    qproperty!("filtering", Member = filtering, Notify = filter_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -435,6 +438,9 @@ impl Session {
 
     #[qsignal]
     fn counts_changed(&mut self);
+
+    #[qsignal]
+    fn filter_changed(&mut self);
 
     #[qsignal]
     fn problem_changed(&mut self);
@@ -506,6 +512,8 @@ struct Ui {
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
     folds: RefCell<Folds>,
+    /// What the sidebar is narrowed to; empty for nothing.
+    filter: RefCell<String>,
     ui_file: PathBuf,
     settings: RefCell<Option<SettingsView>>,
     /// The model and mode the next message of the open thread goes with.
@@ -833,7 +841,7 @@ impl Ui {
 
     /// The sidebar's rows from what the service last said and what is folded.
     fn refresh_sidebar(&self) {
-        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow(), "");
+        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow(), &self.filter.borrow());
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
@@ -1108,6 +1116,7 @@ impl Default for Backend {
             projects: RefCell::default(),
             threads: RefCell::default(),
             folds: RefCell::new(load_folds(&start.ui_file)),
+            filter: RefCell::default(),
             ui_file: start.ui_file,
             settings: RefCell::default(),
             picked: RefCell::default(),
@@ -1209,9 +1218,30 @@ impl Backend {
         self.ui.threads.borrow().iter().filter(|view| Some(view.thread.project) == project).count() as i32
     }
 
-    /// Folds or unfolds a project, or a project's "Settled" group.
+    /// Narrows the sidebar to the threads whose title or project's title
+    /// holds every word of `text`; empty for all of them.
+    #[qslot]
+    fn set_filter(&self, text: String) {
+        let filtering = !text.trim().is_empty();
+        *self.ui.filter.borrow_mut() = text;
+        {
+            let mut session = self.ui.session.borrow_mut();
+            if session.filtering != filtering {
+                session.filtering = filtering;
+                session.filter_changed();
+            }
+        }
+        self.ui.refresh_sidebar();
+    }
+
+    /// Folds or unfolds a project, or a project's "Settled" group. Not while
+    /// filtering: everything with a match is open then, and folding comes
+    /// back as it was.
     #[qslot]
     fn toggle_fold(&self, row: String) {
+        if self.ui.session.borrow().filtering {
+            return;
+        }
         let Some((what, project)) = row.split_once(':').and_then(|(what, project)| Some((what, id(project)?))) else { return };
         {
             let mut folds = self.ui.folds.borrow_mut();
