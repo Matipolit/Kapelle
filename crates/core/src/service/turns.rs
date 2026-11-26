@@ -9,10 +9,11 @@ use tokio::time::Instant;
 use super::{Internal, Service};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, RequestState, Thread,
-    ThreadState, TitleSource, ToolStatus, first_line_title, thread_state,
+    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, RequestState,
+    Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
+use crate::scratch;
 
 /// What a thread is doing right now. Threads with nothing going on have none.
 #[derive(Default)]
@@ -139,13 +140,30 @@ impl Service {
         let refuse = |service: &Service, text: String, message: String| {
             service.emit(Event::SendFailed { thread, text, message });
         };
-        let Some(project) = self.projects.iter().find(|known| known.id == project) else {
+        let now = self.clock.now();
+        // Scratch is made by its first chat; undone if that chat's message isn't taken.
+        let made_scratch = project == self.store.scratch() && !self.projects.iter().any(|known| known.id == project);
+        if made_scratch {
+            self.make_scratch_project(now);
+        }
+        let Some(project) = self.projects.iter().find(|known| known.id == project).cloned() else {
             return refuse(self, text, "This project isn't in Kapelle any more.".into());
         };
-        if !project.path.is_dir() {
+        let unmake_scratch = |service: &mut Service| {
+            if made_scratch {
+                service.projects.retain(|known| known.id != project.id);
+                let deleted = service.store.delete_project(project.id);
+                service.check(deleted);
+            }
+        };
+        if project.scratch {
+            if let Err(err) = std::fs::create_dir_all(&project.path) {
+                unmake_scratch(self);
+                return refuse(self, text, format!("Kapelle couldn't make {}: {err}", project.path.display()));
+            }
+        } else if !project.path.is_dir() {
             return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
-        let now = self.clock.now();
         let is_new = !self.threads.contains_key(&thread);
         self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
@@ -163,6 +181,34 @@ impl Service {
             context: None,
             folder: None,
         });
+        // A scratch chat works in a folder of its own, made with its first
+        // message; one deleted since is made again where it was, where Claude
+        // Code filed the conversation.
+        let mut made_folder = None;
+        let folder = self.threads[&thread].folder.clone();
+        let folder = match folder {
+            Some(folder) if folder.is_dir() => Ok(()),
+            Some(folder) if project.scratch => std::fs::create_dir_all(&folder).map_err(|err| (folder, err)),
+            Some(folder) => {
+                return refuse(self, text, format!("The chat's folder is missing: {}", folder.display()));
+            }
+            None if project.scratch => match scratch::make_folder(&project.path, now, &text, thread) {
+                Ok(folder) => {
+                    made_folder = Some(folder.clone());
+                    self.threads.get_mut(&thread).expect("made above").folder = Some(folder);
+                    Ok(())
+                }
+                Err(err) => Err((project.path.clone(), err)),
+            },
+            None => Ok(()),
+        };
+        if let Err((folder, err)) = folder {
+            if is_new {
+                self.threads.remove(&thread);
+            }
+            unmake_scratch(self);
+            return refuse(self, text, format!("Kapelle couldn't make {}: {err}", folder.display()));
+        }
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
             // The agent is busy: the message waits its turn.
@@ -175,12 +221,34 @@ impl Service {
                 self.live.remove(&thread);
                 let undone = self.store.delete_thread(thread);
                 self.check(undone);
+                // Only if empty: a folder that holds anything is never deleted.
+                if let Some(folder) = made_folder {
+                    let _ = std::fs::remove_dir(folder);
+                }
+                unmake_scratch(self);
             }
             return refuse(self, text, message);
         }
         if is_new {
             self.request_title(thread, text, false);
         }
+    }
+
+    /// Makes the project kept for scratch chats, in memory and stored.
+    fn make_scratch_project(&mut self, now: Ts) {
+        let project = Project {
+            id: self.store.scratch(),
+            machine: self.store.machine(),
+            title: "Scratch".into(),
+            path: self.paths.scratch_dir(),
+            created_at: now,
+            last_used_at: now,
+            color: Some(next_project_color(&self.projects)),
+            scratch: true,
+        };
+        let stored = self.store.put_project(&project);
+        self.check(stored);
+        self.projects.push(project);
     }
 
     /// Puts a message into a thread and before its agent, starting the

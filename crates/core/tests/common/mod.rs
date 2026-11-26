@@ -53,6 +53,15 @@ fn is_session(argv: &[String]) -> bool {
     argv.iter().any(|arg| arg == "--session-id" || arg == "--resume")
 }
 
+/// The folders the fake's conversation processes were started in, in order.
+pub fn session_cwds(log: &Path) -> Vec<String> {
+    read_log(log)
+        .iter()
+        .filter(|entry| entry["argv"].as_array().is_some_and(|argv| argv.iter().any(|arg| arg == "--session-id" || arg == "--resume")))
+        .map(|entry| entry["cwd"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// How many of the fake's conversation processes had their stdin closed.
 pub fn closed_sessions(log: &Path) -> usize {
     let entries = read_log(log);

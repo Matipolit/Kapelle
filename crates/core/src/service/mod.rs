@@ -261,6 +261,11 @@ impl Service {
     fn command(&mut self, command: Command) {
         match command {
             Command::AddProject { path } => self.add_project(path),
+            Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
+                if self.projects.iter().any(|known| known.id == project && known.scratch) =>
+            {
+                self.emit(Event::Problem { message: "Scratch can't be renamed, recoloured or removed.".into() })
+            }
             Command::RenameProject { project, title } => self.rename_project(project, title),
             Command::SetProjectColor { project, color } => self.set_project_color(project, color),
             Command::RemoveProject { project } => self.remove_project(project),
