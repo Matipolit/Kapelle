@@ -169,6 +169,20 @@ impl JobStore {
         tx.commit()
     }
 
+    /// Makes a job a background one.
+    pub fn set_background(&self, job: JobId) -> rusqlite::Result<()> {
+        let Some(mut info) = self.job(job) else { return Ok(()) };
+        info.foreground = false;
+        self.db.execute("UPDATE jobs SET body = ?2 WHERE id = ?1", params![job.to_string(), wire::encode(&info)])?;
+        Ok(())
+    }
+
+    /// Notes a call that starts no job as it arrives, so one sent again after a restart isn't run again.
+    pub fn note_call(&self, call: CallId, at: Ts) -> rusqlite::Result<()> {
+        self.db.execute("INSERT INTO calls (id, recorded_at) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING", params![call.to_string(), at])?;
+        Ok(())
+    }
+
     /// Forgets a job that never started.
     pub fn forget_job(&self, job: JobId) -> rusqlite::Result<()> {
         self.db.execute("DELETE FROM jobs WHERE id = ?1", [job.to_string()])?;

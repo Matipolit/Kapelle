@@ -4,7 +4,9 @@
 //!
 //! All its state lives on one task. Each connection has a task that writes to it and one that reads
 //! from it, and they talk to the state's task by channel. Nothing wakes the service but a message, a
-//! job's end, SIGTERM, the idle deadline or the sweep's.
+//! job's end, SIGTERM, the idle deadline, the sweep's, or a tool call's (a Bash timeout, a JobOutput
+//! wait). What touches the file system for a tool (the file tools, reading a job's log for its
+//! answer, a project's instructions) runs on tokio's blocking threads and comes back as an event.
 
 pub mod jobs;
 pub mod store;
@@ -36,9 +38,11 @@ use crate::model::{Id, Ts};
 use crate::remote::{MAX_FRAME, PROTOCOL_VERSION};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
-use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
 use crate::service::{Clock, SystemClock};
-use jobs::{JobOutput, Jobs};
+use crate::tools::bash::{self, JobCall};
+use crate::tools::{ReadRecords, ToolContext, context, run_file_tool};
+use jobs::{JobOutput, Jobs, Script};
 use store::{CallRecord, JobStore};
 
 /// The answer to a call whose job was running when the service stopped.
@@ -149,6 +153,11 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         owners: HashMap::new(),
         running,
         foreground: HashMap::new(),
+        records: Arc::default(),
+        pending: HashSet::new(),
+        bash: HashMap::new(),
+        output_waits: HashMap::new(),
+        read_to: HashMap::new(),
         idle_since: None,
         sweep_at: None,
     };
@@ -196,6 +205,35 @@ enum Event {
     /// A call whose request this build doesn't know.
     Unknown { laptop: Id, call: CallId },
     Gone { key: u64 },
+    /// A call answered off the service's task; a JobOutput answer also says how far it read.
+    Answered { call: CallId, outcome: Outcome, read: Option<ReadTo> },
+    /// A foreground Bash call's timeout.
+    BashTimeout { job: JobId },
+    /// A blocking JobOutput call's deadline.
+    OutputTimeout { job: JobId, call: CallId },
+}
+
+/// How far a session has read a job's output.
+struct ReadTo {
+    session: Id,
+    job: JobId,
+    to: u64,
+}
+
+/// A foreground Bash call waiting for its job.
+struct BashWait {
+    call: CallId,
+    session: Id,
+    timeout: Duration,
+    /// Its timeout, called off when it is dropped.
+    _deadline: AbortOnDrop,
+}
+
+/// A blocking JobOutput call waiting for its job's end.
+struct OutputWait {
+    call: CallId,
+    session: Id,
+    _deadline: AbortOnDrop,
 }
 
 /// What the service tells a connection's writer.
@@ -233,6 +271,17 @@ struct Server {
     running: HashSet<JobId>,
     /// The foreground call waiting for each job.
     foreground: HashMap<JobId, CallId>,
+    /// The files each tool session has read, shared with the threads the file tools run on.
+    records: Arc<ReadRecords>,
+    /// Calls being answered off the task or waiting for a job or a deadline. One sent again
+    /// meanwhile isn't run again; it gets the result when there is one.
+    pending: HashSet<CallId>,
+    /// The foreground Bash call waiting for each job.
+    bash: HashMap<JobId, BashWait>,
+    /// The blocking JobOutput calls waiting for each job.
+    output_waits: HashMap<JobId, Vec<OutputWait>>,
+    /// How far each session has read each job's output with JobOutput.
+    read_to: HashMap<(Id, JobId), u64>,
     /// Since when there has been no connection and no running job.
     idle_since: Option<Instant>,
     /// When to let go of old jobs and results next, by the clock: the whole hour after the first
@@ -289,7 +338,7 @@ impl Server {
             Event::Unknown { laptop, call } => {
                 self.owners.insert(call, laptop);
                 match self.store.call(call) {
-                    Some(record) => self.call_again(call, record),
+                    Some(record) => self.call_again(call, record, None),
                     None => {
                         let message = format!("The Kapelle on this PC is {} and doesn't know this request; update it.", self.config.kapelle);
                         self.deliver(call, Outcome::Failed { message });
@@ -297,6 +346,25 @@ impl Server {
                 }
             }
             Event::Gone { key } => self.close(key),
+            Event::Answered { call, outcome, read } => {
+                self.pending.remove(&call);
+                if let Some(ReadTo { session, job, to }) = read {
+                    let at = self.read_to.entry((session, job)).or_insert(0);
+                    *at = (*at).max(to);
+                }
+                self.deliver(call, outcome);
+            }
+            Event::BashTimeout { job } => self.bash_timed_out(job),
+            Event::OutputTimeout { job, call } => {
+                let Some(waits) = self.output_waits.get_mut(&job) else { return };
+                let Some(at) = waits.iter().position(|wait| wait.call == call) else { return };
+                let wait = waits.remove(at);
+                if waits.is_empty() {
+                    self.output_waits.remove(&job);
+                }
+                let status = self.store.job(job).map_or(JobStatus::Running, |info| info.status);
+                self.answer_output(wait.call, wait.session, job, status);
+            }
         }
     }
 
@@ -358,8 +426,12 @@ impl Server {
 
     fn call(&mut self, laptop: Id, call: CallId, request: Request) {
         self.owners.insert(call, laptop);
+        // Still being answered: the result goes to this laptop when it is there.
+        if self.pending.contains(&call) {
+            return;
+        }
         if let Some(record) = self.store.call(call) {
-            return self.call_again(call, record);
+            return self.call_again(call, record, Some(&request));
         }
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
@@ -384,8 +456,20 @@ impl Server {
                 let (jobs, more) = self.list_jobs(ended_since, page.unwrap_or(0));
                 Outcome::Done(Reply::Jobs { jobs, more })
             }
-            // Answered by the tools' handlers, which come later.
-            Request::Tool { .. } | Request::ProjectContext { .. } | Request::ListDir { .. } => Outcome::Failed { message: "Not supported yet.".into() },
+            Request::Tool { session, dir, name, input } => return self.tool(call, session, dir, &name, &input),
+            Request::ProjectContext { dir } => {
+                let kapelle = self.config.kapelle.clone();
+                return self.off_task(call, move || {
+                    let files = context::instructions(Path::new(&dir));
+                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle) }), None)
+                });
+            }
+            Request::ListDir { path } => {
+                return self.off_task(call, move || match context::list_dir(&path) {
+                    Ok((path, folders)) => (Outcome::Done(Reply::Dir { path, folders }), None),
+                    Err(message) => (Outcome::Failed { message }, None),
+                });
+            }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
                 Ok((bytes, ended)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -402,6 +486,7 @@ impl Server {
     fn cancel(&mut self, call: CallId) {
         // A foreground call waiting here is stopped whatever the store says, or can't say.
         let waiting = self.foreground.iter().find(|(_, waiting)| **waiting == call).map(|(job, _)| *job);
+        let waiting = waiting.or_else(|| self.bash.iter().find(|(_, waiting)| waiting.call == call).map(|(job, _)| *job));
         let job = match (waiting, self.store.call(call)) {
             (Some(job), _) => Some(job),
             // Answered already, a background job's start among them.
@@ -418,23 +503,34 @@ impl Server {
         }
     }
 
-    /// A call this service has seen before is never run again.
-    fn call_again(&mut self, call: CallId, record: CallRecord) {
+    /// A call this service has seen before is never run again. `request` is the call as sent again,
+    /// if this build knows it: a Bash call is answered as one.
+    fn call_again(&mut self, call: CallId, record: CallRecord, request: Option<&Request>) {
+        let bash = match request {
+            Some(Request::Tool { session, name, input, .. }) if name == "Bash" => Some((*session, bash::timeout_of(input))),
+            _ => None,
+        };
         match record {
             CallRecord { result: Some(outcome), .. } => self.send_result(call, outcome),
             // Its result has gone; its id is kept longer, so it isn't run again.
             CallRecord { expired: true, .. } => self.send_result(call, Outcome::Expired),
-            // A foreground call whose job still runs, maybe from before a restart: answered when it ends.
-            CallRecord { job: Some(job), result: None, .. } if self.running.contains(&job) => {
-                self.foreground.insert(job, call);
-            }
-            CallRecord { job: Some(job), result: None, .. } => {
-                let outcome = match self.store.job(job) {
-                    Some(info) if !matches!(info.status, JobStatus::Running | JobStatus::Lost { .. }) => self.finished(info),
-                    _ => Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() },
-                };
-                self.deliver(call, outcome);
-            }
+            // A foreground call whose job still runs, from before a restart: answered when it ends.
+            CallRecord { job: Some(job), result: None, .. } if self.running.contains(&job) => match bash {
+                Some((session, timeout)) => self.wait_for_bash(call, session, job, timeout),
+                None => {
+                    self.foreground.insert(job, call);
+                }
+            },
+            CallRecord { job: Some(job), result: None, .. } => match self.store.job(job) {
+                Some(info) if !matches!(info.status, JobStatus::Running | JobStatus::Lost { .. }) => match bash {
+                    Some((session, _)) => self.answer_bash(call, session, info),
+                    None => {
+                        let outcome = self.finished(info);
+                        self.deliver(call, outcome);
+                    }
+                },
+                _ => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
+            },
             CallRecord { job: None, cancelled: true, .. } => self.deliver(call, Outcome::Failed { message: CANCELLED.into() }),
             CallRecord { job: None, .. } => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
         }
@@ -476,8 +572,18 @@ impl Server {
         }
     }
 
-    fn job_ended(&mut self, info: JobInfo) {
+    fn job_ended(&mut self, mut info: JobInfo) {
         self.running.remove(&info.id);
+        // A Bash call's timeout may have moved it to the background as it ended.
+        if let Some(stored) = self.store.job(info.id) {
+            info.foreground = stored.foreground;
+        }
+        if let Some(wait) = self.bash.remove(&info.id) {
+            self.answer_bash(wait.call, wait.session, info.clone());
+        }
+        for wait in self.output_waits.remove(&info.id).unwrap_or_default() {
+            self.answer_output(wait.call, wait.session, info.id, info.status.clone());
+        }
         for client in self.clients.values() {
             let _ = client.out.send(Out::Ended(info.clone()));
         }
@@ -493,6 +599,175 @@ impl Server {
             let now = self.config.clock.now();
             self.sweep_at = Some((now.div_euclid(HOUR_MS) + 1) * HOUR_MS);
         }
+    }
+
+    /// Answers a call on one of tokio's blocking threads: `answer` gives the outcome, and for a
+    /// JobOutput call how far it read.
+    fn off_task(&mut self, call: CallId, answer: impl FnOnce() -> (Outcome, Option<ReadTo>) + Send + 'static) {
+        self.pending.insert(call);
+        let events = self.events.clone();
+        tokio::task::spawn_blocking(move || {
+            let (outcome, read) = answer();
+            let _ = events.send(Event::Answered { call, outcome, read });
+        });
+    }
+
+    /// Sends `event` after `wait`, unless the returned guard is dropped first.
+    fn after(&self, wait: Duration, event: Event) -> AbortOnDrop {
+        let events = self.events.clone();
+        AbortOnDrop(spawn_local(async move {
+            sleep(wait).await;
+            let _ = events.send(event);
+        }))
+    }
+
+    fn tool(&mut self, call: CallId, session: Id, dir: String, name: &str, input: &str) {
+        let done = |out: ToolOutput| Outcome::Done(Reply::Tool(out));
+        let input: serde_json::Value = match serde_json::from_str(input) {
+            Ok(input) => input,
+            Err(err) => return self.deliver(call, done(ToolOutput::error(format!("<tool_use_error>The tool's input isn't JSON: {err}</tool_use_error>")))),
+        };
+        if name == "Bash" {
+            return self.start_bash(call, session, dir, &input);
+        }
+        if let Some(job_call) = bash::job_call(name, &input) {
+            return match job_call {
+                Ok(job_call) => self.job_tool(call, session, &dir, job_call),
+                Err(out) => self.deliver(call, done(out)),
+            };
+        }
+        // Noted before it runs: one sent again after a restart isn't run twice.
+        if let Err(err) = self.store.note_call(call, self.config.clock.now()) {
+            log::error!("remote: couldn't note call {call}: {err}");
+        }
+        let (records, name) = (self.records.clone(), name.to_owned());
+        self.off_task(call, move || {
+            let ctx = ToolContext { session, dir: Path::new(&dir), records: &records };
+            // Claude Code's words for a tool it doesn't have.
+            let out = run_file_tool(&name, &input, &ctx).unwrap_or_else(|| ToolOutput::error(format!("<tool_use_error>Error: No such tool available: {name}</tool_use_error>")));
+            (done(out), None)
+        });
+    }
+
+    /// The file keeping a tool session's shell folder.
+    fn cwd_file(&self, session: Id) -> std::path::PathBuf {
+        self.config.paths.remote_shells().join(format!("{session}.cwd"))
+    }
+
+    fn log_of(&self, job: JobId) -> std::path::PathBuf {
+        self.config.paths.job_logs().join(format!("{job}.log"))
+    }
+
+    /// A Bash call is a job: a background one is answered at once, a foreground one when it ends
+    /// or at its timeout.
+    fn start_bash(&mut self, call: CallId, session: Id, dir: String, input: &serde_json::Value) {
+        let failed = |message: String| Outcome::Done(Reply::Tool(ToolOutput::error(message)));
+        let bash = match bash::parse(input) {
+            Ok(bash) => bash,
+            Err(out) => return self.deliver(call, Outcome::Done(Reply::Tool(out))),
+        };
+        let shells = self.config.paths.remote_shells();
+        if let Err(err) = ensure_private_dir(&shells) {
+            return self.deliver(call, failed(format!("Couldn't keep the shell's folder in {}: {err}", shells.display())));
+        }
+        let cwd_file = self.cwd_file(session);
+        let runs = if bash.background { bash::wrap_background(&bash.command, &cwd_file, &dir) } else { bash::wrap(&bash.command, &cwd_file, &dir) };
+        let script = Script { command: &bash.command, runs: &runs };
+        let info = match self.jobs.start_script(&dir, script, &bash.label, Some(session), !bash.background, Some(call)) {
+            Ok(info) => info,
+            Err(message) => return self.deliver(call, failed(message)),
+        };
+        self.running.insert(info.id);
+        if bash.background {
+            self.deliver(call, Outcome::Done(Reply::Tool(bash::background_started(info.id))));
+        } else {
+            self.wait_for_bash(call, session, info.id, bash.timeout);
+        }
+    }
+
+    fn wait_for_bash(&mut self, call: CallId, session: Id, job: JobId, timeout: Duration) {
+        self.pending.insert(call);
+        let deadline = self.after(timeout, Event::BashTimeout { job });
+        self.bash.insert(job, BashWait { call, session, timeout, _deadline: deadline });
+    }
+
+    /// A foreground Bash call's answer, from its job's log, once the job has ended.
+    fn answer_bash(&mut self, call: CallId, session: Id, info: JobInfo) {
+        let (log, cwd_file) = (self.log_of(info.id), self.cwd_file(session));
+        self.off_task(call, move || (Outcome::Done(Reply::Tool(bash::finished(&info, &log, &cwd_file))), None));
+    }
+
+    /// A foreground Bash call still running at its timeout: its job goes on in the background, and
+    /// the call is answered with what it wrote so far.
+    fn bash_timed_out(&mut self, job: JobId) {
+        let Some(wait) = self.bash.remove(&job) else { return };
+        self.jobs.to_background(job);
+        let log = self.log_of(job);
+        self.off_task(wait.call, move || (Outcome::Done(Reply::Tool(bash::moved_to_background(&log, wait.timeout, job))), None));
+    }
+
+    fn job_tool(&mut self, call: CallId, session: Id, dir: &str, job_call: JobCall) {
+        let done = |out: ToolOutput| Outcome::Done(Reply::Tool(out));
+        let known = |job: Result<JobId, String>| match job {
+            Ok(job) => self.store.job(job).ok_or_else(|| bash::no_job(&job.to_string())),
+            Err(given) => Err(bash::no_job(&given)),
+        };
+        match job_call {
+            JobCall::Output { job, wait } => {
+                let info = match known(job) {
+                    Ok(info) => info,
+                    Err(out) => return self.deliver(call, done(out)),
+                };
+                match wait {
+                    Some(wait) if self.running.contains(&info.id) => {
+                        self.pending.insert(call);
+                        let deadline = self.after(wait, Event::OutputTimeout { job: info.id, call });
+                        self.output_waits.entry(info.id).or_default().push(OutputWait { call, session, _deadline: deadline });
+                    }
+                    _ => self.answer_output(call, session, info.id, info.status),
+                }
+            }
+            JobCall::Stop { job } => {
+                let out = match known(job) {
+                    Ok(info) if self.running.contains(&info.id) => {
+                        self.jobs.stop(info.id);
+                        bash::stopped(info.id)
+                    }
+                    Ok(info) => bash::already_ended(info.id, &info.status),
+                    Err(out) => out,
+                };
+                self.deliver(call, done(out));
+            }
+            JobCall::List => {
+                let jobs = self.jobs_in(dir);
+                self.deliver(call, done(bash::jobs_list(dir, &jobs)));
+            }
+        }
+    }
+
+    /// A JobOutput answer: the job's output since `session` last read it.
+    fn answer_output(&mut self, call: CallId, session: Id, job: JobId, status: JobStatus) {
+        let from = self.read_to.get(&(session, job)).copied().unwrap_or(0);
+        let log = self.log_of(job);
+        self.off_task(call, move || {
+            let (out, to) = bash::job_output(&log, from, &status, job);
+            (Outcome::Done(Reply::Tool(out)), Some(ReadTo { session, job, to }))
+        });
+    }
+
+    /// The jobs of the project in `dir`, newest first, `bash::JOBS_LISTED` at most: the background
+    /// ones and those running. A foreground call that ended was a call, not a job to list.
+    fn jobs_in(&self, dir: &str) -> Vec<JobInfo> {
+        let mut found = Vec::new();
+        for page in 0.. {
+            let (jobs, more) = self.store.jobs_page(None, page);
+            found.extend(jobs.into_iter().filter(|job| job.dir == dir && (!job.foreground || self.running.contains(&job.id))));
+            if !more || found.len() >= bash::JOBS_LISTED {
+                break;
+            }
+        }
+        found.truncate(bash::JOBS_LISTED);
+        found
     }
 
     fn sweep_if_due(&mut self) {

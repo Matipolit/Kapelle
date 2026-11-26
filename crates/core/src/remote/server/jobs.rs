@@ -69,6 +69,12 @@ impl Jobs {
     /// Starts `command` in `dir` for `call`. Foreground and background jobs run alike; only the
     /// caller waits differently.
     pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
+        self.start_script(dir, Script { command, runs: command }, label, thread, foreground, call)
+    }
+
+    /// Starts a job that runs `script.runs` and is known as `script.command`.
+    pub fn start_script(&mut self, dir: &str, script: Script, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
+        let Script { command, runs } = script;
         if !Path::new(dir).is_dir() {
             return Err(format!("No folder {dir} on this machine."));
         }
@@ -98,7 +104,7 @@ impl Jobs {
         }
         let spawned = Command::new("bash")
             .arg("-lc")
-            .arg(command)
+            .arg(runs)
             .current_dir(dir)
             .process_group(0)
             .stdin(Stdio::null())
@@ -123,6 +129,13 @@ impl Jobs {
         let exit = async move { child.wait().await.ok() };
         self.keep(info.clone(), pid.unwrap_or(0), exit);
         Ok(info)
+    }
+
+    /// Makes a foreground job a background one: its end is then a background job's.
+    pub fn to_background(&self, job: JobId) {
+        if let Err(err) = self.store.set_background(job) {
+            log::error!("remote: couldn't note that job {job} runs in the background: {err}");
+        }
     }
 
     /// SIGTERM to the job's whole group, SIGKILL 5 s later to what is left of it. A job that has
@@ -208,6 +221,12 @@ impl Jobs {
     }
 }
 
+/// What a job runs: `runs`, the script given to bash, for `command`, what the job is listed as.
+pub struct Script<'a> {
+    pub command: &'a str,
+    pub runs: &'a str,
+}
+
 /// A job's output as it is written; see [`Jobs::watch`].
 pub struct JobOutput {
     pieces: mpsc::Receiver<(u64, Vec<u8>)>,
@@ -273,6 +292,10 @@ async fn guard(exit: impl Future<Output = Option<ExitStatus>>, pgid: i32, mut st
 /// Records how a job ended and says so.
 fn finish(store: &JobStore, logs: &Path, ended: &mpsc::UnboundedSender<JobInfo>, mut info: JobInfo, status: JobStatus) {
     info.status = status;
+    // It may have been moved to the background since it started.
+    if let Some(stored) = store.job(info.id) {
+        info.foreground = stored.foreground;
+    }
     info.output_bytes = std::fs::metadata(log_path(logs, info.id)).map_or(0, |meta| meta.len());
     // The process is gone, so the row no longer names it.
     if let Err(err) = store.put_job(&info, None) {
