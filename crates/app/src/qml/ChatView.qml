@@ -152,9 +152,12 @@ ColumnLayout {
             Connections {
                 target: Backend.chat
 
-                // Another thread's rows: start at its newest.
+                // Another thread's rows: start at its newest. Once the list
+                // has taken them in: this runs before it does (it still has
+                // the rows from before), and a jump made then is lost when
+                // it lays out the new ones, leaving the view up the thread.
                 function onModelReset() {
-                    list.positionViewAtBeginning()
+                    Qt.callLater(list.positionViewAtBeginning)
                 }
             }
 
