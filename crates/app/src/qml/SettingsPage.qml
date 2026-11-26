@@ -62,8 +62,11 @@ FormCard.FormCardPage {
         }
     }
 
+    // Only while this page is the top layer: with the import opened over
+    // it, Esc is the import's.
     Shortcut {
         sequences: [StandardKey.Cancel]
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 
