@@ -1,0 +1,6 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "compact", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "compact", "until": {"type": "result"}},
+  {"expect": {"type": "user"}}, {"replay": "compact", "until": {"type": "result"}},
+  {"expect": {"type": "user"}}, {"replay": "compact", "until": {"type": "result"}}
+]}

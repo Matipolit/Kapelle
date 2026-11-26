@@ -100,7 +100,7 @@ impl Service {
     /// Stops a thread that has no turn to interrupt.
     fn end_stopped(&mut self, thread: Id) {
         self.settle_items(thread, false);
-        self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+        self.append_note(thread, ItemBody::notice("Stopped."));
         self.stopped(thread);
         self.hold_queue(thread);
         self.sidebar_dirty = true;
@@ -119,7 +119,7 @@ impl Service {
             let stored = self.store.put_thread(known);
             self.check(stored);
         }
-        self.append_note(thread, ItemBody::Notice { text: LOST.into() });
+        self.append_note(thread, ItemBody::notice(LOST));
         match self.start_session(thread) {
             Ok(()) => {
                 if let (Some(text), Some(live)) = (text, self.live.get_mut(&thread))
@@ -155,7 +155,7 @@ impl Service {
         self.emit_background(thread);
         if stopping {
             // The agent ignored the stop and was ended for it.
-            self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+            self.append_note(thread, ItemBody::notice("Stopped."));
         } else {
             let detail = detail.trim();
             self.fail(
@@ -192,7 +192,7 @@ impl Service {
         let working: Vec<Id> = self.live.iter().filter(|(_, live)| live.working()).map(|(thread, _)| *thread).collect();
         for thread in working {
             self.settle_items(thread, false);
-            self.append_note(thread, ItemBody::Notice { text: "Stopped because Kapelle quit.".into() });
+            self.append_note(thread, ItemBody::notice("Stopped because Kapelle quit."));
         }
     }
 

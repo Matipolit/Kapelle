@@ -119,6 +119,10 @@ fn bring_to_rest(body: &mut ItemBody, completed: bool) -> bool {
             *state = ApprovalState::Cancelled;
             true
         }
+        ItemBody::Notice { working, .. } if *working => {
+            *working = false;
+            true
+        }
         _ => false,
     }
 }
@@ -130,6 +134,7 @@ fn changeable(body: &ItemBody) -> bool {
         ItemBody::ToolCall { status, .. } => *status == ToolStatus::Running,
         ItemBody::Question { state, .. } => *state == RequestState::Pending,
         ItemBody::Approval { state, .. } => *state == ApprovalState::Pending,
+        ItemBody::Notice { working, .. } => *working,
         _ => false,
     }
 }
@@ -492,7 +497,7 @@ impl Service {
         match outcome {
             TurnOutcome::Completed => {}
             TurnOutcome::Stopped => {
-                self.append_note(thread, ItemBody::Notice { text: "Stopped.".into() });
+                self.append_note(thread, ItemBody::notice("Stopped."));
                 self.stopped(thread);
             }
             TurnOutcome::Failed(message) => {
@@ -656,7 +661,7 @@ impl Service {
                 parent: None,
                 created_at: now,
                 updated_at: now,
-                body: ItemBody::Notice { text: "Kapelle ended while this was running.".into() },
+                body: ItemBody::notice("Kapelle ended while this was running."),
             };
             let stored = self.store.append_item(&notice);
             self.check(stored);

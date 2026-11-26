@@ -64,7 +64,7 @@ fn check_machine_reports_the_other_side() {
     let output = env.check(&mut env.kapelle(&["--check-machine", "fake-pc", "--profile", "t"]));
     let text = stdout(&output);
     assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(text.lines().next(), Some("Kapelle 0.1.0 on fake-pc"), "{text}");
+    assert_eq!(text.lines().next(), Some(concat!("Kapelle ", env!("CARGO_PKG_VERSION"), " on fake-pc")), "{text}");
     assert!(text.lines().any(|line| line.starts_with("machine ")), "{text}");
     assert!(text.lines().any(|line| line.starts_with("lingering: ")), "{text}");
 }

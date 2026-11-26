@@ -82,7 +82,7 @@ fn stop_adds_a_notice_and_keeps_the_session() {
     h.send(send(t, h.project(), "sleep"));
     h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::ToolCall { .. })));
     h.send(Command::Stop { thread: t });
-    h.wait(|e| matches!(e, Event::ItemAdded { item } if item.body == ItemBody::Notice { text: "Stopped.".into() }));
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if item.body == ItemBody::notice("Stopped.")));
     let view = h.wait_thread(t, |v| v.state == ThreadState::Active);
     assert!(!view.failed);
     assert!(!h.history().iter().any(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Error { .. }))));
@@ -105,7 +105,7 @@ fn an_ignored_stop_still_ends_the_turn() {
     // It was the user who stopped it: no failure, no error.
     assert!(!view.failed);
     let items = items(&h, t);
-    assert_eq!(items.last().unwrap().body, ItemBody::Notice { text: "Stopped.".into() });
+    assert_eq!(items.last().unwrap().body, ItemBody::notice("Stopped."));
     assert!(!items.iter().any(|i| matches!(i.body, ItemBody::Error { .. })));
     // The tool that was running isn't left running.
     assert!(!items.iter().any(|i| matches!(i.body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Running, .. })));
@@ -123,7 +123,7 @@ fn stopping_also_ends_background_work() {
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     eventually("the agent's stdin is closed", || closed_processes(&h) == 1);
     let items = items(&h, t);
-    assert_eq!(items.iter().filter(|i| i.body == ItemBody::Notice { text: "Stopped.".into() }).count(), 1);
+    assert_eq!(items.iter().filter(|i| i.body == ItemBody::notice("Stopped.")).count(), 1);
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn a_lost_session_starts_fresh_with_the_notice() {
             ItemBody::UserMessage { text: "a".into() },
             ItemBody::AssistantMessage { text: "one".into(), streaming: false },
             ItemBody::UserMessage { text: "b".into() },
-            ItemBody::Notice { text: LOST.into() },
+            ItemBody::notice(LOST),
             ItemBody::AssistantMessage { text: "one".into(), streaming: false },
         ]
     );
@@ -186,7 +186,7 @@ fn quitting_stops_working_threads() {
     assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
     let store = Store::open(&h.database()).unwrap();
     let items = store.items(t).unwrap();
-    assert_eq!(items.last().unwrap().body, ItemBody::Notice { text: "Stopped because Kapelle quit.".into() });
+    assert_eq!(items.last().unwrap().body, ItemBody::notice("Stopped because Kapelle quit."));
     assert!(matches!(&items[1].body, ItemBody::AssistantMessage { text, streaming: false } if !text.is_empty()), "{items:?}");
 }
 
@@ -238,7 +238,7 @@ fn what_an_unclean_end_left_running_is_brought_to_rest() {
     assert_eq!(bodies[2], ItemBody::AssistantMessage { text: "half a rep".into(), streaming: false });
     assert!(matches!(bodies[3], ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Failed, .. }), "{bodies:?}");
     assert!(matches!(bodies[4], ItemBody::Question { state: kapelle_core::model::RequestState::Cancelled, .. }), "{bodies:?}");
-    assert_eq!(bodies[5], ItemBody::Notice { text: "Kapelle ended while this was running.".into() });
+    assert_eq!(bodies[5], ItemBody::notice("Kapelle ended while this was running."));
     assert_eq!(bodies.len(), 6);
     // Once: opening it again changes nothing more.
     assert_eq!(items(&h, t).len(), 6);
