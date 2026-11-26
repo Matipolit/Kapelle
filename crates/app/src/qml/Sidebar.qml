@@ -29,6 +29,18 @@ ColumnLayout {
             Backend.renameThread(target, title)
     }
 
+    QQC2.ToolButton {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.smallSpacing
+        icon.name: "document-new"
+        text: "New scratch chat"
+        onClicked: Backend.newScratchChat()
+
+        QQC2.ToolTip.text: "A chat in a folder of its own, in no project"
+        QQC2.ToolTip.visible: hovered
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
     QQC2.ScrollView {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -65,6 +77,7 @@ ColumnLayout {
                         required property string title
                         required property bool open
                         required property int color
+                        required property bool scratch
 
                         width: ListView.view.width
                         onClicked: Backend.toggleFold(row_id)
@@ -114,7 +127,8 @@ ColumnLayout {
 
                         TapHandler {
                             acceptedButtons: Qt.RightButton
-                            onTapped: projectMenu.show(projectRow.row_id, projectRow.project, projectRow.title, projectRow.color)
+                            onTapped: projectRow.scratch ? scratchMenu.show(projectRow.project)
+                                                         : projectMenu.show(projectRow.row_id, projectRow.project, projectRow.title, projectRow.color)
                         }
                     }
                 }
@@ -339,6 +353,24 @@ ColumnLayout {
                 const thread = threadMenu.thread
                 confirm.ask("Delete this thread?", "Its history in Kapelle is removed.", "Delete", () => Backend.deleteThread(thread))
             }
+        }
+    }
+
+    // Scratch's: it can't be renamed, recoloured or removed.
+    QQC2.Menu {
+        id: scratchMenu
+
+        property string project: ""
+
+        function show(project) {
+            scratchMenu.project = project
+            popup()
+        }
+
+        QQC2.MenuItem {
+            text: "New scratch chat"
+            icon.name: "list-add"
+            onTriggered: Backend.newThread(scratchMenu.project)
         }
     }
 
