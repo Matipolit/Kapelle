@@ -173,17 +173,20 @@ fn a_new_project_is_made_for_a_folder_kapelle_lacks() {
     chat(&t3, "t-f", "p-garden", payload("Plan the beds", "2026-10-01T09:00:00.000Z"));
     chat(&t3, "t-g", "p-gone", payload("Lost", "2026-10-02T09:00:00.000Z"));
 
-    let (count, failed) = import(&h, &["t-f", "t-g"]);
-    assert_eq!(count, 1);
-    assert_eq!(failed, [ImportFailure { title: "Lost".into(), message: format!("Its folder {} no longer exists.", gone.display()) }]);
+    assert_eq!(import(&h, &["t-f", "t-g"]), (2, Vec::new()));
     assert!(h.history().iter().any(|e| matches!(e, Event::T3ImportProgress { done: 2, total: 2 })));
     let f = imported(&h, "t-f").thread;
     let (projects, threads) = h.sidebar();
     let project = projects.iter().find(|project| project.id == f.project).expect("the thread's project");
     assert_eq!((project.title.as_str(), project.path.as_path(), project.scratch), ("Garden", other.path(), false));
     assert!(project.color.is_some());
-    assert_eq!(projects.len(), 2, "{projects:?}");
-    assert_eq!(threads.len(), 1);
+    // A chat whose folder and project are both gone (a project moved on
+    // disk) goes to Scratch, and nothing is made for its folder.
+    let g = imported(&h, "t-g").thread;
+    assert_eq!((g.project, g.folder), (h.scratch(), None));
+    assert!(!gone.exists());
+    assert_eq!(projects.len(), 3, "{projects:?}");
+    assert_eq!(threads.len(), 2);
 }
 
 #[test]

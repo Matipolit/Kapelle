@@ -147,7 +147,8 @@ instead, with no folder of its own (for a scratch chat: Scratch, folder
 unset, so it gets a fresh one on its next message), so nothing is made
 for a folder that doesn't exist. *(My call. Its Claude session, if any,
 was keyed to the old folder and won't resume; the history handover takes
-over.)*
+over.)* If its project's root is gone too (a project moved on disk), it
+goes to Scratch, folder unset, rather than failing.
 
 ### The thread
 
