@@ -3,6 +3,16 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.4.1 — 2026-11-26
+
+- Import from T3 Code (Settings, or an empty sidebar): T3's chats listed
+  by project, the ticked ones brought in as threads with their tool calls,
+  subagents' work and attachments, once each; T3's database is only read.
+  Claude chats carry on in a copy of their Claude Code session; Codex
+  chats are for reading for now.
+- A thread's history handed to a new session says so in words that fit
+  threads that never had one.
+
 ## 0.4.0 — 2026-11-26
 
 - Ctrl+V with an image on the clipboard adds it to the message, shown
