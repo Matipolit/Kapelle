@@ -62,7 +62,7 @@ fn listed(h: &Harness) -> Vec<ChatInfo> {
 
 /// Imports `chats`; what the import said when done.
 fn import(h: &Harness, chats: &[&str]) -> (usize, Vec<ImportFailure>) {
-    h.send(Command::ImportT3Chats { chats: chats.iter().map(|id| id.to_string()).collect() });
+    h.send(Command::ImportT3Chats { chats: chats.iter().map(|id| id.to_string()).collect(), profile: None });
     match h.wait(|e| matches!(e, Event::T3ImportDone { .. })) {
         Event::T3ImportDone { imported, failed } => (imported, failed),
         _ => unreachable!(),
@@ -174,6 +174,34 @@ fn a_chat_whose_folder_is_gone() {
     let (projects, _) = h.sidebar();
     assert_eq!(projects.len(), 2, "{projects:?}");
     assert!(projects.iter().any(|project| project.id == h.scratch() && project.scratch));
+}
+
+#[test]
+fn what_an_import_makes_goes_into_the_profile_shown() {
+    let h = Harness::new("turn");
+    h.send(Command::AddProfile { name: "Work".into() });
+    h.send(Command::AddProfile { name: "Personal".into() });
+    let Event::Settings { settings } = h.wait(|e| matches!(e, Event::Settings { settings } if settings.profiles.len() == 2)) else { unreachable!() };
+    let personal = settings.profiles[1].id;
+    let other = tempfile::tempdir().unwrap();
+    let t3 = T3Home::new(&h.t3_home());
+    t3.project("p-kap", "Kapelle in T3", &h.project_dir());
+    t3.project("p-garden", "Garden", other.path());
+    t3.project("p-none", "Loose ends", &h.t3_home().join("scratch"));
+    chat(&t3, "t-a", "p-kap", payload("Known project", "2026-10-01T09:00:00.000Z"));
+    chat(&t3, "t-f", "p-garden", payload("Plan the beds", "2026-10-02T09:00:00.000Z"));
+    chat(&t3, "t-s", "p-none", payload("Scratch", "2026-10-03T09:00:00.000Z"));
+    h.send(Command::ImportT3Chats { chats: vec!["t-a".into(), "t-f".into(), "t-s".into()], profile: Some(personal) });
+    h.wait(|e| matches!(e, Event::T3ImportDone { .. }));
+    let garden = imported(&h, "t-f").thread.project;
+    let (projects, _) = h.sidebar();
+    let profile_of = |id| projects.iter().find(|project| project.id == id).unwrap().profile;
+    // The project Kapelle had stays where it was; the one made, and the
+    // scratch chat, are in the profile shown.
+    assert_eq!(profile_of(h.project()), None);
+    assert_eq!(profile_of(garden), Some(personal));
+    assert_eq!(imported(&h, "t-s").thread.profile, Some(personal));
+    assert_eq!(imported(&h, "t-a").thread.profile, None);
 }
 
 #[test]

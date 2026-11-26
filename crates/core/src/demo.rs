@@ -19,7 +19,7 @@ const DAY: Ts = 86_400_000;
 /// one of them settled. Returns the project's and the long thread's ids.
 pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
     let project =
-        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false };
+        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None };
     store.put_project(&project)?;
     let thread = |title: &str, at: Ts, settled: bool| Thread {
         id: Id::new(),
@@ -38,6 +38,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         folder: None,
         imported: None,
         fork_session: false,
+        profile: None,
     };
     let item = |thread: Id, parent: Option<Id>, at: Ts, body: ItemBody| Item { id: Id::new(), thread, parent, created_at: at, updated_at: at, body };
 
