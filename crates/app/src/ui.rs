@@ -802,6 +802,8 @@ impl Ui {
                     self.refresh_background();
                 }
             }
+            // No window asks for these yet.
+            Event::T3Chats { .. } | Event::T3Unavailable { .. } | Event::T3ImportProgress { .. } | Event::T3ImportDone { .. } => {}
         }
     }
 

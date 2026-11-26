@@ -12,6 +12,7 @@ use crate::model::{
     BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
     ThreadState,
 };
+use crate::t3::ChatInfo;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -72,6 +73,11 @@ pub enum Command {
     ListCommands { project: Id },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
+    /// T3 Code's chats, to choose some to import.
+    ListT3Chats,
+    /// Imports T3 Code's chats `chats` (their ids), one after another;
+    /// those already imported are left out.
+    ImportT3Chats { chats: Vec<String> },
     Shutdown,
 }
 
@@ -163,6 +169,22 @@ pub enum Event {
     Commands { project: Id, commands: Vec<SlashCommand> },
     /// What a thread's agent runs in the background now.
     Background { thread: Id, tasks: Vec<BackgroundTask> },
+    /// T3 Code's chats, newest first, those already imported marked.
+    T3Chats { chats: Vec<ChatInfo> },
+    /// T3 Code's chats can't be read: no database, or one laid out otherwise.
+    T3Unavailable { message: String },
+    /// `done` of the `total` chats being imported are imported or failed.
+    T3ImportProgress { done: usize, total: usize },
+    /// The import is over: `imported` chats came in, `failed` didn't.
+    T3ImportDone { imported: usize, failed: Vec<ImportFailure> },
+}
+
+/// A chat the import couldn't bring in, and why.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFailure {
+    pub title: String,
+    pub message: String,
 }
 
 #[cfg(test)]
@@ -223,12 +245,14 @@ mod tests {
             Command::ListCommands { project: id() },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
+            Command::ListT3Chats,
+            Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()] },
             Command::Shutdown,
         ];
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 27);
         commands.iter().for_each(round_trip);
     }
 
@@ -339,10 +363,27 @@ mod tests {
                     started_at: 4,
                 }],
             },
+            Event::T3Chats {
+                chats: vec![ChatInfo {
+                    id: "t-1".into(),
+                    title: "Plan the beds".into(),
+                    project_title: "Garden".into(),
+                    folder: "/work/garden/wt".into(),
+                    project_root: "/work/garden".into(),
+                    scratch: false,
+                    provider: "codex".into(),
+                    last_activity_at: 7,
+                    items: 12,
+                    imported: true,
+                }],
+            },
+            Event::T3Unavailable { message: "No T3 Code database at /h/.t3/userdata/statev2.sqlite.".into() },
+            Event::T3ImportProgress { done: 3, total: 7 },
+            Event::T3ImportDone { imported: 6, failed: vec![ImportFailure { title: "Lost".into(), message: "Its folder /w no longer exists.".into() }] },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 18);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,

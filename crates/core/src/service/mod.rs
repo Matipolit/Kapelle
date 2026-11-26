@@ -26,8 +26,10 @@ use crate::model::{
 use crate::files;
 use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
+use crate::t3;
 
 mod handover;
+mod import;
 mod lifetime;
 mod queue;
 pub mod titles;
@@ -74,6 +76,8 @@ pub struct ServiceConfig {
     pub adapters: Vec<Arc<dyn Adapter>>,
     pub clock: Arc<dyn Clock>,
     pub timings: Timings,
+    /// T3 Code's home, whose chats can be imported: `t3::default_home()`.
+    pub t3_home: PathBuf,
 }
 
 /// Where events go. Called on the service's thread.
@@ -143,6 +147,11 @@ pub(crate) enum Internal {
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
     /// The commands the agent takes in a project's folder, or why not.
     Commands { project: Id, result: Result<Vec<SlashCommand>, AgentError> },
+    /// T3 Code's chats, or why they can't be read.
+    T3Listed { result: Result<Vec<t3::ChatInfo>, String> },
+    /// T3 Code's chat `id`, read and made into items for the thread chosen
+    /// for it, or why it couldn't be.
+    T3Read { id: String, result: Result<Box<import::Read>, String> },
 }
 
 pub(crate) struct Service {
@@ -175,6 +184,9 @@ pub(crate) struct Service {
     /// What the clock said when the sidebar was last sent.
     sidebar_sent_at: Cell<Ts>,
     next_epoch: u64,
+    t3_home: PathBuf,
+    /// The import from T3 Code under way.
+    importing: Option<import::Importing>,
 }
 
 impl Service {
@@ -233,6 +245,8 @@ impl Service {
             sidebar_dirty: false,
             sidebar_sent_at: Cell::new(Ts::MIN),
             next_epoch: 1,
+            t3_home: config.t3_home,
+            importing: None,
         })
     }
 
@@ -294,6 +308,8 @@ impl Service {
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
             Command::ListCommands { project } => self.list_commands(project),
             Command::SetTextSize { size } => self.set_text_size(size),
+            Command::ListT3Chats => self.list_t3_chats(),
+            Command::ImportT3Chats { chats } => self.import_t3_chats(chats),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -314,6 +330,8 @@ impl Service {
                 Ok(raw) => self.titled(thread, replace, raw),
                 Err(err) => log::warn!("no title was written: {err}"),
             },
+            Internal::T3Listed { result } => self.t3_listed(result),
+            Internal::T3Read { id, result } => self.t3_read(id, result),
         }
     }
 
