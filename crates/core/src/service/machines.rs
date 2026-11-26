@@ -85,7 +85,6 @@ impl Machines {
 
 impl Service {
     /// The link to the machine with the id `machine`, started the first time.
-    #[expect(dead_code, reason = "the tool calls of sessions on PC projects will go through it")]
     pub(crate) fn link(&mut self, machine: Id) -> Result<LinkHandle, String> {
         let name = self.config.machines.iter().find(|known| known.id == Some(machine)).map(|known| known.name.clone());
         let name = name.ok_or_else(|| "This project's machine isn't in Kapelle's settings any more.".to_owned())?;

@@ -403,8 +403,13 @@ impl Service {
         };
         let started_with = (known.model.clone(), known.permission_mode);
         let owes_history = spec.resume.is_none();
+        let remote = self.remote_machine_of(known.project).is_some();
         let (events, mut receiver) = unbounded_channel();
         let handle = adapter.start(spec, events)?;
+        // Its tools are the `kapelle` ones, reached by a bridge that shows this.
+        if remote {
+            self.mcp_token_for(thread);
+        }
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let internal = self.internal.clone();

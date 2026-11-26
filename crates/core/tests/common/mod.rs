@@ -286,6 +286,16 @@ impl Harness {
         self.handle.as_ref().expect("the service is running").send(command);
     }
 
+    /// Where the service listens for the `kapelle` MCP tools' bridges.
+    pub fn mcp_socket(&self) -> PathBuf {
+        self.dir.path().join("run/mcp.sock")
+    }
+
+    /// The token a bridge for `thread`'s session shows.
+    pub fn mcp_token(&self, thread: Id) -> String {
+        self.handle.as_ref().expect("the service is running").mcp_token(thread)
+    }
+
     /// The next event `wanted` accepts, of those not looked at yet.
     pub fn wait(&self, wanted: impl Fn(&Event) -> bool) -> Event {
         let deadline = Instant::now() + PATIENCE;

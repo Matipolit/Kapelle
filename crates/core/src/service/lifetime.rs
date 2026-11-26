@@ -109,6 +109,7 @@ impl Service {
     /// The conversation a thread's process was to carry on is gone. A new
     /// one is started in its place, and says so.
     pub(super) fn session_missing(&mut self, thread: Id) {
+        self.drop_mcp_token(thread);
         let Some(live) = self.live.get_mut(&thread) else { return };
         // The process that found nothing is ending by itself.
         live.session = None;
@@ -149,6 +150,7 @@ impl Service {
     /// A thread's process is gone.
     pub(super) fn session_exited(&mut self, thread: Id, detail: String) {
         self.persist();
+        self.drop_mcp_token(thread);
         let Some(live) = self.live.get_mut(&thread) else { return };
         let (was_working, stopping) = (live.working(), live.stopping);
         if !was_working {

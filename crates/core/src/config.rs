@@ -68,6 +68,12 @@ impl Paths {
         self.runtime_dir.join("remote.sock")
     }
 
+    /// The socket the service listens on for `kapelle --mcp-bridge`, Claude Code's way to the
+    /// `kapelle` tools.
+    pub fn mcp_socket(&self) -> PathBuf {
+        self.runtime_dir.join("mcp.sock")
+    }
+
     /// Held by the running service, so only one runs per data (`--data`).
     pub fn remote_lock(&self) -> PathBuf {
         self.runtime_dir.join("remote.lock")
@@ -302,6 +308,7 @@ mod tests {
         assert_eq!(default.runtime_dir, run.join("kapelle/default"));
         assert_eq!(default.remote_socket(), run.join("kapelle/default/remote.sock"));
         assert_eq!(default.remote_lock(), run.join("kapelle/default/remote.lock"));
+        assert_eq!(default.mcp_socket(), run.join("kapelle/default/mcp.sock"));
         let other = Paths::for_data_in("t", Some(run.clone()));
         assert_eq!(other.remote_socket(), run.join("kapelle/t/remote.sock"));
         assert!(other.remote_database().ends_with("kapelle/profiles/t/remote.sqlite"));
