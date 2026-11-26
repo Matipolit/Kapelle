@@ -230,13 +230,11 @@ fn pc_session_resume_fetches_context_too() {
     let argvs = session_argvs(&h.log());
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
-    // The whole prompt again, the instructions with it.
+    // The whole prompt again, the instructions with it: the same as the first process's.
     let prompt = value_of(&argvs[1], "--append-system-prompt");
     assert!(prompt.ends_with(&format!("Contents of {}:\n\nUse tabs.\n", folder.join("CLAUDE.md").display())), "{prompt}");
-    // As the first process's, but for the GPUs: the PC may have found their names only since.
-    let after_gpus = |prompt: &str| prompt.split_once(" CPUs), in the folder ").map(|(_, rest)| rest.to_owned());
-    assert_eq!(after_gpus(prompt), after_gpus(value_of(&argvs[0], "--append-system-prompt")));
     assert!(prompt.starts_with(&format!("{KAPELLE_PROMPT}\n\n{FIRST} (")), "{prompt}");
+    assert_eq!(prompt, value_of(&argvs[0], "--append-system-prompt"));
     assert_eq!(user_texts(&h.log()), ["One.", "Three."]);
 }
 

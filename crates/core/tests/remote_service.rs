@@ -447,6 +447,36 @@ async fn status_describes_the_machine() {
 }
 
 #[tokio::test]
+async fn a_project_context_waits_for_the_gpu_names() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        // Found a second after the service starts.
+        config.find_gpus = Arc::new(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            vec!["Test GPU".to_owned()]
+        });
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (status, context) = (call_id(), call_id());
+        w.send(&ToPc::Call { call: status, request: Request::Status }).await;
+        w.send(&ToPc::Call { call: context, request: Request::ProjectContext { dir: dir.path().to_str().unwrap().to_owned() } }).await;
+        let mut gpus = std::collections::HashMap::new();
+        while gpus.len() < 2 {
+            match r.result().await {
+                (call, Outcome::Done(Reply::Status(found) | Reply::ProjectContext { status: found, .. })) => gpus.insert(call, found.gpus),
+                other => panic!("{other:?}"),
+            };
+        }
+        // The status is answered at once, before the names are found; a project's context waits for them.
+        assert_eq!(gpus[&status], Vec::<String>::new());
+        assert_eq!(gpus[&context], ["Test GPU"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn only_one_service_per_profile() {
     local(async {
         let dir = tempfile::tempdir().unwrap();

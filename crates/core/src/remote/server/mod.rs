@@ -21,7 +21,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -75,6 +75,8 @@ pub struct ServerConfig {
     /// How long a Bash job moved to the background at its timeout may run there before it is
     /// stopped, as Claude Code stops its own. Jobs started in the background run until they end.
     pub background_limit: Duration,
+    /// Finds the GPUs' names; run once as the service starts, on a thread of its own.
+    pub find_gpus: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 impl ServerConfig {
@@ -89,6 +91,7 @@ impl ServerConfig {
             keep_days: 7,
             max_log_bytes: 1 << 30,
             background_limit: Duration::from_secs(30 * 60),
+            find_gpus: Arc::new(find_gpu_names),
         }
     }
 }
@@ -133,7 +136,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let store = Rc::new(JobStore::open(&paths.remote_database()).map_err(|err| ServeError::Store(err.to_string()))?);
     let (ended_sender, ended) = unbounded_channel();
     let mut jobs = Jobs::new(store.clone(), paths.job_logs(), config.clock.clone(), ended_sender);
-    find_gpus();
+    let gpus = find_gpus(config.find_gpus.clone());
     jobs.adopt_on_start();
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -163,6 +166,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         output_waits: HashMap::new(),
         moved: HashMap::new(),
         read_to: HashMap::new(),
+        gpus,
         idle_since: None,
         sweep_at: None,
     };
@@ -291,6 +295,8 @@ struct Server {
     moved: HashMap<JobId, AbortOnDrop>,
     /// How far each session has read each job's output with JobOutput.
     read_to: HashMap<(Id, JobId), u64>,
+    /// The GPUs' names, once they are found.
+    gpus: Arc<OnceLock<Vec<String>>>,
     /// Since when there has been no connection and no running job.
     idle_since: Option<Instant>,
     /// When to let go of old jobs and results next, by the clock: the whole hour after the first
@@ -450,7 +456,8 @@ impl Server {
         }
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
-            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle))),
+            // At once, with the GPUs found so far.
+            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default()))),
             Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
@@ -473,10 +480,12 @@ impl Server {
             }
             Request::Tool { session, dir, name, input } => return self.tool(call, session, dir, &name, &input),
             Request::ProjectContext { dir } => {
-                let kapelle = self.config.kapelle.clone();
+                let (kapelle, gpus) = (self.config.kapelle.clone(), self.gpus.clone());
                 return self.off_task(call, move || {
                     let files = context::instructions(Path::new(&dir));
-                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle) }), None)
+                    // The agent's prompt says which GPUs there are: it waits for them to be found
+                    // (seconds at most, once per service), on this thread, not the service's task.
+                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait()) }), None)
                 });
             }
             Request::ListDir { path } => {
@@ -999,36 +1008,35 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn machine_status(kapelle: &str) -> MachineStatus {
+fn machine_status(kapelle: &str, gpus: &[String]) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus() }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec() }
 }
 
-static GPUS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-
-/// Starts looking for the GPUs' names on a thread of its own (once per process); `gpus` has them when it's done.
-fn find_gpus() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("gpu-names".into()).spawn(|| {
-            let names = run_for_five_seconds("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
-                .map(|text| nvidia_names(&text))
-                .filter(|names| !names.is_empty())
-                .or_else(|| run_for_five_seconds("lspci", &["-mm"]).map(|text| lspci_gpus(&text)))
-                .unwrap_or_default();
-            let _ = GPUS.set(names);
-        });
-        if let Err(err) = spawned {
-            log::warn!("remote: couldn't start looking for GPUs: {err}");
-        }
+/// Runs `find` on a thread of its own; what it finds goes into the cell returned, empty if it can't run.
+fn find_gpus(find: Arc<dyn Fn() -> Vec<String> + Send + Sync>) -> Arc<OnceLock<Vec<String>>> {
+    let gpus = Arc::new(OnceLock::new());
+    let found = gpus.clone();
+    let spawned = std::thread::Builder::new().name("gpu-names".into()).spawn(move || {
+        let names = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find())).unwrap_or_default();
+        let _ = found.set(names);
     });
+    if let Err(err) = spawned {
+        log::warn!("remote: couldn't start looking for GPUs: {err}");
+        let _ = gpus.set(Vec::new());
+    }
+    gpus
 }
 
-/// The GPUs' names if they are found already, else none.
-fn gpus() -> Vec<String> {
-    GPUS.get().cloned().unwrap_or_default()
+/// The GPUs' names, from `nvidia-smi` or else `lspci`; none if neither finds any.
+fn find_gpu_names() -> Vec<String> {
+    run_for_five_seconds("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
+        .map(|text| nvidia_names(&text))
+        .filter(|names| !names.is_empty())
+        .or_else(|| run_for_five_seconds("lspci", &["-mm"]).map(|text| lspci_gpus(&text)))
+        .unwrap_or_default()
 }
 
 /// A program's output if it succeeds within 5 s; past that it is killed.
