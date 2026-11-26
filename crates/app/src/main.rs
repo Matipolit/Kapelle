@@ -1,3 +1,4 @@
+mod clipboard;
 mod instance;
 mod qml_cache;
 mod remote_modes;
