@@ -26,6 +26,8 @@ pub struct SessionSpec {
     pub permission_mode: PermissionMode,
     /// The provider's name for a conversation to carry on.
     pub resume: Option<String>,
+    /// Resume `resume` under a new name, leaving the original as it is.
+    pub fork: bool,
     /// The name a new conversation gets, where the provider lets us pick.
     pub new_session: Id,
 }

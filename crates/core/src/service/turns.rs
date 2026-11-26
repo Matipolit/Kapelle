@@ -206,6 +206,8 @@ impl Service {
             unsettled_at: None,
             context: None,
             folder: None,
+            imported: None,
+            fork_session: false,
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -388,6 +390,7 @@ impl Service {
             options: known.model.options.clone(),
             permission_mode: known.permission_mode,
             resume: known.session.clone(),
+            fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
         };
         let started_with = (known.model.clone(), known.permission_mode);
@@ -451,6 +454,8 @@ impl Service {
             AgentEvent::SessionStarted { session: name } => {
                 if let Some(known) = self.threads.get_mut(&thread) {
                     known.session = Some(name);
+                    // A fork is made once: from here on the thread carries on its own session.
+                    known.fork_session = false;
                     let stored = self.store.put_thread(known);
                     self.check(stored);
                     self.sidebar_dirty = true;
