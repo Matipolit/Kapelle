@@ -80,6 +80,12 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   the message, shown above the text until it is sent (× takes it out).
   Claude sees it as an image, and the thread keeps it; the files are kept
   under Kapelle's data folder (`pasted/`).
+- **Importing from T3 Code:** Import from T3 Code… in Settings (or on an
+  empty sidebar) lists T3's chats by project; the ticked ones come in as
+  threads, with their tool calls, subagents' work and attachments, once
+  each. T3's database is only read. A Claude chat carries on from where
+  T3 left it, in a copy of its Claude Code session; Codex chats are for
+  reading until Kapelle has Codex.
 - **Slash commands:** a message starting with `/` offers the commands and
   skills Claude Code takes in that project, and runs them. `/model`,
   `/effort`, `/clear` (a new thread) and `/rename` are carried out by

@@ -19,8 +19,9 @@ use std::collections::{HashMap, VecDeque};
 
 use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
+use kapelle_core::t3::ChatInfo;
 use kapelle_core::view::{self, ChatRow, ChatView, Folds, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
@@ -393,6 +394,19 @@ pub struct Session {
     background: Value,
     /// The sidebar is narrowed to the threads matching a filter.
     filtering: bool,
+    /// The open thread's provider isn't one Kapelle has (an imported Codex
+    /// chat): it can be read, not sent to.
+    thread_read_only: bool,
+    /// T3 Code's chats to import from (`ChatInfo[]`), newest first.
+    t3_chats: Value,
+    /// Why T3 Code's chats can't be read; empty when they can.
+    t3_problem: String,
+    t3_importing: bool,
+    /// How far the import is, while it runs.
+    t3_progress: String,
+    /// How the last import went: how many came in, then a line for each
+    /// chat that didn't.
+    t3_done: String,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -423,6 +437,12 @@ impl Session {
     qproperty!("commands", Member = commands, Notify = commands_changed);
     qproperty!("background", Member = background, Notify = background_changed);
     qproperty!("filtering", Member = filtering, Notify = filter_changed);
+    qproperty!("threadReadOnly", Member = thread_read_only, Notify = thread_changed);
+    qproperty!("t3Chats", Member = t3_chats, Notify = t3_changed);
+    qproperty!("t3Problem", Member = t3_problem, Notify = t3_changed);
+    qproperty!("t3Importing", Member = t3_importing, Notify = t3_changed);
+    qproperty!("t3Progress", Member = t3_progress, Notify = t3_changed);
+    qproperty!("t3Done", Member = t3_done, Notify = t3_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -444,6 +464,9 @@ impl Session {
 
     #[qsignal]
     fn problem_changed(&mut self);
+
+    #[qsignal]
+    fn t3_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -530,6 +553,8 @@ struct Ui {
     /// What each thread's agent runs in the background.
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     images: RefCell<Images>,
+    /// T3 Code's chats as last listed, for naming those an import failed.
+    t3_chats: RefCell<Vec<ChatInfo>>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -604,6 +629,23 @@ fn image_problem(body: &ImageBody) -> String {
     }
 }
 
+/// How far an import is.
+fn import_progress(done: usize, total: usize) -> String {
+    format!("Importing {done} of {total}…")
+}
+
+/// How an import went: how many chats came in, then each that didn't and
+/// why. A chat that couldn't be read at all is named by its T3 id; it is
+/// called by its title when the list has it.
+fn import_done(imported: usize, failed: &[ImportFailure], listed: &[ChatInfo]) -> String {
+    let mut text = format!("Imported {imported} {}", if imported == 1 { "chat" } else { "chats" });
+    for failure in failed {
+        let title = listed.iter().find(|chat| chat.id == failure.title).map_or(&failure.title, |chat| &chat.title);
+        text.push_str(&format!("\n{title}: {}", failure.message));
+    }
+    text
+}
+
 /// A command Kapelle carries out itself, so that what it shows stays true.
 #[derive(Debug, PartialEq)]
 enum Local {
@@ -629,6 +671,46 @@ fn local_command(text: &str) -> Option<Local> {
 }
 
 impl Ui {
+    /// Nothing known yet, and no service to send to.
+    fn new(
+        session: Rc<RefCell<Session>>,
+        sidebar: Rc<RefCell<SidebarModel>>,
+        chat: Rc<RefCell<ChatModel>>,
+        reader: Rc<RefCell<ReaderModel>>,
+        ui_file: PathBuf,
+    ) -> Ui {
+        Ui {
+            session,
+            sidebar,
+            chat,
+            reader,
+            reading: RefCell::default(),
+            open_file: RefCell::default(),
+            send_first: RefCell::default(),
+            opening: Cell::new(None),
+            view: RefCell::new(ChatView::new(SPEAKER)),
+            open: Cell::new(None),
+            new_in: Cell::new(None),
+            scratch: Cell::new(None),
+            new_threads: RefCell::default(),
+            projects: RefCell::default(),
+            threads: RefCell::default(),
+            folds: RefCell::new(load_folds(&ui_file)),
+            filter: RefCell::default(),
+            ui_file,
+            settings: RefCell::default(),
+            picked: RefCell::default(),
+            open_newest: Cell::new(false),
+            commands: RefCell::default(),
+            providers: RefCell::default(),
+            slash: RefCell::default(),
+            slash_asked: RefCell::default(),
+            background: RefCell::default(),
+            images: RefCell::default(),
+            t3_chats: RefCell::default(),
+        }
+    }
+
     fn send(&self, command: Command) {
         if let Some(service) = &*self.commands.borrow() {
             service.send(command);
@@ -753,6 +835,7 @@ impl Ui {
                     session.providers_changed();
                 }
                 *self.providers.borrow_mut() = providers;
+                self.refresh_read_only();
             }
             Event::Settings { settings } => {
                 {
@@ -802,6 +885,53 @@ impl Ui {
                     self.refresh_background();
                 }
             }
+            Event::T3Chats { chats } => {
+                {
+                    let mut session = self.session.borrow_mut();
+                    session.t3_chats = serde_json::to_value(&chats).unwrap_or_default();
+                    session.t3_problem.clear();
+                    session.t3_changed();
+                }
+                *self.t3_chats.borrow_mut() = chats;
+            }
+            Event::T3Unavailable { message } => {
+                self.t3_chats.borrow_mut().clear();
+                let mut session = self.session.borrow_mut();
+                session.t3_chats = json!([]);
+                session.t3_problem = message;
+                session.t3_changed();
+            }
+            Event::T3ImportProgress { done, total } => {
+                let mut session = self.session.borrow_mut();
+                session.t3_importing = true;
+                session.t3_progress = import_progress(done, total);
+                session.t3_changed();
+            }
+            Event::T3ImportDone { imported, failed } => {
+                let done = import_done(imported, &failed, &self.t3_chats.borrow());
+                {
+                    let mut session = self.session.borrow_mut();
+                    session.t3_importing = false;
+                    session.t3_progress.clear();
+                    session.t3_done = done;
+                    session.t3_changed();
+                }
+                // The list again, with the chats just imported marked.
+                self.send(Command::ListT3Chats);
+            }
+        }
+    }
+
+    /// Whether the open thread can only be read: its provider isn't among
+    /// those Kapelle has.
+    fn refresh_read_only(&self) {
+        let open = self.open.get();
+        let provider = self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).map(|view| view.thread.provider.clone());
+        let read_only = provider.is_some_and(|provider| !self.providers.borrow().iter().any(|known| known.id == provider));
+        let mut session = self.session.borrow_mut();
+        if session.thread_read_only != read_only {
+            session.thread_read_only = read_only;
+            session.thread_changed();
         }
     }
 
@@ -926,6 +1056,7 @@ impl Ui {
             }
         }
         self.refresh_commands();
+        self.refresh_read_only();
         let mut session = self.session.borrow_mut();
         let now = (
             session.thread_id.clone(),
@@ -1125,33 +1256,10 @@ impl Default for Backend {
         let chat = ChatModel::default_with_attached_qobject();
         let reader = ReaderModel::default_with_attached_qobject();
         let ui = Rc::new(Ui {
-            session: session.clone(),
-            sidebar: sidebar.clone(),
-            chat: chat.clone(),
-            reader: reader.clone(),
-            reading: RefCell::default(),
             open_file: RefCell::new(start.open_file),
             send_first: RefCell::new(start.send),
-            opening: Cell::new(None),
-            view: RefCell::new(ChatView::new(SPEAKER)),
-            open: Cell::new(None),
-            new_in: Cell::new(None),
-            scratch: Cell::new(None),
-            new_threads: RefCell::default(),
-            projects: RefCell::default(),
-            threads: RefCell::default(),
-            folds: RefCell::new(load_folds(&start.ui_file)),
-            filter: RefCell::default(),
-            ui_file: start.ui_file,
-            settings: RefCell::default(),
-            picked: RefCell::default(),
             open_newest: Cell::new(start.open_newest),
-            commands: RefCell::default(),
-            providers: RefCell::default(),
-            slash: RefCell::default(),
-            slash_asked: RefCell::default(),
-            background: RefCell::default(),
-            images: RefCell::default(),
+            ..Ui::new(session.clone(), sidebar.clone(), chat.clone(), reader.clone(), start.ui_file)
         });
 
         let queue: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
@@ -1537,6 +1645,40 @@ impl Backend {
         text
     }
 
+    // -- Importing from T3 Code
+
+    /// Asks for T3 Code's chats; `t3Chats` or `t3Problem` follow. What the
+    /// last import said is forgotten.
+    #[qslot]
+    fn list_t3_chats(&self) {
+        {
+            let mut session = self.session.borrow_mut();
+            if !session.t3_done.is_empty() || !session.t3_problem.is_empty() {
+                session.t3_done.clear();
+                session.t3_problem.clear();
+                session.t3_changed();
+            }
+        }
+        self.ui.send(Command::ListT3Chats);
+    }
+
+    /// Imports T3 Code's chats `chats` (their ids, a string array).
+    #[qslot]
+    fn import_t3_chats(&self, chats: Value) {
+        let Ok(chats) = serde_json::from_value::<Vec<String>>(chats) else { return };
+        if chats.is_empty() || self.session.borrow().t3_importing {
+            return;
+        }
+        {
+            let mut session = self.session.borrow_mut();
+            session.t3_importing = true;
+            session.t3_progress = import_progress(0, chats.len());
+            session.t3_done.clear();
+            session.t3_changed();
+        }
+        self.ui.send(Command::ImportT3Chats { chats });
+    }
+
     // -- Settings
 
     /// The chat's text size in points; 0 for the system's.
@@ -1669,6 +1811,8 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
+    use kapelle_core::model::{Thread, TitleSource};
+
     use super::*;
 
     #[test]
@@ -1775,6 +1919,118 @@ mod tests {
         assert_eq!(path_from_url("file:///a/%C3%A9"), PathBuf::from("/a/é"));
         assert_eq!(path_from_url("/plain/path"), PathBuf::from("/plain/path"));
         assert_eq!(path_from_url("file:///odd%2"), PathBuf::from("/odd%2"));
+    }
+
+    /// The bridge's state with no window and no service: what QML would
+    /// read is in `ui.session`.
+    fn bare_ui() -> Ui {
+        Ui::new(Rc::default(), Rc::default(), Rc::default(), Rc::default(), PathBuf::from("/nowhere/ui.json"))
+    }
+
+    fn t3_chat(id: &str, title: &str) -> ChatInfo {
+        ChatInfo {
+            id: id.into(),
+            title: title.into(),
+            project_title: "Beans".into(),
+            folder: "/w/beans".into(),
+            project_root: "/w/beans".into(),
+            scratch: false,
+            provider: "claude".into(),
+            last_activity_at: 1_700_000_000_000,
+            items: 12,
+            imported: false,
+        }
+    }
+
+    #[test]
+    fn t3_chats_and_the_import_reach_the_session() {
+        let ui = bare_ui();
+        let chats = vec![t3_chat("t-a", "Water the beans"), t3_chat("t-b", "Prune the hedge")];
+        ui.service_event(Event::T3Chats { chats: chats.clone() });
+        assert_eq!(ui.session.borrow().t3_chats, serde_json::to_value(&chats).unwrap());
+        assert_eq!(ui.session.borrow().t3_chats[0]["projectTitle"], "Beans");
+        assert_eq!(ui.session.borrow().t3_problem, "");
+
+        ui.service_event(Event::T3ImportProgress { done: 2, total: 5 });
+        {
+            let session = ui.session.borrow();
+            assert!(session.t3_importing);
+            assert_eq!(session.t3_progress, "Importing 2 of 5…");
+        }
+
+        ui.service_event(Event::T3ImportDone { imported: 1, failed: Vec::new() });
+        {
+            let session = ui.session.borrow();
+            assert!(!session.t3_importing);
+            assert_eq!(session.t3_done, "Imported 1 chat");
+        }
+
+        // A chat that couldn't be read is named by its id: the window says its title.
+        let failed = vec![
+            ImportFailure { title: "Lost".into(), message: "Its folder /w no longer exists.".into() },
+            ImportFailure { title: "t-b".into(), message: "T3 Code has no chat t-b.".into() },
+        ];
+        ui.service_event(Event::T3ImportDone { imported: 3, failed });
+        assert_eq!(
+            ui.session.borrow().t3_done,
+            "Imported 3 chats\nLost: Its folder /w no longer exists.\nPrune the hedge: T3 Code has no chat t-b."
+        );
+
+        ui.service_event(Event::T3Unavailable { message: "No T3 Code database at /h/.t3/userdata/statev2.sqlite.".into() });
+        {
+            let session = ui.session.borrow();
+            assert_eq!(session.t3_problem, "No T3 Code database at /h/.t3/userdata/statev2.sqlite.");
+            assert_eq!(session.t3_chats, json!([]));
+        }
+    }
+
+    #[test]
+    fn a_codex_chat_from_t3_is_read_only() {
+        let ui = bare_ui();
+        let thread = |provider: &str| ThreadView {
+            thread: Thread {
+                id: Id::new(),
+                project: Id::new(),
+                title: "From T3".into(),
+                title_source: TitleSource::Generated,
+                provider: provider.into(),
+                session: None,
+                model: ModelChoice { provider: provider.into(), model: "default".into(), options: Default::default() },
+                permission_mode: PermissionMode::FullAccess,
+                created_at: 0,
+                last_activity_at: 0,
+                settled_at: None,
+                unsettled_at: None,
+                context: None,
+                folder: None,
+                imported: None,
+                fork_session: false,
+            },
+            state: ThreadState::Active,
+            needs_user: false,
+            failed: false,
+            turn_running: false,
+        };
+        let (codex, claude) = (thread("codex"), thread("claude"));
+        let claude_info = ProviderInfo {
+            id: "claude".into(),
+            name: "Claude".into(),
+            account: String::new(),
+            available: true,
+            problem: String::new(),
+            models: Vec::new(),
+            permission_modes: Vec::new(),
+        };
+        ui.service_event(Event::Providers { providers: vec![claude_info] });
+        ui.service_event(Event::Sidebar { projects: Vec::new(), threads: vec![codex.clone(), claude.clone()], scratch: None });
+        ui.open_thread(codex.thread.id);
+        assert!(ui.session.borrow().thread_read_only);
+        ui.open_thread(claude.thread.id);
+        assert!(!ui.session.borrow().thread_read_only);
+        // Nothing is open: nothing to be read only.
+        ui.open.set(None);
+        ui.refresh_thread();
+        assert!(!ui.session.borrow().thread_read_only);
     }
 
     #[test]

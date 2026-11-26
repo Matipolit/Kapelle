@@ -21,6 +21,9 @@ ColumnLayout {
 
     // What is written and not sent yet.
     readonly property alias text: area.text
+    // A thread whose agent Kapelle doesn't have (a Codex chat from T3
+    // Code): it is read, not written to.
+    readonly property bool readOnly: session.threadReadOnly
     // Images pasted and not sent yet: `{mediaType, data, url}` each.
     property var images: []
     // The most base64 one message holds, so it fits in one frame to a
@@ -114,13 +117,14 @@ ColumnLayout {
     }
     function focusEnd() {
         area.cursorPosition = area.length
-        area.forceActiveFocus()
+        if (!root.readOnly)
+            area.forceActiveFocus()
     }
 
     function send() {
         const text = area.text
         const images = root.images
-        if (text.trim() === "" && images.length === 0)
+        if (root.readOnly || (text.trim() === "" && images.length === 0))
             return
         failure.visible = false
         area.clear()
@@ -162,7 +166,7 @@ ColumnLayout {
         root.images = imageDrafts[threadId] ?? []
         area.cursorPosition = area.length
         failure.visible = false
-        if (threadId !== "")
+        if (threadId !== "" && !readOnly)
             area.forceActiveFocus()
     }
 
@@ -283,6 +287,17 @@ ColumnLayout {
         visible: false
     }
 
+    // In place of the message and Send, for a thread that can't be sent to.
+    QQC2.Label {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.largeSpacing
+        visible: root.readOnly
+        text: "Imported from T3 Code; Kapelle can't carry on Codex chats yet"
+        color: Kirigami.Theme.disabledTextColor
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+    }
+
     // The images pasted into the message, above it: each with a button
     // that takes it out.
     Flow {
@@ -292,7 +307,7 @@ ColumnLayout {
         Layout.leftMargin: Kirigami.Units.smallSpacing
         Layout.rightMargin: Kirigami.Units.smallSpacing
         Layout.topMargin: Kirigami.Units.smallSpacing
-        visible: root.images.length > 0
+        visible: root.images.length > 0 && !root.readOnly
         spacing: Kirigami.Units.smallSpacing
 
         Repeater {
@@ -358,6 +373,7 @@ ColumnLayout {
 
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
+        visible: !root.readOnly
         // One line to ten, then it scrolls.
         Layout.preferredHeight: Math.min(area.implicitHeight, metrics.lineSpacing * 10 + area.topPadding + area.bottomPadding)
 
@@ -490,11 +506,14 @@ ColumnLayout {
         }
     }
 
+    // What the message goes with, and Send; none of it for a thread that
+    // can't be sent to.
     RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing
         Layout.rightMargin: Kirigami.Units.smallSpacing
         Layout.bottomMargin: Kirigami.Units.smallSpacing
+        visible: !root.readOnly
         spacing: Kirigami.Units.smallSpacing
 
         ModelPicker {

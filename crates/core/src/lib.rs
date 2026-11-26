@@ -13,4 +13,5 @@ pub mod remote;
 pub mod scratch;
 pub mod service;
 pub mod store;
+pub mod t3;
 pub mod view;

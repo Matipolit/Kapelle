@@ -5,7 +5,8 @@ import org.kde.kirigamiaddons.formcard as FormCard
 import kapelle
 
 // The settings that have a screen so far: the chat's text size, and who
-// writes a thread's title. Every change applies at once.
+// writes a thread's title. Every change applies at once. And the way to
+// import T3 Code's chats.
 FormCard.FormCardPage {
     id: page
 
@@ -61,8 +62,11 @@ FormCard.FormCardPage {
         }
     }
 
+    // Only while this page is the top layer: with the import opened over
+    // it, Esc is the import's.
     Shortcut {
         sequences: [StandardKey.Cancel]
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 
@@ -132,6 +136,19 @@ FormCard.FormCardPage {
             text: "Use the first line of the first message"
             checked: page.titleModel === null || page.titleModel === undefined
             onClicked: Backend.setTitleModel(null)
+        }
+    }
+
+    FormCard.FormHeader {
+        title: "Chats"
+    }
+
+    FormCard.FormCard {
+        FormCard.FormButtonDelegate {
+            icon.name: "document-import"
+            text: "Import from T3 Code…"
+            description: "Bring chats from T3 Code into Kapelle as threads."
+            onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: page.session })
         }
     }
 }

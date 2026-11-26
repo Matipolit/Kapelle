@@ -19,6 +19,7 @@ fn spec(cwd: &Path) -> SessionSpec {
         options: BTreeMap::from([("effort".to_string(), "low".to_string())]),
         permission_mode: PermissionMode::FullAccess,
         resume: None,
+        fork: false,
         new_session: Id::new(),
     }
 }

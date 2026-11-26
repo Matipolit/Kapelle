@@ -87,6 +87,9 @@ Kirigami.ApplicationWindow {
     function openSettings() {
         pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
     }
+    function openImport() {
+        pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: window.session })
+    }
 
     onClosing: close => {
         if (window.session.workingCount > 0) {
@@ -162,10 +165,13 @@ Kirigami.ApplicationWindow {
         const at = args.indexOf(name)
         return at >= 0 && at + 1 < args.length ? args[at + 1] : ""
     }
-    // `--settings`: the settings page is open from the start (for pictures).
+    // `--settings`: the settings page is open from the start (for pictures);
+    // `--import-t3`: the import from T3 Code.
     Component.onCompleted: {
         if (Qt.application.arguments.includes("--settings"))
             openSettings()
+        if (Qt.application.arguments.includes("--import-t3"))
+            openImport()
     }
     Timer {
         running: window.shotPath !== ""
@@ -195,8 +201,8 @@ Kirigami.ApplicationWindow {
         })
     }
 
-    // One page fills the window; the reader and the settings open as layers
-    // over it (pageStack.layers.push).
+    // One page fills the window; the reader, the settings and the import
+    // open as layers over it (pageStack.layers.push).
     // The layers get a bar with their title and a way back; the page
     // under them has none.
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
@@ -216,6 +222,7 @@ Kirigami.ApplicationWindow {
                     anchors.fill: parent
                     session: window.session
                     onSettingsRequested: window.openSettings()
+                    onImportRequested: window.openImport()
                 }
             }
 
