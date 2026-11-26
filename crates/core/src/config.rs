@@ -152,12 +152,9 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let mut text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         text.push('\n');
-        std::fs::write(path, text)
+        write_replacing(path, &text)
     }
 
     /// Writes the id a machine answered with into the file, beside the rest
@@ -181,8 +178,36 @@ impl Config {
         machine.insert("id".into(), serde_json::to_value(id).map_err(io::Error::other)?);
         let mut text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
         text.push('\n');
-        std::fs::write(path, text)
+        write_replacing(path, &text)
     }
+}
+
+/// Replaces the file at `path` (through a symlink, which stays) with `text` by a rename, so a crash
+/// part way leaves the old file or the new one, never one cut short that would load as the
+/// defaults. The file keeps its mode; missing folders are made.
+fn write_replacing(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parent = target.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(parent)?;
+    let mode = std::fs::metadata(&target).ok().map(|meta| meta.permissions().mode() & 0o7777);
+    let name = target.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    let temp = parent.join(format!(".{name}.{}.kapelle", &Id::new().0.simple().to_string()[..8]));
+    let mut file = std::fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(0o666)).open(&temp)?;
+    let written = (|| {
+        file.write_all(text.as_bytes())?;
+        if let Some(mode) = mode {
+            // Past the umask, as the file had it.
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 impl Default for Config {
@@ -330,6 +355,34 @@ mod tests {
         config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id) });
         config.save_machine_id(&fresh, "PC", id).unwrap();
         assert_eq!(Config::load(&fresh), config);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "old, and longer than what replaces it").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_replacing(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(names(dir.path()), ["config.json"]);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // Through a link, the file it points at is replaced and the link stays.
+        let real = dir.path().join("dotfiles");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("config.json"), "old").unwrap();
+        let link = dir.path().join("linked.json");
+        std::os::unix::fs::symlink(real.join("config.json"), &link).unwrap();
+        Config::default().save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Config::load(&real.join("config.json")), Config::default());
+        assert_eq!(names(&real), ["config.json"]);
     }
 
     #[test]
