@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.3.1 — 2026-11-26
+
+- Scrolled up in a thread, a round button at the bottom right goes back
+  to the newest message.
+- The chat's and the reader's scroll bars are always shown and stand out
+  from the page.
+
 ## 0.3.0 — 2026-11-26
 
 - A "Filter threads…" field at the top of the sidebar (Ctrl+K) narrows it
