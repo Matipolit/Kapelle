@@ -1,6 +1,6 @@
 //! Sessions of projects on other machines. Claude Code runs on this computer, in a stand-in
-//! folder, its tools the `kapelle` ones; a new conversation waits until the machine has said what
-//! the project's instructions are, which go into its prompt. The message stays shown and the
+//! folder, its tools the `kapelle` ones; each process waits until the machine has said what the
+//! project's instructions are, which go into its prompt. The message stays shown and the
 //! thread working meanwhile, as a message waits for any agent's start.
 
 use tokio::time::Instant;
@@ -46,14 +46,14 @@ impl Service {
         self.projects.iter().find(|known| known.id == project && known.is_remote(self.store.machine())).cloned()
     }
 
-    /// Starts the agent for a thread: at once, or, for a project on another machine with no
-    /// conversation to carry on, once the machine has said what the project's instructions are,
-    /// for `then`. Says whether it started at once.
+    /// Starts the agent for a thread: at once, or, for a project on another machine, once the
+    /// machine has said what the project's instructions are, for `then`. A conversation carried on
+    /// waits too: the prompt is given anew to every process, and its folder here has none of them.
+    /// Says whether it started at once.
     pub(super) fn begin_session(&mut self, thread: Id, then: Then) -> Result<bool, AgentError> {
         let known = &self.threads[&thread];
-        let project = match self.remote_project(known.project) {
-            Some(project) if known.session.is_none() => project,
-            _ => return self.start_session(thread, None).map(|()| true),
+        let Some(project) = self.remote_project(known.project) else {
+            return self.start_session(thread, None).map(|()| true);
         };
         if self.adapter(&known.provider).is_none() {
             return Err(AgentError(format!("Kapelle has no agent called `{}`", known.provider)));
@@ -80,7 +80,8 @@ impl Service {
     }
 
     /// The session of `thread`, a thread of `project` on another machine: its folder here, and
-    /// how it reaches its tools; `prompt` is said after Kapelle's own, the plain one if `None`.
+    /// how it reaches its tools; `prompt` is said after Kapelle's own. Every start through
+    /// `begin_session` gives one; without, it is the first paragraph alone.
     pub(super) fn remote_session(&mut self, thread: Id, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
         let stand_in = self.paths.stand_in(project.id);
         std::fs::create_dir_all(&stand_in).map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", stand_in.display())))?;
