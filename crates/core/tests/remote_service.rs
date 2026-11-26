@@ -58,7 +58,7 @@ async fn hello_and_ping() {
 }
 
 #[tokio::test]
-async fn the_new_requests_are_answered_before_their_handlers_exist() {
+async fn the_status_is_answered() {
     local(async {
         let dir = tempfile::tempdir().unwrap();
         let (paths, _service) = start_service(dir.path());
@@ -68,17 +68,7 @@ async fn the_new_requests_are_answered_before_their_handlers_exist() {
         let (_, outcome) = r.result().await;
         // The GPU names depend on the machine (and may not be found yet); the status is answered regardless.
         assert!(matches!(outcome, Outcome::Done(Reply::Status(_))), "{outcome:?}");
-        for request in [
-            Request::Tool { session: Id::new(), dir: "/".into(), name: "Read".into(), input: "{}".into() },
-            Request::ProjectContext { dir: "/".into() },
-            Request::ListDir { path: "~".into() },
-        ] {
-            let call = call_id();
-            w.send(&ToPc::Call { call, request }).await;
-            let (got, outcome) = r.result().await;
-            assert_eq!(got, call);
-            assert_eq!(outcome, Outcome::Failed { message: "Not supported yet.".into() });
-        }
+        // The tools' requests are tested in `remote_tools`.
     })
     .await;
 }

@@ -204,7 +204,8 @@ pub struct ToolOutput {
     pub blocks: Vec<Block>,
     #[n(1)]
     pub is_error: bool,
-    /// The job a foreground call left running, if it outlived its request.
+    /// The job a Bash call ran as: started in the background, ended in the foreground, or moved to
+    /// the background at its timeout (then still running). A job tool's call names its job here too.
     #[n(2)]
     #[cbor(with = "id_opt")]
     pub job: Option<JobId>,

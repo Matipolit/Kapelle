@@ -82,6 +82,11 @@ impl Paths {
     pub fn job_logs(&self) -> PathBuf {
         self.data_dir.join("jobs")
     }
+
+    /// The folder with each tool session's shell folder, a `<session>.cwd` file each.
+    pub fn remote_shells(&self) -> PathBuf {
+        self.data_dir.join("remote-shells")
+    }
 }
 
 /// Creates the folder (and its parents) and makes it readable by the user alone, also when it existed.
