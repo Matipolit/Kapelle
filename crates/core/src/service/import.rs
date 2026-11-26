@@ -141,7 +141,12 @@ impl Service {
         let model = match chat.model {
             Some(model) => ModelChoice {
                 provider: provider.clone(),
-                model,
+                // A 1M context is part of the model's name in Kapelle, as
+                // Claude Code names it.
+                model: match chat.options.get("contextWindow").map(String::as_str) {
+                    Some("1m") if !model.ends_with("[1m]") => format!("{model}[1m]"),
+                    _ => model,
+                },
                 options: chat.options.into_iter().filter(|(key, _)| OPTIONS.contains(&key.as_str())).collect(),
             },
             None => ModelChoice { provider: provider.clone(), ..self.config.default_model.clone() },
