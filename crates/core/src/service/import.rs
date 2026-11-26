@@ -100,10 +100,13 @@ impl Service {
         importing.thread = thread;
         let (home, pasted_dir, imported_dir) = (self.t3_home.clone(), self.paths.pasted_dir(), self.paths.imported_dir());
         let internal = self.internal.clone();
-        tokio::task::spawn_blocking(move || {
-            let result = read(&home, &id, thread, &pasted_dir, &imported_dir);
-            let _ = internal.send(Internal::T3Read { id, result });
-        });
+        let read_id = id.clone();
+        on_worker(
+            move || read(&home, &read_id, thread, &pasted_dir, &imported_dir),
+            move |result| {
+                let _ = internal.send(Internal::T3Read { id, result });
+            },
+        );
     }
 
     /// A chat read: written, or failed; then the next.
@@ -248,6 +251,24 @@ fn read(home: &Path, id: &str, thread: Id, pasted_dir: &Path, imported_dir: &Pat
     Ok(Box::new(Read { chat, items, copied }))
 }
 
+/// Runs `work` on a blocking worker and gives `done` what it returns. A
+/// panic there is a failure like any other, so an import goes on.
+fn on_worker<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static, done: impl FnOnce(Result<T, String>) + Send + 'static) {
+    let worker = tokio::task::spawn_blocking(work);
+    tokio::spawn(async move {
+        done(match worker.await {
+            Ok(result) => result,
+            Err(err) => Err(match err.try_into_panic() {
+                Ok(panic) => {
+                    let why = panic.downcast_ref::<&str>().map(|why| why.to_string()).or_else(|| panic.downcast_ref::<String>().cloned());
+                    format!("Kapelle failed reading it: {}", why.as_deref().unwrap_or("it panicked"))
+                }
+                Err(err) => format!("Kapelle failed reading it: {err}"),
+            }),
+        });
+    });
+}
+
 /// Removes what was copied for a chat that isn't kept.
 fn remove_copies(copied: &[PathBuf]) {
     for path in copied {
@@ -258,4 +279,20 @@ fn remove_copies(copied: &[PathBuf]) {
 /// `path` with its symlinks resolved; as it is if it doesn't exist.
 fn resolve(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panic_on_the_worker_is_a_failure() {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        on_worker(|| -> Result<(), String> { panic!("a row T3 never wrote") }, move |result| {
+            let _ = sender.send(result);
+        });
+        let result = receiver.await.expect("an outcome, so the import goes on");
+        let message = result.expect_err("a failure");
+        assert!(message.contains("a row T3 never wrote"), "{message}");
+    }
 }
