@@ -12,6 +12,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from versioning import package_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,6 +65,8 @@ def main():
     metadata = json.loads(output(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]))
     app = next(package for package in metadata["packages"] if package["name"] == "kapelle")
     arch = output(["uname", "-m"])
+    # Every build newer than the last, so that installing it upgrades.
+    pkgver = package_version(app["version"], ROOT)
     # The QML cache hook uses private declarative types: the package is for
     # exactly the Qt Declarative it was built against.
     qt_qml_version = output(["pkg-config", "--modversion", "Qt6Qml"])
@@ -76,7 +80,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=destination) as directory:
         work = Path(directory)
         (work / "PKGBUILD").write_text(PKGBUILD.format(
-            pkgver=app["version"],
+            pkgver=pkgver,
             arch=arch,
             depends=quoted(depends),
             optdepends=quoted(OPTDEPENDS),
@@ -90,7 +94,7 @@ def main():
         # --nodeps: the dependencies are what the built program needs, already
         # checked by building it; makepkg needn't ask pacman again.
         subprocess.run(["makepkg", "--force", "--nodeps", "--noconfirm"], cwd=work, env=environment, check=True)
-    packages = sorted(destination.glob(f"kapelle-{app['version']}-1-{arch}.pkg.tar.*"), key=lambda path: path.stat().st_mtime)
+    packages = sorted(destination.glob(f"kapelle-{pkgver}-1-{arch}.pkg.tar.*"), key=lambda path: path.stat().st_mtime)
     if not packages:
         raise SystemExit(f"makepkg made no package in {destination}")
     print(packages[-1])

@@ -31,10 +31,12 @@ against the same Qt version as the destination system.
 
 ```sh
 tools/build-deb.py
-sudo apt install ./target/debian/kapelle_0.1.0-1_$(dpkg --print-architecture).deb
+sudo apt install ./target/debian/kapelle_<version>_$(dpkg --print-architecture).deb   # the path it printed
 ```
 
-The build script prints the package path. Once installed, open **Kapelle**
+The build script prints the package path. Each build's version is the
+program's, then the build's time and commit (`0.1.0+20261126094112.g11ef0c2`),
+so installing a newer build always upgrades. Once installed, open **Kapelle**
 from the Plasma application launcher or run `kapelle` from a terminal.
 
 ### Arch Linux package
@@ -46,7 +48,7 @@ the exact Qt Declarative it was built against.
 
 ```sh
 tools/build-arch.py
-sudo pacman -U target/arch/kapelle-0.1.0-1-$(uname -m).pkg.tar.zst
+sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the path it printed
 ```
 
 ## What works
