@@ -91,8 +91,8 @@ pub(super) fn history(items: &[Item]) -> Option<String> {
 /// In place of a message too long for the budget on its own.
 const TOO_LONG: &str = "(A message too long to give is left out.)";
 
-const PREAMBLE: &str = "Claude Code no longer has this conversation, so Kapelle, the app the user talks to you in, gives you the \
-thread's history: what the user and you said, and a line for each tool you used. Carry on from it.";
+const PREAMBLE: &str = "Kapelle, the app the user talks to you in, gives you this thread's history, which this session doesn't have: \
+what the user and you said, and a line for each tool you used. Carry on from it.";
 
 /// What a tool call of this kind did, as the history says it.
 fn word(tool: ToolKind) -> &'static str {
@@ -154,7 +154,7 @@ mod tests {
             user("b"),
         ];
         let block = history(&items).expect("a history");
-        assert!(block.starts_with("<thread-history>\nClaude Code no longer has this conversation, so Kapelle, the app the user talks to you in, gives you the thread's history: what the user and you said, and a line for each tool you used. Carry on from it.\n\n"), "{block}");
+        assert!(block.starts_with("<thread-history>\nKapelle, the app the user talks to you in, gives you this thread's history, which this session doesn't have: what the user and you said, and a line for each tool you used. Carry on from it.\n\n"), "{block}");
         assert!(block.ends_with("\n</thread-history>\n\n"), "{block}");
         assert_eq!(entries(&block), "User: a\n\nClaude: one\n\n- Ran: cargo test\n- Changed: src/x.rs (failed)\n- Subagent: look around");
     }

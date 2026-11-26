@@ -203,6 +203,44 @@ fn a_thread_without_a_session_is_given_its_history() {
 }
 
 #[test]
+fn an_imported_session_is_forked_once() {
+    let mut h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    // As an imported thread comes: a session of its own to fork.
+    h.stop();
+    let original = {
+        let store = Store::open(&h.database()).unwrap();
+        let mut thread = store.threads().unwrap().into_iter().find(|thread| thread.id == t).unwrap();
+        thread.fork_session = true;
+        store.put_thread(&thread).unwrap();
+        thread.session.expect("a session")
+    };
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(t, h.project(), "b"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let argvs = session_argvs(&h.log());
+    let second = argvs.last().unwrap();
+    assert!(has_pair(second, "--resume", &original) && second.contains(&"--fork-session".to_string()), "{argvs:?}");
+    // The fork is stored under the id Kapelle gave it.
+    let fork = second.iter().position(|arg| arg == "--session-id").map(|at| second[at + 1].clone()).expect("the fork's id");
+    assert_ne!(fork, original);
+    let stored = h.thread(t);
+    assert_eq!((stored.session.as_deref(), stored.fork_session), (Some(fork.as_str()), false));
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(t, h.project(), "c"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let argvs = session_argvs(&h.log());
+    let third = argvs.last().unwrap();
+    assert!(has_pair(third, "--resume", &fork) && !third.contains(&"--fork-session".to_string()), "{argvs:?}");
+}
+
+#[test]
 fn a_first_message_is_sent_as_it_is() {
     let h = Harness::new("turn");
     let t = Id::new();

@@ -206,6 +206,8 @@ impl Service {
             unsettled_at: None,
             context: None,
             folder: None,
+            imported: None,
+            fork_session: false,
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -284,9 +286,9 @@ impl Service {
         pasted::found_in(text, &self.paths.pasted_dir()).iter().filter_map(|path| pasted::load(path)).collect()
     }
 
-    /// Makes the project kept for scratch chats, in memory and stored.
-    fn make_scratch_project(&mut self, now: Ts) {
-        let project = Project {
+    /// The project kept for scratch chats, as it is made.
+    pub(super) fn scratch_project(&self, now: Ts) -> Project {
+        Project {
             id: self.store.scratch(),
             machine: self.store.machine(),
             title: "Scratch".into(),
@@ -295,7 +297,12 @@ impl Service {
             last_used_at: now,
             color: Some(next_project_color(&self.projects)),
             scratch: true,
-        };
+        }
+    }
+
+    /// Makes the project kept for scratch chats, in memory and stored.
+    fn make_scratch_project(&mut self, now: Ts) {
+        let project = self.scratch_project(now);
         let stored = self.store.put_project(&project);
         self.check(stored);
         self.projects.push(project);
@@ -388,6 +395,7 @@ impl Service {
             options: known.model.options.clone(),
             permission_mode: known.permission_mode,
             resume: known.session.clone(),
+            fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
         };
         let started_with = (known.model.clone(), known.permission_mode);
@@ -451,6 +459,8 @@ impl Service {
             AgentEvent::SessionStarted { session: name } => {
                 if let Some(known) = self.threads.get_mut(&thread) {
                     known.session = Some(name);
+                    // A fork is made once: from here on the thread carries on its own session.
+                    known.fork_session = false;
                     let stored = self.store.put_thread(known);
                     self.check(stored);
                     self.sidebar_dirty = true;
