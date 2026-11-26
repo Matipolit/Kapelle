@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCommand};
@@ -66,6 +67,9 @@ pub enum AgentEvent {
     /// The agent began a turn: ours, or one of its own after background work.
     TurnStarted,
     ItemStarted { key: String, parent: Option<String>, body: ItemBody },
+    /// The agent asks whether a tool may run: an `Approval` item, started as `ItemStarted` is,
+    /// and the tool's input as the agent gave it.
+    ApprovalAsked { key: String, body: ItemBody, input: Value },
     /// More text for a streaming message or reasoning.
     TextDelta { key: String, delta: String },
     ItemUpdated { key: String, body: ItemBody },
