@@ -49,6 +49,24 @@ pub fn markdown(paths: &[PathBuf]) -> String {
     paths.iter().map(|path| format!("![{ALT}](<{}>)", path.display())).collect::<Vec<_>>().join("\n")
 }
 
+/// `text` with the Markdown for pasted images after it, a blank line
+/// between; before it instead if, after, the text's Markdown would take
+/// them in (a code block left open).
+pub fn attach(text: &str, paths: &[PathBuf], dir: &Path) -> String {
+    if paths.is_empty() {
+        return text.to_string();
+    }
+    let images = markdown(paths);
+    if text.trim().is_empty() {
+        return images;
+    }
+    let after = format!("{}\n\n{images}", text.trim_end());
+    if found_in(&after, dir) == paths {
+        return after;
+    }
+    format!("{images}\n\n{text}")
+}
+
 /// The pasted images a message shows, in order: its Markdown images whose
 /// address is a file right in `dir`. Any other image is the user's own
 /// writing and never goes with the message.
@@ -112,6 +130,18 @@ mod tests {
         let broken = PastedImage { media_type: "image/png".into(), data: "%%%".into() };
         assert!(save(&dir, &broken).unwrap_err().contains("isn't valid"));
         assert!(saved(&dir).is_empty());
+    }
+
+    #[test]
+    fn images_are_attached_where_they_show() {
+        let dir = Path::new("/d/pasted");
+        let a = [dir.join("a.png")];
+        assert_eq!(attach("look  \n", &a, dir), "look\n\n![Pasted image](</d/pasted/a.png>)");
+        assert_eq!(attach(" ", &a, dir), "![Pasted image](</d/pasted/a.png>)");
+        assert_eq!(attach("look", &[], dir), "look");
+        let open = "this fails:\n```\nTraceback";
+        assert_eq!(attach(open, &a, dir), format!("![Pasted image](</d/pasted/a.png>)\n\n{open}"));
+        assert_eq!(found_in(&attach(open, &a, dir), dir), a);
     }
 
     #[test]

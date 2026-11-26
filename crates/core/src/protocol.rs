@@ -141,8 +141,15 @@ pub enum Event {
     QueueChanged { thread: Id, queue: Vec<QueuedMessage> },
     Providers { providers: Vec<ProviderInfo> },
     Settings { settings: SettingsView },
-    /// The message wasn't taken; `text` is handed back.
-    SendFailed { thread: Id, text: String, message: String },
+    /// The message wasn't taken; `text` is handed back, and the `images`
+    /// pasted into it that it doesn't link to yet.
+    SendFailed {
+        thread: Id,
+        text: String,
+        message: String,
+        #[serde(default)]
+        images: Vec<PastedImage>,
+    },
     Problem { message: String },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
     ImageRead {
@@ -299,7 +306,13 @@ mod tests {
                     text_size: Some(13),
                 },
             },
-            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into() },
+            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into(), images: Vec::new() },
+            Event::SendFailed {
+                thread: thread.id,
+                text: "hi".into(),
+                message: "no".into(),
+                images: vec![PastedImage { media_type: "image/png".into(), data: "AAAA".into() }],
+            },
             Event::Problem { message: "p".into() },
             Event::FileOpened {
                 request: id(),

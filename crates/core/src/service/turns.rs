@@ -156,16 +156,14 @@ impl Service {
         permission_mode: PermissionMode,
     ) {
         let refuse = |service: &Service, text: String, message: String| {
-            service.emit(Event::SendFailed { thread, text, message });
+            service.emit(Event::SendFailed { thread, text, message, images: Vec::new() });
         };
         // Pasted images are kept as files the message links to: from here
         // on its text carries them, wherever it goes.
         let written = text.clone();
         let text = match self.save_pasted(&images) {
-            Ok(paths) if paths.is_empty() => text,
-            Ok(paths) if text.trim().is_empty() => pasted::markdown(&paths),
-            Ok(paths) => format!("{}\n\n{}", text.trim_end(), pasted::markdown(&paths)),
-            Err(message) => return refuse(self, text, message),
+            Ok(paths) => pasted::attach(&text, &paths, &self.paths.pasted_dir()),
+            Err(message) => return self.emit(Event::SendFailed { thread, text, message, images }),
         };
         let now = self.clock.now();
         // Scratch is made by its first chat; undone if that chat's message isn't taken.
@@ -195,7 +193,8 @@ impl Service {
         self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
             project: project.id,
-            title: first_line_title(&text),
+            // Named by what was written, before the images it shows.
+            title: first_line_title(if written.trim().is_empty() { &text } else { &written }),
             title_source: TitleSource::FirstLine,
             provider: model.provider.clone(),
             session: None,
