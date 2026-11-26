@@ -3,6 +3,18 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.4.2 — 2026-11-26
+
+- Profiles split the projects into groups, such as work and personal
+  (Settings). The sidebar shows one at a time, with a switcher that says
+  when a chat in another waits for an answer; a profile tied to a Plasma
+  activity is shown when you switch to it. Projects and scratch chats
+  move between profiles from their menus.
+- The sidebar hides and comes back with the button in the chat's title
+  bar or F9, and by itself in a narrow window, where it opens over the
+  chat.
+- `--profile` is now `--data` (the old name still works).
+
 ## 0.4.1 — 2026-11-26
 
 - Import from T3 Code (Settings, or an empty sidebar): T3's chats listed
