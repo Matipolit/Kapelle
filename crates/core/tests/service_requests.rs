@@ -135,6 +135,8 @@ fn new_options_restart_the_session_on_the_next_message() {
     for (flag, value) in [("--model", "haiku"), ("--effort", "low"), ("--permission-mode", "acceptEdits"), ("--resume", session.as_str())] {
         assert!(has_pair(&argvs[1], flag, value), "{flag} {value} in {:?}", argvs[1]);
     }
+    // Resumed: it has the conversation, so no history goes with the message.
+    assert_eq!(user_texts(&h.log()), ["a", "b"]);
     eventually("the first process was closed", || closed_sessions(&h.log()) >= 1);
 }
 
