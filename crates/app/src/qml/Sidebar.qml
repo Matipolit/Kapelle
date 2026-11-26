@@ -23,6 +23,11 @@ ColumnLayout {
 
     spacing: 0
 
+    function focusFilter() {
+        filter.forceActiveFocus()
+        filter.selectAll()
+    }
+
     function rename(rowId, kind, target, title) {
         root.renaming = ""
         if (kind === "project")
@@ -54,8 +59,9 @@ ColumnLayout {
         Layout.bottomMargin: Kirigami.Units.smallSpacing
         placeholderText: "Filter threads…"
         // Kirigami's own focus shortcut: off while a page covers the
-        // sidebar, and it selects what was typed before.
-        focusSequences: ["Ctrl+K"]
+        // sidebar, and it selects what was typed before. Off while the
+        // sidebar is put away too; the window's own Ctrl+K brings it out.
+        focusSequences: root.visible ? ["Ctrl+K"] : []
         // Filter as typed, not on Enter.
         autoAccept: false
         onTextChanged: Backend.setFilter(text)

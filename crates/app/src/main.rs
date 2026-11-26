@@ -100,6 +100,12 @@ fn parse_args() -> Result<Args, String> {
             "--shot-up" => {
                 value("--shot-up")?;
             }
+            // Main.qml makes the window this wide for the picture.
+            "--shot-width" => {
+                value("--shot-width")?;
+            }
+            // Main.qml opens the sidebar over the chat (a narrow window).
+            "--shot-drawer" => {}
             "--open-file" => args.open_file = Some(value("--open-file")?),
             "--headless" => args.headless = true,
             "--serve" => args.serve = true,

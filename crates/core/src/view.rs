@@ -732,6 +732,19 @@ pub struct Folds {
     pub open_settled: BTreeSet<Id>,
 }
 
+/// What the window keeps across restarts (`ui.json`): the folds, under
+/// their own keys as the file had them before anything else was kept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiState {
+    #[serde(flatten)]
+    pub folds: Folds,
+    /// Put away by the user (it also hides by itself in a narrow window).
+    pub sidebar_hidden: bool,
+    /// The sidebar's width in pixels as last dragged; `None`: the default.
+    pub sidebar_width: Option<u32>,
+}
+
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away. Scratch is left out while it has no
@@ -846,6 +859,20 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_state_reads_the_folds_kept_before_it() {
+        let a = Id::new();
+        let old = format!(r#"{{ "closedProjects": ["{a}"], "openSettled": [] }}"#);
+        let state: UiState = serde_json::from_str(&old).unwrap();
+        assert_eq!(state.folds.closed_projects, [a].into());
+        assert!(!state.sidebar_hidden);
+        assert_eq!(state.sidebar_width, None);
+        let state = UiState { sidebar_hidden: true, sidebar_width: Some(300), ..state };
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(text.contains("\"closedProjects\""), "{text}");
+        assert_eq!(serde_json::from_str::<UiState>(&text).unwrap(), state);
+    }
+
     use super::*;
     use crate::model::tests::thread_at;
     use crate::model::{Question, QuestionOption, Ts};
