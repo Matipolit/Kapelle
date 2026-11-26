@@ -36,6 +36,124 @@ ColumnLayout {
             Backend.renameThread(target, title)
     }
 
+    // The profile shown, with two or more: the others are a click away, and
+    // say when a chat there waits for an answer.
+    readonly property var shownProfile: session.profiles.find(profile => profile.id === session.profile) ?? null
+    readonly property var waitingElsewhere: session.profiles.filter(profile => profile.id !== session.profile && profile.waiting > 0)
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        visible: root.session.profiles.length > 1
+        spacing: Kirigami.Units.smallSpacing
+
+        QQC2.ToolButton {
+            id: profileButton
+
+            Layout.fillWidth: true
+            icon.name: "activities"
+            focusPolicy: Qt.NoFocus
+            onClicked: profileMenu.popup(profileButton, 0, profileButton.height)
+
+            QQC2.ToolTip.text: "The profile shown; it follows the Plasma activity it is tied to (Settings)"
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.Icon {
+                    source: profileButton.icon.name
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                }
+
+                QQC2.Label {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: root.shownProfile ? root.shownProfile.name : ""
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                Kirigami.Icon {
+                    source: "arrow-down"
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                }
+            }
+        }
+
+        // Chats waiting in the other profiles: one, by its name; more, together.
+        QQC2.ToolButton {
+            visible: root.session.elsewhereWaiting > 0
+            onClicked: profileMenu.popup(profileButton, 0, profileButton.height)
+
+            QQC2.ToolTip.text: root.session.elsewhereWaiting === 1 ? "A chat in another profile waits for your answer" : root.session.elsewhereWaiting + " chats in other profiles wait for your answer"
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                QQC2.Label {
+                    textFormat: Text.PlainText
+                    text: root.waitingElsewhere.length === 1 ? root.waitingElsewhere[0].name + " · " + root.session.elsewhereWaiting
+                                                             : root.session.elsewhereWaiting + " elsewhere"
+                    color: Kirigami.Theme.neutralTextColor
+                }
+
+                Kirigami.Icon {
+                    source: "dialog-question"
+                    color: Kirigami.Theme.neutralTextColor
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                }
+            }
+        }
+    }
+
+    QQC2.Menu {
+        id: profileMenu
+
+        Repeater {
+            model: root.session.profiles
+
+            QQC2.MenuItem {
+                id: profileItem
+
+                required property var modelData
+
+                checkable: true
+                checked: modelData.id === root.session.profile
+                text: modelData.name
+                onTriggered: Backend.showProfile(modelData.id)
+
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        Layout.leftMargin: profileItem.indicator ? profileItem.indicator.width + Kirigami.Units.smallSpacing : 0
+                        text: profileItem.text
+                        font.bold: profileItem.checked
+                        elide: Text.ElideRight
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        visible: profileItem.modelData.waiting > 0
+                        text: profileItem.modelData.waiting + " waiting"
+                        color: Kirigami.Theme.neutralTextColor
+                    }
+                }
+            }
+        }
+    }
+
     QQC2.ToolButton {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
@@ -213,6 +331,7 @@ ColumnLayout {
                         required property bool failed
                         required property int color
                         required property string project_title
+                        required property bool scratch
 
                         readonly property bool working: kind === "working"
 
@@ -294,7 +413,7 @@ ColumnLayout {
 
                         TapHandler {
                             acceptedButtons: Qt.RightButton
-                            onTapped: threadMenu.show(threadRow.row_id, threadRow.thread, threadRow.kind)
+                            onTapped: threadMenu.show(threadRow.row_id, threadRow.thread, threadRow.kind, threadRow.scratch)
                         }
                     }
                 }
@@ -355,11 +474,13 @@ ColumnLayout {
         property string rowId: ""
         property string thread: ""
         property string kind: ""
+        property bool scratch: false
 
-        function show(rowId, thread, kind) {
+        function show(rowId, thread, kind, scratch) {
             threadMenu.rowId = rowId
             threadMenu.thread = thread
             threadMenu.kind = kind
+            threadMenu.scratch = scratch
             popup()
         }
 
@@ -381,6 +502,18 @@ ColumnLayout {
             // A thread at work isn't done with.
             enabled: threadMenu.kind !== "working"
             onTriggered: threadMenu.kind === "settled" ? Backend.unsettle(threadMenu.thread) : Backend.settle(threadMenu.thread)
+        }
+
+        // A scratch chat has a profile of its own; other threads go with
+        // their project. Before the separator, while there is somewhere to go.
+        Instantiator {
+            model: threadMenu.scratch && root.session.profiles.length > 1 ? 1 : 0
+
+            delegate: MoveToMenu {
+                onPicked: profile => Backend.moveThread(threadMenu.thread, profile)
+            }
+            onObjectAdded: (index, menu) => threadMenu.insertMenu(threadMenu.count - 2, menu)
+            onObjectRemoved: (index, menu) => threadMenu.removeMenu(menu)
         }
 
         QQC2.MenuSeparator {}
@@ -478,6 +611,16 @@ ColumnLayout {
                     }
                 }
             }
+        }
+
+        Instantiator {
+            model: root.session.profiles.length > 1 ? 1 : 0
+
+            delegate: MoveToMenu {
+                onPicked: profile => Backend.moveProject(projectMenu.project, profile)
+            }
+            onObjectAdded: (index, menu) => projectMenu.insertMenu(projectMenu.count - 2, menu)
+            onObjectRemoved: (index, menu) => projectMenu.removeMenu(menu)
         }
 
         QQC2.MenuSeparator {}

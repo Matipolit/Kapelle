@@ -243,11 +243,15 @@ Kirigami.ApplicationWindow {
     // `--settings`: the settings page is open from the start (for pictures);
     // `--import-t3`: the import from T3 Code.
     Component.onCompleted: {
-        // `--shot-width <pixels>`, `--shot-drawer`: a narrow window, the
-        // sidebar opened over the chat (for pictures).
+        // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
+        // a window of another size, the sidebar opened over the chat (for
+        // pictures).
         const shotWidth = Number(argument("--shot-width"))
         if (shotWidth > 0)
             width = shotWidth
+        const shotHeight = Number(argument("--shot-height"))
+        if (shotHeight > 0)
+            height = shotHeight
         if (Qt.application.arguments.includes("--shot-drawer"))
             Qt.callLater(drawer.open)
         if (Qt.application.arguments.includes("--settings"))
