@@ -197,7 +197,7 @@ The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it 
 }
 
 #[test]
-fn pc_session_resume_skips_context() {
+fn pc_session_resume_fetches_context_too() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);
     let h = Harness::with_context_wait("turn", config(), gate.dialer(), Duration::from_secs(15));
@@ -205,25 +205,39 @@ fn pc_session_resume_skips_context() {
     std::fs::write(folder.join("CLAUDE.md"), "Use tabs.\n").unwrap();
     let project = project_on_pc(&h, &folder);
     let thread = Id::new();
+    h.send(Command::OpenThread { thread });
     h.send(send(thread, project, "One."));
     h.wait_thread(thread, |view| !view.turn_running);
-    // Closed when idle; and the PC can't be reached any more.
+    // Closed when idle; and the PC can't be reached for now.
     eventually("the idle session is closed", || common::closed_sessions(&h.log()) == 1);
     gate.close();
     gate.cut.cut();
     h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
-    // The conversation is carried on at once, its first prompt kept by Claude Code.
+    // Carrying the conversation on waits for the instructions too; a Stop meanwhile starts nothing.
     h.send(send(thread, project, "Two."));
     h.wait_thread(thread, |view| view.turn_running);
+    h.settle(Duration::from_millis(300));
+    assert_eq!(session_argvs(&h.log()).len(), 1, "started before the PC answered");
+    h.send(Command::Stop { thread });
+    h.wait(|e| added(e, |body| matches!(body, ItemBody::Notice { text, .. } if text == "Stopped.")));
+    h.wait_thread(thread, |view| !view.turn_running);
+    h.send(send(thread, project, "Three."));
+    h.wait_thread(thread, |view| view.turn_running);
+    h.settle(Duration::from_millis(300));
+    assert_eq!(session_argvs(&h.log()).len(), 1, "started before the PC answered");
+    gate.open();
     h.wait_thread(thread, |view| !view.turn_running);
     let argvs = session_argvs(&h.log());
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
-    let first = value_of(&argvs[0], "--append-system-prompt");
-    let plain = first.split("\n\nThe project's instructions").next().unwrap();
-    assert!(plain.contains(" CPUs), in the folder "), "{plain}");
-    assert_eq!(value_of(&argvs[1], "--append-system-prompt"), plain);
-    assert_eq!(user_texts(&h.log()), ["One.", "Two."]);
+    // The whole prompt again, the instructions with it.
+    let prompt = value_of(&argvs[1], "--append-system-prompt");
+    assert!(prompt.ends_with(&format!("Contents of {}:\n\nUse tabs.\n", folder.join("CLAUDE.md").display())), "{prompt}");
+    // As the first process's, but for the GPUs: the PC may have found their names only since.
+    let after_gpus = |prompt: &str| prompt.split_once(" CPUs), in the folder ").map(|(_, rest)| rest.to_owned());
+    assert_eq!(after_gpus(prompt), after_gpus(value_of(&argvs[0], "--append-system-prompt")));
+    assert!(prompt.starts_with(&format!("{KAPELLE_PROMPT}\n\n{FIRST} (")), "{prompt}");
+    assert_eq!(user_texts(&h.log()), ["One.", "Three."]);
 }
 
 #[test]
