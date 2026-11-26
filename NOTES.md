@@ -670,7 +670,8 @@ as the result is in. About six cents a run.
   will be stopped and you will be notified. It is running now: do not start a
   second copy while it runs. If it is no longer needed, stop it with
   TaskStop. To check interim output, use Read on that file path.` Plan 2
-  kills the group at the timeout; Task 6 has to choose.
+  does the same, stopping the job 30 minutes later (see "Decided while
+  building them" below).
 - `timeout: 700000`, over the stated maximum, was accepted and ran.
 - `run_in_background: true` answered `Command running in background with ID:
   X. Output is being written to: PATH. You will be notified when it
@@ -721,6 +722,90 @@ stream-json, in an empty folder.
   folder, Claude Code's own state for prompts that run in this session;
   `ScheduleWakeup` and `RemoteTrigger` (claude.ai's API) touch no files.
   `TaskStop` stops Claude Code's own background tasks and agents, not PC jobs.
+
+## The `kapelle` tools, end to end (plan 2, 2026-11-26)
+
+### Decided while building them
+
+- **Every start of a PC session asks the PC for the project's CLAUDE.md
+  files first**, a resumed one too: the appended prompt is the whole prompt
+  again on `--resume`, so it has to carry them each time. The wait is 15 s;
+  then the session starts with the fallback prompt, which tells the model to
+  read them with the Read tool.
+- **A foreground Bash call past its timeout moves to the background**, as
+  Claude Code's does, and the PC stops it 30 minutes later (Claude Code's
+  "still running after 30m" rule). Nothing is killed at the timeout.
+- **A job's end reaches the agent as a note**: an `ItemBody::JobNote` row
+  whose text is the agent's next message. It waits its turn in the queue
+  like a message, and when the thread is idle it starts a turn by itself.
+- **The copy ``Still running on {name} as job `{job}`; read it with the job
+  tools.`` is used nowhere.** It was for a foreground call Claude Code gave
+  up on while it ran. But when Claude Code cancels, the laptop has only the
+  call's id; the job's id is in the answer, which never comes back to that
+  call. The job's end comes as a note instead.
+
+### The tools against the real PC
+
+`crates/app/tests/remote_live.rs` runs the real `claude` on Haiku with a
+project on a PC: one turn reads `notes.txt`, edits its second line and runs
+`wc -l`; a second starts `sleep 3; echo bg-done` in the background, and
+the job's note starts a third turn. A second test measures a tool call
+(`PERF_LEDGER.md`). Without `KAPELLE_LIVE_SSH` the "PC" is this computer
+through `fake_ssh.sh`.
+
+A real PC runs a development build, so that a Kapelle installed there and
+its data are left alone. On the PC:
+
+```sh
+rsync -a --exclude target --exclude .git --exclude .superpowers ./ rtx:kapelle-dev/   # from the checkout
+ssh rtx 'cd ~/kapelle-dev && cargo build --bin kapelle'
+```
+
+On the laptop, an ssh command that runs that build where Kapelle asks for
+`kapelle` (here `/tmp/kapelle-dev-ssh/ssh`):
+
+```sh
+#!/bin/sh
+# ssh, with `kapelle` on the PC being the development build in ~/kapelle-dev.
+for arg do
+    shift
+    [ "$arg" = kapelle ] && arg='~/kapelle-dev/target/debug/kapelle'
+    set -- "$@" "$arg"
+done
+exec ssh "$@"
+```
+
+```sh
+KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ssh/ssh \
+    cargo test -p kapelle --test remote_live -- --ignored --nocapture
+```
+
+The test uses the PC's data `dev` and the wrapper only from its own
+throwaway config; the user's `config.json` isn't read. Its project is a
+`mktemp -d` folder on the PC, removed at the end. The service it starts
+there is a unit `kapelle-remote-dev-<pid>` that quits after 30 idle
+minutes; stop it sooner with `systemctl --user stop 'kapelle-remote-dev-*'`.
+
+- **`--data` names two things for `--check-machine`:** which config the
+  laptop reads (and so which `sshCommand`), and the data used on the PC.
+  A check with the wrapper in data `t`'s config but `--data dev` read no
+  config, ran plain `ssh`, and started the installed `/usr/bin/kapelle` on
+  the PC's data `dev`. Put the config under the same name you pass.
+- **Run 2026-11-26, Claude Code 2.1.332, Haiku: both passed**, locally in
+  13 s and against rtx in 14 s, each on the first try. On rtx the model first
+  loaded the tools with `ToolSearch select:mcp__kapelle__Read,...Edit,...Bash`
+  (deferred MCP tools, as the spike saw); locally it called them
+  straight away. Locally it gave `notes.txt` as a relative path, on rtx the
+  full one; both work, as in Claude Code. The edit came out as +1 −1 both
+  times, `wc -l` as `3 notes.txt`. The note named the job by its
+  `description` when the model gave one, else by its command. It read
+  ``job `Run sleep and echo in background` ended, exit 0, 3 s`` with
+  `bg-done` in its last lines, and the turn it started ended with a reply.
+- **Read shows a last, empty line** (`4\t` for three lines and a final
+  newline). Claude Code does the same (`read-small` in the corpus); the
+  model may mention it.
+- **A tool call adds 0.7 ms over the link's ping against rtx**, 0.2 ms
+  locally; the numbers are in `PERF_LEDGER.md`.
 
 ## Projects on another machine: left for plans 2–4
 
