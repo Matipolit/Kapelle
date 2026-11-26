@@ -273,7 +273,9 @@ commands and events like every other (stage 6 rule):
 
 T3's database is opened with `mode=ro` (not `immutable`: T3 may be
 writing) and read on a blocking worker, never on the service's thread,
-so running agents and the window aren't held up. Writing to Kapelle's
+so running agents and the window aren't held up. T3's database is in WAL
+mode, so a read-only open may leave SQLite's `-shm`/`-wal` side files
+beside it when T3 isn't running; the database itself is never written. Writing to Kapelle's
 store stays on the service thread, one transaction per chat.
 
 The path of T3's home is `~/.t3`, or `$T3CODE_HOME` if set (as T3 itself
