@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod model;
 pub mod protocol;
 pub mod remote;
+pub mod scratch;
 pub mod service;
 pub mod store;
 pub mod view;

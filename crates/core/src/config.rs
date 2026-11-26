@@ -44,6 +44,11 @@ impl Paths {
         self.data_dir.join(DATABASE_FILE)
     }
 
+    /// Where scratch chats' folders are made, one each.
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.data_dir.join("scratch")
+    }
+
     /// The socket the service listens on, for the ssh link to reach.
     pub fn remote_socket(&self) -> PathBuf {
         self.runtime_dir.join("remote.sock")
