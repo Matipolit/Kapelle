@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.2.1 — 2026-11-26
+
+- `/compact` is told in the chat while it runs and when it is done (how many
+  tokens were left), and the context meter drops at once.
+
 ## 0.2.0 — 2026-11-26
 
 - Scratch chats: chats in no project, each in a folder of its own, under
