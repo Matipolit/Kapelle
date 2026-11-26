@@ -45,7 +45,11 @@ concern.
   thread already and are untouched.
 - **Moving.** A project's menu has "Move to ▸ <profile>" (with two or more
   profiles). A scratch chat's menu has the same, since scratch chats have
-  no project of their own to carry a profile.
+  no project of their own to carry a profile. A move can be made at any
+  time, to any profile and back, as often as the user likes. It changes
+  only which profile lists the project: its threads, running agents,
+  queued messages and drafts carry on untouched. A thread of the moved
+  project that is open stays open; it is listed in the profile it went to.
 - **Where new things go:** a new project, a new scratch chat and the
   projects and scratch chats the T3 import makes go into the profile
   shown. An import into a project that already exists leaves that
