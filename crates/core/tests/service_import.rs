@@ -200,7 +200,7 @@ fn an_unknown_layout_or_no_database_is_said() {
 
 #[test]
 fn an_imported_chat_carries_on() {
-    let h = Harness::new("turn");
+    let mut h = Harness::new("turn");
     let _t3 = with_a_and_b(&h);
     assert_eq!(import(&h, &["t-a"]), (1, Vec::new()));
     let thread = imported(&h, "t-a").thread;
@@ -210,6 +210,10 @@ fn an_imported_chat_carries_on() {
     let argvs = session_argvs(&h.log());
     let argv = argvs.last().expect("a session");
     assert!(has_pair(argv, "--resume", "sess-1") && argv.contains(&"--fork-session".to_string()), "{argvs:?}");
+    // The fork goes by the id Kapelle gave it, and is carried on from then.
+    let fork = argv.iter().position(|arg| arg == "--session-id").map(|at| argv[at + 1].clone()).expect("the fork's id");
+    let stored = h.thread(thread.id);
+    assert_eq!((stored.session.as_deref(), stored.fork_session), (Some(fork.as_str()), false));
     let bodies: Vec<ItemBody> = items(&h, thread.id).into_iter().map(|item| item.body).collect();
     assert_eq!(
         bodies[..3],
@@ -222,6 +226,15 @@ fn an_imported_chat_carries_on() {
     assert!(matches!(bodies.last(), Some(ItemBody::AssistantMessage { .. })), "{bodies:?}");
     // Sent as it is: the session has the chat's history.
     assert_eq!(user_texts(&h.log()), ["more"]);
+
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(thread.id, thread.project, "again"));
+    h.wait_thread(thread.id, |v| v.state == ThreadState::Working);
+    h.wait_thread(thread.id, |v| v.state == ThreadState::Active);
+    let argvs = session_argvs(&h.log());
+    let argv = argvs.last().unwrap();
+    assert!(has_pair(argv, "--resume", &fork) && !argv.contains(&"--fork-session".to_string()), "{argvs:?}");
 }
 
 #[test]

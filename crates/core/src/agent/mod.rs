@@ -28,7 +28,8 @@ pub struct SessionSpec {
     pub resume: Option<String>,
     /// Resume `resume` under a new name, leaving the original as it is.
     pub fork: bool,
-    /// The name a new conversation gets, where the provider lets us pick.
+    /// The name a new conversation, or a fork, gets, where the provider lets
+    /// us pick.
     pub new_session: Id,
 }
 
