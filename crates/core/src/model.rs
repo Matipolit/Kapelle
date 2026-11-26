@@ -86,6 +86,14 @@ pub struct Project {
     pub profile: Option<Id>,
 }
 
+impl Project {
+    /// Whether it lives on another machine than `local`, this one: its
+    /// folder is there, not here.
+    pub fn is_remote(&self, local: Id) -> bool {
+        self.machine != local
+    }
+}
+
 /// How many colours a project's tile can have.
 pub const PROJECT_COLORS: u8 = 8;
 

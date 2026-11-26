@@ -194,6 +194,7 @@ fn main() {
         clock: Arc::new(SystemClock),
         timings: Timings::default(),
         t3_home: kapelle_core::t3::default_home(),
+        dialer: kapelle_core::service::ssh_dialer(),
     };
     if args.headless {
         // Nothing of Qt is touched from here on.

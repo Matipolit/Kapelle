@@ -187,7 +187,7 @@ impl Service {
                 unmake_scratch(self);
                 return refuse(self, text, format!("Kapelle couldn't make {}: {err}", project.path.display()));
             }
-        } else if !project.path.is_dir() {
+        } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
         let is_new = !self.threads.contains_key(&thread);

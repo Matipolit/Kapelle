@@ -138,7 +138,7 @@ use kapelle_core::agent::Adapter;
 use kapelle_core::config::Paths;
 use kapelle_core::model::{Id, ModelChoice, PastedImage, PermissionMode, Project, Thread, Ts};
 use kapelle_core::protocol::{Command, Event, ThreadView};
-use kapelle_core::service::{self, Clock, Handle, ServiceConfig, Timings};
+use kapelle_core::service::{self, Clock, Dialer, Handle, ServiceConfig, Timings};
 
 /// The system's clock, moved by however much a test says.
 #[derive(Default)]
@@ -189,6 +189,8 @@ pub struct Harness {
     pub clock: Arc<OffsetClock>,
     project: Id,
     scratch: Id,
+    /// How the service reaches other machines.
+    dialer: Dialer,
 }
 
 impl Harness {
@@ -198,11 +200,25 @@ impl Harness {
 
     /// With something else in `claude`'s place.
     pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
+        Harness::starting(scenario, program, None, service::ssh_dialer())
+    }
+
+    /// With `config` in the config file from the start, and other machines
+    /// reached through `dialer`.
+    pub fn with_config(scenario: &str, config: Value, dialer: Dialer) -> Harness {
+        Harness::starting(scenario, fake_program(), Some(config), dialer)
+    }
+
+    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
         std::fs::create_dir(dir.path().join("t3")).unwrap();
+        if let Some(config) = config {
+            std::fs::create_dir(dir.path().join("config")).unwrap();
+            std::fs::write(dir.path().join("config/config.json"), serde_json::to_string_pretty(&config).unwrap()).unwrap();
+        }
         let clock = Arc::new(OffsetClock::default());
-        let (handle, events) = start(dir.path(), scenario, &program, clock.clone());
+        let (handle, events) = start(dir.path(), scenario, &program, clock.clone(), dialer.clone());
         let mut harness = Harness {
             dir,
             scenario: scenario.into(),
@@ -213,8 +229,9 @@ impl Harness {
             clock,
             project: Id::new(),
             scratch: Id::new(),
+            dialer,
         };
-        harness.send(Command::AddProject { path: harness.project_dir(), profile: None });
+        harness.send(Command::AddProject { path: harness.project_dir(), profile: None, machine: None });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
         let Event::Sidebar { projects, scratch, .. } = added else { unreachable!() };
         harness.project = projects[0].id;
@@ -233,6 +250,11 @@ impl Harness {
     /// The id of the project kept for scratch chats, made or not.
     pub fn scratch(&self) -> Id {
         self.scratch
+    }
+
+    /// The service's config file.
+    pub fn config_file(&self) -> PathBuf {
+        self.dir.path().join("config/config.json")
     }
 
     /// Where pasted images are kept.
@@ -329,7 +351,7 @@ impl Harness {
     /// Stops the service and starts it again on the same folders.
     pub fn restart(&mut self) {
         self.stop();
-        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone());
+        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone(), self.dialer.clone());
         self.handle = Some(handle);
         self.events = events;
         self.seen.borrow_mut().clear();
@@ -346,7 +368,7 @@ impl Harness {
     }
 }
 
-fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) -> (Handle, Receiver<Event>) {
+fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, dialer: Dialer) -> (Handle, Receiver<Event>) {
     let adapter = ClaudeAdapter::new(program.to_path_buf())
         .env("FAKE_CLAUDE_SCENARIO", self::scenario(scenario).to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", dir.join("fake.log").to_str().unwrap())
@@ -362,6 +384,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) ->
             persist: Duration::from_millis(100),
             idle_close: Some(Duration::from_millis(300)),
         },
+        dialer,
     };
     let (sender, events) = channel();
     let handle = service::spawn(

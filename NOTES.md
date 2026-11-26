@@ -750,8 +750,7 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
     `ScheduleWakeup`, `RemoteTrigger`). Done in plan 2's Task 1: see "Claude
     Code's file and shell tools (2.1.332)" (EnterPlanMode and ExitPlanMode
     left the list; the four named here stay).
-- **Plan 3 (the window):** save the machine id from `Connected` into
-  `MachineConfig.id`; a hello deadline and an ssh `ConnectTimeout`;
+- **Plan 3 (the window):** a hello deadline and an ssh `ConnectTimeout`;
   `reconnect_now` while connecting; reset the backoff only after a
   connection proves healthy (a malformed frame loops once a second);
   a never-hello connection blocks the service's idle quit; a persistent

@@ -25,17 +25,22 @@ use crate::model::{
 };
 use crate::files;
 use crate::profiles::Profile;
-use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
+use crate::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
+use crate::remote::link::LinkEvent;
+use crate::remote::wire::{CallId, Outcome};
 use crate::store::{Store, StoreResult};
 use crate::t3;
 
 mod handover;
 mod import;
 mod lifetime;
+mod machines;
 mod queue;
 pub mod titles;
 mod turns;
 
+pub use machines::{Dialer, ssh_dialer};
+use machines::reading_later;
 use turns::Live;
 
 /// What time it is, so that tests can say.
@@ -79,6 +84,8 @@ pub struct ServiceConfig {
     pub timings: Timings,
     /// T3 Code's home, whose chats can be imported: `t3::default_home()`.
     pub t3_home: PathBuf,
+    /// How other machines are reached: `ssh_dialer()`.
+    pub dialer: Dialer,
 }
 
 /// Where events go. Called on the service's thread.
@@ -153,6 +160,10 @@ pub(crate) enum Internal {
     /// T3 Code's chat `id`, read and made into items for the thread chosen
     /// for it, or why it couldn't be.
     T3Read { id: String, result: Result<Box<import::Read>, String> },
+    /// From the link to the machine named `machine`.
+    Link { machine: String, event: LinkEvent },
+    /// A machine answered a call; `None`: the call was given up.
+    Answered { call: CallId, outcome: Option<Outcome> },
 }
 
 pub(crate) struct Service {
@@ -188,6 +199,9 @@ pub(crate) struct Service {
     t3_home: PathBuf,
     /// The import from T3 Code under way.
     importing: Option<import::Importing>,
+    dialer: Dialer,
+    /// The links to other machines, and what is known of them.
+    machines: machines::Machines,
 }
 
 impl Service {
@@ -224,6 +238,7 @@ impl Service {
             })
             .collect();
         let (internal, internal_events) = unbounded_channel();
+        let started_at = config.clock.now();
         Ok(Service {
             store,
             config: Config::load(&config.paths.config_file),
@@ -248,6 +263,8 @@ impl Service {
             next_epoch: 1,
             t3_home: config.t3_home,
             importing: None,
+            dialer: config.dialer,
+            machines: machines::Machines::new(started_at),
         })
     }
 
@@ -255,6 +272,7 @@ impl Service {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
+        self.emit_machines();
         self.emit_sidebar();
         self.describe_providers();
         loop {
@@ -276,7 +294,8 @@ impl Service {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::AddProject { path, profile } => self.add_project(path, profile),
+            Command::AddProject { path, profile, machine: Some(machine) } => self.add_project_on(path, profile, machine),
+            Command::AddProject { path, profile, machine: None } => self.add_project(path, profile),
             Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
                 if self.projects.iter().any(|known| known.id == project && known.scratch) =>
             {
@@ -317,6 +336,7 @@ impl Service {
             Command::SetTextSize { size } => self.set_text_size(size),
             Command::ListT3Chats => self.list_t3_chats(),
             Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
+            Command::ReconnectMachine { name } => self.reconnect_machine(name),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -339,6 +359,8 @@ impl Service {
             },
             Internal::T3Listed { result } => self.t3_listed(result),
             Internal::T3Read { id, result } => self.t3_read(id, result),
+            Internal::Link { machine, event } => self.link_event(machine, event),
+            Internal::Answered { call, outcome } => self.answered(call, outcome),
         }
     }
 
@@ -385,8 +407,13 @@ impl Service {
         if !path.is_dir() {
             return self.emit(Event::Problem { message: format!("{} isn't a folder.", path.display()) });
         }
+        self.keep_project(self.store.machine(), path, profile);
+    }
+
+    /// The project in the folder `path` on `machine`, made if it is new.
+    fn keep_project(&mut self, machine: Id, path: PathBuf, profile: Option<Id>) {
         let now = self.clock.now();
-        let project = match self.projects.iter_mut().find(|project| project.path == path) {
+        let project = match self.projects.iter_mut().find(|project| project.machine == machine && project.path == path) {
             // Added again where it isn't listed: it is wanted there.
             Some(known) => {
                 known.last_used_at = now;
@@ -400,7 +427,7 @@ impl Service {
                 let color = Some(next_project_color(&self.projects));
                 let project = Project {
                     id: Id::new(),
-                    machine: self.store.machine(),
+                    machine,
                     title,
                     path,
                     created_at: now,
@@ -507,6 +534,16 @@ impl Service {
     }
 
     fn read_file(&self, request: Id, project: Id, thread: Option<Id>, target: &str) {
+        if let Some(machine) = self.remote_machine_of(project) {
+            return self.emit(Event::FileOpened {
+                request,
+                path: target.into(),
+                display: target.into(),
+                line: None,
+                markdown: false,
+                body: FileBody::Unreadable { message: reading_later(&machine) },
+            });
+        }
         let Some(folder) = self.folder(project, thread) else {
             return self.emit(Event::FileOpened {
                 request,
@@ -531,12 +568,13 @@ impl Service {
 
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
     fn read_image(&self, project: Id, thread: Option<Id>, target: String) {
-        let body = match self.folder(project, thread) {
-            Some(folder) => {
+        let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
+            (Some(machine), _) => ImageBody::Unreadable { message: reading_later(&machine) },
+            (None, Some(folder)) => {
                 let home = dirs::home_dir().unwrap_or_default();
                 files::read_image(&files::resolve_image(&folder, &home, &target))
             }
-            None => crate::protocol::ImageBody::Missing,
+            (None, None) => ImageBody::Missing,
         };
         self.emit(Event::ImageRead { project, thread, target, body });
     }
@@ -546,6 +584,10 @@ impl Service {
     fn list_commands(&mut self, project: Id) {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
+        }
+        // Its folder isn't on this computer.
+        if self.remote_machine_of(project).is_some() {
+            return;
         }
         let Some(folder) = self.folder(project, None) else {
             return;
