@@ -99,3 +99,34 @@ machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
 - **No wake-ups while idle:** met. The service has one thread and had no
   context switches in 60 s (the ssh connection of a client isn't there when
   idle).
+
+## A tool call on a PC project, 2026-11-26
+
+command: `KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live
+  what_a_tool_call_adds_to_the_link -- --ignored --nocapture`, once
+  locally and once with `KAPELLE_LIVE_SSH=rtx` and the wrapper in NOTES.md
+  ("The tools against the real PC"). It starts the laptop's service with a
+  project on the PC and a session (the fake `claude`, waiting), then makes
+  200 `Read` calls of a 3-line file after 10 untimed ones: through
+  `kapelle --mcp-bridge`, as Claude Code does, and straight on the
+  service's MCP socket. Then 200 `Ping`s over a second link to the same PC
+  service, after 10 untimed. The added time is the bridge's median minus
+  the ping's.
+binary: debug builds of commit 0b4065a on both sides (on rtx, built in
+  `~/kapelle-dev`, data `dev`).
+machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
+  rtx (Arch, 16 CPUs). "Local": the PC is the laptop, through `fake_ssh.sh`.
+
+| what, median / 95th percentile in ms | local | rtx |
+|---|---|---|
+| `Read` through the bridge (the whole path) | 0.352 / 0.845 | 2.586 / 3.231 |
+| `Read` on the MCP socket, no bridge | 0.328 / 0.662 | 2.340 / 3.104 |
+| `Ping` over the link | 0.125 / 0.230 | 1.880 / 2.342 |
+| added by a tool call (bridge minus ping) | 0.23 | 0.71 |
+
+### Against the targets
+
+- **A tool call adds under 5 ms:** met, 0.7 ms against rtx (debug builds).
+  Of it, about 0.25 ms is the bridge's extra process and socket; the rest is
+  the service routing the call and the PC running `Read`. The whole call,
+  link included, is 2.6 ms, under the target by itself.

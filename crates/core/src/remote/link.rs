@@ -25,14 +25,17 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep, sleep, sleep_until};
 
 use crate::model::{Id, Ts};
-use crate::remote::PROTOCOL_VERSION;
+use crate::remote::{CALL_ID_DAYS, MAX_FRAME, PROTOCOL_VERSION};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, Outcome, Request, ToLaptop, ToPc};
 use crate::service::{Clock, SystemClock};
 
-/// The answer to a call that has waited longer than the PC keeps results.
+/// The answer to a call whose result the PC no longer has (`Outcome::Expired`), or which waited
+/// longer than the PC remembers calls.
 pub const RESULT_GONE: &str = "The PC no longer has this result (kept 7 days).";
+/// The answer to a call too large for a frame.
+pub const TOO_LARGE: &str = "The request was too large to send.";
 /// The waits, in seconds, before each reconnect after a failure; after the last, `LAST_WAIT`.
 const WAITS: [u64; 6] = [1, 2, 4, 8, 16, 32];
 const LAST_WAIT: u64 = 60;
@@ -168,8 +171,8 @@ pub struct LinkConfig {
     /// This Kapelle's version.
     pub kapelle: String,
     pub clock: Arc<dyn Clock>,
-    /// How long the PC keeps a result. After the link has been away longer than this, a call sent
-    /// before is given up rather than sent again, since the PC would have forgotten it and run it again.
+    /// How long the PC keeps a result: a result taken is remembered as long, so one the PC sends
+    /// again is acknowledged, not delivered twice.
     pub keep_days: u32,
     /// Where each connection's frames are written, for `kapelle --decode`.
     pub capture: Option<PathBuf>,
@@ -206,6 +209,7 @@ pub enum LinkEvent {
 enum Order {
     Call { call: CallId, request: Request, reply: oneshot::Sender<Outcome> },
     Cancel(CallId),
+    Fail { call: CallId, message: String },
     Watch { job: JobId, from: u64 },
     Unwatch(JobId),
     ReconnectNow,
@@ -229,6 +233,13 @@ impl LinkHandle {
     /// Stops a foreground call's job. A call not sent yet is dropped instead, and its receiver ends without an outcome.
     pub fn cancel(&self, call: CallId) {
         let _ = self.orders.send(Order::Cancel(call));
+    }
+
+    /// Answers a call at once as failed with `message`, sent or not: for a PC that won't be
+    /// talked to. One the PC was sent is stopped there if it can be told, and its result, if it
+    /// comes, is acknowledged and dropped.
+    pub fn fail(&self, call: CallId, message: String) {
+        let _ = self.orders.send(Order::Fail { call, message });
     }
 
     /// Streams a job's output from `from` on, as `Output` events, across lost connections.
@@ -394,19 +405,18 @@ impl Link {
     }
 
     /// After a hello: every call still waiting is sent again, in order, and every watch from where it
-    /// was. `away_since` is when the previous connection ended, if there was one.
+    /// was. `away_since` is when the previous connection ended, if there was one. The PC remembers
+    /// the calls it was sent longer than it keeps their results: one it has seen isn't run again,
+    /// and one whose result is gone is answered `Expired`. But a call it was sent, by a link away
+    /// longer than `CALL_ID_DAYS`, may have been forgotten and would run again, so it is given up.
     async fn catch_up(&mut self, away_since: Option<Ts>) {
         let now = self.config.clock.now();
         self.forget_old_results(now);
-        // While connected, the PC sends a result as soon as it exists, so a result still awaited came
-        // after the disconnect and is kept for `keep_days` from then. Away longer, the PC has
-        // forgotten the calls it was sent, and sent again they would run again. Calls it never saw
-        // are safe to send.
-        let away_too_long = away_since.is_some_and(|at| now - at > self.keep());
+        let away_too_long = away_since.is_some_and(|at| now - at > Ts::from(CALL_ID_DAYS) * DAY_MS);
         let (gone, waiting) = std::mem::take(&mut self.calls).into_iter().partition::<Vec<_>, _>(|pending| away_too_long && pending.sent);
         self.calls = waiting;
         for pending in gone {
-            log::info!("remote: away from {} longer than it keeps results, so call {} is given up", self.config.name, pending.call);
+            log::info!("remote: away from {} longer than it remembers calls, so call {} is given up", self.config.name, pending.call);
             self.done.insert(pending.call, now);
             let _ = pending.reply.send(Outcome::Failed { message: RESULT_GONE.into() });
         }
@@ -439,7 +449,16 @@ impl Link {
     async fn order(&mut self, order: Order) {
         match order {
             Order::Call { call, request, reply } => {
-                let sent = self.send(ToPc::Call { call, request: request.clone() }).await;
+                let msg = ToPc::Call { call, request: request.clone() };
+                let body = wire::encode(&msg);
+                // Never sendable, so never queued: sent again after each reconnect it would hold up
+                // everything behind it.
+                if body.len() > MAX_FRAME {
+                    log::warn!("remote: call {call} to {} takes {} bytes, more than a frame holds", self.config.name, body.len());
+                    let _ = reply.send(Outcome::Failed { message: TOO_LARGE.into() });
+                    return;
+                }
+                let sent = self.write(&msg, &body).await;
                 self.calls.push(Pending { call, request, reply, sent, cancelled: false });
             }
             Order::Cancel(call) => {
@@ -451,6 +470,15 @@ impl Link {
                 }
                 self.calls[at].cancelled = true;
                 self.send(ToPc::Cancel { call }).await;
+            }
+            Order::Fail { call, message } => {
+                let Some(at) = self.calls.iter().position(|pending| pending.call == call) else { return };
+                let pending = self.calls.remove(at);
+                if pending.sent {
+                    self.done.insert(call, self.config.clock.now());
+                    self.send(ToPc::Cancel { call }).await;
+                }
+                let _ = pending.reply.send(Outcome::Failed { message });
             }
             Order::Watch { job, from } => {
                 self.watches.insert(job, from);
@@ -470,16 +498,26 @@ impl Link {
 
     /// Writes a message if there is a connection; whether it was written.
     async fn send(&mut self, msg: ToPc) -> bool {
+        let body = wire::encode(&msg);
+        self.write(&msg, &body).await
+    }
+
+    /// Writes `msg`, encoded as `body`, if there is a connection; whether it was written.
+    async fn write(&mut self, msg: &ToPc, body: &[u8]) -> bool {
         let Some(connection) = &mut self.connection else { return false };
         let Some(writer) = &mut connection.writer else { return false };
-        log::debug!("remote: to {}: {}", self.config.name, describe(&msg));
-        let body = wire::encode(&msg);
-        match write_frame(writer, &body).await {
+        log::debug!("remote: to {}: {}", self.config.name, describe(msg));
+        match write_frame(writer, body).await {
             Ok(()) => {
                 if let Some(capture) = &mut connection.capture {
-                    capture.out(&body);
+                    capture.out(body);
                 }
                 true
+            }
+            // Too large for a frame, refused before anything was written: the connection is fine.
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                log::error!("remote: a message to {} wasn't sent: {err}", self.config.name);
+                false
             }
             Err(err) => {
                 log::debug!("remote: couldn't write to {}: {err}", self.config.name);
@@ -524,6 +562,10 @@ impl Link {
     async fn result(&mut self, call: CallId, outcome: Outcome) {
         if let Some(at) = self.calls.iter().position(|pending| pending.call == call) {
             let pending = self.calls.remove(at);
+            let outcome = match outcome {
+                Outcome::Expired => Outcome::Failed { message: RESULT_GONE.into() },
+                outcome => outcome,
+            };
             let _ = pending.reply.send(outcome);
             let now = self.config.clock.now();
             self.forget_old_results(now);

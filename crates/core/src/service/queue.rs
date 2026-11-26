@@ -68,10 +68,30 @@ impl Service {
 
     /// A message for an agent that is busy.
     pub(super) fn enqueue(&mut self, thread: Id, text: String) {
-        let message = QueuedMessage { id: Id::new(), thread, text, held: false, created_at: self.clock.now() };
+        let message = QueuedMessage { id: Id::new(), thread, text, held: false, created_at: self.clock.now(), note: None };
         let stored = self.store.put_queued(&message);
         self.check(stored);
         self.emit_queue(thread);
+    }
+
+    /// Kapelle's note that jobs ended, titled `title`, goes as a message the user queued would:
+    /// at once if the agent is free, after its turn if not, and held for the user after a stop
+    /// or a failure.
+    pub(super) fn enqueue_note(&mut self, thread: Id, title: String, text: String) {
+        if !self.threads.contains_key(&thread) {
+            return;
+        }
+        let live = self.live.get(&thread);
+        let held = live.is_some_and(|live| live.held || live.failed);
+        let busy = live.is_some_and(|live| live.turn_running);
+        let message = QueuedMessage { id: Id::new(), thread, text, held, created_at: self.clock.now(), note: Some(title) };
+        if held || busy {
+            let stored = self.store.put_queued(&message);
+            self.check(stored);
+            self.emit_queue(thread);
+        } else {
+            self.send_queued(message);
+        }
     }
 
     /// The agent is free: the message that waited longest goes to it,
@@ -100,7 +120,7 @@ impl Service {
         let thread = message.thread;
         let removed = self.store.delete_queued(message.id);
         self.check(removed);
-        if let Err(why) = self.deliver(thread, &message.text) {
+        if let Err(why) = self.deliver(thread, &message.text, message.note.as_deref()) {
             message.held = true;
             let kept = self.store.put_queued(&message);
             self.check(kept);
@@ -115,8 +135,12 @@ impl Service {
         self.emit_queue(thread);
     }
 
-    /// What waits for a thread's agent waits for the user from now on.
+    /// What waits for a thread's agent waits for the user from now on, and what comes for it by
+    /// itself, until the next message.
     pub(super) fn hold_queue(&mut self, thread: Id) {
+        if let Some(live) = self.live.get_mut(&thread) {
+            live.held = true;
+        }
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
         let mut changed = false;
         for mut message in queue.into_iter().filter(|message| !message.held) {

@@ -1,0 +1,271 @@
+//! A session of a project on another machine. Claude Code runs on this
+//! computer, in a stand-in folder, with its own file and shell tools left
+//! out and the `kapelle` ones (`crate::mcp`) in their place, which run on the
+//! machine; its prompt says so.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::RemoteSession;
+use super::claude::KAPELLE_PROMPT;
+use crate::model::PermissionMode;
+use crate::remote::wire::{InstructionFile, MachineStatus};
+use crate::tools::resolve;
+
+/// Claude Code's own tools such a session keeps: none that reads or writes
+/// files or runs commands, as theirs would on this computer; nor plan mode,
+/// which writes its plan here.
+pub const TOOLS: &str = "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,\
+Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger";
+
+/// What Claude Code calls the `kapelle` server's tools: `mcp__kapelle__Read`.
+pub const TOOL_PREFIX: &str = "mcp__kapelle__";
+
+/// The most the appended prompt holds, Kapelle's own and this one's together: it is one argument
+/// of Claude Code's, which Linux takes up to 128 KiB (`MAX_ARG_STRLEN`), or Claude Code doesn't
+/// start.
+const MAX_APPENDED: usize = 120_000;
+
+/// The session whose bridge, `bridge --mcp-bridge <socket> <token>`, reaches
+/// Kapelle's MCP server; `prompt` is `prompt` or `fallback_prompt`.
+pub fn session(bridge: &Path, socket: &Path, token: &str, prompt: String) -> RemoteSession {
+    let args = json!(["--mcp-bridge", socket.to_string_lossy(), token]);
+    let server = json!({"type": "stdio", "command": bridge.to_string_lossy(), "args": args});
+    RemoteSession { tools: TOOLS.into(), mcp_config: json!({"mcpServers": {"kapelle": server}}).to_string(), prompt }
+}
+
+/// Where the session works: the folder `dir` on `machine`. `status` is what
+/// the machine said of itself, if known.
+fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> String {
+    let what = match status {
+        Some(status) => {
+            let gpus = if status.gpus.is_empty() { "no GPU found".to_owned() } else { status.gpus.join(", ") };
+            format!(" ({}, {gpus}, {} CPUs)", status.os, status.cpus)
+        }
+        None => String::new(),
+    };
+    format!(
+        "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools; \
+every path they take is on that machine. This computer's folder is a stand-in; don't use it."
+    )
+}
+
+/// The prompt, with the project's instructions as the machine read them,
+/// outermost first. Instructions too long to pass whole lose their outermost
+/// files first, then the end of the outermost one kept, and the prompt says
+/// which.
+pub fn prompt(machine: &str, dir: &str, status: Option<&MachineStatus>, files: &[InstructionFile]) -> String {
+    let mut prompt = whereabouts(machine, dir, status);
+    if files.is_empty() {
+        return prompt;
+    }
+    prompt.push_str("\n\nThe project's instructions, from that machine:");
+    let parts: Vec<String> = files.iter().map(|file| format!("\n\nContents of {}:\n\n{}", file.path, file.text)).collect();
+    let room = MAX_APPENDED.saturating_sub(KAPELLE_PROMPT.len() + 2 + prompt.len());
+    if parts.iter().map(String::len).sum::<usize>() <= room {
+        prompt.extend(parts);
+        return prompt;
+    }
+    // Room for the note however much it names.
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let longest = paths.iter().copied().max_by_key(|path| path.len());
+    let mut room = room.saturating_sub(left_out(&paths, longest).len());
+    // From the innermost out, whole while they fit.
+    let mut first = parts.len();
+    while first > 0 && parts[first - 1].len() <= room {
+        first -= 1;
+        room -= parts[first].len();
+    }
+    let mut cut = None;
+    if first > 0 {
+        let part = &parts[first - 1];
+        let mut end = room;
+        while !part.is_char_boundary(end) {
+            end -= 1;
+        }
+        // Past its heading, or not at all.
+        if end > part.len() - files[first - 1].text.len() {
+            cut = Some(&part[..end]);
+        }
+    }
+    let dropped = &paths[..first - usize::from(cut.is_some())];
+    prompt.extend(cut);
+    prompt.extend(parts[first..].iter().map(String::as_str));
+    prompt.push_str(&left_out(dropped, cut.map(|_| paths[first - 1])));
+    prompt
+}
+
+/// What the prompt says of the instructions left out: the files `dropped`,
+/// and the end of `cut`.
+fn left_out(dropped: &[&str], cut: Option<&str>) -> String {
+    let mut what: Vec<String> = dropped.iter().map(|path| format!("`{path}`")).collect();
+    what.extend(cut.map(|path| format!("the end of `{path}`")));
+    let what = match what.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => String::new(),
+    };
+    format!(
+        "\n\nThe project's instructions were too long to pass whole, so Kapelle left out {what}. \
+Read what was left out with the Read tool before starting."
+    )
+}
+
+/// The prompt when the machine couldn't be asked for the instructions, for
+/// `reason`.
+pub fn fallback_prompt(machine: &str, dir: &str, reason: &str) -> String {
+    format!(
+        "{}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `{machine}`: {reason}. \
+Read them with the Read tool before starting.",
+        whereabouts(machine, dir, None)
+    )
+}
+
+/// Whether a call of `tool` with `input` is allowed without asking the user, in `mode`, for a
+/// project in the folder `dir` on its machine; as the modes treat Claude Code's own tools: reads
+/// and searches in the project's folder in Ask, edits there too in Accept edits. Anywhere else
+/// they are asked, as Claude Code asks before its own tools reach out of its folder.
+pub fn allowed_unasked(mode: PermissionMode, tool: &str, input: &Value, dir: &str) -> bool {
+    let Some(tool) = tool.strip_prefix(TOOL_PREFIX) else { return false };
+    let reads = matches!(tool, "Read" | "Glob" | "Grep" | "JobOutput" | "Jobs");
+    let allowed = match mode {
+        PermissionMode::Ask => reads,
+        PermissionMode::AcceptEdits => reads || matches!(tool, "Edit" | "Write"),
+        // Claude Code doesn't ask.
+        PermissionMode::FullAccess => false,
+    };
+    let in_folder = |path: &Value| path.as_str().is_some_and(|path| inside(dir, path));
+    allowed
+        && match tool {
+            "Read" | "Edit" | "Write" => in_folder(&input["file_path"]),
+            // Without a path, a search is in the project's folder. Glob's relative patterns match
+            // only under the folder searched; an absolute one names a folder of its own.
+            "Glob" | "Grep" => {
+                let path = input.get("path").filter(|path| path.as_str() != Some(""));
+                let pattern = input["pattern"].as_str().filter(|pattern| tool == "Glob" && pattern.starts_with('/'));
+                path.is_none_or(in_folder) && pattern.is_none_or(|pattern| inside(dir, pattern))
+            }
+            _ => true,
+        }
+}
+
+/// Whether `path`, as the `kapelle` tools take it, is in the folder `dir` on the machine: a
+/// relative path is in `dir`; `.` and `..` are folded without looking at the disk. One starting
+/// with `~` is in a home folder, never taken to be inside.
+fn inside(dir: &str, path: &str) -> bool {
+    if path.starts_with('~') {
+        return false;
+    }
+    let dir = resolve(Path::new("/"), dir);
+    resolve(&dir, path).starts_with(&dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIR: &str = "/home/me/work/proj";
+
+    #[test]
+    fn what_each_mode_allows_unasked() {
+        let allowed = |mode| {
+            ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write", "Bash", "JobStop"]
+                .into_iter()
+                .filter(|tool| allowed_unasked(mode, &format!("{TOOL_PREFIX}{tool}"), &json!({ "file_path": "src/main.rs" }), DIR))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(allowed(PermissionMode::Ask), ["Read", "Glob", "Grep", "JobOutput", "Jobs"]);
+        assert_eq!(allowed(PermissionMode::AcceptEdits), ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write"]);
+        // Claude Code's own, and other servers', are the user's to answer.
+        assert!(!allowed_unasked(PermissionMode::Ask, "Read", &json!({ "file_path": "a" }), DIR));
+        assert!(!allowed_unasked(PermissionMode::AcceptEdits, "mcp__other__Read", &json!({ "file_path": "a" }), DIR));
+    }
+
+    #[test]
+    fn only_the_project_folder_is_allowed_unasked() {
+        let read = |path: &str| allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({ "file_path": path }), DIR);
+        let edit = |path: &str| allowed_unasked(PermissionMode::AcceptEdits, "mcp__kapelle__Edit", &json!({ "file_path": path }), DIR);
+        for inside in ["notes.txt", "./src/../notes.txt", "/home/me/work/proj/src/main.rs", "/home/me/work/proj", "src/../../proj/a.rs"] {
+            assert!(read(inside) && edit(inside), "{inside}");
+        }
+        for outside in ["../other/a.rs", "src/../../other/a.rs", "/home/me/.ssh/id_ed25519", "/home/me/work/proj-old/a.rs", "/home/me/work/proj/../x", "~/.bashrc", "~", "~me/.bashrc"] {
+            assert!(!read(outside) && !edit(outside), "{outside}");
+        }
+        // A file path that isn't one is asked.
+        assert!(!allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({}), DIR));
+        assert!(!allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({ "file_path": 7 }), DIR));
+    }
+
+    #[test]
+    fn searches_without_a_path_are_in_the_project_folder() {
+        let ask = |tool: &str, input: Value| allowed_unasked(PermissionMode::Ask, &format!("{TOOL_PREFIX}{tool}"), &input, DIR);
+        for tool in ["Glob", "Grep"] {
+            assert!(ask(tool, json!({ "pattern": "**/*.rs" })), "{tool}");
+            assert!(ask(tool, json!({ "pattern": "x", "path": "" })), "{tool}");
+            assert!(ask(tool, json!({ "pattern": "x", "path": "src" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": "/etc" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": "~" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": ".." })), "{tool}");
+        }
+        // An absolute pattern names its own folder.
+        assert!(ask("Glob", json!({ "pattern": "/home/me/work/proj/**/*.rs" })));
+        assert!(!ask("Glob", json!({ "pattern": "/home/me/.ssh/*" })));
+        assert!(!ask("Glob", json!({ "pattern": "/home/me/work/proj/../../.ssh/*" })));
+        // A relative one only matches under its folder; Grep's pattern is a regex.
+        assert!(ask("Glob", json!({ "pattern": "../*" })));
+        assert!(ask("Grep", json!({ "pattern": "/etc/passwd" })));
+        // The job tools take no path.
+        assert!(ask("JobOutput", json!({ "job_id": "x" })) && ask("Jobs", json!({})));
+    }
+
+    fn file(path: &str, text: String) -> InstructionFile {
+        InstructionFile { path: path.into(), text }
+    }
+
+    /// The size of the whole appended prompt, Kapelle's own with this one.
+    fn appended(prompt: &str) -> usize {
+        crate::agent::claude::KAPELLE_PROMPT.len() + 2 + prompt.len()
+    }
+
+    #[test]
+    fn instructions_that_fit_are_given_whole() {
+        let files = [file("/CLAUDE.md", "Be brief.\n".into()), file("/w/CLAUDE.md", "Use tabs.\n".into())];
+        let want = format!(
+            "{}\n\nThe project's instructions, from that machine:\n\nContents of /CLAUDE.md:\n\nBe brief.\n\n\nContents of /w/CLAUDE.md:\n\nUse tabs.\n",
+            whereabouts("PC", "/w", None)
+        );
+        assert_eq!(prompt("PC", "/w", None, &files), want);
+    }
+
+    #[test]
+    fn instructions_too_long_for_one_argument_leave_out_the_outermost() {
+        // Five files of 40 000 characters, two bytes each: 400 000 bytes, over the 128 KiB Linux
+        // takes in one argument.
+        let paths = ["/CLAUDE.md", "/home/CLAUDE.md", "/home/me/CLAUDE.md", "/home/me/w/CLAUDE.md", "/home/me/w/CLAUDE.local.md"];
+        let files: Vec<InstructionFile> = paths.iter().enumerate().map(|(at, path)| file(path, format!("{at}{}", "é".repeat(39_999)))).collect();
+        let said = prompt("PC", "/home/me/w", None, &files);
+        assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
+        assert!(appended(&said) > MAX_APPENDED - 1_000, "{}", appended(&said));
+        // The innermost whole, the one before it cut, the rest left out.
+        assert!(said.contains(&format!("Contents of {}:\n\n{}", paths[4], files[4].text)));
+        let cut_at = said.find(&format!("Contents of {}:\n\n", paths[3])).expect("the next one, cut");
+        let cut = &said[cut_at..said.find(&format!("\n\nContents of {}", paths[4])).unwrap()];
+        assert!(cut.len() > 1_000 && files[3].text.starts_with(cut.split_once(":\n\n").unwrap().1), "{}", cut.len());
+        for path in &paths[..3] {
+            assert!(!said.contains(&format!("Contents of {path}:")), "{path}");
+        }
+        let note = "\n\nThe project's instructions were too long to pass whole, so Kapelle left out `/CLAUDE.md`, `/home/CLAUDE.md`, \
+`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the Read tool before starting.";
+        assert!(said.ends_with(note), "{}", &said[said.len() - 400..]);
+    }
+
+    #[test]
+    fn one_file_too_long_is_cut() {
+        let files = [file("/w/CLAUDE.md", "x".repeat(130_000))];
+        let said = prompt("PC", "/w", None, &files);
+        assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
+        assert!(said.contains(&format!("Contents of /w/CLAUDE.md:\n\n{}", "x".repeat(100_000))));
+        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the Read tool before starting."), "{}", &said[said.len() - 300..]);
+    }
+}

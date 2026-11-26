@@ -1,0 +1,198 @@
+//! Sessions of projects on other machines. Claude Code runs on this computer, in a stand-in
+//! folder, its tools the `kapelle` ones; each process waits until the machine has said what the
+//! project's instructions are, which go into its prompt. The message stays shown and the
+//! thread working meanwhile, as a message waits for any agent's start.
+
+use serde_json::Value;
+use tokio::time::Instant;
+
+use super::Service;
+use super::machines::Asked;
+use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, remote};
+use crate::model::{Id, ItemBody, Project};
+use crate::remote::link::LinkHandle;
+use crate::remote::wire::{CallId, Outcome, Reply, Request};
+
+/// What a thread's session waits for before it starts.
+pub(super) struct Starting {
+    /// The question for the project's instructions, and the link it went by.
+    link: LinkHandle,
+    call: CallId,
+    /// When the session starts without the answer.
+    deadline: Instant,
+    then: Then,
+}
+
+impl Starting {
+    /// No answer is wanted any more.
+    pub fn give_up(self) {
+        self.link.cancel(self.call);
+    }
+}
+
+/// What a session that waited is started for.
+pub(super) enum Then {
+    /// To be handed the user's message.
+    Deliver(String),
+    /// To carry on the conversation a process found missing, with the message it was sent, if any.
+    Missing(Option<String>),
+}
+
+/// Said of the machine when it gave no answer in time.
+const NO_ANSWER: &str = "it didn't answer in time";
+
+impl Service {
+    /// The project, if its folder is on another machine.
+    pub(super) fn remote_project(&self, project: Id) -> Option<Project> {
+        self.projects.iter().find(|known| known.id == project && known.is_remote(self.store.machine())).cloned()
+    }
+
+    /// Starts the agent for a thread: at once, or, for a project on another machine, once the
+    /// machine has said what the project's instructions are, for `then`. A conversation carried on
+    /// waits too: the prompt is given anew to every process, and its folder here has none of them.
+    /// Says whether it started at once.
+    pub(super) fn begin_session(&mut self, thread: Id, then: Then) -> Result<bool, AgentError> {
+        let known = &self.threads[&thread];
+        let Some(project) = self.remote_project(known.project) else {
+            return self.start_session(thread, None).map(|()| true);
+        };
+        if self.adapter(&known.provider).is_none() {
+            return Err(AgentError(format!("Kapelle has no agent called `{}`", known.provider)));
+        }
+        let (machine, dir) = (self.machine_name(project.machine), project.path.to_string_lossy().into_owned());
+        let link = match self.machine_refused(&machine) {
+            // It would never answer.
+            Some(reason) => Err(reason.to_owned()),
+            None => self.link(project.machine),
+        };
+        let link = match link {
+            Ok(link) => link,
+            Err(reason) => {
+                let prompt = remote::fallback_prompt(&machine, &dir, reason.trim_end_matches('.'));
+                return self.start_session(thread, Some(prompt)).map(|()| true);
+            }
+        };
+        let (call, outcome) = link.call(Request::ProjectContext { dir });
+        self.ask(call, Asked::Context { thread }, outcome);
+        let deadline = Instant::now() + self.timings.context_wait;
+        let live = self.live.entry(thread).or_default();
+        live.unanswered = None;
+        live.starting = Some(Starting { link, call, deadline, then });
+        // A process told to end is no longer the thread's, nor its token.
+        if live.session.take().is_some() {
+            self.drop_mcp_token(thread);
+        }
+        Ok(false)
+    }
+
+    /// The session of `thread`, a thread of `project` on another machine: its folder here, and
+    /// how it reaches its tools; `prompt` is said after Kapelle's own. Every start through
+    /// `begin_session` gives one; without, it is the first paragraph alone.
+    pub(super) fn remote_session(&mut self, thread: Id, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
+        let stand_in = self.paths.stand_in(project.id);
+        std::fs::create_dir_all(&stand_in).map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", stand_in.display())))?;
+        let prompt = prompt.unwrap_or_else(|| {
+            let machine = self.machine_name(project.machine);
+            remote::prompt(&machine, &project.path.to_string_lossy(), self.machine_status(&machine), &[])
+        });
+        let token = self.mcp_token_for(thread);
+        Ok(remote::session(&self.bridge_program, &self.paths.mcp_socket(), &token, prompt))
+    }
+
+    /// The machine answered, or not, what `thread`'s project's instructions are.
+    pub(super) fn context_answered(&mut self, thread: Id, call: CallId, outcome: Option<Outcome>) {
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        // Stopped, or given up on, meanwhile.
+        if live.starting.as_ref().is_none_or(|starting| starting.call != call) {
+            return;
+        }
+        let Some(starting) = live.starting.take() else { return };
+        let (machine, dir) = self.place_of(thread);
+        let prompt = match outcome {
+            Some(Outcome::Done(Reply::ProjectContext { files, status })) => {
+                let prompt = remote::prompt(&machine, &dir, Some(&status), &files);
+                self.learned_status(&machine, status);
+                prompt
+            }
+            Some(Outcome::Failed { message }) => remote::fallback_prompt(&machine, &dir, message.trim_end_matches('.')),
+            Some(other) => {
+                log::warn!("{machine} answered with something else than was asked: {other:?}");
+                remote::fallback_prompt(&machine, &dir, "it answered with something else")
+            }
+            None => remote::fallback_prompt(&machine, &dir, NO_ANSWER),
+        };
+        self.start_waiting(thread, starting.then, prompt);
+    }
+
+    /// When the first session waiting for its project's instructions starts without them.
+    pub(super) fn context_deadline(&self) -> Option<Instant> {
+        self.live.values().filter_map(|live| Some(live.starting.as_ref()?.deadline)).min()
+    }
+
+    /// Starts the sessions that have waited long enough for their project's instructions.
+    pub(super) fn start_without_context(&mut self, now: Instant) {
+        let due: Vec<Id> =
+            self.live.iter().filter(|(_, live)| live.starting.as_ref().is_some_and(|starting| starting.deadline <= now)).map(|(thread, _)| *thread).collect();
+        for thread in due {
+            let Some(starting) = self.live.get_mut(&thread).and_then(|live| live.starting.take()) else { continue };
+            let Starting { link, call, then, .. } = starting;
+            link.cancel(call);
+            let (machine, dir) = self.place_of(thread);
+            self.start_waiting(thread, then, remote::fallback_prompt(&machine, &dir, NO_ANSWER));
+        }
+    }
+
+    /// The name of the machine of `thread`'s project, and the project's folder there. If the
+    /// project is gone, nothing: its session then fails to start.
+    fn place_of(&self, thread: Id) -> (String, String) {
+        let project = self.threads.get(&thread).and_then(|known| self.remote_project(known.project));
+        project.map(|project| (self.machine_name(project.machine), project.path.to_string_lossy().into_owned())).unwrap_or_default()
+    }
+
+    /// Starts a session that waited, with `prompt`, and goes on with what it was started for.
+    fn start_waiting(&mut self, thread: Id, then: Then, prompt: String) {
+        match (self.start_session(thread, Some(prompt)), then) {
+            (Ok(()), Then::Deliver(text)) => self.hand_over(thread, &text, true),
+            (Ok(()), Then::Missing(text)) => self.carry_on_missing(thread, text),
+            (Err(err), Then::Deliver(_)) => {
+                self.fail(thread, super::turns::start_failed(&err));
+                self.hold_queue(thread);
+            }
+            (Err(err), Then::Missing(_)) => self.missing_failed(thread, err),
+        }
+        self.sidebar_dirty = true;
+    }
+
+    /// The user stopped a thread whose session waits to start: it never does. Says whether it
+    /// was waiting.
+    pub(super) fn stop_starting(&mut self, thread: Id) -> bool {
+        let Some(live) = self.live.get_mut(&thread) else { return false };
+        let Some(starting) = live.starting.take() else { return false };
+        starting.give_up();
+        live.turn_running = false;
+        true
+    }
+
+    /// Answers at once, allowed, what a session of a project on another machine asks to run
+    /// unasked in its permission mode, with `input`. Says whether it did.
+    pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody, input: &Value) -> bool {
+        let ItemBody::Approval { request, tool, .. } = body else { return false };
+        let (_, dir) = self.place_of(thread);
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
+        if !session.remote || dir.is_empty() || !remote::allowed_unasked(session.started_with.1, tool, input, &dir) {
+            return false;
+        }
+        session.handle.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Allow });
+        true
+    }
+
+    /// A project on another machine is gone: so is its stand-in.
+    pub(super) fn remove_stand_in(&self, project: Id) {
+        let stand_in = self.paths.stand_in(project);
+        if let Err(err) = std::fs::remove_dir_all(&stand_in)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("couldn't remove {}: {err}", stand_in.display());
+        }
+    }
+}

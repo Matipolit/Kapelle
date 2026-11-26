@@ -16,3 +16,6 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const OUTPUT_PIECE: usize = 64 * 1024;
 /// The most one read of job output returns.
 pub const MAX_READ: usize = 1024 * 1024;
+/// How long the PC's service remembers a call it has seen, so one sent again isn't run again: from
+/// its result, or from its arrival if it has none. Longer than results are kept.
+pub const CALL_ID_DAYS: u32 = 30;

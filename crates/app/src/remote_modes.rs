@@ -1,12 +1,13 @@
-//! The modes of the binary that talk to or are a Kapelle service on another machine: they load no
-//! Qt and don't claim the data's instance, so they run on a PC with no display and beside a
-//! running window.
+//! The modes of the binary that talk to or are a Kapelle service on another machine, and the
+//! bridge Claude Code starts for the `kapelle` tools: they load no Qt and don't claim the data's
+//! instance, so they run on a PC with no display and beside a running window.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kapelle_core::config::{Config, Paths};
+use kapelle_core::mcp;
 use kapelle_core::remote::decode::decode_stream;
 use kapelle_core::remote::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
 use kapelle_core::remote::relay::{DirectStarter, Starter, SystemdStarter, relay};
@@ -58,6 +59,17 @@ pub fn serve_mode(paths: &Paths, profile: &str) -> Result<(), String> {
     // the relay would stay, ssh with it, and the laptop would think it was still connected.
     runtime.shutdown_background();
     done
+}
+
+/// `--mcp-bridge <socket> <token>`: the `kapelle` MCP server as Claude Code starts it, carrying its
+/// stdin and stdout to the running Kapelle's socket. Its stdout is MCP's, so only errors are
+/// printed, to stderr. It ends when either side does.
+pub fn mcp_bridge_mode(socket: &Path, token: &str) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("couldn't start: {err}"))?;
+    let done = runtime.block_on(mcp::bridge(socket, token));
+    // A read of stdin may still be waiting, and nothing can cancel it: don't wait for it.
+    runtime.shutdown_background();
+    done.map_err(|err| format!("Kapelle's tools at {}: {err}", socket.display()))
 }
 
 /// `--remote-service`: the service itself, until it has been idle for a while.

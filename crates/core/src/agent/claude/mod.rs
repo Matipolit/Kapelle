@@ -117,7 +117,18 @@ when you put them in your reply as Markdown images with their file path, e.g. `!
 
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
-    args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]);
+    match &spec.remote {
+        // Its tools are the `kapelle` ones; the user's own MCP servers stay.
+        Some(remote) => args.extend([
+            "--tools".into(),
+            remote.tools.clone(),
+            "--mcp-config".into(),
+            remote.mcp_config.clone(),
+            "--append-system-prompt".into(),
+            format!("{KAPELLE_PROMPT}\n\n{}", remote.prompt),
+        ]),
+        None => args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]),
+    }
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
     if let Some(effort) = spec.options.get("effort") {
@@ -136,6 +147,17 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     args
 }
 
+/// More environment for a session's process. A call of a `kapelle` tool may
+/// wait on the other machine for as long as a foreground command runs, and
+/// Read's cut there is an estimate of tokens that can pass Claude Code's own
+/// limit for MCP output.
+fn session_env(spec: &SessionSpec) -> Vec<(&'static str, &'static str)> {
+    match spec.remote {
+        Some(_) => vec![("MCP_TOOL_TIMEOUT", "3600000"), ("MAX_MCP_OUTPUT_TOKENS", "100000")],
+        None => Vec::new(),
+    }
+}
+
 impl Adapter for ClaudeAdapter {
     fn provider(&self) -> &'static str {
         "claude"
@@ -151,7 +173,7 @@ impl Adapter for ClaudeAdapter {
 
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
         let mut command = self.command();
-        command.args(session_args(&spec)).current_dir(&spec.cwd);
+        command.args(session_args(&spec)).envs(session_env(&spec)).current_dir(&spec.cwd);
         let child = command.spawn().map_err(|err| self.start_error(err))?;
         let (commands, receiver) = unbounded_channel();
         tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces));
@@ -315,9 +337,12 @@ async fn last_lines(stream: impl tokio::io::AsyncRead + Unpin) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     use super::*;
+    use crate::agent::remote;
     use crate::model::Id;
+    use crate::remote::wire::{InstructionFile, MachineStatus};
 
     fn spec(resume: Option<&str>, fork: bool) -> SessionSpec {
         SessionSpec {
@@ -328,7 +353,95 @@ mod tests {
             resume: resume.map(String::from),
             fork,
             new_session: Id::new(),
+            remote: None,
         }
+    }
+
+    /// What follows `flag`.
+    fn value_of<'a>(args: &'a [String], flag: &str) -> &'a str {
+        let at = args.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("no {flag} in {args:?}"));
+        &args[at + 1]
+    }
+
+    #[test]
+    fn pc_session_args() {
+        let status = |gpus: &[&str]| MachineStatus {
+            kapelle: "0.4.2".into(),
+            os: "Fedora Linux 43".into(),
+            cpus: 16,
+            lingering: true,
+            gpus: gpus.iter().map(|gpu| gpu.to_string()).collect(),
+        };
+        let first = "You are working on the machine `rtx` (Fedora Linux 43, RTX 4090, RTX 3060, 16 CPUs), in the folder `/home/u/work`. \
+Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+        let files = [
+            InstructionFile { path: "/home/u/CLAUDE.md".into(), text: "Be brief.".into() },
+            InstructionFile { path: "/home/u/work/CLAUDE.md".into(), text: "Use tabs.\n".into() },
+        ];
+        let prompt = remote::prompt("rtx", "/home/u/work", Some(&status(&["RTX 4090", "RTX 3060"])), &files);
+        assert_eq!(
+            prompt,
+            format!(
+                "{first}\n\nThe project's instructions, from that machine:\n\nContents of /home/u/CLAUDE.md:\n\nBe brief.\n\n\
+Contents of /home/u/work/CLAUDE.md:\n\nUse tabs.\n"
+            )
+        );
+        // No GPU, no instructions.
+        assert_eq!(
+            remote::prompt("rtx", "/w", Some(&status(&[])), &[]),
+            "You are working on the machine `rtx` (Fedora Linux 43, no GPU found, 16 CPUs), in the folder `/w`. \
+Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it."
+        );
+        // What the machine is, not known: the parenthesis is left out.
+        let plain = "You are working on the machine `rtx`, in the folder `/w`. \
+Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+        assert_eq!(remote::prompt("rtx", "/w", None, &[]), plain);
+        assert_eq!(
+            remote::fallback_prompt("rtx", "/w", "it didn't answer in time"),
+            format!(
+                "{plain}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `rtx`: it didn't answer in time. \
+Read them with the Read tool before starting."
+            )
+        );
+
+        let pc = SessionSpec {
+            remote: Some(remote::session(Path::new("/usr/bin/kapelle"), Path::new("/run/user/1000/kapelle/default/mcp.sock"), "t0k3n", prompt.clone())),
+            ..spec(None, false)
+        };
+        let args = session_args(&pc);
+        assert_eq!(
+            value_of(&args, "--tools"),
+            "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,\
+ToolSearch,WebFetch,WebSearch,RemoteTrigger"
+        );
+        let config: serde_json::Value = serde_json::from_str(value_of(&args, "--mcp-config")).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {"kapelle": {
+                "type": "stdio",
+                "command": "/usr/bin/kapelle",
+                "args": ["--mcp-bridge", "/run/user/1000/kapelle/default/mcp.sock", "t0k3n"],
+            }}})
+        );
+        // One prompt: Kapelle's, then the machine's.
+        assert_eq!(args.iter().filter(|arg| *arg == "--append-system-prompt").count(), 1);
+        assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{prompt}"));
+        // The user's own MCP servers stay.
+        assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"), "{args:?}");
+        assert_eq!(session_env(&pc), [("MCP_TOOL_TIMEOUT", "3600000"), ("MAX_MCP_OUTPUT_TOKENS", "100000")]);
+
+        // A session on this computer is started as before.
+        let local = spec(None, false);
+        let expected: Vec<String> = STREAMING
+            .iter()
+            .copied()
+            .chain(["--append-system-prompt", KAPELLE_PROMPT, "--permission-mode", "bypassPermissions", "--model", "m", "--effort", "high"])
+            .chain(["--session-id", &local.new_session.to_string()])
+            .map(String::from)
+            .collect();
+        let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
+        assert_eq!(session_args(&local), expected);
+        assert!(session_env(&local).is_empty());
     }
 
     #[test]

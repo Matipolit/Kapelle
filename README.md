@@ -176,6 +176,30 @@ needs no display on either side. What the other machine needs:
   logged in. Without it the service and its jobs end when the last session
   does; `--check-machine` says `lingering: off` in that case.
 
+### Projects on another machine
+
+A project can live on another machine. Claude Code still runs here, but
+its file and shell tools are Kapelle's `kapelle` tools, which read, edit,
+search and run commands on that machine. A command that runs long goes on
+there as a job, and when it ends the agent is told and carries on. The
+machine goes in `config.json`:
+
+```json
+{
+  "machines": [{ "name": "PC", "ssh": "rtx" }],
+  "sshCommand": "ssh"
+}
+```
+
+`ssh` is what ssh is given (a host from `~/.ssh/config`, or `user@host`);
+`"profile": "<name>"` uses that machine's data `<name>` instead of its
+default. Kapelle fills in the machine's `id` once it has answered.
+
+There is no window for adding such a project yet: the window gets it in
+plan 3. Underneath it is the service's `AddProject` command with
+`machine: "PC"` and the folder's path on that machine; for now only tests
+send it (`crates/app/tests/remote_live.rs`).
+
 ## What it needs
 
 To build: Rust, Qt ≥ 6.10 with `qmake` on `PATH`, Qt's private headers and
@@ -200,9 +224,14 @@ tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
 After Claude Code updates:
 
 ```sh
-tools/check-claude.sh                                               # its flags and model list; free
-KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored  # a real turn on Haiku; about a cent
-tools/probe_claude.py                                               # the behaviours behind the recorded fixtures; a few cents
+tools/check-claude.sh                                                # its flags and model list; free
+KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored   # a real turn on Haiku; about a cent
+KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live -- --ignored # a project on a "PC" (this computer); a few cents
+tools/probe_claude.py                                                # the behaviours behind the recorded fixtures; a few cents
 ```
+
+Against a real PC, `remote_live` takes `KAPELLE_LIVE_SSH=<ssh destination>`;
+NOTES.md ("The tools against the real PC") has the development build and
+the ssh wrapper it uses there.
 
 `NOTES.md` has what was learned on the way, `PERF_LEDGER.md` what it costs.

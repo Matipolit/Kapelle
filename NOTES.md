@@ -543,6 +543,305 @@ Numbers are in `PERF_LEDGER.md`.
   result, `[40.192s] Exited { code: 0 }` and `survived`, arrived over the new
   connection. The job ran once; nothing was left on rtx afterwards.
 
+## Claude Code's file and shell tools (2.1.332)
+
+Recorded on 2026-11-25 (plan 2, Task 1) so the `kapelle` MCP tools can copy
+Claude Code's own. The corpus is `crates/core/tests/corpus/claude-2.1.332/`
+(its README gives the format and placeholders); `tools/probe_claude.py --raw
+DIR tools` remakes it: Haiku (`claude-haiku-5-5`), `bypassPermissions`, the PC
+`--tools` list (then still with EnterPlanMode and ExitPlanMode) plus
+`Read,Edit,Write,Bash`, one exact call per turn, the turn interrupted as soon
+as the result is in. About six cents a run.
+
+- **Where the texts come from.** A session's transcript
+  (`~/.claude/projects/<folder>/<session>.jsonl`) records every API request:
+  `api-request-shape` has the tool definitions sent, `api-request-blob` the
+  messages, `attachment` entries the reminders with their `rendered` text. The
+  probe reads it (it holds the account's e-mail: never commit it). Every
+  tool_result in the stream was identical to the one in the API request. The
+  edit and write groups were also run in `acceptEdits`: identical. Two runs
+  of each group gave the same text once ids and paths were replaced.
+- **Definitions.** Read, Edit, Write and Bash in `crates/core/src/tools/schemas.json`
+  are the ones the probe's stream-json session sent, with these changes:
+  "from the local filesystem" and the like became "on the project's machine
+  (the PC). Every path is on that machine, not on this computer."; Read loses
+  `pages` and the PDF and notebook sentence; Bash loses `dangerouslyDisableSandbox`,
+  and its `run_in_background` text names JobOutput/JobStop/Jobs instead of
+  the background timeout (default 1 800 000, max 7 200 000 ms), Monitor and
+  TaskStop. `allow_large` is kept: 2.1.332 has it and acts on it (below). A
+  `claude -p` text run, caught by pointing `ANTHROPIC_BASE_URL` at a local
+  server that answered 400, sent the same four definitions except Bash's
+  background default (600 000 there). The definitions Claude Code gave the
+  agent doing Task 1 have the same fields and nearly the same text. Glob and Grep are not in 2.1.332: their
+  entries are rebuilt from the earlier built-in tools' documented schemas
+  with the fields the plan lists, not recorded. The three job tools are new.
+
+**Read**
+
+- Each line is `{n}\t{text}`, numbers unpadded, from 1. A file ending in `\n`
+  gets one more, empty, numbered line (`1\talpha\n2\tbeta\n3\tgamma\n4\t`),
+  and counts it ("The file has 4 lines"). `offset` is the first line's number.
+- No 2 000-line limit and no long-line cut: a 2 500-line file came whole
+  (2 501 numbered lines), a 30 000-character line came whole, neither with a
+  note. The description still says "Reads up to 2000 lines by default".
+- What cuts is a token count. A 152 KB file (Claude Code counted 92 007
+  tokens) came as lines 1–462 and nothing else in the result; the note came
+  beside it as a `<system-reminder>`: `[Truncated: PARTIAL view — PATH: showing
+  lines 1-462 of 2001 total (92007 tokens, cap 25000). Call Read with
+  offset=463 limit=462 for the next page, ...]`. With `allow_large: true`:
+  438 lines, "allow_large had room for 85995 tokens this turn". The counts
+  come from Anthropic's tokenizer (the corpus marks these steps
+  `exact: false`). An MCP tool can't send a reminder, so Kapelle has to end
+  the result with the note.
+- Over 256 KB without `offset`/`limit`: an error, `File content (293KB) exceeds
+  maximum allowed size (256KB). Use offset and limit parameters ...`; with
+  them it reads.
+- Not errors: an empty file, `<system-reminder>Warning: the file exists but
+  the contents are empty.</system-reminder>`; an offset past the end,
+  `<system-reminder>Warning: the file exists but is shorter than the provided
+  offset (10). The file has 4 lines.</system-reminder>`.
+- Errors: missing, `File does not exist. Note: your current working directory
+  is $DIR.`; a folder, `EISDIR: illegal operation on a directory, read
+  '$DIR/folder'`; a `.bin` file, `<tool_use_error>This tool cannot read
+  binary files. The file appears to be a binary .bin file. ...`.
+- `\r\n` shows as `\n`; tabs and UTF-8 come through as they are; a relative
+  path is taken from the working folder; reading an unchanged file twice gives
+  the whole text twice.
+- A PNG is one image block, no text: the file's own base64 when small. A
+  3.96 MB PNG (1200x1100, black, stored uncompressed) came back re-encoded as
+  a 7.7 KB RGBA PNG of the same size, not refused. So plan 2's "refused with
+  Claude Code's size message" has no message to copy: Task 4 re-encodes or
+  writes its own refusal.
+
+**Edit and Write**
+
+- **Reading first is not enforced.** Edit on a file never read succeeded
+  (`The file PATH has been updated successfully.`, without the usual
+  `(file state is current in your context — no need to Read it back)`);
+  Write over a file never read succeeded. The tool descriptions still say
+  both fail. The same in `acceptEdits`.
+- **Changed on disk since the read:** Edit applied, keeping the other change,
+  and said so: `... updated successfully. (note: the file had been modified on
+  disk since you last read it — the edit applied cleanly, but the file
+  contains other changes not in your context. Read it before edits that
+  depend on surrounding content.)`. Write was refused: `<tool_use_error>File
+  has been modified since read, either by the user or by a linter. Read it
+  again before attempting to write it.</tool_use_error>`. A new mtime with
+  the same content counted as unchanged. (Plan 2's review focus 5 expects
+  Edit to be refused; it isn't.)
+- Errors, all in `<tool_use_error>`: `String to replace not found in
+  file.\nString: delta`; `Found 2 matches of the string to replace, but
+  replace_all is false. ...\nString: x = 1`; `No changes to make: old_string
+  and new_string are exactly the same.`; an empty `old_string` on a file with
+  text, `Cannot create new file - file already exists.`; a missing file,
+  `File does not exist. Note: your current working directory is $DIR.`
+- An empty `old_string` creates a missing file, and fills an empty one.
+  `replace_all`: `The file PATH has been updated. All occurrences were
+  successfully replaced. (file state ...)`.
+- A relative path works, and the result repeats it as given (`The file
+  rel-edit.txt has been updated successfully. ...`).
+- An Edit with `\n` in `old_string`/`new_string` matched a `\r\n` file and
+  kept `\r\n`. Write of `\n` text over a `\r\n` file wrote `\n`.
+- Write makes missing parent folders. New file: `File created successfully
+  at: PATH (file state ...)`; existing: `The file PATH has been updated
+  successfully. (file state ...)`. After a Write, Edit works with no Read.
+- The model added `"replace_all": false` to every Edit by itself.
+
+**Bash**
+
+- stdout and stderr come as one text, in order, with leading and trailing
+  blank lines trimmed. Nothing printed: `(Bash completed with no output)`.
+  Exit code N: `Exit code N` then a newline and the output, `is_error` true.
+  Output on stderr alone is not an error.
+- More than 30 000 characters (29 800 came inline, 30 400 didn't):
+  `<persisted-output>\nOutput too large (29.7KB). Full output saved to:
+  PATH\n\nPreview (first 2KB):\n` + preview + `\n...\n</persisted-output>`.
+  KB is characters / 1024 with one decimal; the preview is the first 2 000
+  characters cut back to the last newline (62 rows of 32 = 1 984), or 2 000
+  characters and a `\n` when there is none. PATH is on the laptop; for
+  Kapelle it is the job's log on the PC.
+- **A timeout moves the command to the background**, unless it is a bare
+  `sleep`. `sleep 5` with `timeout: 1000` was killed: `Exit code 143\nCommand
+  timed out after 1s`, an error. `echo before; sleep 5; echo after` and a
+  Python sleep kept running: the result (not an error) was `before\n` then
+  `Command did not complete within its 1s timeout and was moved to the
+  background (ID: X). Output is being written to: PATH. You will be notified
+  when it completes. If it is still running after 30m in the background, it
+  will be stopped and you will be notified. It is running now: do not start a
+  second copy while it runs. If it is no longer needed, stop it with
+  TaskStop. To check interim output, use Read on that file path.` Plan 2
+  does the same, stopping the job 30 minutes later (see "Decided while
+  building them" below).
+- `timeout: 700000`, over the stated maximum, was accepted and ran.
+- `run_in_background: true` answered `Command running in background with ID:
+  X. Output is being written to: PATH. You will be notified when it
+  completes. To check interim output, use Read on that file path.` When the
+  job ended, Claude Code put a user message in the conversation,
+  `<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n...<task-notification>`
+  with `task-id`, `tool-use-id`, `output-file`, `status` `completed` and
+  `summary` `Background command "CMD" completed (exit code 0)`, and started
+  a turn by itself (stream: `system` `task_updated`, `task_notification`,
+  `background_tasks_changed`, then a new `init` and a `result` whose
+  `origin.kind` is `task-notification`). The jobs moved to the background by
+  a timeout ended the same way.
+- `cd sub`, then `pwd` in the next call: `$DIR/sub`. `cd /` answered `Shell
+  cwd was reset to $DIR`, and the next `pwd` said `$DIR`: a `cd` out of the
+  project folder is undone after the call. Plan 2's wrap keeps any folder;
+  Task 6 has to add the reset and its message.
+
+**With the user's real settings (Step 4).** No `--setting-sources ""`, no
+`--strict-mcp-config`, `--tools` as in plan 2, `--mcp-config` with a stub
+`kapelle` server (one tool, `Echo`), `MCP_TOOL_TIMEOUT=3600000`, Haiku,
+stream-json, in an empty folder.
+
+- `init` listed exactly the 17 kept built-ins, `mcp__kapelle__Echo`, and the
+  tools of the user's own servers (atlassian, canopy and the connected
+  claude.ai connectors; the ones needing sign-in were listed as `needs-auth`
+  in `mcp_servers`, without tools): 155 tools. The superpowers plugin's
+  SessionStart hook ran. No plugin added a built-in.
+- `manual`: a `can_use_tool` request for `mcp__kapelle__Echo`; allowed, it
+  answered `echo: hi`.
+- `plan`: also a `can_use_tool` request for `mcp__kapelle__Echo`. Plan mode
+  asks about MCP tools rather than blocking them. It also ran the turn on
+  `claude-sonnet-5-5` although `--model haiku` was given (12 cents for that
+  one turn, against 0.6 for `manual`).
+- **EnterPlanMode and ExitPlanMode act on this laptop's files, so they are
+  out of the list.** Plan mode's reminder tells the model to write its plan
+  to `~/.claude/plans/<name>.md` "using the Write tool", and ExitPlanMode's
+  description says it "does NOT take the plan content as a parameter - it
+  will read the plan from the file you wrote". A PC session has no Write; the
+  model's `mcp__kapelle__Write` would put the file on the PC, and
+  ExitPlanMode would read the laptop's. PC projects don't offer plan mode
+  anyway. `--tools` for PC sessions is now
+  `Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger`;
+  `init` with it listed exactly these 15 plus the MCP tools.
+- Kept after reading their definitions: `Skill` loads skill text from the
+  laptop's `~/.claude` and plugins (instructions only; a skill's own scripts
+  sit on the laptop, out of the PC Bash's reach); `CronCreate` with
+  `durable: true` writes `.claude/scheduled_tasks.json` in the stand-in
+  folder, Claude Code's own state for prompts that run in this session;
+  `ScheduleWakeup` and `RemoteTrigger` (claude.ai's API) touch no files.
+  `TaskStop` stops Claude Code's own background tasks and agents, not PC jobs.
+
+## The `kapelle` tools, end to end (plan 2, 2026-11-26)
+
+### Decided while building them
+
+- **Every start of a PC session asks the PC for the project's CLAUDE.md
+  files first**, a resumed one too: the appended prompt is the whole prompt
+  again on `--resume`, so it has to carry them each time. The wait is 15 s;
+  then the session starts with the fallback prompt, which tells the model to
+  read them with the Read tool.
+- **A foreground Bash call past its timeout moves to the background**, as
+  Claude Code's does, and the PC stops it 30 minutes later (Claude Code's
+  "still running after 30m" rule). Nothing is killed at the timeout.
+- **A job's end reaches the agent as a note**: an `ItemBody::JobNote` row
+  whose text is the agent's next message. It waits its turn in the queue
+  like a message, and when the thread is idle it starts a turn by itself.
+- **The copy ``Still running on {name} as job `{job}`; read it with the job
+  tools.`` is used nowhere.** It was for a foreground call Claude Code gave
+  up on while it ran. But when Claude Code cancels, the laptop has only the
+  call's id; the job's id is in the answer, which never comes back to that
+  call. The job's end comes as a note instead. A call Claude Code gives up
+  on while the PC is away is answered `{name} disconnected.` (an error),
+  in case Claude Code still listens; the command goes on all the same.
+- **An answer that reaches the laptop late is followed by its job's end.**
+  A Bash answer saying its job runs (started in the background, or moved
+  there at its timeout) may wait on the PC while the laptop is away; if the
+  job ends meanwhile, its `JobEnded` went to no one, so the PC sends it
+  again right after the late answer. The laptop takes each job's end once.
+- **Ask and Accept edits let reads (and edits) through unasked only in the
+  project's folder.** The path is resolved against the folder without
+  looking at the disk: `.` and `..` are folded, and a path starting with `~`
+  counts as outside. Glob and Grep without a path search the folder; an
+  absolute Glob pattern is checked like a path. Anything else is asked. A
+  symlink in the folder that points out of it is let through, since the
+  disk isn't looked at. Checked on Claude Code 2.1.332 (Haiku, `manual`,
+  2026-11-26, one run, under a cent): its own Read of a file in its folder
+  came without a request, a Read of a file in another folder sent
+  `can_use_tool`.
+- **The appended prompt stays under 120 000 bytes.** It is one argument,
+  and Linux takes at most 128 KiB in one (`MAX_ARG_STRLEN`); past that
+  Claude Code doesn't start. The PC sends each CLAUDE.md up to 40 000
+  characters, and there can be several. When they don't fit, the outermost
+  files go first, then the end of the outermost one kept, and the prompt
+  names what was left out and says to read it with the Read tool.
+
+### The tools against the real PC
+
+`crates/app/tests/remote_live.rs` runs the real `claude` on Haiku with a
+project on a PC: one turn reads `notes.txt`, edits its second line and runs
+`wc -l`; a second starts `sleep 3; echo bg-done` in the background, and
+the job's note starts a third turn. A second test measures a tool call
+(`PERF_LEDGER.md`). Without `KAPELLE_LIVE_SSH` the "PC" is this computer
+through `fake_ssh.sh`.
+
+A real PC runs a development build, so that a Kapelle installed there and
+its data are left alone. On the PC:
+
+```sh
+rsync -a --exclude target --exclude .git --exclude .superpowers ./ rtx:kapelle-dev/   # from the checkout
+ssh rtx 'cd ~/kapelle-dev && cargo build --bin kapelle'
+```
+
+On the laptop, an ssh command that runs that build where Kapelle asks for
+`kapelle` (here `/tmp/kapelle-dev-ssh/ssh`). It runs it only on the PC's
+data `dev`: asked for `kapelle` without `--profile dev`, it stops, so the
+development build never touches the real data there. Other commands (the
+test's `mktemp` and `cat`) go through as they are.
+
+```sh
+#!/bin/sh
+# ssh, with `kapelle` on the PC being the development build in ~/kapelle-dev,
+# and only on the PC's data `dev`, so the real data there is left alone.
+dev=
+for arg do
+    [ "$prev" = --profile ] && [ "$arg" = dev ] && dev=1
+    prev=$arg
+done
+for arg do
+    shift
+    if [ "$arg" = kapelle ]; then
+        [ -n "$dev" ] || { echo "kapelle-dev ssh: kapelle runs only with --profile dev" >&2; exit 1; }
+        arg='~/kapelle-dev/target/debug/kapelle'
+    fi
+    set -- "$@" "$arg"
+done
+exec ssh "$@"
+```
+
+```sh
+KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ssh/ssh \
+    cargo test -p kapelle --test remote_live -- --ignored --nocapture
+```
+
+The test uses the PC's data `dev` and the wrapper only from its own
+throwaway config; the user's `config.json` isn't read. Its project is a
+`mktemp -d` folder on the PC, removed at the end. The service it starts
+there is a unit `kapelle-remote-dev-<pid>` that quits after 30 idle
+minutes; stop it sooner with `systemctl --user stop 'kapelle-remote-dev-*'`.
+
+- **`--data` names two things for `--check-machine`:** which config the
+  laptop reads (and so which `sshCommand`), and the data used on the PC.
+  A check with the wrapper in data `t`'s config but `--data dev` read no
+  config, ran plain `ssh`, and started the installed `/usr/bin/kapelle` on
+  the PC's data `dev`. Put the config under the same name you pass.
+- **Run 2026-11-26, Claude Code 2.1.332, Haiku: both passed**, locally in
+  13 s and against rtx in 14 s, each on the first try. On rtx the model first
+  loaded the tools with `ToolSearch select:mcp__kapelle__Read,...Edit,...Bash`
+  (deferred MCP tools, as the spike saw); locally it called them
+  straight away. Locally it gave `notes.txt` as a relative path, on rtx the
+  full one; both work, as in Claude Code. The edit came out as +1 −1 both
+  times, `wc -l` as `3 notes.txt`. The note named the job by its
+  `description` when the model gave one, else by its command. It read
+  ``job `Run sleep and echo in background` ended, exit 0, 3 s`` with
+  `bg-done` in its last lines, and the turn it started ended with a reply.
+- **Read shows a last, empty line** (`4\t` for three lines and a final
+  newline). Claude Code does the same (`read-small` in the corpus); the
+  model may mention it.
+- **A tool call adds 0.7 ms over the link's ping against rtx**, 0.2 ms
+  locally; the numbers are in `PERF_LEDGER.md`.
+
 ## Projects on another machine: left for plans 2–4
 
 Found while building plan 1 (the link) and its reviews, not fixed there.
@@ -568,9 +867,10 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
   - The Task 1 spike ran with `--setting-sources ""`: re-check the tool list
     and permission modes with the user's real settings, and try `plan` mode;
     decide about kept tools that act on the laptop (`Skill`, `CronCreate`,
-    `ScheduleWakeup`, `RemoteTrigger`).
-- **Plan 3 (the window):** save the machine id from `Connected` into
-  `MachineConfig.id`; a hello deadline and an ssh `ConnectTimeout`;
+    `ScheduleWakeup`, `RemoteTrigger`). Done in plan 2's Task 1: see "Claude
+    Code's file and shell tools (2.1.332)" (EnterPlanMode and ExitPlanMode
+    left the list; the four named here stay).
+- **Plan 3 (the window):** a hello deadline and an ssh `ConnectTimeout`;
   `reconnect_now` while connecting; reset the backoff only after a
   connection proves healthy (a malformed frame loops once a second);
   a never-hello connection blocks the service's idle quit; a persistent
@@ -581,3 +881,42 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
   kill its whole private session (a `knighttimed` it started outlived the
   spike by two hours).
 
+
+## Projects on another machine: plan 2 left for plans 3–4
+
+Found while building plan 2 (the tools) and in its final review, not fixed
+there.
+
+- **Plan 3, first: PC jobs are known only in the laptop's memory.** Which
+  jobs a thread has running, the notes waiting to be put together, and the
+  "held after Stop" mark are lost when Kapelle quits. After a restart, jobs
+  that ended while it was closed get no note, and a stopped thread can wake.
+  Persist them: a thread field with a serde default, no `SCHEMA_VERSION`
+  bump.
+- **Plan 3 (the window):**
+  - AddProject on a machine that can't be reached (not refused) never
+    answers. The window needs a deadline.
+  - A note waiting for the end of its job's output keeps the thread Working
+    while the PC is away.
+  - A message queued during the 15 s wait for the instructions gives its
+    permission mode to the first message too. Keep the mode in `Starting`.
+- **The PC service never idles out.** Its read records, JobOutput offsets
+  (`read_to`) and `<session>.cwd` files grow until it does. The laptop never
+  closes its link to a machine, though the spec keeps it only while a
+  session or job lives. Close the link when no session, starting session or
+  tracked job of that machine remains.
+- **Jobs:**
+  - Jobs started with `run_in_background` have no log cap and no time
+    limit, as in Claude Code. Only jobs moved there by their timeout stop
+    after 30 minutes.
+  - A restart of the PC service forgets which jobs were moved to the
+    background, so those have no 30-minute stop.
+- **The tools:**
+  - The MCP `accept` loop spins on a persistent error, like the PC side's.
+  - The tool schemas have no `readOnlyHint`. Check whether 2.1.332 runs
+    read-only MCP tools in parallel, and add it if so.
+  - `tools/check-claude.sh` doesn't check that the `--tools` names still
+    exist; the spec asks for it.
+  - A job's note reaches the agent as a plain user message. Consider
+    marking it as Kapelle's, the way Claude Code marks its own
+    notifications.
