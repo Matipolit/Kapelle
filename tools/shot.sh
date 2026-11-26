@@ -5,7 +5,7 @@
 # With FILE (a path in this repository, perhaps with `:line`), the reader is
 # open on it.
 #
-# The profile is thrown away afterwards and the agent is the fake `claude`,
+# The data is thrown away afterwards and the agent is the fake `claude`,
 # so nothing real runs. Off-screen by default, with Qt's fallback colours;
 # SHOT_ON_SCREEN=1 opens the window on the desktop for a few seconds, for
 # the real style and colours.

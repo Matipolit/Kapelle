@@ -8,6 +8,7 @@ pub mod files;
 pub mod markdown;
 pub mod model;
 pub mod pasted;
+pub mod profiles;
 pub mod protocol;
 pub mod remote;
 pub mod scratch;

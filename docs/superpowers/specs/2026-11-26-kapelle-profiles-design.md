@@ -1,6 +1,6 @@
 # Kapelle: profiles
 
-Date: 2026-11-26 · Status: proposed
+Date: 2026-11-26 · Status: built
 
 ## Intent
 
@@ -114,10 +114,10 @@ picking the data on another machine) becomes `--data <name>`, so
   `--profile` to the other machine's Kapelle, so an older Kapelle there
   still follows: the protocol between two Kapelles doesn't change.
   *(My call.)*
-- `MachineConfig.profile` becomes `data` in Rust only; the key in
-  `config.json` stays `profile` (`#[serde(rename = "profile")]`), so an
-  older Kapelle reading the same config still finds it and this stays a
-  patch. *(My call.)*
+- `MachineConfig.profile` keeps its name, in Rust and in `config.json`
+  (only its comment says it is the data's name), so an older Kapelle
+  reading the same config still finds it and this stays a patch. *(Built
+  so: the remote-projects branch uses the field by that name.)*
 - `Paths::for_profile` becomes `Paths::for_data`. The folders on disk
   stay where they are (`…/kapelle/profiles/<name>`), so no existing data
   moves. *(My call: moving folders risks data for a name.)*

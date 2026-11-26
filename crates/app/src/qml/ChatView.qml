@@ -15,6 +15,9 @@ ColumnLayout {
 
     // A held message is to be edited: its text, for the composer.
     signal editRequested(string text)
+    // The sidebar's button: show it, or put it away.
+    signal sidebarToggleRequested()
+    property bool sidebarShown: true
 
     spacing: 0
 
@@ -48,10 +51,47 @@ ColumnLayout {
 
     QQC2.ToolBar {
         Layout.fillWidth: true
-        visible: root.session.threadId !== ""
+        // With the sidebar away, also with no thread open: its button is here.
+        visible: root.session.threadId !== "" || !root.sidebarShown
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.smallSpacing
+
+            QQC2.ToolButton {
+                icon.name: root.sidebarShown ? "sidebar-collapse-left" : "sidebar-expand-left"
+                display: QQC2.AbstractButton.IconOnly
+                focusPolicy: Qt.NoFocus
+                text: root.sidebarShown ? "Hide the sidebar" : "Show the sidebar"
+                onClicked: root.sidebarToggleRequested()
+
+                QQC2.ToolTip.text: text + " (F9)"
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                // With the sidebar away: how many chats wait for an answer.
+                Rectangle {
+                    readonly property int waiting: root.session.waitingCount
+
+                    visible: !root.sidebarShown && waiting > 0
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    width: Math.max(height, waitingLabel.implicitWidth + Kirigami.Units.smallSpacing * 2)
+                    height: waitingLabel.implicitHeight
+                    radius: height / 2
+                    color: Kirigami.Theme.neutralTextColor
+
+                    QQC2.Label {
+                        id: waitingLabel
+
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: parent.waiting
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.bold: true
+                        color: Kirigami.Theme.backgroundColor
+                    }
+                }
+            }
 
             Kirigami.Heading {
                 textFormat: Text.PlainText

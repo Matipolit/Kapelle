@@ -16,8 +16,10 @@ cargo run --release -p kapelle
 cargo run -p kapelle -- --help        # all options
 ```
 
-- `--profile <name>` keeps separate projects, threads and settings side by
-  side. A second Kapelle on the same profile shows the first and exits.
+- `--data <name>` keeps separate projects, threads and settings side by
+  side (for trying things out on data that doesn't matter). A second
+  Kapelle on the same data shows the first and exits. It was called
+  `--profile` before profiles grouped projects, and still takes that name.
 - `--claude <path>` runs that Claude Code for this start.
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Nothing can talk to it yet; that comes with remote access.
@@ -65,6 +67,14 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   When Claude Code no longer has a thread's conversation (it deletes
   those left for a month), the new session is given the thread's history
   with your message, so the agent carries on knowing what was said.
+- **Profiles** split the projects into groups, such as work and personal
+  (Settings). The sidebar shows one profile at a time; the switcher at its
+  top shows another, and says when a chat in one not shown waits for an
+  answer. A profile tied to a Plasma activity is shown when you switch to
+  that activity, so work chats come up at work and personal ones at home.
+  A project moves to another profile from its menu, a scratch chat from
+  its own; projects in no other profile are in the first. Each profile
+  keeps the thread it had open. With one profile or none, nothing changes.
 - **Scratch chats** belong to no project: New scratch chat at the top of
   the sidebar starts one, and each runs in a folder of its own under
   Kapelle's data folder (`scratch/<date>-<first words>-<id>`), kept when
@@ -92,6 +102,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   Kapelle itself.
 - **Images** on this computer that an agent puts in its Markdown are shown
   in the thread (agents are told they can); images on the web stay links.
+- **The sidebar** hides and comes back with the button at the left of the
+  chat's title bar, or F9; in a window too narrow for it and a chat it
+  hides by itself and opens over the chat. While it is away, the button
+  counts the chats waiting for an answer.
 - **Text size** for the chat, the composer and the reader (Settings).
 - **Working, active, settled:** what is working is listed on top; a thread
   settles when you settle it or after 7 days left alone, and a message
@@ -115,7 +129,7 @@ remote access. The design lists them as stages 2 to 6.
 
 ## Settings without a screen
 
-`~/.config/kapelle/config.json` (for another profile:
+`~/.config/kapelle/config.json` (for other data, `--data <name>`:
 `~/.config/kapelle/profiles/<name>/config.json`). Missing keys take these
 defaults:
 
@@ -127,7 +141,8 @@ defaults:
   "defaultModel": { "provider": "claude", "model": "default", "options": { "effort": "high" } },
   "defaultPermissionMode": "fullAccess",
   "titleModel": { "provider": "claude", "model": "haiku", "options": {} },
-  "textSize": null
+  "textSize": null,
+  "profiles": []
 }
 ```
 
@@ -136,7 +151,11 @@ settling by inactivity off. `idleCloseMinutes`: how long an agent's process
 is kept with nothing to do (each is 150–200 MB; a closed one comes back
 when you send the next message). `titleModel`: `null` for the first line of
 your first message. `textSize`: the chat's text size in points, 7 to 24;
-`null` for the system's.
+`null` for the system's. `profiles`: `[{ "id", "name", "activity" }]`, the
+activity being Plasma's id for it (Settings sets them).
+
+What the window keeps for itself (folds, the sidebar, the profile shown)
+is in `ui.json` beside the config.
 
 The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 

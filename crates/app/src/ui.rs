@@ -19,10 +19,11 @@ use std::collections::{HashMap, VecDeque};
 
 use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
+use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
-use kapelle_core::view::{self, ChatRow, ChatView, Folds, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe};
+use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe, UiState};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -368,6 +369,24 @@ pub struct Session {
     title_model: Value,
     /// How many threads are working now.
     working_count: i32,
+    /// How many threads wait for the user: a question or a permission prompt.
+    waiting_count: i32,
+    /// The sidebar put away by the user.
+    sidebar_hidden: bool,
+    /// Its width as last dragged; 0 for the default.
+    sidebar_width: i32,
+    /// `[{id, name, activity, waiting}]`: the profiles, and how many chats
+    /// wait for the user in each; empty with none.
+    profiles: Value,
+    /// The profile shown; empty with none.
+    profile: String,
+    /// How many chats wait for the user in the profiles not shown.
+    elsewhere_waiting: i32,
+    /// Plasma's activities, `[{id, name}]`, as last asked for (`loadActivities`).
+    activities: Value,
+    /// `[{id, name, activity}]`: the profiles as the settings have them,
+    /// for the settings page; unlike `profiles`, unchanged by a count.
+    profile_settings: Value,
     /// Why Kapelle can't do its job; empty when it can.
     problem: String,
     /// The file in the reader: as it is shown and quoted, and in full.
@@ -423,6 +442,14 @@ impl Session {
     qproperty!("permissionMode", Member = permission_mode, Notify = options_changed);
     qproperty!("titleModel", Member = title_model, Notify = settings_changed);
     qproperty!("workingCount", Member = working_count, Notify = counts_changed);
+    qproperty!("waitingCount", Member = waiting_count, Notify = counts_changed);
+    qproperty!("sidebarHidden", Member = sidebar_hidden, Notify = layout_changed);
+    qproperty!("sidebarWidth", Member = sidebar_width, Notify = layout_changed);
+    qproperty!("profiles", Member = profiles, Notify = profiles_changed);
+    qproperty!("profile", Member = profile, Notify = profiles_changed);
+    qproperty!("elsewhereWaiting", Member = elsewhere_waiting, Notify = profiles_changed);
+    qproperty!("activities", Member = activities, Notify = activities_changed);
+    qproperty!("profileSettings", Member = profile_settings, Notify = profile_settings_changed);
     qproperty!("problem", Member = problem, Notify = problem_changed);
     qproperty!("readerDisplay", Member = reader_display, Notify = reader_changed);
     qproperty!("readerPath", Member = reader_path, Notify = reader_changed);
@@ -461,6 +488,18 @@ impl Session {
 
     #[qsignal]
     fn filter_changed(&mut self);
+
+    #[qsignal]
+    fn layout_changed(&mut self);
+
+    #[qsignal]
+    fn profiles_changed(&mut self);
+
+    #[qsignal]
+    fn activities_changed(&mut self);
+
+    #[qsignal]
+    fn profile_settings_changed(&mut self);
 
     #[qsignal]
     fn problem_changed(&mut self);
@@ -535,7 +574,17 @@ struct Ui {
     new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
-    folds: RefCell<Folds>,
+    /// What is kept in `ui.json`: the folds, the sidebar's, the profile shown.
+    state: RefCell<UiState>,
+    /// Plasma's current activity, as last heard.
+    activity: RefCell<Option<String>>,
+    /// The profile was picked by the activity at start, once profiles were known.
+    activity_applied: Cell<bool>,
+    /// The service has said which threads there are.
+    sidebar_known: Cell<bool>,
+    /// A new thread, not sent to yet, open in a profile when another was
+    /// shown: by profile, the thread and its project. Kept while Kapelle runs.
+    unsent_open: RefCell<HashMap<Id, (Id, Id)>>,
     /// What the sidebar is narrowed to; empty for nothing.
     filter: RefCell<String>,
     ui_file: PathBuf,
@@ -679,6 +728,15 @@ impl Ui {
         reader: Rc<RefCell<ReaderModel>>,
         ui_file: PathBuf,
     ) -> Ui {
+        let state = load_state(&ui_file);
+        {
+            let mut session = session.borrow_mut();
+            session.sidebar_hidden = state.sidebar_hidden;
+            session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
+            session.profiles = json!([]);
+            session.activities = json!([]);
+            session.profile_settings = json!([]);
+        }
         Ui {
             session,
             sidebar,
@@ -695,7 +753,11 @@ impl Ui {
             new_threads: RefCell::default(),
             projects: RefCell::default(),
             threads: RefCell::default(),
-            folds: RefCell::new(load_folds(&ui_file)),
+            state: RefCell::new(state),
+            activity: RefCell::default(),
+            activity_applied: Cell::new(false),
+            sidebar_known: Cell::new(false),
+            unsent_open: RefCell::default(),
             filter: RefCell::default(),
             ui_file,
             settings: RefCell::default(),
@@ -784,6 +846,8 @@ impl Ui {
                 self.scratch.set(scratch);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
+                self.sidebar_known.set(true);
+                self.apply_start_activity();
                 self.refresh_sidebar();
                 if self.open_newest.take() {
                     let newest = self.threads.borrow().iter().max_by_key(|view| view.thread.last_activity_at).map(|view| view.thread.id);
@@ -802,6 +866,7 @@ impl Ui {
                                 images: Vec::new(),
                                 model: known.model,
                                 permission_mode: known.permission_mode,
+                                profile: None,
                             });
                         }
                         return;
@@ -843,9 +908,16 @@ impl Ui {
                     session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
                     session.text_size = settings.text_size.map_or(0, |size| size as i32);
                     session.settings_changed();
+                    let listed = serde_json::to_value(&settings.profiles).unwrap_or_default();
+                    if session.profile_settings != listed {
+                        session.profile_settings = listed;
+                        session.profile_settings_changed();
+                    }
                 }
                 *self.settings.borrow_mut() = Some(settings);
                 self.refresh_thread();
+                self.apply_start_activity();
+                self.refresh_sidebar();
             }
             Event::SendFailed { thread, text, message, images } => {
                 if Some(thread) == open {
@@ -996,12 +1068,38 @@ impl Ui {
 
     /// The sidebar's rows from what the service last said and what is folded.
     fn refresh_sidebar(&self) {
-        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow(), &self.filter.borrow());
+        let profiles = self.profiles();
+        let shown = self.shown_profile();
+        let rows = {
+            let (projects, threads) = view::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
+            view::sidebar(&projects, &threads, &self.state.borrow().folds, &self.filter.borrow())
+        };
+        let waiting = view::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
+        let listed: Vec<Value> = profiles
+            .iter()
+            .map(|profile| {
+                let waiting = waiting.get(&profile.id).copied().unwrap_or(0);
+                json!({ "id": profile.id.to_string(), "name": profile.name, "activity": profile.activity.clone().unwrap_or_default(), "waiting": waiting })
+            })
+            .collect();
+        let elsewhere = waiting.iter().filter(|(profile, _)| Some(**profile) != shown).map(|(_, count)| *count as i32).sum();
+        {
+            let mut session = self.session.borrow_mut();
+            let (listed, shown) = (Value::Array(listed), shown.map(|id| id.to_string()).unwrap_or_default());
+            if session.profiles != listed || session.profile != shown || session.elsewhere_waiting != elsewhere {
+                session.profiles = listed;
+                session.profile = shown;
+                session.elsewhere_waiting = elsewhere;
+                session.profiles_changed();
+            }
+        }
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
+        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
-        if session.working_count != working {
+        if session.working_count != working || session.waiting_count != waiting {
             session.working_count = working;
+            session.waiting_count = waiting;
             session.counts_changed();
         }
     }
@@ -1110,6 +1208,124 @@ impl Ui {
         self.send(Command::OpenThread { thread });
     }
 
+    /// Shows no thread.
+    fn close_thread(&self) {
+        self.open.set(None);
+        self.new_in.set(None);
+        *self.view.borrow_mut() = ChatView::new(SPEAKER);
+        self.reset_chat();
+        self.refresh_thread();
+        self.send(Command::CloseThread);
+    }
+
+    /// The profiles as the settings last said.
+    fn profiles(&self) -> Vec<Profile> {
+        self.settings.borrow().as_ref().map(|settings| settings.profiles.clone()).unwrap_or_default()
+    }
+
+    /// The profile shown: the one last picked, or the first.
+    fn shown_profile(&self) -> Option<Id> {
+        profiles::resolve(&self.profiles(), self.state.borrow().profile)
+    }
+
+    /// The profile a thread is listed in.
+    fn profile_of_thread(&self, thread: Id) -> Option<Id> {
+        let threads = self.threads.borrow();
+        let view = threads.iter().find(|view| view.thread.id == thread)?;
+        let projects = self.projects.borrow();
+        profiles::of_thread(&self.profiles(), &view.thread, projects.iter().find(|project| project.id == view.thread.project))
+    }
+
+    /// The profile a new thread, not sent to yet, will be in: its project's,
+    /// or for a scratch chat the one shown.
+    fn profile_of_unsent(&self, project: Id) -> Option<Id> {
+        let projects = self.projects.borrow();
+        match projects.iter().find(|known| known.id == project) {
+            Some(known) if !known.scratch => profiles::of_project(&self.profiles(), known),
+            _ => self.shown_profile(),
+        }
+    }
+
+    /// Shows `profile`'s projects, and the thread it had open when another
+    /// was shown. What is open now is remembered by the profile it is in
+    /// (its project may have moved since it was opened); if that is
+    /// `profile`, it stays open.
+    fn show_profile(&self, profile: Id) {
+        let shown = self.shown_profile();
+        if shown == Some(profile) || !self.profiles().iter().any(|known| known.id == profile) {
+            return;
+        }
+        let open = self.open.get();
+        let open_in = match (open, self.new_in.get()) {
+            (Some(thread), _) if self.threads.borrow().iter().any(|view| view.thread.id == thread) => {
+                let of = self.profile_of_thread(thread);
+                if let Some(of) = of {
+                    self.state.borrow_mut().open_threads.insert(of, thread);
+                    self.unsent_open.borrow_mut().remove(&of);
+                }
+                of
+            }
+            (Some(thread), Some(project)) => {
+                let of = self.profile_of_unsent(project);
+                if let Some(of) = of {
+                    self.unsent_open.borrow_mut().insert(of, (thread, project));
+                    self.state.borrow_mut().open_threads.remove(&of);
+                }
+                of
+            }
+            _ => None,
+        };
+        self.state.borrow_mut().profile = Some(profile);
+        self.save_state();
+        if open.is_none() || open_in != Some(profile) {
+            let unsent = self.unsent_open.borrow_mut().remove(&profile);
+            let known = self.state.borrow().open_threads.get(&profile).copied().filter(|thread| self.profile_of_thread(*thread) == Some(profile));
+            match (unsent, known) {
+                (Some((thread, project)), _) => {
+                    self.open_thread(thread);
+                    self.new_in.set(Some(project));
+                    self.refresh_thread();
+                }
+                (None, Some(thread)) => self.open_thread(thread),
+                (None, None) if open.is_some() => self.close_thread(),
+                (None, None) => {}
+            }
+        }
+        self.refresh_sidebar();
+    }
+
+    /// The profile Plasma's activity picks is shown as Kapelle starts, once
+    /// the profiles and the threads are both known.
+    fn apply_start_activity(&self) {
+        if self.activity_applied.get() || !self.sidebar_known.get() || self.profiles().is_empty() {
+            return;
+        }
+        self.activity_applied.set(true);
+        let activity = self.activity.borrow().clone();
+        if let Some(activity) = activity {
+            self.activity_changed(activity);
+        }
+    }
+
+    /// The user closed the open thread: the profile shown has none open.
+    fn forget_open(&self) {
+        if let Some(shown) = self.shown_profile() {
+            self.state.borrow_mut().open_threads.remove(&shown);
+            self.unsent_open.borrow_mut().remove(&shown);
+            self.save_state();
+        }
+    }
+
+    /// Plasma's current activity is `activity` now: its profile, if one is
+    /// tied to it, is shown.
+    fn activity_changed(&self, activity: String) {
+        let profile = profiles::for_activity(&self.profiles(), &activity);
+        *self.activity.borrow_mut() = Some(activity);
+        if let Some(profile) = profile {
+            self.show_profile(profile);
+        }
+    }
+
     /// Replaces the chat's rows with the view's (newest first: see
     /// `newest_first`).
     fn reset_chat(&self) {
@@ -1136,8 +1352,8 @@ impl Ui {
         }
     }
 
-    fn save_folds(&self) {
-        let text = serde_json::to_string_pretty(&*self.folds.borrow()).unwrap_or_default();
+    fn save_state(&self) {
+        let text = serde_json::to_string_pretty(&*self.state.borrow()).unwrap_or_default();
         let saved = self.ui_file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.ui_file, text));
         if let Err(err) = saved {
             log::warn!("couldn't save {}: {err}", self.ui_file.display());
@@ -1145,7 +1361,7 @@ impl Ui {
     }
 }
 
-fn load_folds(path: &Path) -> Folds {
+fn load_state(path: &Path) -> UiState {
     std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
 }
 
@@ -1174,9 +1390,9 @@ fn path_from_url(url: &str) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
-/// Threads opened with "+" and not sent to yet, by project. "+" on the
-/// same project gives the same thread again, so that what was typed for it
-/// before looking elsewhere is still its draft.
+/// Threads opened with "+" and not sent to yet, by project (Scratch's by
+/// profile). "+" on the same project gives the same thread again, so that
+/// what was typed for it before looking elsewhere is still its draft.
 #[derive(Default)]
 struct NewThreads {
     by_project: std::collections::HashMap<Id, Id>,
@@ -1304,6 +1520,14 @@ impl Default for Backend {
             Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),
         }
         start.instance.serve(move |request| deliver(UiEvent::Show(request)));
+        // Profiles follow Plasma's activity.
+        *ui.activity.borrow_mut() = crate::activities::current();
+        let weak = Rc::downgrade(&ui);
+        crate::activities::watch(move |activity| {
+            if let Some(ui) = weak.upgrade() {
+                ui.activity_changed(activity);
+            }
+        });
         Backend { session, sidebar, chat, reader, ui, _pump: pump }
     }
 }
@@ -1319,7 +1543,7 @@ impl Backend {
 
     #[qslot]
     fn add_project(&self, url: String) {
-        self.ui.send(Command::AddProject { path: path_from_url(&url) });
+        self.ui.send(Command::AddProject { path: path_from_url(&url), profile: self.ui.shown_profile() });
     }
 
     #[qslot]
@@ -1377,7 +1601,8 @@ impl Backend {
         }
         let Some((what, project)) = row.split_once(':').and_then(|(what, project)| Some((what, id(project)?))) else { return };
         {
-            let mut folds = self.ui.folds.borrow_mut();
+            let mut state = self.ui.state.borrow_mut();
+            let folds = &mut state.folds;
             let set = match what {
                 "project" => &mut folds.closed_projects,
                 "settled" => &mut folds.open_settled,
@@ -1387,8 +1612,98 @@ impl Backend {
                 set.insert(project);
             }
         }
-        self.ui.save_folds();
+        self.ui.save_state();
         self.ui.refresh_sidebar();
+    }
+
+    // -- Profiles
+
+    /// Shows another profile's projects; until the activity changes again.
+    #[qslot]
+    fn show_profile(&self, profile: String) {
+        if let Some(profile) = id(&profile) {
+            self.ui.show_profile(profile);
+        }
+    }
+
+    #[qslot]
+    fn move_project(&self, project: String, profile: String) {
+        if let (Some(project), Some(profile)) = (id(&project), id(&profile)) {
+            self.ui.send(Command::MoveProject { project, profile });
+        }
+    }
+
+    /// A scratch chat to another profile.
+    #[qslot]
+    fn move_thread(&self, thread: String, profile: String) {
+        if let (Some(thread), Some(profile)) = (id(&thread), id(&profile)) {
+            self.ui.send(Command::MoveThread { thread, profile });
+        }
+    }
+
+    #[qslot]
+    fn add_profile(&self, name: String) {
+        self.ui.send(Command::AddProfile { name });
+    }
+
+    #[qslot]
+    fn rename_profile(&self, profile: String, name: String) {
+        if let Some(profile) = id(&profile) {
+            self.ui.send(Command::RenameProfile { profile, name });
+        }
+    }
+
+    #[qslot]
+    fn remove_profile(&self, profile: String) {
+        if let Some(profile) = id(&profile) {
+            self.ui.send(Command::RemoveProfile { profile });
+        }
+    }
+
+    /// `activity`: an activity's id; empty for none.
+    #[qslot]
+    fn set_profile_activity(&self, profile: String, activity: String) {
+        if let Some(profile) = id(&profile) {
+            let activity = Some(activity).filter(|activity| !activity.is_empty());
+            self.ui.send(Command::SetProfileActivity { profile, activity });
+        }
+    }
+
+    /// Asks Plasma for its activities, for tying profiles to: the session's
+    /// `activities`, empty without its activity manager.
+    #[qslot]
+    fn load_activities(&self) {
+        let listed = Value::Array(crate::activities::list().into_iter().map(|activity| json!({ "id": activity.id, "name": activity.name })).collect());
+        let mut session = self.session.borrow_mut();
+        session.activities = listed;
+        session.activities_changed();
+    }
+
+    /// The sidebar put away, or brought back, by the user.
+    #[qslot]
+    fn set_sidebar_hidden(&self, hidden: bool) {
+        if self.ui.state.borrow().sidebar_hidden == hidden {
+            return;
+        }
+        self.ui.state.borrow_mut().sidebar_hidden = hidden;
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.sidebar_hidden = hidden;
+        session.layout_changed();
+    }
+
+    /// The sidebar's width as dragged, in pixels.
+    #[qslot]
+    fn set_sidebar_width(&self, width: i32) {
+        let Ok(width) = u32::try_from(width) else { return };
+        if width == 0 || self.ui.state.borrow().sidebar_width == Some(width) {
+            return;
+        }
+        self.ui.state.borrow_mut().sidebar_width = Some(width);
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.sidebar_width = width as i32;
+        session.layout_changed();
     }
 
     // -- Threads
@@ -1406,9 +1721,14 @@ impl Backend {
     #[qslot]
     fn new_thread(&self, project: String) {
         let Some(project) = id(&project) else { return };
+        // Scratch is one project for every profile: each has its own new chat.
+        let key = match self.ui.shown_profile() {
+            Some(profile) if self.ui.scratch.get() == Some(project) => profile,
+            _ => project,
+        };
         let thread = {
             let threads = self.ui.threads.borrow();
-            self.ui.new_threads.borrow_mut().for_project(project, |thread| threads.iter().any(|view| view.thread.id == thread))
+            self.ui.new_threads.borrow_mut().for_project(key, |thread| threads.iter().any(|view| view.thread.id == thread))
         };
         self.ui.open_thread(thread);
         self.ui.new_in.set(Some(project));
@@ -1425,12 +1745,8 @@ impl Backend {
 
     #[qslot]
     fn close_thread(&self) {
-        self.ui.open.set(None);
-        self.ui.new_in.set(None);
-        *self.ui.view.borrow_mut() = ChatView::new(SPEAKER);
-        self.ui.reset_chat();
-        self.ui.refresh_thread();
-        self.ui.send(Command::CloseThread);
+        self.ui.close_thread();
+        self.ui.forget_open();
     }
 
     /// The user's message for the open thread, with the images pasted into
@@ -1459,7 +1775,8 @@ impl Backend {
         let picked = self.ui.picked.borrow().clone();
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
-                self.ui.send(Command::Send { thread, project, text, images, model, permission_mode });
+                let profile = self.ui.shown_profile();
+                self.ui.send(Command::Send { thread, project, text, images, model, permission_mode, profile });
             }
             _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into(), held_images(&images)),
         }
@@ -1676,7 +1993,7 @@ impl Backend {
             session.t3_done.clear();
             session.t3_changed();
         }
-        self.ui.send(Command::ImportT3Chats { chats });
+        self.ui.send(Command::ImportT3Chats { chats, profile: self.ui.shown_profile() });
     }
 
     // -- Settings
@@ -1984,6 +2301,135 @@ mod tests {
         }
     }
 
+    fn profile(name: &str, activity: &str) -> Profile {
+        Profile { id: Id::new(), name: name.into(), activity: Some(activity.into()) }
+    }
+
+    fn project(title: &str, profile: Option<Id>) -> Project {
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/w".into(), created_at: 0, last_used_at: 0, color: None, scratch: false, profile }
+    }
+
+    fn profile_thread(project: &Project, title: &str, needs_user: bool) -> ThreadView {
+        ThreadView {
+            thread: Thread {
+                id: Id::new(),
+                project: project.id,
+                title: title.into(),
+                title_source: TitleSource::Manual,
+                provider: "claude".into(),
+                session: None,
+                model: ModelChoice { provider: "claude".into(), model: "default".into(), options: Default::default() },
+                permission_mode: PermissionMode::FullAccess,
+                created_at: 0,
+                last_activity_at: 0,
+                settled_at: None,
+                unsettled_at: None,
+                context: None,
+                folder: None,
+                imported: None,
+                fork_session: false,
+                profile: None,
+            },
+            state: ThreadState::Active,
+            needs_user,
+            failed: false,
+            turn_running: false,
+        }
+    }
+
+    fn settings_with(profiles: Vec<Profile>) -> Event {
+        Event::Settings {
+            settings: SettingsView {
+                title_model: None,
+                default_model: ModelChoice { provider: "claude".into(), model: "default".into(), options: Default::default() },
+                default_permission_mode: PermissionMode::FullAccess,
+                text_size: None,
+                profiles,
+            },
+        }
+    }
+
+    fn sidebar_with(projects: &[&Project], threads: &[&ThreadView]) -> Event {
+        Event::Sidebar { projects: projects.iter().map(|p| (*p).clone()).collect(), threads: threads.iter().map(|t| (*t).clone()).collect(), scratch: None }
+    }
+
+    #[test]
+    fn a_profile_shows_its_projects_and_follows_the_activity() {
+        let ui = bare_ui();
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
+        let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", true));
+        // Kapelle started on the Personal activity.
+        *ui.activity.borrow_mut() = Some("act-p".into());
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+        let titles = |ui: &Ui| ui.sidebar.borrow().items().iter().map(|item| item.title.clone()).collect::<Vec<_>>();
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(titles(&ui), ["Garden", "Plan the beds"]);
+        assert_eq!(ui.session.borrow().elsewhere_waiting, 0);
+        assert_eq!(ui.session.borrow().profiles[1]["waiting"], 1);
+        ui.open_thread(beds.thread.id);
+
+        // To work: its projects, nothing open there yet; a chat waits at home.
+        ui.activity_changed("act-w".into());
+        assert_eq!(titles(&ui), ["Billing", "Fix the invoice"]);
+        assert_eq!(ui.open.get(), None);
+        assert_eq!(ui.session.borrow().elsewhere_waiting, 1);
+        ui.open_thread(invoice.thread.id);
+        // An activity tied to no profile changes nothing.
+        ui.activity_changed("act-other".into());
+        assert_eq!(ui.session.borrow().profile, work.id.to_string());
+        // Home again, by hand: the thread open there is back.
+        ui.show_profile(home.id);
+        assert_eq!(ui.open.get(), Some(beds.thread.id));
+        ui.show_profile(work.id);
+        assert_eq!(ui.open.get(), Some(invoice.thread.id));
+    }
+
+    #[test]
+    fn what_is_open_is_remembered_by_its_own_profile() {
+        let ui = bare_ui();
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
+        let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", false));
+        // Last time, Work had the invoice open and Personal the beds; Kapelle
+        // starts on Personal's activity. The settings come before the threads.
+        {
+            let mut state = ui.state.borrow_mut();
+            state.profile = Some(work.id);
+            state.open_threads = [(work.id, invoice.thread.id), (home.id, beds.thread.id)].into();
+        }
+        *ui.activity.borrow_mut() = Some("act-p".into());
+        ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+        assert_eq!(ui.session.borrow().profile, work.id.to_string());
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(ui.open.get(), Some(beds.thread.id));
+        ui.show_profile(work.id);
+        assert_eq!(ui.open.get(), Some(invoice.thread.id));
+
+        // The invoice's project moves to Personal while it is open: it stays
+        // open, and going to Personal keeps it open there.
+        let billing = Project { profile: Some(home.id), ..billing };
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        assert_eq!(ui.open.get(), Some(invoice.thread.id));
+        ui.show_profile(home.id);
+        assert_eq!(ui.open.get(), Some(invoice.thread.id));
+        ui.show_profile(work.id);
+        assert_eq!(ui.open.get(), None);
+        ui.show_profile(home.id);
+        assert_eq!(ui.open.get(), Some(invoice.thread.id));
+
+        // A new chat not sent yet is kept for its profile too.
+        let fresh = Id::new();
+        ui.open_thread(fresh);
+        ui.new_in.set(Some(garden.id));
+        ui.show_profile(work.id);
+        assert_eq!(ui.open.get(), None);
+        ui.show_profile(home.id);
+        assert_eq!((ui.open.get(), ui.new_in.get()), (Some(fresh), Some(garden.id)));
+    }
+
     #[test]
     fn a_codex_chat_from_t3_is_read_only() {
         let ui = bare_ui();
@@ -2005,6 +2451,7 @@ mod tests {
                 folder: None,
                 imported: None,
                 fork_session: false,
+                profile: None,
             },
             state: ThreadState::Active,
             needs_user: false,

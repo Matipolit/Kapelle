@@ -154,6 +154,7 @@ impl Service {
         images: Vec<PastedImage>,
         model: ModelChoice,
         permission_mode: PermissionMode,
+        profile: Option<Id>,
     ) {
         let refuse = |service: &Service, text: String, message: String| {
             service.emit(Event::SendFailed { thread, text, message, images: Vec::new() });
@@ -208,6 +209,7 @@ impl Service {
             folder: None,
             imported: None,
             fork_session: false,
+            profile: if project.scratch { profile } else { None },
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -297,6 +299,7 @@ impl Service {
             last_used_at: now,
             color: Some(next_project_color(&self.projects)),
             scratch: true,
+            profile: None,
         }
     }
 

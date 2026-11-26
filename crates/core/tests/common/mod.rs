@@ -169,11 +169,11 @@ pub fn default_model() -> ModelChoice {
 /// A first or further message to `thread`.
 /// A message with pasted images.
 pub fn send_images(thread: Id, project: Id, text: &str, images: Vec<PastedImage>) -> Command {
-    Command::Send { thread, project, text: text.into(), images, model: default_model(), permission_mode: PermissionMode::FullAccess }
+    Command::Send { thread, project, text: text.into(), images, model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
 }
 
 pub fn send(thread: Id, project: Id, text: &str) -> Command {
-    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess }
+    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
 }
 
 /// A service on throwaway folders, its agent the fake `claude` following
@@ -214,7 +214,7 @@ impl Harness {
             project: Id::new(),
             scratch: Id::new(),
         };
-        harness.send(Command::AddProject { path: harness.project_dir() });
+        harness.send(Command::AddProject { path: harness.project_dir(), profile: None });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
         let Event::Sidebar { projects, scratch, .. } = added else { unreachable!() };
         harness.project = projects[0].id;

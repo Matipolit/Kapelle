@@ -360,6 +360,7 @@ fn a_session_that_is_replaced_leaves_nothing_looking_busy() {
         images: Vec::new(),
         model: haiku,
         permission_mode: kapelle_core::model::PermissionMode::FullAccess,
+        profile: None,
     });
     h.wait(|e| matches!(e, Event::ItemAdded { item } if item.body == ItemBody::UserMessage { text: "never mind".into() }));
     let before: Vec<Item> = h
