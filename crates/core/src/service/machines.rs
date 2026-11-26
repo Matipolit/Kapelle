@@ -12,7 +12,7 @@ use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
 use crate::protocol::{Event, MachineView};
 use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
-use crate::remote::wire::{CallId, MachineStatus, Outcome, Reply, Request};
+use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
 
 use super::{Internal, Service};
 
@@ -48,6 +48,10 @@ pub(super) enum Asked {
     Status { machine: String },
     /// The project's instructions, for `thread`'s session to start with.
     Context { thread: Id },
+    /// The jobs there, after it connected.
+    Jobs { machine: String },
+    /// The end of the output of `job`, for a note to `thread`.
+    Tail { thread: Id, job: JobId },
 }
 
 pub(crate) struct Machines {
@@ -106,7 +110,7 @@ impl Service {
 
     /// The link to the machine named `name`, started the first time. It dials at once, and its
     /// events come to the service's loop as `Internal::Link`.
-    fn link_named(&mut self, name: &str) -> Result<LinkHandle, String> {
+    pub(super) fn link_named(&mut self, name: &str) -> Result<LinkHandle, String> {
         if let Some(link) = self.machines.link(name) {
             return Ok(link.clone());
         }
@@ -182,6 +186,8 @@ impl Service {
             (Asked::Folder { .. }, Some(Outcome::Failed { message })) => self.emit(Event::Problem { message }),
             (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.learned_status(&machine, status),
             (Asked::Context { thread }, outcome) => self.context_answered(thread, call, outcome),
+            (Asked::Jobs { machine }, outcome) => self.jobs_listed(&machine, call, outcome),
+            (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -200,9 +206,10 @@ impl Service {
                 *state = MachineState { since: now, connected: true, reason: None, refused: false, status: state.status.take(), name: machine.clone() };
                 if let Some(link) = self.machines.link(&machine).cloned() {
                     let (call, outcome) = link.call(Request::Status);
-                    self.ask(call, Asked::Status { machine }, outcome);
+                    self.ask(call, Asked::Status { machine: machine.clone() }, outcome);
                 }
                 self.emit_machines();
+                self.list_jobs(&machine);
             }
             LinkEvent::Disconnected { reason } => {
                 let state = self.machines.state_mut(&machine);
@@ -223,8 +230,9 @@ impl Service {
                 self.emit_machines();
                 self.give_up_folders(&machine, message);
             }
-            // Jobs aren't followed yet.
-            LinkEvent::Output { .. } | LinkEvent::JobEnded { .. } => {}
+            LinkEvent::JobEnded { job } => self.pc_job_ended(&machine, job),
+            // No job's output is watched yet.
+            LinkEvent::Output { .. } => {}
         }
     }
 
@@ -236,6 +244,11 @@ impl Service {
             log::info!("remote: {machine} is {}, {gpus}, {} CPUs, Kapelle {}", status.os, status.cpus, status.kapelle);
             state.status = Some(status);
         }
+    }
+
+    /// Whether the machine named `machine` is connected.
+    pub(super) fn machine_connected(&self, machine: &str) -> bool {
+        self.machines.state(machine).is_some_and(|state| state.connected)
     }
 
     /// What the machine named `machine` said of itself when it last did.
@@ -286,7 +299,7 @@ impl Service {
                     connected: state.is_some_and(|state| state.connected),
                     since: state.map_or(self.machines.started_at, |state| state.since),
                     reason: state.and_then(|state| state.reason.clone()),
-                    jobs_running: 0,
+                    jobs_running: self.jobs_running_on(&machine.name),
                 }
             })
             .collect();

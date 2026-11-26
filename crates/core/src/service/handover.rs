@@ -15,10 +15,10 @@ pub(super) const HANDED_LOST: &str = "Claude Code no longer had this conversatio
 pub(super) const HANDED: &str = "Kapelle gave the agent the thread's history.";
 
 /// What goes before the user's message: everything shown before the
-/// thread's last user message (the one being sent), wrapped; `None` when
-/// nothing worth giving comes before it.
+/// thread's last user message or job note (the one being sent), wrapped;
+/// `None` when nothing worth giving comes before it.
 pub(super) fn history(items: &[Item]) -> Option<String> {
-    let before = items.iter().rposition(|item| item.parent.is_none() && matches!(item.body, ItemBody::UserMessage { .. }))?;
+    let before = items.iter().rposition(|item| item.parent.is_none() && matches!(item.body, ItemBody::UserMessage { .. } | ItemBody::JobNote { .. }))?;
     // Blocks, oldest first: a message, a question, or a run of tool lines.
     let mut blocks: Vec<String> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
@@ -57,6 +57,7 @@ pub(super) fn history(items: &[Item]) -> Option<String> {
                     .collect();
                 block(&mut blocks, &mut lines, Some(asked.join("\n")));
             }
+            ItemBody::JobNote { text, .. } => block(&mut blocks, &mut lines, Some(format!("Kapelle: {text}"))),
             ItemBody::Reasoning { .. } | ItemBody::Error { .. } | ItemBody::Notice { .. } | ItemBody::TurnStart => {}
         }
     }
@@ -212,6 +213,13 @@ mod tests {
         assert_eq!(history(&[]), None);
         // What isn't given (a notice) is nothing either.
         assert_eq!(history(&[item(ItemBody::notice("Stopped.")), user("a")]), None);
+    }
+
+    #[test]
+    fn a_job_note_is_history_and_can_be_what_is_sent() {
+        let note = |text: &str| item(ItemBody::JobNote { title: "job `t` ended, exit 0, 1 s".into(), text: text.into() });
+        let items = [user("a"), claude("started it"), note("Job `t` ended."), claude("done"), note("Job `u` ended.")];
+        assert_eq!(entries(&history(&items).unwrap()), "User: a\n\nClaude: started it\n\nKapelle: Job `t` ended.\n\nClaude: done");
     }
 
     #[test]

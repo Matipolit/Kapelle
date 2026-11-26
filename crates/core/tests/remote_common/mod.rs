@@ -22,7 +22,7 @@ use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -353,5 +353,47 @@ impl Drop for Pc {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, but only while open: a dial made
+/// while closed waits until it opens.
+pub struct Gate {
+    pub cut: Arc<Cut>,
+    open: watch::Sender<bool>,
+}
+
+impl Gate {
+    pub fn new(pc: &Pc) -> Arc<Gate> {
+        Arc::new(Gate { cut: Cut::new(&pc.paths), open: watch::Sender::new(true) })
+    }
+
+    pub fn open(&self) {
+        self.open.send_replace(true);
+    }
+
+    pub fn close(&self) {
+        self.open.send_replace(false);
+    }
+
+    pub fn dialer(self: &Arc<Gate>) -> Dialer {
+        let gate = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(gate.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Gate {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let mut open = self.open.subscribe();
+        let cut = self.cut.clone();
+        Box::pin(async move {
+            let _ = open.wait_for(|open| *open).await;
+            cut.dial().await
+        })
     }
 }

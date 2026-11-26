@@ -1,0 +1,17 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}},
+  {"send": {"type": "control_request", "request_id": "r-go", "request": {"subtype": "can_use_tool", "tool_name": "mcp__kapelle__Bash", "input": {"command": "go"}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-go"}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}}
+],
+"resume": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"expect": {"type": "user"}}, {"send": {"type": "system", "subtype": "init", "session_id": "s-pc"}}, {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}}
+]}

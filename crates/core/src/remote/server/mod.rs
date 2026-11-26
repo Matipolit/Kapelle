@@ -721,7 +721,7 @@ impl Server {
         };
         self.running.insert(info.id);
         if bash.background {
-            self.deliver(call, Outcome::Done(Reply::Tool(bash::background_started(info.id))));
+            self.deliver(call, Outcome::Done(Reply::Tool(bash::background_started(&info))));
         } else {
             self.wait_for_bash(call, session, info.id, bash.timeout);
         }
@@ -747,8 +747,8 @@ impl Server {
         let limit = self.config.background_limit;
         let deadline = self.after(limit, Event::BackgroundLimit { job });
         self.moved.insert(job, deadline);
-        let log = self.log_of(job);
-        self.off_task(wait.call, move || (Outcome::Done(Reply::Tool(bash::moved_to_background(&log, wait.timeout, limit, job))), None));
+        let (log, info) = (self.log_of(job), self.store.job(job));
+        self.off_task(wait.call, move || (Outcome::Done(Reply::Tool(bash::moved_to_background(&log, wait.timeout, limit, job, info.as_ref()))), None));
     }
 
     fn job_tool(&mut self, call: CallId, session: Id, dir: &str, job_call: JobCall) {

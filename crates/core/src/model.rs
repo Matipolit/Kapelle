@@ -276,6 +276,9 @@ pub enum ItemBody {
     /// The agent began a turn of its own, with no message from the user
     /// (after its background work ended).
     TurnStart,
+    /// Kapelle told the agent that jobs it started on another machine
+    /// ended: `title` for the row, `text` as the agent got it.
+    JobNote { title: String, text: String },
 }
 
 impl ItemBody {
@@ -358,6 +361,10 @@ pub struct QueuedMessage {
     /// Not sent until the user says so.
     pub held: bool,
     pub created_at: Ts,
+    /// Kapelle's, not the user's: a note that jobs ended, with its row's
+    /// title (`ItemBody::JobNote`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A command the agent takes when a message starts with `/name`.
@@ -490,6 +497,19 @@ pub(crate) mod tests {
         assert_eq!(next_project_color(&all), 0);
         // A colour from a newer Kapelle with more of them doesn't count.
         assert_eq!(next_project_color(&[project(Some(200))]), 0);
+    }
+
+    #[test]
+    fn a_queued_message_from_before_notes_still_reads() {
+        let old = r#"{"id":"6f1c0f3e-0000-4000-8000-000000000000","thread":"6f1c0f3e-0000-4000-8000-000000000001","text":"next","held":true,"createdAt":3}"#;
+        let queued: QueuedMessage = serde_json::from_str(old).unwrap();
+        assert_eq!(queued.note, None);
+        // And one that isn't a note is written as before.
+        assert_eq!(serde_json::to_value(&queued).unwrap(), serde_json::from_str::<serde_json::Value>(old).unwrap());
+        let note = QueuedMessage { note: Some("2 jobs ended".into()), ..queued };
+        assert_eq!(serde_json::to_value(&note).unwrap()["note"], "2 jobs ended");
+        let body = ItemBody::JobNote { title: "2 jobs ended".into(), text: "Job …".into() };
+        assert_eq!(serde_json::to_value(&body).unwrap(), serde_json::json!({"kind": "jobNote", "title": "2 jobs ended", "text": "Job …"}));
     }
 
     #[test]

@@ -38,6 +38,7 @@ mod import;
 mod lifetime;
 mod machines;
 mod queue;
+mod remote_jobs;
 mod remote_sessions;
 pub mod titles;
 mod turns;
@@ -189,6 +190,8 @@ pub(crate) enum Internal {
     McpRoute { token: String, reply: oneshot::Sender<Result<mcp::Route, String>> },
     /// `Handle::mcp_token`.
     McpToken { thread: Id, reply: oneshot::Sender<String> },
+    /// The name of the machine the session with `token` works on, if it is away.
+    McpAway { token: String, reply: oneshot::Sender<Option<String>> },
     /// A `kapelle` tool call of `thread`'s was sent to its machine.
     ToolCallStarted { thread: Id, call: CallId, name: String },
     /// It ended: `outcome` is the machine's answer (`None`: the call was given up), and `delivered`
@@ -234,8 +237,8 @@ pub(crate) struct Service {
     machines: machines::Machines,
     /// The token each session's bridge shows, and the session's thread.
     mcp_tokens: HashMap<String, Id>,
-    /// The `kapelle` tool calls sent and not ended: their thread and tool.
-    tool_calls: HashMap<CallId, (Id, String)>,
+    /// Jobs and tool calls of threads on other machines.
+    remote_jobs: remote_jobs::RemoteJobs,
     bridge_program: PathBuf,
 }
 
@@ -301,7 +304,7 @@ impl Service {
             dialer: config.dialer,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
-            tool_calls: HashMap::new(),
+            remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
         })
     }
@@ -409,16 +412,17 @@ impl Service {
             Internal::McpToken { thread, reply } => {
                 let _ = reply.send(self.mcp_token_for(thread));
             }
-            Internal::ToolCallStarted { thread, call, name } => {
-                self.tool_calls.insert(call, (thread, name));
+            Internal::McpAway { token, reply } => {
+                let _ = reply.send(self.machine_away(&token));
             }
+            Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
         }
     }
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline(), self.context_deadline()]
+        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline(), self.context_deadline(), self.note_deadline()]
             .into_iter()
             .flatten()
             .min()
@@ -434,6 +438,7 @@ impl Service {
         }
         self.drop_expectations(now);
         self.start_without_context(now);
+        self.gather_notes(now);
         self.close_idle(now);
         self.show_newly_settled();
     }
@@ -575,6 +580,7 @@ impl Service {
         if let Some(starting) = self.live.remove(&thread).and_then(|live| live.starting) {
             starting.give_up();
         }
+        self.forget_jobs_of(thread);
         self.drop_mcp_token(thread);
         self.threads.remove(&thread);
         if self.open == Some(thread) {
@@ -741,14 +747,6 @@ impl Service {
         Ok(mcp::Route { thread, link: self.link(machine)?, dir })
     }
 
-    fn tool_call_ended(&mut self, thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool) {
-        let Some((_, name)) = self.tool_calls.remove(&call) else { return };
-        if !delivered {
-            let answered = if outcome.is_some() { "answered" } else { "given up" };
-            log::info!("mcp: {name} of thread {thread} ended, {answered}, after Claude Code stopped waiting for it");
-        }
-    }
-
     // ---- Profiles
 
     fn add_profile(&mut self, name: String) {
@@ -864,6 +862,7 @@ impl Service {
                     needs_user: live.is_some_and(Live::needs_user),
                     failed: live.is_some_and(|live| live.failed),
                     turn_running: live.is_some_and(|live| live.turn_running),
+                    jobs_running: live.map_or(0, |live| live.pc_jobs),
                     thread: thread.clone(),
                 }
             })

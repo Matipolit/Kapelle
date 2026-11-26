@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use kapelle_core::config::Paths;
 use kapelle_core::model::Id;
-use kapelle_core::remote::wire::{Block, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
+use kapelle_core::remote::wire::{Block, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
 use remote_common::*;
 use serde_json::{Value, json};
 use tokio::task::LocalSet;
@@ -307,6 +307,7 @@ async fn bash_output_matches_corpus() {
                 let input: Value = serde_json::from_str(&step["input"].to_string().replace("$DIR", s(&dir))).unwrap();
                 let out = run(&mut r, &mut w, session, &dir, step["tool"].as_str().unwrap(), input.clone()).await;
                 let job = out.job.unwrap_or_else(|| panic!("{at}: every Bash call is a job"));
+                assert_eq!(out.job_info.as_ref().map(|info| info.id), Some(job), "{at}: the answer says how its job stands");
                 let got = text(&out);
                 let want = adapted(name, step["output"].as_str().unwrap(), job).replace("$DIR", s(&dir));
                 assert!(matches(&want, &got), "{at}:\nwant {want:?}\n got {got:?}");
@@ -668,11 +669,16 @@ async fn a_job_moved_to_the_background_is_stopped_after_its_limit() {
         let _service = spawn_service(config);
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let session = Id::new();
-        let started = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "sleep 100", "run_in_background": true})).await.job.unwrap();
+        let out = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "sleep 100", "run_in_background": true})).await;
+        let started = out.job.unwrap();
+        // Each answer says how its job stands: running, in the background.
+        let stands = |info: &Option<Box<JobInfo>>| info.as_ref().map(|info| (info.id, info.status.clone(), info.foreground));
+        assert_eq!(stands(&out.job_info), Some((started, JobStatus::Running, false)));
         let out = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "sleep 100", "timeout": 300})).await;
         let moved = out.job.unwrap();
         let at = Instant::now();
         assert_eq!(text(&out), timeout_text_with_limit("0.3s", "2s", moved));
+        assert_eq!(stands(&out.job_info), Some((moved, JobStatus::Running, false)));
         // Stopped, its whole group, once it has run its limit in the background.
         let info = ended(&mut r, moved).await;
         assert!(at.elapsed() >= Duration::from_millis(1500), "{:?}", at.elapsed());

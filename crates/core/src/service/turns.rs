@@ -33,10 +33,23 @@ pub(super) struct Live {
     pub unanswered: Option<String>,
     /// The session waits to start, for a project on another machine.
     pub starting: Option<Starting>,
+    /// Its jobs running on another machine.
+    pub pc_jobs: u32,
+    /// A note that some of them ended is being put together.
+    pub noting: bool,
+    /// It was stopped, or failed: what comes for its agent by itself waits for the user, until
+    /// the next message.
+    pub held: bool,
 }
 
 impl Live {
+    /// Busy, or with jobs on another machine running or just ended.
     pub fn working(&self) -> bool {
+        self.busy() || self.pc_jobs > 0 || self.noting
+    }
+
+    /// Its agent is at work, or waits for an answer.
+    pub fn busy(&self) -> bool {
         self.turn_running
             || self.needs_user()
             || self.session.as_ref().is_some_and(|session| !session.tasks.is_empty() || session.turn_expected.is_some())
@@ -254,7 +267,7 @@ impl Service {
             // The agent is busy: the message waits its turn.
             return self.enqueue(thread, text);
         }
-        if let Err(message) = self.deliver(thread, &text) {
+        if let Err(message) = self.deliver(thread, &text, None) {
             if is_new {
                 // As if it had never been sent.
                 self.threads.remove(&thread);
@@ -323,7 +336,8 @@ impl Service {
 
     /// Puts a message into a thread and before its agent, starting the
     /// agent if it isn't running. On `Err` nothing of the message is left.
-    pub(super) fn deliver(&mut self, thread: Id, text: &str) -> Result<(), String> {
+    /// `note`: it is Kapelle's note that jobs ended, with this title.
+    pub(super) fn deliver(&mut self, thread: Id, text: &str, note: Option<&str>) -> Result<(), String> {
         let now = self.clock.now();
         let Some(known) = self.threads.get_mut(&thread) else { return Err("This thread is gone.".into()) };
         // A message wakes a settled thread, however it came to be settled.
@@ -341,7 +355,10 @@ impl Service {
             parent: None,
             created_at: now,
             updated_at: now,
-            body: ItemBody::UserMessage { text: text.to_string() },
+            body: match note {
+                Some(title) => ItemBody::JobNote { title: title.to_string(), text: text.to_string() },
+                None => ItemBody::UserMessage { text: text.to_string() },
+            },
         };
         // The thread first: its items hang on it.
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
@@ -378,6 +395,7 @@ impl Service {
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
+        live.held = false;
         live.stopping = false;
         // A session that waits to start is handed the message when it does.
         if started {
