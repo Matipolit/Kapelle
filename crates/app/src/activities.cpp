@@ -31,6 +31,9 @@ QVariant ask(const QString &method, const QVariantList &arguments = {})
 {
     QDBusMessage message = QDBusMessage::createMethodCall(service, path, interface, method);
     message.setArguments(arguments);
+    // Only a running one: on another desktop with it installed, asking
+    // mustn't start it.
+    message.setAutoStartService(false);
     const QDBusMessage reply = QDBusConnection::sessionBus().call(message, QDBus::Block, timeout_ms);
     if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
         return {};

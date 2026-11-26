@@ -158,7 +158,9 @@ FormCard.FormCardPage {
     }
 
     Repeater {
-        model: page.session.profiles
+        // Not `profiles`: its counts change as chats wait, which would make
+        // the cards again under the user's hands.
+        model: page.session.profileSettings
 
         FormCard.FormCard {
             id: profileCard
@@ -219,7 +221,7 @@ FormCard.FormCardPage {
             id: newProfile
 
             label: "New profile"
-            placeholderText: ["Work", "Personal"][page.session.profiles.length] ?? ""
+            placeholderText: ["Work", "Personal"][page.session.profileSettings.length] ?? ""
             onAccepted: addProfile.clicked()
         }
 
@@ -246,7 +248,7 @@ FormCard.FormCardPage {
         property var profile: null
         // Where its projects go: the first profile, or the second when the
         // first is the one removed.
-        readonly property var heir: page.session.profiles.find(other => profile && other.id !== profile.id) ?? null
+        readonly property var heir: page.session.profileSettings.find(other => profile && other.id !== profile.id) ?? null
 
         function ask(profile) {
             removeProfile.profile = profile
