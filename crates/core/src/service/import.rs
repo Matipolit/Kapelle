@@ -136,7 +136,7 @@ impl Service {
     /// made for it is kept only if the thread is.
     fn write_imported(&mut self, thread: Id, chat: Chat, items: &[Item]) -> Result<(), String> {
         let now = self.clock.now();
-        let Place { project, new, folder } = self.place(&chat.info, now)?;
+        let Place { project, new, folder } = self.place(&chat.info, now);
         let provider = chat.info.provider.clone();
         let model = match chat.model {
             Some(model) => ModelChoice {
@@ -185,25 +185,26 @@ impl Service {
     /// Where a chat goes: the project of this machine whose folder is the
     /// one it ran in; if that is gone, its T3 project's root, with no folder
     /// of its own. A scratch chat goes to Scratch, keeping its folder if it
-    /// is still there. A project is made if none is, but never for a folder
-    /// that is gone.
-    fn place(&self, info: &ChatInfo, now: Ts) -> Result<Place, String> {
+    /// is still there, and so does one whose folder and project root are
+    /// both gone (a project moved on disk), with no folder. A project is
+    /// made if none is, but never for a folder that is gone.
+    fn place(&self, info: &ChatInfo, now: Ts) -> Place {
         let there = info.folder.is_dir();
+        let scratch = |folder| match self.projects.iter().find(|known| known.id == self.store.scratch()) {
+            Some(scratch) => Place { project: scratch.clone(), new: false, folder },
+            None => Place { project: self.scratch_project(now), new: true, folder },
+        };
         if info.scratch {
-            let folder = there.then(|| info.folder.clone());
-            return Ok(match self.projects.iter().find(|known| known.id == self.store.scratch()) {
-                Some(scratch) => Place { project: scratch.clone(), new: false, folder },
-                None => Place { project: self.scratch_project(now), new: true, folder },
-            });
+            return scratch(there.then(|| info.folder.clone()));
         }
         let path = if there { &info.folder } else { &info.project_root };
         let resolved = resolve(path);
         let machine = self.store.machine();
         if let Some(known) = self.projects.iter().find(|known| known.machine == machine && !known.scratch && resolve(&known.path) == resolved) {
-            return Ok(Place { project: known.clone(), new: false, folder: None });
+            return Place { project: known.clone(), new: false, folder: None };
         }
         if !path.is_dir() {
-            return Err(format!("Its folder {} no longer exists.", info.folder.display()));
+            return scratch(None);
         }
         let title = match info.project_title.trim() {
             "" => path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()),
@@ -219,7 +220,7 @@ impl Service {
             color: Some(next_project_color(&self.projects)),
             scratch: false,
         };
-        Ok(Place { project, new: true, folder: None })
+        Place { project, new: true, folder: None }
     }
 }
 
