@@ -6,7 +6,7 @@
 //! streams in changes only its last row, and a list of thousands of rows
 //! costs the window only the ones on screen.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, ThreadState, ToolKind, ToolStatus,
 };
+use crate::profiles::{self, Profile};
 use crate::protocol::ThreadView;
 
 /// A tool's output is shown up to this many lines until asked for all.
@@ -745,6 +746,39 @@ pub struct UiState {
     pub sidebar_width: Option<u32>,
 }
 
+/// The projects and threads of profile `shown` (`crate::profiles::resolve`
+/// gives it): all of them while there are no profiles. Scratch is kept,
+/// with only the profile's chats.
+pub fn in_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Profile], shown: Option<Id>) -> (Vec<Project>, Vec<ThreadView>) {
+    if profiles.is_empty() {
+        return (projects.to_vec(), threads.to_vec());
+    }
+    let projects: Vec<Project> =
+        projects.iter().filter(|project| project.scratch || profiles::of_project(profiles, project) == shown).cloned().collect();
+    let threads = threads
+        .iter()
+        .filter(|view| {
+            let project = projects.iter().find(|project| project.id == view.thread.project);
+            project.is_some() && profiles::of_thread(profiles, &view.thread, project) == shown
+        })
+        .cloned()
+        .collect();
+    (projects, threads)
+}
+
+/// How many threads wait for the user (a question, a permission prompt) in
+/// each profile that has any.
+pub fn waiting_by_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Profile]) -> BTreeMap<Id, u32> {
+    let mut waiting = BTreeMap::new();
+    for view in threads.iter().filter(|view| view.needs_user) {
+        let project = projects.iter().find(|project| project.id == view.thread.project);
+        if let Some(profile) = profiles::of_thread(profiles, &view.thread, project) {
+            *waiting.entry(profile).or_insert(0) += 1;
+        }
+    }
+    waiting
+}
+
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away. Scratch is left out while it has no
@@ -1349,7 +1383,7 @@ mod tests {
     }
 
     fn project(title: &str, used: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false }
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false, profile: None }
     }
 
     fn thread(project: &Project, title: &str, active: Ts, state: ThreadState, needs_user: bool) -> ThreadView {
@@ -1361,6 +1395,40 @@ mod tests {
 
     fn shape(rows: &[SideRow]) -> Vec<(SideKind, &str)> {
         rows.iter().map(|row| (row.kind, row.title.as_str())).collect()
+    }
+
+    #[test]
+    fn a_profile_lists_its_projects_and_scratch_chats() {
+        let work = Profile { id: Id::new(), name: "Work".into(), activity: None };
+        let home = Profile { id: Id::new(), name: "Personal".into(), activity: None };
+        let profiles = [work.clone(), home.clone()];
+        let a = project("Billing", 10);
+        let b = crate::model::Project { profile: Some(home.id), ..project("Garden", 20) };
+        let scratch = crate::model::Project { scratch: true, ..project("Scratch", 30) };
+        let mut tv = thread(&scratch, "Check the TV", 3, ThreadState::Active, true);
+        tv.thread.profile = Some(home.id);
+        let threads = vec![
+            thread(&a, "Fix the invoice", 5, ThreadState::Working, false),
+            thread(&b, "Plan the beds", 4, ThreadState::Active, true),
+            tv,
+            thread(&scratch, "Ask about VAT", 2, ThreadState::Active, false),
+        ];
+        let projects = vec![a.clone(), b.clone(), scratch.clone()];
+        use SideKind::*;
+        let shown = |profile| {
+            let (projects, threads) = in_profile(&projects, &threads, &profiles, Some(profile));
+            sidebar(&projects, &threads, &Folds::default(), "").into_iter().map(|row| (row.kind, row.title)).collect::<Vec<_>>()
+        };
+        let owned = |rows: &[(SideKind, &str)]| rows.iter().map(|(kind, title)| (*kind, title.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            shown(work.id),
+            owned(&[(WorkingHeader, "Working"), (Working, "Fix the invoice"), (Project, "Scratch"), (Thread, "Ask about VAT"), (Project, "Billing")])
+        );
+        assert_eq!(shown(home.id), owned(&[(Project, "Scratch"), (Thread, "Check the TV"), (Project, "Garden"), (Thread, "Plan the beds")]));
+        // No profiles: everything, as before.
+        assert_eq!(in_profile(&projects, &threads, &[], None).1.len(), 4);
+        assert_eq!(waiting_by_profile(&projects, &threads, &profiles), [(home.id, 2)].into());
+        assert!(waiting_by_profile(&projects, &threads, &[]).is_empty());
     }
 
     #[test]

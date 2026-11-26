@@ -33,6 +33,8 @@ pub(crate) struct Importing {
     total: usize,
     imported: usize,
     failed: Vec<ImportFailure>,
+    /// Where the projects and scratch chats it makes go.
+    profile: Option<Id>,
 }
 
 /// Where an imported chat goes.
@@ -77,13 +79,13 @@ impl Service {
     }
 
     /// Imports `chats` but those already imported (or named twice).
-    pub(super) fn import_t3_chats(&mut self, chats: Vec<String>) {
+    pub(super) fn import_t3_chats(&mut self, chats: Vec<String>, profile: Option<Id>) {
         if self.importing.is_some() {
             return self.emit(Event::Problem { message: "An import is already running.".into() });
         }
         let mut seen: HashSet<String> = self.imported_from_t3().into_iter().map(str::to_string).collect();
         let left: VecDeque<String> = chats.into_iter().filter(|id| seen.insert(id.clone())).collect();
-        self.importing = Some(Importing { total: left.len(), left, thread: Id::new(), imported: 0, failed: Vec::new() });
+        self.importing = Some(Importing { total: left.len(), left, thread: Id::new(), imported: 0, failed: Vec::new(), profile });
         self.import_next();
     }
 
@@ -139,7 +141,11 @@ impl Service {
     /// made for it is kept only if the thread is.
     fn write_imported(&mut self, thread: Id, chat: Chat, items: &[Item]) -> Result<(), String> {
         let now = self.clock.now();
-        let Place { project, new, folder } = self.place(&chat.info, now);
+        let Place { mut project, new, folder } = self.place(&chat.info, now);
+        let profile = self.importing.as_ref().and_then(|importing| importing.profile);
+        if new && !project.scratch {
+            project.profile = profile;
+        }
         let provider = chat.info.provider.clone();
         let model = match chat.model {
             Some(model) => ModelChoice {
@@ -171,6 +177,7 @@ impl Service {
             context: None,
             folder,
             imported: Some(Imported { from: FROM.into(), id: chat.info.id }),
+            profile: if project.scratch { profile } else { None },
         };
         let unsaved = |err: crate::store::StoreError| format!("Kapelle couldn't save it: {err}");
         if new {
@@ -227,6 +234,7 @@ impl Service {
             last_used_at: now,
             color: Some(next_project_color(&self.projects)),
             scratch: false,
+            profile: None,
         };
         Place { project, new: true, folder: None }
     }

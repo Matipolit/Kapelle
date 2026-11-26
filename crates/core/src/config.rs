@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Id, ModelChoice, PermissionMode};
+use crate::profiles::Profile;
 
 /// The database is `data_dir/kapelle.sqlite`.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +123,9 @@ pub struct Config {
     pub machines: Vec<MachineConfig>,
     /// The program that runs ssh.
     pub ssh_command: String,
+    /// Groups of projects, the first where those in none are
+    /// (`crate::profiles`); none: one group, as before profiles.
+    pub profiles: Vec<Profile>,
 }
 
 impl Config {
@@ -169,6 +173,7 @@ impl Default for Config {
             text_size: None,
             machines: Vec::new(),
             ssh_command: "ssh".into(),
+            profiles: Vec::new(),
         }
     }
 }
@@ -213,12 +218,16 @@ mod tests {
             default_permission_mode: PermissionMode::Ask,
             title_model: None,
             text_size: Some(14),
-            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }],
+            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
             ssh_command: "/usr/bin/ssh".into(),
+            profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("\"idleCloseMinutes\""));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"idleCloseMinutes\""));
+        // What an older Kapelle reads a machine's data by.
+        assert!(text.contains("\"profile\": \"dev\""), "{text}");
     }
 
     #[test]
