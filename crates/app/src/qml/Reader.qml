@@ -147,7 +147,7 @@ Kirigami.Page {
         visible: page.rendered
         // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
         // high-resolution wheel (see WheelScroller).
-        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+        QQC2.ScrollBar.vertical: VisibleScrollBar {}
 
         WheelScroller {
             target: blocks
@@ -214,8 +214,8 @@ Kirigami.Page {
         visible: page.isText && !page.rendered
         // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
         // high-resolution wheel (see WheelScroller).
-        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-        QQC2.ScrollBar.horizontal: QQC2.ScrollBar {}
+        QQC2.ScrollBar.vertical: VisibleScrollBar {}
+        QQC2.ScrollBar.horizontal: VisibleScrollBar {}
 
         WheelScroller {
             target: scroller

@@ -127,7 +127,7 @@ ColumnLayout {
             visible: count > 0
             // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
             // high-resolution wheel (see WheelScroller).
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: VisibleScrollBar {}
 
             // The newest row first, laid out from the bottom up (the model
             // holds the rows that way round; see `newest_first` in ui.rs).
@@ -229,6 +229,26 @@ ColumnLayout {
             icon.name: root.session.threadId === "" ? "dialog-messages" : "document-edit"
             text: root.session.threadId === "" ? "No thread open" : root.session.threadIsNew ? "A new thread" : root.session.threadTitle
             explanation: root.session.threadId === "" ? "Pick a thread on the left, or start one with a project's +." : root.session.threadIsNew ? "It starts with your first message." : ""
+        }
+
+        // Back to the newest message, once the view is half a screen or
+        // more above it. (The list is laid out from the bottom up: its
+        // content ends at originY + contentHeight.)
+        QQC2.RoundButton {
+            readonly property real above: list.originY + list.contentHeight + list.bottomMargin - (list.contentY + list.height)
+
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: Kirigami.Units.gridUnit * 1.5
+            anchors.bottomMargin: Kirigami.Units.largeSpacing * 2
+            visible: list.visible && above > list.height / 2
+            icon.name: "go-down"
+            Accessible.name: "Go to the newest message"
+            onClicked: list.positionViewAtBeginning()
+
+            QQC2.ToolTip.text: "Go to the newest message"
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
     }
 }
