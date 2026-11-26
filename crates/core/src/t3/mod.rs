@@ -1,8 +1,10 @@
 //! T3 Code's chats, read from its database without ever writing to it: the
 //! list to choose from, and a chosen chat with all its items.
 
+mod attachments;
 #[doc(hidden)]
 pub mod fixture;
+mod map;
 mod time;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,6 +16,8 @@ use serde_json::Value;
 
 use crate::model::Ts;
 
+pub use attachments::{Attached, copy_attachment};
+pub use map::items;
 pub use time::parse_time;
 
 /// The tables and columns read; a T3 Code without one of them is laid out
