@@ -188,10 +188,10 @@ Kapelle's database or its chat view heavier than a Kapelle-made one.
 | user_message | UserMessage; its attachments as below |
 | assistant_message | AssistantMessage, done |
 | reasoning | Reasoning, done |
-| command_execution | ToolCall Command (`input`, `output`) |
+| command_execution | ToolCall Command (`input`, `output`), titled by the command's first line |
 | file_change | ToolCall FileChange (`fileName` as title, `diffStr` as output; added/removed counted from the diff when it is one) |
 | web_search | ToolCall Web (`patterns` as input) |
-| dynamic_tool | ToolCall by `toolName`, as the Claude adapter names Claude's tools (Read → FileRead, Grep/Glob → Search, WebFetch/WebSearch → Web, else Other); input and output as the adapter shows them |
+| dynamic_tool | ToolCall by `toolName`, as the Claude adapter names Claude's tools (Read → FileRead, Grep/Glob → Search, WebFetch/WebSearch → Web, else Other); input and output as the adapter shows them: an output's text (a file read's content, an MCP result's text parts), an image as its `viewedImagePath` or "(image)", anything else as JSON with its `data` left out |
 | subagent | ToolCall Subagent; the subagent's own items (its own T3 thread, Codex tasks included) follow it with `parent` set to it |
 | user_input_request | Question, answered with its answers, or cancelled |
 | approval_request | Approval, allowed / denied / cancelled |
