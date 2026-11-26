@@ -1,5 +1,5 @@
 //! The modes of the binary that talk to or are a Kapelle service on another machine: they load no
-//! Qt and don't claim the profile's instance, so they run on a PC with no display and beside a
+//! Qt and don't claim the data's instance, so they run on a PC with no display and beside a
 //! running window.
 
 use std::path::Path;

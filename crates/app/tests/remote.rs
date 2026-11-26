@@ -61,7 +61,7 @@ fn stdout(output: &Output) -> String {
 #[test]
 fn check_machine_reports_the_other_side() {
     let env = Env::new();
-    let output = env.check(&mut env.kapelle(&["--check-machine", "fake-pc", "--profile", "t"]));
+    let output = env.check(&mut env.kapelle(&["--check-machine", "fake-pc", "--data", "t"]));
     let text = stdout(&output);
     assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(text.lines().next(), Some(concat!("Kapelle ", env!("CARGO_PKG_VERSION"), " on fake-pc")), "{text}");
@@ -72,7 +72,7 @@ fn check_machine_reports_the_other_side() {
 #[test]
 fn check_machine_refuses_a_destination_ssh_would_take_for_an_option() {
     let env = Env::new();
-    let output = env.check(&mut env.kapelle(&["--check-machine", "-oProxyCommand=true", "--profile", "t"]));
+    let output = env.check(&mut env.kapelle(&["--check-machine", "-oProxyCommand=true", "--data", "t"]));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("isn't an ssh destination"), "{stderr}");
@@ -102,7 +102,7 @@ fn service_running(dir: &Path) -> bool {
 #[test]
 fn the_service_outlives_the_relay_and_then_idles_out() {
     let env = Env::new();
-    let output = env.check(&mut env.kapelle(&["--check-machine", "fake-pc", "--profile", "t"]));
+    let output = env.check(&mut env.kapelle(&["--check-machine", "fake-pc", "--data", "t"]));
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(UnixStream::connect(env.socket()).is_ok(), "the service is gone with the relay");
     // A look at the socket is a connection too, so it waits until the service has had time to idle out.
@@ -115,7 +115,7 @@ fn the_service_outlives_the_relay_and_then_idles_out() {
 fn decode_reads_a_capture() {
     let env = Env::new();
     let capture = env.dir.path().join("capture");
-    let output = env.check(env.kapelle(&["--check-machine", "fake-pc", "--profile", "t"]).env("KAPELLE_REMOTE_CAPTURE", &capture));
+    let output = env.check(env.kapelle(&["--check-machine", "fake-pc", "--data", "t"]).env("KAPELLE_REMOTE_CAPTURE", &capture));
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let file = std::fs::read_dir(&capture).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "out")).expect("no .out capture");
     let decoded = env.check(&mut env.kapelle(&["--decode", file.to_str().unwrap()]));
@@ -128,7 +128,7 @@ fn decode_reads_a_capture() {
 #[test]
 fn serve_needs_no_display() {
     let env = Env::new();
-    let mut child = env.kapelle(&["--serve", "--profile", "t"]).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = env.kapelle(&["--serve", "--data", "t"]).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     drop(child.stdin.take().map(|mut stdin| stdin.flush()));
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -139,7 +139,7 @@ fn serve_needs_no_display() {
 fn serve_ends_when_the_service_goes_away_though_its_input_stays_open() {
     let env = Env::new();
     // Its stdin is a pipe this test keeps open and never writes to, as ssh's would be.
-    let mut child = env.kapelle(&["--serve", "--profile", "t"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = env.kapelle(&["--serve", "--data", "t"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     // A hello, and the service's hello back, so the relay is connected to the service.
     let hello = encode(&Hello { machine: Id::new(), kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION });

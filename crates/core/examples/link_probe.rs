@@ -40,7 +40,7 @@ fn stamp(start: Instant) -> String {
 }
 
 fn probe(destination: &str, mode: Mode) -> Result<(), String> {
-    let paths = Paths::for_profile("default");
+    let paths = Paths::for_data("default");
     let dial = SshDial::new(&Config::load(&paths.config_file).ssh_command, destination, "default")?;
     let machine = Store::open(&paths.database()).map_err(|err| format!("couldn't open the database: {err}"))?.machine();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("couldn't start: {err}"))?;

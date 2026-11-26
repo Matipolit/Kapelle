@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 fn headless_starts_and_stops_without_a_display() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kapelle"))
-        .args(["--headless", "--profile", "t"])
+        .args(["--headless", "--data", "t"])
         .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
         .env("XDG_RUNTIME_DIR", dir.path())
@@ -29,7 +29,8 @@ fn headless_starts_and_stops_without_a_display() {
         assert!(child.try_wait().unwrap().is_none(), "it ended by itself");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // A second one on the same profile leaves it to the first.
+    // A second one on the same data leaves it to the first, named the old way
+    // (`--profile`, as an older Kapelle passes it).
     let second = Command::new(env!("CARGO_BIN_EXE_kapelle"))
         .args(["--headless", "--profile", "t"])
         .env("XDG_DATA_HOME", dir.path().join("data"))
