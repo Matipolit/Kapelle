@@ -103,8 +103,10 @@ Kirigami.ScrollablePage {
 
     Component.onCompleted: Backend.listT3Chats()
 
+    // Only while this page is the top layer: Esc closes what is in front.
     Shortcut {
         sequences: [StandardKey.Cancel]
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page
         onActivated: page.close()
     }
 
