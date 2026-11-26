@@ -51,16 +51,13 @@ ColumnLayout {
         Layout.rightMargin: Kirigami.Units.smallSpacing
         Layout.bottomMargin: Kirigami.Units.smallSpacing
         placeholderText: "Filter threads…"
+        // Kirigami's own focus shortcut: off while a page covers the
+        // sidebar, and it selects what was typed before.
+        focusSequences: ["Ctrl+K"]
         // Filter as typed, not on Enter.
         autoAccept: false
         onTextChanged: Backend.setFilter(text)
         Keys.onEscapePressed: text = ""
-    }
-
-    Shortcut {
-        sequences: ["Ctrl+K"]
-        context: Qt.ApplicationShortcut
-        onActivated: filter.forceActiveFocus()
     }
 
     QQC2.ScrollView {
@@ -298,7 +295,7 @@ ColumnLayout {
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 2
-                visible: list.count === 0
+                visible: !root.session.filtering && list.count === 0
                 text: "No projects yet"
                 explanation: "A project is a folder your agents work in."
             }
