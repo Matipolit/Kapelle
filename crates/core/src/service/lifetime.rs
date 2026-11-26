@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::Service;
+use super::{Service, handover};
 use super::turns::{Live, Session};
 use crate::agent::SessionCommand;
 use crate::model::{Id, ItemBody};
@@ -119,17 +119,28 @@ impl Service {
             let stored = self.store.put_thread(known);
             self.check(stored);
         }
-        self.append_note(thread, ItemBody::notice(LOST));
         match self.start_session(thread) {
             Ok(()) => {
-                if let (Some(text), Some(live)) = (text, self.live.get_mut(&thread))
+                let Some(text) = text else {
+                    self.append_note(thread, ItemBody::notice(LOST));
+                    self.sidebar_dirty = true;
+                    return;
+                };
+                // The new session is given the thread's history with the
+                // message, when there is any.
+                let (outgoing, handed) = self.outgoing(thread, &text);
+                self.append_note(thread, ItemBody::notice(if handed { handover::HANDED_LOST } else { LOST }));
+                if let Some(live) = self.live.get_mut(&thread)
                     && let Some(session) = &live.session
                 {
-                    live.unanswered = Some(text.clone());
-                    session.handle.send(SessionCommand::User { text });
+                    live.unanswered = Some(text);
+                    session.handle.send(SessionCommand::User { text: outgoing });
                 }
             }
-            Err(err) => self.fail(thread, format!("Couldn't start Claude Code: {err}")),
+            Err(err) => {
+                self.append_note(thread, ItemBody::notice(LOST));
+                self.fail(thread, format!("Couldn't start Claude Code: {err}"));
+            }
         }
         self.sidebar_dirty = true;
     }

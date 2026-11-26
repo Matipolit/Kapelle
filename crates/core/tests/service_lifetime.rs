@@ -10,7 +10,8 @@ use kapelle_core::model::{Id, Item, ItemBody, ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 
-const LOST: &str = "Claude Code no longer has this conversation; the agent starts without the earlier context.";
+const HANDED_LOST: &str = "Claude Code no longer had this conversation; Kapelle gave the agent the thread's history.";
+const HANDED: &str = "Kapelle gave the agent the thread's history.";
 
 /// The thread's items as the service has them now.
 fn items(h: &Harness, thread: Id) -> Vec<Item> {
@@ -127,7 +128,7 @@ fn stopping_also_ends_background_work() {
 }
 
 #[test]
-fn a_lost_session_starts_fresh_with_the_notice() {
+fn a_lost_session_starts_fresh_with_the_threads_history() {
     let h = Harness::new("resume_missing");
     let t = Id::new();
     h.send(send(t, h.project(), "a"));
@@ -145,7 +146,7 @@ fn a_lost_session_starts_fresh_with_the_notice() {
             ItemBody::UserMessage { text: "a".into() },
             ItemBody::AssistantMessage { text: "one".into(), streaming: false },
             ItemBody::UserMessage { text: "b".into() },
-            ItemBody::notice(LOST),
+            ItemBody::notice(HANDED_LOST),
             ItemBody::AssistantMessage { text: "one".into(), streaming: false },
         ]
     );
@@ -153,8 +154,63 @@ fn a_lost_session_starts_fresh_with_the_notice() {
     assert_eq!(argvs.len(), 3, "{argvs:?}");
     assert!(argvs[1].contains(&"--resume".to_string()) && !argvs[1].contains(&"--session-id".to_string()));
     assert!(argvs[2].contains(&"--session-id".to_string()) && !argvs[2].contains(&"--resume".to_string()));
-    // The process that had lost the conversation ended without reading; the fresh one got the message.
-    assert_eq!(user_texts(&h.log()).last().map(String::as_str), Some("b"));
+    // The fresh process got the message, after the thread's history, and only
+    // it did. (The process that had lost the conversation may have read the
+    // bare message before it ended.)
+    let texts = user_texts(&h.log());
+    assert_eq!(texts.iter().filter(|text| text.contains("<thread-history>")).count(), 1, "{texts:?}");
+    let given = texts.last().unwrap();
+    assert!(given.starts_with("<thread-history>\n"), "{given}");
+    assert!(given.contains("User: a\n\nClaude: one"), "{given}");
+    assert!(given.ends_with("</thread-history>\n\nb"), "{given}");
+}
+
+#[test]
+fn a_thread_without_a_session_is_given_its_history() {
+    let mut h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    // As an imported thread comes: its history, no session.
+    h.stop();
+    {
+        let store = Store::open(&h.database()).unwrap();
+        let mut thread = store.threads().unwrap().into_iter().find(|thread| thread.id == t).unwrap();
+        thread.session = None;
+        store.put_thread(&thread).unwrap();
+    }
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.send(send(t, h.project(), "b"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let bodies: Vec<ItemBody> = items(&h, t).into_iter().map(|i| i.body).collect();
+    assert_eq!(
+        bodies,
+        [
+            ItemBody::UserMessage { text: "a".into() },
+            ItemBody::AssistantMessage { text: "one".into(), streaming: false },
+            ItemBody::UserMessage { text: "b".into() },
+            ItemBody::notice(HANDED),
+            // A new fake process replays its first reply.
+            ItemBody::AssistantMessage { text: "one".into(), streaming: false },
+        ]
+    );
+    let given = user_texts(&h.log()).last().unwrap().clone();
+    assert!(given.contains("User: a\n\nClaude: one") && given.ends_with("</thread-history>\n\nb"), "{given}");
+    let argvs = session_argvs(&h.log());
+    assert!(argvs.last().unwrap().contains(&"--session-id".to_string()), "{argvs:?}");
+}
+
+#[test]
+fn a_first_message_is_sent_as_it_is() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(user_texts(&h.log()), ["a"]);
+    let bodies: Vec<ItemBody> = items(&h, t).into_iter().map(|i| i.body).collect();
+    assert!(!bodies.iter().any(|body| matches!(body, ItemBody::Notice { .. })), "{bodies:?}");
 }
 
 #[test]
