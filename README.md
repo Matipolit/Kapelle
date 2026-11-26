@@ -62,6 +62,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   under its row, a running turn can be stopped, any earlier thread can be
   carried on. A message sent while the agent is busy waits its turn; after
   a stop or a failure it is held until you say what becomes of it.
+  When Claude Code no longer has a thread's conversation (it deletes
+  those left for a month), the new session is given the thread's history
+  with your message, so the agent carries on knowing what was said.
 - **Scratch chats** belong to no project: New scratch chat at the top of
   the sidebar starts one, and each runs in a folder of its own under
   Kapelle's data folder (`scratch/<date>-<first words>-<id>`), kept when

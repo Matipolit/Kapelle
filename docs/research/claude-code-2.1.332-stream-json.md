@@ -58,7 +58,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - **A session that doesn't exist.** `--resume <unknown id>`: one `result`
   with `subtype: "error_during_execution"`, `is_error: true`,
   `num_turns: 0`; exit code 1; stderr
-  `No conversation found with session ID: <id>`.
+  `No conversation found with session ID: <id>`. Sessions go missing:
+  Claude Code deletes those untouched for `cleanupPeriodDays` (30 by
+  default), and files them by folder, so a moved folder loses them.
+  Kapelle then starts a new session and hands it the thread's history in
+  the first message (`crates/core/src/service/handover.rs`).
 
 Not verified: `set_model` and `set_permission_mode` control requests;
 image content blocks in a user message.

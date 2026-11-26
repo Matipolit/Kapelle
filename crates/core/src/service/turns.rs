@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
-use super::{Internal, Service};
+use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
     ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, RequestState,
@@ -75,6 +75,9 @@ pub(super) struct Session {
     pub last_active: Instant,
     /// It was told to end.
     pub closing: bool,
+    /// It was started without the thread's old conversation: the first
+    /// message sent on it carries the thread's history.
+    pub owes_history: bool,
     /// The model, its options and the permission mode it was started with.
     pub started_with: (ModelChoice, PermissionMode),
 }
@@ -307,6 +310,10 @@ impl Service {
         if self.open == Some(thread) {
             self.emit(Event::ItemAdded { item });
         }
+        let (outgoing, handed) = self.outgoing(thread, text);
+        if handed {
+            self.append_note(thread, ItemBody::notice(handover::HANDED));
+        }
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
@@ -314,7 +321,7 @@ impl Service {
         live.unanswered = fresh.then(|| text.to_string());
         if let Some(session) = &mut live.session {
             session.last_active = Instant::now();
-            session.handle.send(SessionCommand::User { text: text.to_string() });
+            session.handle.send(SessionCommand::User { text: outgoing });
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
@@ -341,6 +348,7 @@ impl Service {
             new_session: Id::new(),
         };
         let started_with = (known.model.clone(), known.permission_mode);
+        let owes_history = spec.resume.is_none();
         let (events, mut receiver) = unbounded_channel();
         let handle = adapter.start(spec, events)?;
         let epoch = self.next_epoch;
@@ -364,9 +372,28 @@ impl Service {
             turn_expected: None,
             last_active: Instant::now(),
             closing: false,
+            owes_history,
             started_with,
         });
         Ok(())
+    }
+
+    /// What to send a thread's agent for `text`: the text, after the
+    /// thread's history if its session owes it; and whether it went.
+    pub(super) fn outgoing(&mut self, thread: Id, text: &str) -> (String, bool) {
+        let owed = self
+            .live
+            .get_mut(&thread)
+            .and_then(|live| live.session.as_mut())
+            .is_some_and(|session| std::mem::take(&mut session.owes_history));
+        if !owed {
+            return (text.to_string(), false);
+        }
+        let items = self.check(self.store.items(thread)).unwrap_or_default();
+        match handover::history(&items) {
+            Some(history) => (format!("{history}{text}"), true),
+            None => (text.to_string(), false),
+        }
     }
 
     /// Something from a thread's agent.
