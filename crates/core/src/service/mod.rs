@@ -27,6 +27,7 @@ use crate::files;
 use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
 
+mod handover;
 mod lifetime;
 mod queue;
 pub mod titles;
