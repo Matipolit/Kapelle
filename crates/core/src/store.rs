@@ -83,6 +83,18 @@ pub type StoreResult<T> = Result<T, StoreError>;
 pub struct Store {
     db: Connection,
     machine: Id,
+    scratch: Id,
+}
+
+/// An id kept in `meta` under `key`: made the first time, the same ever after.
+fn meta_id(db: &Connection, key: &str) -> StoreResult<Id> {
+    let stored: Option<String> = db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()?;
+    if let Some(id) = stored.and_then(|value| value.parse().ok()) {
+        return Ok(id);
+    }
+    let id = Id::new();
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [key, &id.to_string()])?;
+    Ok(id)
 }
 
 impl Store {
@@ -101,22 +113,20 @@ impl Store {
         if version == 0 {
             db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))?;
         }
-        let stored: Option<String> =
-            db.query_row("SELECT value FROM meta WHERE key = 'machine'", [], |row| row.get(0)).optional()?;
-        let machine = match stored.and_then(|value| value.parse().ok()) {
-            Some(machine) => machine,
-            None => {
-                let machine = Id::new();
-                db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('machine', ?1)", [machine.to_string()])?;
-                machine
-            }
-        };
-        Ok(Store { db, machine })
+        let machine = meta_id(&db, "machine")?;
+        let scratch = meta_id(&db, "scratch")?;
+        Ok(Store { db, machine, scratch })
     }
 
     /// This installation's id: made the first time, the same ever after.
     pub fn machine(&self) -> Id {
         self.machine
+    }
+
+    /// The id of the project kept for scratch chats, whether it was made
+    /// yet or not: made the first time, the same ever after.
+    pub fn scratch(&self) -> Id {
+        self.scratch
     }
 
     pub fn projects(&self) -> StoreResult<Vec<Project>> {
@@ -250,7 +260,16 @@ mod tests {
     use crate::model::{ItemBody, ModelInfo, PermissionMode, Ts};
 
     fn project(at: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at, color: None }
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at, color: None, scratch: false }
+    }
+
+    #[test]
+    fn the_scratch_project_id_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.sqlite");
+        let first = Store::open(&path).unwrap().scratch();
+        assert_eq!(Store::open(&path).unwrap().scratch(), first);
+        assert_ne!(first, Store::open(&path).unwrap().machine());
     }
 
     fn item(thread: Id, text: &str) -> Item {
