@@ -657,7 +657,7 @@ impl Ui {
     fn service_event(&self, event: Event) {
         let open = self.open.get();
         match event {
-            Event::Sidebar { projects, threads } => {
+            Event::Sidebar { projects, threads, .. } => {
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
                 self.refresh_sidebar();
@@ -731,7 +731,7 @@ impl Ui {
             Event::Problem { message } => self.set_problem(message),
             // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
-            Event::ImageRead { project, target, body } => {
+            Event::ImageRead { project, target, body, .. } => {
                 let result = match &body {
                     ImageBody::Image { url } => Ok(url.clone()),
                     other => Err(image_problem(other)),
@@ -904,7 +904,7 @@ impl Ui {
         let Some(project) = project else { return };
         let request = Id::new();
         *self.reading.borrow_mut() = Some((request, project, target.clone()));
-        self.send(Command::ReadFile { request, project, target });
+        self.send(Command::ReadFile { request, project, thread: None, target });
     }
 
     /// Shows a thread: its rows come when the service has read it.
@@ -1462,7 +1462,7 @@ impl Backend {
             Some(Err(problem)) => json!({"problem": problem}),
             None => {
                 if self.ui.images.borrow_mut().asked.insert(key.clone()) {
-                    self.ui.send(Command::ReadImage { project, target: key.1 });
+                    self.ui.send(Command::ReadImage { project, thread: None, target: key.1 });
                 }
                 json!({})
             }

@@ -43,10 +43,23 @@ pub enum Command {
     /// `None`: titles are the first line of the first message.
     SetTitleModel { model: Option<ModelChoice> },
     RefreshProviders,
-    /// `target` as written in the chat: `src/ui.rs:42`.
-    ReadFile { request: Id, project: Id, target: String },
-    /// An image an agent showed, `target` as written in its Markdown.
-    ReadImage { project: Id, target: String },
+    /// `target` as written in the chat: `src/ui.rs:42`. In `thread`'s own
+    /// folder if it has one, else in the project's.
+    ReadFile {
+        request: Id,
+        project: Id,
+        #[serde(default)]
+        thread: Option<Id>,
+        target: String,
+    },
+    /// An image an agent showed, `target` as written in its Markdown; found
+    /// as `ReadFile` finds a file.
+    ReadImage {
+        project: Id,
+        #[serde(default)]
+        thread: Option<Id>,
+        target: String,
+    },
     /// The commands the agent takes in a project's folder.
     ListCommands { project: Id },
     /// The chat's text size in points; `None`: the system's.
@@ -104,7 +117,14 @@ pub struct SettingsView {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
-    Sidebar { projects: Vec<Project>, threads: Vec<ThreadView> },
+    /// `scratch`: the id of the project kept for scratch chats, made or
+    /// not; `None` only from a Kapelle that had none.
+    Sidebar {
+        projects: Vec<Project>,
+        threads: Vec<ThreadView>,
+        #[serde(default)]
+        scratch: Option<Id>,
+    },
     ThreadOpened { thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage> },
     ItemAdded { item: Item },
     ItemChanged { item: Item },
@@ -117,7 +137,13 @@ pub enum Event {
     SendFailed { thread: Id, text: String, message: String },
     Problem { message: String },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
-    ImageRead { project: Id, target: String, body: ImageBody },
+    ImageRead {
+        project: Id,
+        #[serde(default)]
+        thread: Option<Id>,
+        target: String,
+        body: ImageBody,
+    },
     /// The commands the agent takes in a project's folder.
     Commands { project: Id, commands: Vec<SlashCommand> },
     /// What a thread's agent runs in the background now.
@@ -176,8 +202,8 @@ mod tests {
             Command::SetTitleModel { model: Some(model.clone()) },
             Command::SetTitleModel { model: None },
             Command::RefreshProviders,
-            Command::ReadFile { request: id(), project: id(), target: "src/ui.rs:42".into() },
-            Command::ReadImage { project: id(), target: "shot.png".into() },
+            Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
+            Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
             Command::ListCommands { project: id() },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
@@ -233,6 +259,7 @@ mod tests {
                     failed: true,
                     turn_running: true,
                 }],
+                scratch: Some(id()),
             },
             Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()] },
             Event::ItemAdded { item: item.clone() },
@@ -258,7 +285,7 @@ mod tests {
                 markdown: true,
                 body: FileBody::Text { text: "# A\n".into() },
             },
-            Event::ImageRead { project: id(), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
+            Event::ImageRead { project: id(), thread: Some(id()), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
             Event::Commands {
                 project: id(),
                 commands: vec![SlashCommand { name: "compact".into(), description: "d".into(), argument_hint: "<x>".into() }],
@@ -296,6 +323,18 @@ mod tests {
         ] {
             round_trip(&body);
         }
+    }
+
+    #[test]
+    fn messages_from_before_scratch_chats_still_read() {
+        let (request, project) = (id(), id());
+        let read: Command =
+            serde_json::from_value(serde_json::json!({"type": "readFile", "request": request, "project": project, "target": "a"})).unwrap();
+        assert_eq!(read, Command::ReadFile { request, project, thread: None, target: "a".into() });
+        let image: Command = serde_json::from_value(serde_json::json!({"type": "readImage", "project": project, "target": "a"})).unwrap();
+        assert_eq!(image, Command::ReadImage { project, thread: None, target: "a".into() });
+        let sidebar: Event = serde_json::from_value(serde_json::json!({"type": "sidebar", "projects": [], "threads": []})).unwrap();
+        assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None });
     }
 
     #[test]

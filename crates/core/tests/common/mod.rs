@@ -111,7 +111,7 @@ use std::time::Instant;
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::config::Paths;
-use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, Ts};
+use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, Thread, Ts};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::service::{self, Clock, Handle, ServiceConfig, Timings};
 
@@ -158,6 +158,7 @@ pub struct Harness {
     seen: RefCell<Vec<Event>>,
     pub clock: Arc<OffsetClock>,
     project: Id,
+    scratch: Id,
 }
 
 impl Harness {
@@ -180,11 +181,13 @@ impl Harness {
             seen: RefCell::default(),
             clock,
             project: Id::new(),
+            scratch: Id::new(),
         };
         harness.send(Command::AddProject { path: harness.project_dir() });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
-        let Event::Sidebar { projects, .. } = added else { unreachable!() };
+        let Event::Sidebar { projects, scratch, .. } = added else { unreachable!() };
         harness.project = projects[0].id;
+        harness.scratch = scratch.expect("the service names the scratch project");
         harness
     }
 
@@ -194,6 +197,21 @@ impl Harness {
 
     pub fn project_dir(&self) -> PathBuf {
         self.dir.path().join("project")
+    }
+
+    /// The id of the project kept for scratch chats, made or not.
+    pub fn scratch(&self) -> Id {
+        self.scratch
+    }
+
+    /// Where scratch chats' folders are made.
+    pub fn scratch_root(&self) -> PathBuf {
+        self.dir.path().join("data/scratch")
+    }
+
+    /// `thread` as the sidebar last showed it.
+    pub fn thread(&self, thread: Id) -> Thread {
+        self.sidebar().1.into_iter().find(|view| view.thread.id == thread).expect("the thread is in the sidebar").thread
     }
 
     /// Where the fake writes what it was started with and sent.
@@ -250,7 +268,7 @@ impl Harness {
             .iter()
             .rev()
             .find_map(|event| match event {
-                Event::Sidebar { projects, threads } => Some((projects.clone(), threads.clone())),
+                Event::Sidebar { projects, threads, .. } => Some((projects.clone(), threads.clone())),
                 _ => None,
             })
             .expect("a sidebar")

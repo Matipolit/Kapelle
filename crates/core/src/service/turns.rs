@@ -259,9 +259,8 @@ impl Service {
         let adapter = self
             .adapter(&known.provider)
             .ok_or_else(|| AgentError(format!("Kapelle has no agent called `{}`", known.provider)))?;
-        let folder = self.projects.iter().find(|project| project.id == known.project).map(|project| project.path.clone());
         let spec = SessionSpec {
-            cwd: folder.ok_or_else(|| AgentError("the thread's project is gone".into()))?,
+            cwd: self.folder(known.project, Some(thread)).ok_or_else(|| AgentError("the thread's project is gone".into()))?,
             model: known.model.model.clone(),
             options: known.model.options.clone(),
             permission_mode: known.permission_mode,
