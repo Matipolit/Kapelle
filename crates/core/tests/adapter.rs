@@ -21,6 +21,7 @@ fn spec(cwd: &Path) -> SessionSpec {
         resume: None,
         fork: false,
         new_session: Id::new(),
+        remote: None,
     }
 }
 

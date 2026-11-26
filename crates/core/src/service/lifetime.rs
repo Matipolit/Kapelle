@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Service, handover};
+use super::remote_sessions::Then;
 use super::turns::{Live, Session};
-use crate::agent::SessionCommand;
+use super::{Service, handover};
+use crate::agent::{AgentError, SessionCommand};
 use crate::model::{Id, ItemBody};
 
 /// The spec's words for a conversation Claude Code no longer has.
@@ -69,6 +70,11 @@ impl Service {
         if !live.working() {
             return;
         }
+        // A session waiting to start never does; the message stays as sent.
+        if self.stop_starting(thread) {
+            return self.end_stopped(thread);
+        }
+        let Some(live) = self.live.get_mut(&thread) else { return };
         let Some(session) = &mut live.session else { return };
         live.stopping = true;
         session.last_active = Instant::now();
@@ -120,31 +126,37 @@ impl Service {
             let stored = self.store.put_thread(known);
             self.check(stored);
         }
-        match self.start_session(thread) {
-            Ok(()) => {
-                let Some(text) = text else {
-                    self.append_note(thread, ItemBody::notice(LOST));
-                    self.sidebar_dirty = true;
-                    return;
-                };
-                // The new session is given the thread's history with the
-                // message, when there is any.
-                let (outgoing, handed) = self.outgoing(thread, &text);
-                let images = self.attachments(&text);
-                self.append_note(thread, ItemBody::notice(if handed { handover::HANDED_LOST } else { LOST }));
-                if let Some(live) = self.live.get_mut(&thread)
-                    && let Some(session) = &live.session
-                {
-                    live.unanswered = Some(text);
-                    session.handle.send(SessionCommand::User { text: outgoing, images });
-                }
-            }
-            Err(err) => {
-                self.append_note(thread, ItemBody::notice(LOST));
-                self.fail(thread, format!("Couldn't start Claude Code: {err}"));
-            }
+        match self.begin_session(thread, Then::Missing(text.clone())) {
+            Ok(true) => self.carry_on_missing(thread, text),
+            // Carried on once it starts.
+            Ok(false) => {}
+            Err(err) => self.missing_failed(thread, err),
         }
         self.sidebar_dirty = true;
+    }
+
+    /// A new session was started for a thread whose conversation was gone:
+    /// it is sent `text`, the message the old one was, after the thread's
+    /// history when there is any.
+    pub(super) fn carry_on_missing(&mut self, thread: Id, text: Option<String>) {
+        let Some(text) = text else {
+            return self.append_note(thread, ItemBody::notice(LOST));
+        };
+        let (outgoing, handed) = self.outgoing(thread, &text);
+        let images = self.attachments(&text);
+        self.append_note(thread, ItemBody::notice(if handed { handover::HANDED_LOST } else { LOST }));
+        if let Some(live) = self.live.get_mut(&thread)
+            && let Some(session) = &live.session
+        {
+            live.unanswered = Some(text);
+            session.handle.send(SessionCommand::User { text: outgoing, images });
+        }
+    }
+
+    /// No new session could be started for a thread whose conversation was gone.
+    pub(super) fn missing_failed(&mut self, thread: Id, err: AgentError) {
+        self.append_note(thread, ItemBody::notice(LOST));
+        self.fail(thread, format!("Couldn't start Claude Code: {err}"));
     }
 
     /// A thread's process is gone.
@@ -191,7 +203,7 @@ impl Service {
     }
 
     /// Ends a thread's turn with an error.
-    fn fail(&mut self, thread: Id, message: String) {
+    pub(super) fn fail(&mut self, thread: Id, message: String) {
         self.append_note(thread, ItemBody::Error { message });
         if let Some(live) = self.live.get_mut(&thread) {
             live.turn_running = false;

@@ -38,6 +38,7 @@ mod import;
 mod lifetime;
 mod machines;
 mod queue;
+mod remote_sessions;
 pub mod titles;
 mod turns;
 
@@ -67,11 +68,14 @@ pub struct Timings {
     /// How long an agent's process is kept with nothing to do; `None`: the
     /// config's `idle_close_minutes`.
     pub idle_close: Option<Duration>,
+    /// How long a new session of a project on another machine waits for the
+    /// project's instructions before it starts without them.
+    pub context_wait: Duration,
 }
 
 impl Default for Timings {
     fn default() -> Timings {
-        Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None }
+        Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None, context_wait: Duration::from_secs(15) }
     }
 }
 
@@ -88,6 +92,9 @@ pub struct ServiceConfig {
     pub t3_home: PathBuf,
     /// How other machines are reached: `ssh_dialer()`.
     pub dialer: Dialer,
+    /// What Claude Code starts, as `<it> --mcp-bridge <socket> <token>`, to reach the `kapelle`
+    /// tools: this program.
+    pub bridge_program: PathBuf,
 }
 
 /// Where events go. Called on the service's thread.
@@ -229,6 +236,7 @@ pub(crate) struct Service {
     mcp_tokens: HashMap<String, Id>,
     /// The `kapelle` tool calls sent and not ended: their thread and tool.
     tool_calls: HashMap<CallId, (Id, String)>,
+    bridge_program: PathBuf,
 }
 
 impl Service {
@@ -294,6 +302,7 @@ impl Service {
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
             tool_calls: HashMap::new(),
+            bridge_program: config.bridge_program,
         })
     }
 
@@ -409,7 +418,7 @@ impl Service {
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline()]
+        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline(), self.context_deadline()]
             .into_iter()
             .flatten()
             .min()
@@ -424,6 +433,7 @@ impl Service {
             self.persist();
         }
         self.drop_expectations(now);
+        self.start_without_context(now);
         self.close_idle(now);
         self.show_newly_settled();
     }
@@ -550,6 +560,9 @@ impl Service {
         for thread in &gone {
             self.forget_thread(*thread);
         }
+        if self.projects.iter().any(|project| project.id == id && project.is_remote(self.store.machine())) {
+            self.remove_stand_in(id);
+        }
         self.projects.retain(|project| project.id != id);
         self.commands.remove(&id);
         let deleted = self.store.delete_project(id);
@@ -559,7 +572,9 @@ impl Service {
 
     /// Drops what is held in memory for a thread; its agent is closed.
     fn forget_thread(&mut self, thread: Id) {
-        self.live.remove(&thread);
+        if let Some(starting) = self.live.remove(&thread).and_then(|live| live.starting) {
+            starting.give_up();
+        }
         self.drop_mcp_token(thread);
         self.threads.remove(&thread);
         if self.open == Some(thread) {
@@ -634,7 +649,8 @@ impl Service {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
         }
-        // Its folder isn't on this computer.
+        // Its folder isn't on this computer, and the commands there aren't
+        // listed yet: nothing is answered.
         if self.remote_machine_of(project).is_some() {
             return;
         }

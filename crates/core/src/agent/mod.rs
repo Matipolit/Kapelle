@@ -14,6 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCommand};
 
 pub mod claude;
+pub mod remote;
 
 /// What a session is started with.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +32,22 @@ pub struct SessionSpec {
     /// The name a new conversation, or a fork, gets, where the provider lets
     /// us pick.
     pub new_session: Id,
+    /// The project is on another machine: `cwd` is a stand-in, and the
+    /// tools are Kapelle's, run there.
+    pub remote: Option<RemoteSession>,
+}
+
+/// How a session of a project on another machine is started: see `remote`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteSession {
+    /// The agent's own tools it keeps, comma-separated: those that don't
+    /// touch files or run commands.
+    pub tools: String,
+    /// The `kapelle` MCP server, as JSON.
+    pub mcp_config: String,
+    /// Said after Kapelle's own prompt: where it works, and the project's
+    /// instructions.
+    pub prompt: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

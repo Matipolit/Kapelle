@@ -25,7 +25,8 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
 With --session-id given beside --resume (a fork named by Kapelle), every
 line printed that has a "session_id" has that id instead, as Claude Code
 reports a fork. After the last step it exits 0 once stdin is closed. With $FAKE_CLAUDE_LOG set
-it appends there, as JSON lines: {"argv": [...], "cwd": "..."} at the start,
+it appends there, as JSON lines: {"argv": [...], "cwd": "...", "env": {...}} at
+the start (`env`: those of NOTED_ENV that are set),
 {"stdin": <the line, parsed>} (or {"stdin_text": "..."}) for each line read,
 and {"eof": true} when stdin closes; every entry also has the process's "pid".
 """
@@ -39,6 +40,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.environ.get("FAKE_CLAUDE_LOG")
 log_lock = threading.Lock()
+# The environment Kapelle sets for some sessions.
+NOTED_ENV = ("MCP_TOOL_TIMEOUT", "MAX_MCP_OUTPUT_TOKENS")
 
 
 def log(entry):
@@ -72,7 +75,7 @@ def named(line, session):
 
 def main():
     argv = sys.argv[1:]
-    log({"argv": argv, "cwd": os.getcwd()})
+    log({"argv": argv, "cwd": os.getcwd(), "env": {key: os.environ[key] for key in NOTED_ENV if key in os.environ}})
     with open(os.environ["FAKE_CLAUDE_SCENARIO"]) as source:
         scenario = json.load(source)
     if "--output-format" in argv and argv[argv.index("--output-format") + 1] == "json" and "oneoff" in scenario:
