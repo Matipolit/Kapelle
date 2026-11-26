@@ -272,8 +272,8 @@ impl Service {
             Command::RemoveProject { project } => self.remove_project(project),
             Command::OpenThread { thread } => self.open_thread(thread),
             Command::CloseThread => self.close_thread(),
-            Command::Send { thread, project, text, images: _, model, permission_mode } => {
-                self.send(thread, project, text, model, permission_mode)
+            Command::Send { thread, project, text, images, model, permission_mode } => {
+                self.send(thread, project, text, images, model, permission_mode)
             }
             Command::Stop { thread } => self.stop(thread),
             Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
