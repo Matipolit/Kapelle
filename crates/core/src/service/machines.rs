@@ -228,6 +228,7 @@ impl Service {
                 }
                 (state.connected, state.reason, state.refused) = (false, Some(message.clone()), true);
                 self.emit_machines();
+                self.fail_waiting(&machine, &message);
                 self.give_up_folders(&machine, message);
             }
             LinkEvent::JobEnded { job } => self.pc_job_ended(&machine, job),
@@ -251,6 +252,12 @@ impl Service {
         self.machines.state(machine).is_some_and(|state| state.connected)
     }
 
+    /// Why the machine named `machine` was refused, if it was: nothing is sent to it until it is
+    /// reached again.
+    pub(super) fn machine_refused(&self, machine: &str) -> Option<&str> {
+        self.machines.state(machine).filter(|state| state.refused)?.reason.as_deref()
+    }
+
     /// What the machine named `machine` said of itself when it last did.
     pub(super) fn machine_status(&self, machine: &str) -> Option<&MachineStatus> {
         self.machines.state(machine)?.status.as_ref()
@@ -266,6 +273,27 @@ impl Service {
         known.id = Some(id);
         if let Err(err) = self.config.save_machine_id(&self.paths.config_file, machine, id) {
             self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
+        }
+    }
+
+    /// A refused machine won't answer: what else waits for it fails at once with `message`, as it
+    /// would wait for good. A session waiting for its instructions starts without them, a note
+    /// waiting for its job's output goes without it, and the agent's tool calls are answered.
+    fn fail_waiting(&mut self, machine: &str, message: &str) {
+        let asked = self.machines.asked.iter().filter(|(_, asked)| match asked {
+            // `give_up_folders`.
+            Asked::Folder { .. } => false,
+            Asked::Status { machine: of } | Asked::Jobs { machine: of } => of == machine,
+            Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
+        });
+        let mut calls: Vec<CallId> = asked.map(|(call, _)| *call).collect();
+        calls.extend(self.pc_tool_calls(machine));
+        if calls.is_empty() {
+            return;
+        }
+        let Some(link) = self.machines.link(machine) else { return };
+        for call in calls {
+            link.fail(call, message.to_owned());
         }
     }
 

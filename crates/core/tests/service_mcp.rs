@@ -6,13 +6,14 @@ mod remote_common;
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Harness, send};
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::Event;
 use kapelle_core::protocol::Command;
-use remote_common::{MACHINE, Pc};
+use kapelle_core::remote::server::store::JobStore;
+use remote_common::{MACHINE, Pc, Swap};
 use serde_json::{Value, json};
 
 /// A service whose agent keeps its first turn running, so the thread's session lives as long as
@@ -279,4 +280,53 @@ fn mcp_image_result_is_base64() {
     assert_eq!(content.len(), 1, "{read}");
     assert_eq!((&content[0]["type"], &content[0]["mimeType"]), (&json!("image"), &json!("image/png")));
     assert_eq!(unbase64(content[0]["data"].as_str().unwrap()), png);
+}
+
+/// What Kapelle says of a PC that answers as another computer.
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+
+/// A service with a project on `pc`, and a thread in it with its session started; reached
+/// through `swap`, so the test can make the PC answer as another computer.
+fn swapped_service(pc: &Pc, swap: &std::sync::Arc<Swap>) -> (Harness, Id) {
+    let h = Harness::with_config("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), swap.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
+    (h, thread)
+}
+
+/// Waits for the PC to be refused.
+fn refusal(h: &Harness) {
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(ANOTHER)));
+}
+
+#[test]
+fn mcp_call_to_a_refused_machine_fails_at_once() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let (h, thread) = swapped_service(&pc, &swap);
+    swap.to(&other);
+    refusal(&h);
+    let mut client = Client::connect(&h, &h.mcp_token(thread));
+    client.initialize();
+    let asked = Instant::now();
+    let read = client.call(2, "Read", json!({ "file_path": "notes.txt" }));
+    assert!(asked.elapsed() < Duration::from_secs(2), "answered after {:?}", asked.elapsed());
+    assert_eq!(read, json!({ "content": [{ "type": "text", "text": ANOTHER }], "isError": true }));
+}
+
+#[test]
+fn mcp_call_waiting_when_its_machine_is_refused_fails() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let (h, thread) = swapped_service(&pc, &swap);
+    let mut client = Client::connect(&h, &h.mcp_token(thread));
+    client.initialize();
+    client.write(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "Bash", "arguments": { "command": "sleep 10" } } }));
+    // Sent: the PC runs it.
+    common::eventually("the command runs on the PC", || JobStore::open(&pc.paths.remote_database()).is_ok_and(|store| !store.running().is_empty()));
+    swap.to(&other);
+    refusal(&h);
+    let answer = client.read();
+    assert_eq!(answer["id"], 2, "{answer}");
+    assert_eq!(answer["result"], json!({ "content": [{ "type": "text", "text": ANOTHER }], "isError": true }));
 }

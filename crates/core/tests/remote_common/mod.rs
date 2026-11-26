@@ -397,3 +397,36 @@ impl Dial for Gate {
         })
     }
 }
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, until `to` sends it to another PC:
+/// the machine answering as another computer than before.
+pub struct Swap(Mutex<Arc<Cut>>);
+
+impl Swap {
+    pub fn new(pc: &Pc) -> Arc<Swap> {
+        Arc::new(Swap(Mutex::new(Cut::new(&pc.paths))))
+    }
+
+    /// Cuts the connection there is, and dials `pc` from then on.
+    pub fn to(&self, pc: &Pc) {
+        let before = std::mem::replace(&mut *self.0.lock().unwrap(), Cut::new(&pc.paths));
+        before.cut();
+    }
+
+    pub fn dialer(self: &Arc<Swap>) -> Dialer {
+        let swap = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(swap.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Swap {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let cut = self.0.lock().unwrap().clone();
+        cut.dial()
+    }
+}

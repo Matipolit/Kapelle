@@ -59,7 +59,12 @@ impl Service {
             return Err(AgentError(format!("Kapelle has no agent called `{}`", known.provider)));
         }
         let (machine, dir) = (self.machine_name(project.machine), project.path.to_string_lossy().into_owned());
-        let link = match self.link(project.machine) {
+        let link = match self.machine_refused(&machine) {
+            // It would never answer.
+            Some(reason) => Err(reason.to_owned()),
+            None => self.link(project.machine),
+        };
+        let link = match link {
             Ok(link) => link,
             Err(reason) => {
                 let prompt = remote::fallback_prompt(&machine, &dir, reason.trim_end_matches('.'));

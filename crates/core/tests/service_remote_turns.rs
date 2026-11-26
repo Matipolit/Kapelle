@@ -12,7 +12,7 @@ use common::{Harness, has_pair, send, session_argvs, session_cwds, session_envs,
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
-use remote_common::{Gate, MACHINE, Pc};
+use remote_common::{Gate, MACHINE, Pc, Swap};
 use serde_json::{Value, json};
 
 fn config() -> Value {
@@ -251,4 +251,40 @@ fn ask_mode_allows_reads_on_pc() {
     h.wait_thread(thread, |view| !view.turn_running);
     let approvals = h.history().iter().filter(|e| added(e, |body| matches!(body, ItemBody::Approval { .. }))).count();
     assert_eq!(approvals, 1);
+}
+
+#[test]
+fn pc_session_on_a_refused_machine_starts_at_once() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let h = Harness::with_context_wait("turn", config(), swap.dialer(), Duration::from_secs(15));
+    let folder = pc.folder("work");
+    let project = project_on_pc(&h, &folder);
+    swap.to(&other);
+    let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(another)));
+    let thread = Id::new();
+    h.send(send(thread, project, "Build it."));
+    // Without waiting for an answer that can't come.
+    eventually("the session starts", || session_argvs(&h.log()).len() == 1);
+    let argvs = session_argvs(&h.log());
+    let prompt = value_of(&argvs[0], "--append-system-prompt");
+    let said = format!("couldn't be read from `PC`: {}. Read them with the Read tool before starting.", another.trim_end_matches('.'));
+    assert!(prompt.ends_with(&said), "{prompt}");
+}
+
+#[test]
+fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let h = Harness::with_context_wait("turn", config(), swap.dialer(), Duration::from_secs(15));
+    let project = project_on_pc(&h, &pc.folder("work"));
+    // The link dials again a second after the cut, and is refused then; the session waits meanwhile.
+    swap.to(&other);
+    let thread = Id::new();
+    h.send(send(thread, project, "Build it."));
+    eventually("the session starts", || session_argvs(&h.log()).len() == 1);
+    let prompt = value_of(&session_argvs(&h.log())[0], "--append-system-prompt").to_owned();
+    assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
+If that is expected, remove the machine and add it again. Read them with the Read tool before starting."), "{prompt}");
 }

@@ -378,6 +378,29 @@ async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
 }
 
 #[tokio::test]
+async fn a_failed_call_is_answered_at_once_and_never_sent_again() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, w) = answer(&mut ends, pc_hello()).await;
+    let (sent, sent_result) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: sent, request: Request::Ping }));
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    let (unsent, unsent_result) = link.call(Request::Ping);
+    let failed = Outcome::Failed { message: "Refused.".into() };
+    link.fail(sent, "Refused.".into());
+    link.fail(unsent, "Refused.".into());
+    assert_eq!(sent_result.await.unwrap(), failed);
+    assert_eq!(unsent_result.await.unwrap(), failed);
+    // Neither is sent after the next hello; the result of the one the PC had is taken and acked.
+    link.reconnect_now();
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    w.reply(&ToLaptop::Result { call: sent, outcome: Outcome::Done(Reply::Pong) }).await;
+    assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![sent] }));
+}
+
+#[tokio::test]
 async fn results_are_taken_once_and_only_ours_are_acked() {
     let (pc, mut ends) = FakePc::new();
     let (sender, mut events) = unbounded_channel();
