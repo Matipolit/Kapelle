@@ -67,6 +67,8 @@ pub struct SideItem {
     color: i32,
     /// Working rows: the project's title.
     project_title: String,
+    /// Project rows: the one kept for scratch chats.
+    scratch: bool,
 }
 
 impl From<SideRow> for SideItem {
@@ -91,6 +93,7 @@ impl From<SideRow> for SideItem {
             open: row.open,
             color: row.color,
             project_title: row.project_title,
+            scratch: row.scratch,
         }
     }
 }
@@ -497,6 +500,8 @@ struct Ui {
     open: Cell<Option<Id>>,
     /// The project of the open thread while it is new.
     new_in: Cell<Option<Id>>,
+    /// The project kept for scratch chats, made or not.
+    scratch: Cell<Option<Id>>,
     new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
@@ -518,23 +523,27 @@ struct Ui {
     images: RefCell<Images>,
 }
 
+/// Where an image is looked for: a project, and a thread of it that has a
+/// folder of its own.
+type Place = (Id, Option<Id>);
+
 /// Images agents showed, as read: kept while Kapelle runs, up to a size,
 /// so that scrolling past one doesn't read its file again.
 #[derive(Default)]
 struct Images {
-    /// By project and address: the URL to show, or why there is none.
-    read: HashMap<(Id, String), Result<String, String>>,
+    /// By place and address: the URL to show, or why there is none.
+    read: HashMap<(Place, String), Result<String, String>>,
     /// Oldest first, for letting go of the oldest.
-    order: VecDeque<(Id, String)>,
+    order: VecDeque<(Place, String)>,
     bytes: usize,
-    asked: std::collections::HashSet<(Id, String)>,
+    asked: std::collections::HashSet<(Place, String)>,
 }
 
 /// How much image data is kept, as `data:` URLs.
 const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
 
 impl Images {
-    fn keep(&mut self, key: (Id, String), result: Result<String, String>) {
+    fn keep(&mut self, key: (Place, String), result: Result<String, String>) {
         self.asked.remove(&key);
         self.bytes += result.as_ref().map_or(0, String::len);
         if let Some(old) = self.read.insert(key.clone(), result) {
@@ -657,7 +666,8 @@ impl Ui {
     fn service_event(&self, event: Event) {
         let open = self.open.get();
         match event {
-            Event::Sidebar { projects, threads, .. } => {
+            Event::Sidebar { projects, threads, scratch } => {
+                self.scratch.set(scratch);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
                 self.refresh_sidebar();
@@ -731,7 +741,7 @@ impl Ui {
             Event::Problem { message } => self.set_problem(message),
             // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
-            Event::ImageRead { project, target, body, .. } => {
+            Event::ImageRead { project, thread, target, body } => {
                 let result = match &body {
                     ImageBody::Image { url } => Ok(url.clone()),
                     other => Err(image_problem(other)),
@@ -740,8 +750,8 @@ impl Ui {
                     Ok(url) => (url.clone(), String::new()),
                     Err(problem) => (String::new(), problem.clone()),
                 };
-                self.images.borrow_mut().keep((project, target.clone()), result);
-                if self.open_project() == Some(project) {
+                self.images.borrow_mut().keep(((project, thread), target.clone()), result);
+                if self.open_place() == Some((project, thread)) {
                     self.session.borrow_mut().image_ready(target, url, problem);
                 }
             }
@@ -766,6 +776,25 @@ impl Ui {
     fn open_project(&self) -> Option<Id> {
         let open = self.open.get()?;
         self.threads.borrow().iter().find(|view| view.thread.id == open).map(|view| view.thread.project).or(self.new_in.get())
+    }
+
+    /// Where the open thread works: its project, and the thread itself when
+    /// it has a folder of its own (a scratch chat).
+    fn open_place(&self) -> Option<Place> {
+        let project = self.open_project()?;
+        let open = self.open.get();
+        let own = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.thread.folder.is_some());
+        Some((project, open.filter(|_| own)))
+    }
+
+    /// The folder the open thread works in, as the service finds it.
+    fn open_folder(&self) -> Option<PathBuf> {
+        let open = self.open.get();
+        let own = self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).and_then(|view| view.thread.folder.clone());
+        own.or_else(|| {
+            let project = self.open_project()?;
+            self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.path.clone())
+        })
     }
 
     /// The commands of the open thread's project, asked for the first time
@@ -898,13 +927,10 @@ impl Ui {
     /// Asks for a file for the reader: the one `target` means in the open
     /// thread's project.
     fn read_file(&self, target: String) {
-        let open = self.open.get();
-        let project =
-            self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).map(|view| view.thread.project).or(self.new_in.get());
-        let Some(project) = project else { return };
+        let Some((project, thread)) = self.open_place() else { return };
         let request = Id::new();
         *self.reading.borrow_mut() = Some((request, project, target.clone()));
-        self.send(Command::ReadFile { request, project, thread: None, target });
+        self.send(Command::ReadFile { request, project, thread, target });
     }
 
     /// Shows a thread: its rows come when the service has read it.
@@ -1077,6 +1103,7 @@ impl Default for Backend {
             view: RefCell::new(ChatView::new(SPEAKER)),
             open: Cell::new(None),
             new_in: Cell::new(None),
+            scratch: Cell::new(None),
             new_threads: RefCell::default(),
             projects: RefCell::default(),
             threads: RefCell::default(),
@@ -1223,6 +1250,14 @@ impl Backend {
         self.ui.open_thread(thread);
         self.ui.new_in.set(Some(project));
         self.ui.refresh_thread();
+    }
+
+    /// An empty scratch chat: a folder of its own is made by its first message.
+    #[qslot]
+    fn new_scratch_chat(&self) {
+        if let Some(scratch) = self.ui.scratch.get() {
+            self.new_thread(scratch.to_string());
+        }
     }
 
     #[qslot]
@@ -1454,15 +1489,15 @@ impl Backend {
     /// and `imageReady` follows.
     #[qslot]
     fn image(&self, target: String) -> Value {
-        let Some(project) = self.ui.open_project() else { return json!({"problem": "has no project"}) };
-        let key = (project, target);
+        let Some(place) = self.ui.open_place() else { return json!({"problem": "has no project"}) };
+        let key = (place, target);
         let known = self.ui.images.borrow().read.get(&key).cloned();
         match known {
             Some(Ok(url)) => json!({"url": url}),
             Some(Err(problem)) => json!({"problem": problem}),
             None => {
                 if self.ui.images.borrow_mut().asked.insert(key.clone()) {
-                    self.ui.send(Command::ReadImage { project, thread: None, target: key.1 });
+                    self.ui.send(Command::ReadImage { project: place.0, thread: place.1, target: key.1 });
                 }
                 json!({})
             }
@@ -1473,11 +1508,7 @@ impl Backend {
     /// when there is no project.
     #[qslot]
     fn image_path(&self, target: String) -> String {
-        let Some(project) = self.ui.open_project() else { return String::new() };
-        let projects = self.ui.projects.borrow();
-        let Some(folder) = projects.iter().find(|known| known.id == project).map(|known| known.path.clone()) else {
-            return String::new();
-        };
+        let Some(folder) = self.ui.open_folder() else { return String::new() };
         files::resolve_image(&folder, &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), &target).display().to_string()
     }
 
@@ -1634,7 +1665,7 @@ mod tests {
 
     #[test]
     fn images_kept_are_bounded() {
-        let project = Id::new();
+        let project = (Id::new(), None);
         let mut images = Images::default();
         let big = "x".repeat(IMAGE_CACHE_BYTES / 2 + 1);
         images.keep((project, "a".into()), Ok(big.clone()));
@@ -1687,8 +1718,24 @@ mod tests {
             open: true,
             color: -1,
             project_title: String::new(),
+            scratch: false,
         });
         assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
+        let scratch = SideItem::from(SideRow {
+            id: "project:s".into(),
+            kind: SideKind::Project,
+            project: "s".into(),
+            thread: String::new(),
+            title: "Scratch".into(),
+            needs_user: false,
+            failed: false,
+            count: 0,
+            open: true,
+            color: 3,
+            project_title: String::new(),
+            scratch: true,
+        });
+        assert!(scratch.scratch);
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
     }
 }
