@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
+from versioning import package_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +37,8 @@ def output(command, cwd=ROOT):
 def main():
     metadata = json.loads(output(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]))
     app = next(package for package in metadata["packages"] if package["name"] == "kapelle")
-    version = f'{app["version"]}-1'
+    # Every build newer than the last, so that installing it upgrades.
+    version = f'{package_version(app["version"], ROOT)}-1'
     arch = output(["dpkg", "--print-architecture"])
     qt_qml_version = output(["pkg-config", "--modversion", "Qt6Qml"])
     target = Path(metadata["target_directory"])
