@@ -254,6 +254,29 @@ fn ask_mode_allows_reads_on_pc() {
 }
 
 #[test]
+fn ask_mode_asks_for_reads_outside_the_project_on_pc() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("pc_reads_outside", config(), pc.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    let model = common::default_model();
+    h.send(Command::Send { thread, project, text: "Look.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    // A file in the home folder is asked, as Claude Code asks for its own Read outside its folder.
+    let asked = h.wait(|e| added(e, |body| matches!(body, ItemBody::Approval { .. })));
+    let Event::ItemAdded { item } = asked else { unreachable!() };
+    let ItemBody::Approval { tool, summary, .. } = &item.body else { unreachable!() };
+    assert_eq!(tool, "mcp__kapelle__Read");
+    assert!(summary.contains("~/.ssh/id_ed25519"), "{summary}");
+    // A file in the project, and a search with no path, were allowed without asking.
+    let responses: Vec<Value> = stdin_lines(&h.log()).into_iter().filter(|line| line["type"] == "control_response").collect();
+    let answered: Vec<&Value> = responses.iter().map(|line| &line["response"]["request_id"]).collect();
+    assert_eq!(answered, ["r-inside", "r-glob"]);
+    h.send(Command::AnswerApproval { thread, item: item.id, allow: true });
+    h.wait_thread(thread, |view| !view.turn_running);
+}
+
+#[test]
 fn pc_session_on_a_refused_machine_starts_at_once() {
     let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
     let swap = Swap::new(&pc);

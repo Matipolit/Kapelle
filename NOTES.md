@@ -750,6 +750,16 @@ stream-json, in an empty folder.
   there at its timeout) may wait on the PC while the laptop is away; if the
   job ends meanwhile, its `JobEnded` went to no one, so the PC sends it
   again right after the late answer. The laptop takes each job's end once.
+- **Ask and Accept edits let reads (and edits) through unasked only in the
+  project's folder.** The path is resolved against the folder without
+  looking at the disk: `.` and `..` are folded, and a path starting with `~`
+  counts as outside. Glob and Grep without a path search the folder; an
+  absolute Glob pattern is checked like a path. Anything else is asked. A
+  symlink in the folder that points out of it is let through, since the
+  disk isn't looked at. Checked on Claude Code 2.1.332 (Haiku, `manual`,
+  2026-11-26, one run, under a cent): its own Read of a file in its folder
+  came without a request, a Read of a file in another folder sent
+  `can_use_tool`.
 
 ### The tools against the real PC
 

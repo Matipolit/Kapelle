@@ -3,6 +3,7 @@
 //! project's instructions are, which go into its prompt. The message stays shown and the
 //! thread working meanwhile, as a message waits for any agent's start.
 
+use serde_json::Value;
 use tokio::time::Instant;
 
 use super::Service;
@@ -173,11 +174,12 @@ impl Service {
     }
 
     /// Answers at once, allowed, what a session of a project on another machine asks to run
-    /// unasked in its permission mode. Says whether it did.
-    pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody) -> bool {
+    /// unasked in its permission mode, with `input`. Says whether it did.
+    pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody, input: &Value) -> bool {
         let ItemBody::Approval { request, tool, .. } = body else { return false };
+        let (_, dir) = self.place_of(thread);
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
-        if !session.remote || !remote::allowed_unasked(session.started_with.1, tool) {
+        if !session.remote || dir.is_empty() || !remote::allowed_unasked(session.started_with.1, tool, input, &dir) {
             return false;
         }
         session.handle.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Allow });

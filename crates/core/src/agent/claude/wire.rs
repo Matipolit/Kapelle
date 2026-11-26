@@ -392,22 +392,23 @@ impl Translator {
         };
         let input = &request["input"];
         self.requests.insert(id.to_string(), input.clone());
-        let body = if name == ASK_TOOL {
-            ItemBody::Question {
+        let key = format!("req:{id}");
+        if name == ASK_TOOL {
+            let body = ItemBody::Question {
                 request: id.to_string(),
                 questions: input["questions"].as_array().map(|all| all.iter().map(question).collect()).unwrap_or_default(),
                 state: RequestState::Pending,
                 answers: Default::default(),
-            }
-        } else {
-            ItemBody::Approval {
-                request: id.to_string(),
-                tool: name.to_string(),
-                summary: approval_summary(name, input),
-                state: ApprovalState::Pending,
-            }
+            };
+            return vec![AgentEvent::ItemStarted { key, parent: None, body }];
+        }
+        let body = ItemBody::Approval {
+            request: id.to_string(),
+            tool: name.to_string(),
+            summary: approval_summary(name, input),
+            state: ApprovalState::Pending,
         };
-        vec![AgentEvent::ItemStarted { key: format!("req:{id}"), parent: None, body }]
+        vec![AgentEvent::ApprovalAsked { key, body, input: input.clone() }]
     }
 
     /// The end of a turn.
@@ -717,6 +718,7 @@ mod tests {
     fn started(events: &[AgentEvent]) -> impl Iterator<Item = (&str, Option<&str>, &ItemBody)> {
         events.iter().filter_map(|e| match e {
             AgentEvent::ItemStarted { key, parent, body } => Some((key.as_str(), parent.as_deref(), body)),
+            AgentEvent::ApprovalAsked { key, body, .. } => Some((key.as_str(), None, body)),
             _ => None,
         })
     }
@@ -727,7 +729,7 @@ mod tests {
         let mut bodies: HashMap<&str, &ItemBody> = HashMap::new();
         for event in events {
             match event {
-                AgentEvent::ItemStarted { key, body, .. } => {
+                AgentEvent::ItemStarted { key, body, .. } | AgentEvent::ApprovalAsked { key, body, .. } => {
                     assert!(!bodies.contains_key(key.as_str()), "{key} started twice");
                     order.push(key);
                     bodies.insert(key, body);
@@ -1110,7 +1112,10 @@ mod tests {
         let request = json!({"type": "control_request", "request_id": "r1",
             "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
         match Translator::new(false).feed(&request.to_string()).as_slice() {
-            [AgentEvent::ItemStarted { body: ItemBody::Approval { summary, .. }, .. }] => summary.clone(),
+            [AgentEvent::ApprovalAsked { body: ItemBody::Approval { summary, .. }, input: given, .. }] => {
+                assert_eq!(*given, input);
+                summary.clone()
+            }
             other => panic!("{other:?}"),
         }
     }

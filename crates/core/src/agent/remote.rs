@@ -5,11 +5,12 @@
 
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::RemoteSession;
 use crate::model::PermissionMode;
 use crate::remote::wire::{InstructionFile, MachineStatus};
+use crate::tools::resolve;
 
 /// Claude Code's own tools such a session keeps: none that reads or writes
 /// files or runs commands, as theirs would on this computer; nor plan mode,
@@ -65,36 +66,100 @@ Read them with the Read tool before starting.",
     )
 }
 
-/// Whether a call of `tool` is allowed without asking the user, in `mode`;
-/// as the modes treat Claude Code's own tools: reads and searches in Ask,
-/// edits too in Accept edits.
-pub fn allowed_unasked(mode: PermissionMode, tool: &str) -> bool {
+/// Whether a call of `tool` with `input` is allowed without asking the user, in `mode`, for a
+/// project in the folder `dir` on its machine; as the modes treat Claude Code's own tools: reads
+/// and searches in the project's folder in Ask, edits there too in Accept edits. Anywhere else
+/// they are asked, as Claude Code asks before its own tools reach out of its folder.
+pub fn allowed_unasked(mode: PermissionMode, tool: &str, input: &Value, dir: &str) -> bool {
     let Some(tool) = tool.strip_prefix(TOOL_PREFIX) else { return false };
     let reads = matches!(tool, "Read" | "Glob" | "Grep" | "JobOutput" | "Jobs");
-    match mode {
+    let allowed = match mode {
         PermissionMode::Ask => reads,
         PermissionMode::AcceptEdits => reads || matches!(tool, "Edit" | "Write"),
         // Claude Code doesn't ask.
         PermissionMode::FullAccess => false,
+    };
+    let in_folder = |path: &Value| path.as_str().is_some_and(|path| inside(dir, path));
+    allowed
+        && match tool {
+            "Read" | "Edit" | "Write" => in_folder(&input["file_path"]),
+            // Without a path, a search is in the project's folder. Glob's relative patterns match
+            // only under the folder searched; an absolute one names a folder of its own.
+            "Glob" | "Grep" => {
+                let path = input.get("path").filter(|path| path.as_str() != Some(""));
+                let pattern = input["pattern"].as_str().filter(|pattern| tool == "Glob" && pattern.starts_with('/'));
+                path.is_none_or(in_folder) && pattern.is_none_or(|pattern| inside(dir, pattern))
+            }
+            _ => true,
+        }
+}
+
+/// Whether `path`, as the `kapelle` tools take it, is in the folder `dir` on the machine: a
+/// relative path is in `dir`; `.` and `..` are folded without looking at the disk. One starting
+/// with `~` is in a home folder, never taken to be inside.
+fn inside(dir: &str, path: &str) -> bool {
+    if path.starts_with('~') {
+        return false;
     }
+    let dir = resolve(Path::new("/"), dir);
+    resolve(&dir, path).starts_with(&dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DIR: &str = "/home/me/work/proj";
+
     #[test]
     fn what_each_mode_allows_unasked() {
         let allowed = |mode| {
             ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write", "Bash", "JobStop"]
                 .into_iter()
-                .filter(|tool| allowed_unasked(mode, &format!("{TOOL_PREFIX}{tool}")))
+                .filter(|tool| allowed_unasked(mode, &format!("{TOOL_PREFIX}{tool}"), &json!({ "file_path": "src/main.rs" }), DIR))
                 .collect::<Vec<_>>()
         };
         assert_eq!(allowed(PermissionMode::Ask), ["Read", "Glob", "Grep", "JobOutput", "Jobs"]);
         assert_eq!(allowed(PermissionMode::AcceptEdits), ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write"]);
         // Claude Code's own, and other servers', are the user's to answer.
-        assert!(!allowed_unasked(PermissionMode::Ask, "Read"));
-        assert!(!allowed_unasked(PermissionMode::AcceptEdits, "mcp__other__Read"));
+        assert!(!allowed_unasked(PermissionMode::Ask, "Read", &json!({ "file_path": "a" }), DIR));
+        assert!(!allowed_unasked(PermissionMode::AcceptEdits, "mcp__other__Read", &json!({ "file_path": "a" }), DIR));
+    }
+
+    #[test]
+    fn only_the_project_folder_is_allowed_unasked() {
+        let read = |path: &str| allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({ "file_path": path }), DIR);
+        let edit = |path: &str| allowed_unasked(PermissionMode::AcceptEdits, "mcp__kapelle__Edit", &json!({ "file_path": path }), DIR);
+        for inside in ["notes.txt", "./src/../notes.txt", "/home/me/work/proj/src/main.rs", "/home/me/work/proj", "src/../../proj/a.rs"] {
+            assert!(read(inside) && edit(inside), "{inside}");
+        }
+        for outside in ["../other/a.rs", "src/../../other/a.rs", "/home/me/.ssh/id_ed25519", "/home/me/work/proj-old/a.rs", "/home/me/work/proj/../x", "~/.bashrc", "~", "~me/.bashrc"] {
+            assert!(!read(outside) && !edit(outside), "{outside}");
+        }
+        // A file path that isn't one is asked.
+        assert!(!allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({}), DIR));
+        assert!(!allowed_unasked(PermissionMode::Ask, "mcp__kapelle__Read", &json!({ "file_path": 7 }), DIR));
+    }
+
+    #[test]
+    fn searches_without_a_path_are_in_the_project_folder() {
+        let ask = |tool: &str, input: Value| allowed_unasked(PermissionMode::Ask, &format!("{TOOL_PREFIX}{tool}"), &input, DIR);
+        for tool in ["Glob", "Grep"] {
+            assert!(ask(tool, json!({ "pattern": "**/*.rs" })), "{tool}");
+            assert!(ask(tool, json!({ "pattern": "x", "path": "" })), "{tool}");
+            assert!(ask(tool, json!({ "pattern": "x", "path": "src" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": "/etc" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": "~" })), "{tool}");
+            assert!(!ask(tool, json!({ "pattern": "x", "path": ".." })), "{tool}");
+        }
+        // An absolute pattern names its own folder.
+        assert!(ask("Glob", json!({ "pattern": "/home/me/work/proj/**/*.rs" })));
+        assert!(!ask("Glob", json!({ "pattern": "/home/me/.ssh/*" })));
+        assert!(!ask("Glob", json!({ "pattern": "/home/me/work/proj/../../.ssh/*" })));
+        // A relative one only matches under its folder; Grep's pattern is a regex.
+        assert!(ask("Glob", json!({ "pattern": "../*" })));
+        assert!(ask("Grep", json!({ "pattern": "/etc/passwd" })));
+        // The job tools take no path.
+        assert!(ask("JobOutput", json!({ "job_id": "x" })) && ask("Jobs", json!({})));
     }
 }

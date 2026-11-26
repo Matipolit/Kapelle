@@ -539,10 +539,12 @@ impl Service {
                     self.append_note(thread, ItemBody::TurnStart);
                 }
             }
-            AgentEvent::ItemStarted { key, parent, body } => {
-                if self.allow_unasked(thread, &body) {
-                    return;
+            AgentEvent::ApprovalAsked { key, body, input } => {
+                if !self.allow_unasked(thread, &body, &input) {
+                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent: None, body });
                 }
+            }
+            AgentEvent::ItemStarted { key, parent, body } => {
                 let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
                 let item = Item {
                     id: Id::new(),
