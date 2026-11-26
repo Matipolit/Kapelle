@@ -211,7 +211,33 @@ Every `assistant` message has `message.usage` and `message.model`; the
 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens +
 output_tokens`.
 
-## Cost of a process
+## Compaction (`compact.ndjson`, `compact-failed.ndjson`; verified 2026-11-26)
+
+`/compact` sent as a user message, after one turn:
+
+1. `system/status` with `status: "compacting"`. Nothing streams while it
+   works (the `SessionStart:compact` hooks run).
+2. `system/status` with `status: null, compact_result: "success"`.
+3. A second `system/init`, mid-turn.
+4. `system/compact_boundary` with `compact_metadata: {trigger: "manual",
+   pre_tokens: 27403, post_tokens: 10097, cumulative_dropped_tokens,
+   duration_ms}`. `pre_tokens` is the context as the section above counts
+   it; `post_tokens` is what is left, on the same count.
+5. Two replayed `user` messages (`isReplay: true`): the summary the
+   conversation continues from, and `<local-command-stdout>Compacted
+   </local-command-stdout>`.
+6. `result` with `num_turns: 0` and usage all zeros.
+
+The next turn's first message reports the real figure (here 33k: the
+summary plus what the hooks add again), so `post_tokens` stands until then.
+
+Failing (`/compact` before any message): `status: "compacting"`, then
+`status: null, compact_result: "failed", compact_error: "Not enough
+messages to compact."`, then a `<synthetic>` assistant message with that
+text, and the `result`.
+
+Claude Code compacting by itself when the context fills sends
+`compact_boundary` with `trigger: "auto"` mid-turn (not recorded here).
 
 Claude Code is itself a JavaScript program: the four `claude` processes
 running here took 147 to 200 MB each (PSS). Kapelle can't change that; it

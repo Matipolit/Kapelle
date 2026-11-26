@@ -342,7 +342,7 @@ mod tests {
         let v = serde_json::to_value(Command::Stop { thread: id() }).unwrap();
         assert_eq!(v["type"], "stop");
         assert_eq!(serde_json::to_value(PermissionMode::FullAccess).unwrap(), "fullAccess");
-        assert_eq!(serde_json::to_value(ItemBody::Notice { text: "x".into() }).unwrap()["kind"], "notice");
+        assert_eq!(serde_json::to_value(ItemBody::notice("x")).unwrap()["kind"], "notice");
         let v = serde_json::to_value(Command::Send {
             thread: id(),
             project: id(),

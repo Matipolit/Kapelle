@@ -43,6 +43,12 @@ pub struct Translator {
     last_use: Option<(u64, String)>,
     /// Each model's context window, as results report it.
     windows: HashMap<String, u64>,
+    /// The model the process said it runs.
+    model: Option<String>,
+    /// The key of the notice of a compaction under way.
+    compacting: Option<String>,
+    /// For the keys of compaction notices.
+    compactions: u64,
 }
 
 struct Streaming {
@@ -67,6 +73,9 @@ impl Translator {
             tasks: Vec::new(),
             last_use: None,
             windows: HashMap::new(),
+            model: None,
+            compacting: None,
+            compactions: 0,
         }
     }
 
@@ -127,6 +136,9 @@ impl Translator {
                     self.session = Some(session.to_string());
                     out.push(AgentEvent::SessionStarted { session: session.to_string() });
                 }
+                if let Some(model) = event["model"].as_str() {
+                    self.model = Some(model.to_string());
+                }
                 self.begun = true;
                 out.push(AgentEvent::TurnStarted);
                 out
@@ -167,7 +179,52 @@ impl Translator {
                 }
                 vec![AgentEvent::Tasks { tasks: self.tasks.clone() }]
             }
+            // Compacting the conversation: it begins, and fails or ends at
+            // a boundary saying how much is left.
+            Some("status") => match (event["status"].as_str(), event["compact_result"].as_str()) {
+                (Some("compacting"), _) if self.compacting.is_none() => {
+                    self.compactions += 1;
+                    let key = format!("compact:{}", self.compactions);
+                    self.compacting = Some(key.clone());
+                    let body = ItemBody::Notice { text: "Compacting the conversation…".into(), working: true };
+                    vec![AgentEvent::ItemStarted { key, parent: None, body }]
+                }
+                (_, Some("failed")) => vec![self.compacted("Couldn't compact the conversation.".into())],
+                _ => Vec::new(),
+            },
+            Some("compact_boundary") => {
+                let metadata = &event["compact_metadata"];
+                let (Some(before), Some(after)) = (metadata["pre_tokens"].as_u64(), metadata["post_tokens"].as_u64()) else {
+                    return vec![self.compacted("Compacted the conversation.".into())];
+                };
+                let text = match metadata["trigger"].as_str() {
+                    Some("auto") => "The context was full, so the conversation was compacted",
+                    _ => "Compacted the conversation",
+                };
+                let mut out = vec![self.compacted(format!("{text}: {} → {} tokens.", tokens(before), tokens(after)))];
+                // What is left is the context now, until a message says more.
+                if let Some(model) = self.last_use.take().map(|(_, model)| model).or_else(|| self.model.clone()) {
+                    if let Some(window) = self.windows.get(&model) {
+                        out.push(AgentEvent::Context { used: after, window: *window });
+                    }
+                    self.last_use = Some((after, model));
+                }
+                out
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// The notice of a compaction says how it ended: the one under way, or
+    /// one of its own if Claude Code began it unannounced.
+    fn compacted(&mut self, text: String) -> AgentEvent {
+        let body = ItemBody::notice(text);
+        match self.compacting.take() {
+            Some(key) => AgentEvent::ItemUpdated { key, body },
+            None => {
+                self.compactions += 1;
+                AgentEvent::ItemStarted { key: format!("compact:{}", self.compactions), parent: None, body }
+            }
         }
     }
 
@@ -348,6 +405,9 @@ impl Translator {
         let interrupted = std::mem::take(&mut self.interrupted);
         self.streaming.clear();
         let mut out = Vec::new();
+        if self.compacting.is_some() {
+            out.push(self.compacted("Compacting didn't finish.".into()));
+        }
         if let Some(models) = event["modelUsage"].as_object() {
             for (model, usage) in models {
                 if let Some(window) = usage["contextWindow"].as_u64().filter(|window| *window > 0) {
@@ -380,6 +440,17 @@ impl Translator {
             .find(|text| !text.is_empty())
             .unwrap_or("The turn failed.");
         AgentEvent::TurnFinished { outcome: TurnOutcome::Failed(text.to_string()) }
+    }
+}
+
+/// A count of tokens, short: "950", "27.4k", "158k".
+fn tokens(count: u64) -> String {
+    let tenths = (count + 50) / 100;
+    match count {
+        ..1_000 => count.to_string(),
+        _ if tenths >= 1_000 => format!("{}k", (count + 500) / 1_000),
+        _ if tenths.is_multiple_of(10) => format!("{}k", tenths / 10),
+        _ => format!("{}.{}k", tenths / 10, tenths % 10),
     }
 }
 
@@ -697,6 +768,89 @@ mod tests {
             "model": "m", "content": [], "usage": {"input_tokens": 5, "output_tokens": 2}}});
         assert!(t.feed(&message(json!("toolu_1")).to_string()).is_empty());
         assert_eq!(t.feed(&message(Value::Null).to_string()), [AgentEvent::Context { used: 7, window: 100 }]);
+    }
+
+    fn notices(events: &[AgentEvent]) -> Vec<(String, bool)> {
+        finals(events)
+            .into_iter()
+            .filter_map(|body| match body {
+                ItemBody::Notice { text, working } => Some((text, working)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn contexts(events: &[AgentEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Context { used, .. } => Some(*used),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_compaction_is_shown_while_it_runs_and_when_it_is_done() {
+        let e = events("compact");
+        assert!(started(&e).any(|(_, _, body)| *body
+            == ItemBody::Notice { text: "Compacting the conversation…".into(), working: true }));
+        assert_eq!(notices(&e), [("Compacted the conversation: 27.4k → 10.1k tokens.".to_string(), false)]);
+        // Nothing of Claude Code's own (the summary, "Compacted") is shown.
+        assert_eq!(final_texts(&e).len(), 2);
+        assert_eq!(outcomes(&e), vec![TurnOutcome::Completed; 3]);
+    }
+
+    #[test]
+    fn a_compaction_empties_the_context_at_once() {
+        let e = events("compact");
+        let turns: Vec<usize> =
+            e.iter().enumerate().filter(|(_, e)| matches!(e, AgentEvent::TurnFinished { .. })).map(|(at, _)| at).collect();
+        // The first turn filled it; the compaction's turn says only how much
+        // is left, from its end on; the next turn fills it again.
+        assert_eq!(contexts(&e[..turns[0]]).last(), Some(&24_741));
+        assert_eq!(contexts(&e[turns[0]..turns[1]]), [10_097, 10_097]);
+        assert!(contexts(&e[turns[1]..]).iter().all(|used| *used > 10_097));
+    }
+
+    #[test]
+    fn a_compaction_that_fails_says_so() {
+        let e = events("compact-failed");
+        assert_eq!(notices(&e), [("Couldn't compact the conversation.".to_string(), false)]);
+        // Claude Code says why.
+        assert_eq!(final_texts(&e), ["Not enough messages to compact."]);
+        assert!(contexts(&e).is_empty());
+    }
+
+    #[test]
+    fn a_compaction_cut_short_is_not_left_running() {
+        let mut t = Translator::new(false);
+        let mut e = t.feed(&json!({"type": "system", "subtype": "status", "status": "compacting"}).to_string());
+        e.extend(t.feed(&json!({"type": "result", "subtype": "error_during_execution", "is_error": true}).to_string()));
+        assert_eq!(notices(&e), [("Compacting didn't finish.".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_compaction_claude_code_starts_itself() {
+        let mut t = Translator::new(false);
+        t.windows.insert("m".into(), 200_000);
+        let message = json!({"type": "assistant", "message": {"id": "a", "model": "m", "content": [],
+            "usage": {"input_tokens": 190_000, "output_tokens": 500}}});
+        let mut e = t.feed(&message.to_string());
+        // No word of it beginning: the boundary is all there is.
+        e.extend(t.feed(&json!({"type": "system", "subtype": "compact_boundary",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 190_500, "post_tokens": 30_250}}).to_string()));
+        assert_eq!(notices(&e), [("The context was full, so the conversation was compacted: 191k → 30.3k tokens.".to_string(), false)]);
+        assert_eq!(contexts(&e), [190_500, 30_250]);
+    }
+
+    #[test]
+    fn token_counts_are_short() {
+        assert_eq!(tokens(950), "950");
+        assert_eq!(tokens(8_000), "8k");
+        assert_eq!(tokens(27_403), "27.4k");
+        assert_eq!(tokens(99_960), "100k");
+        assert_eq!(tokens(158_400), "158k");
     }
 
     #[test]
