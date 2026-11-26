@@ -7,12 +7,13 @@ Kapelle has one version, in the workspace `Cargo.toml`
 
 When a branch is merged to `main`, decide whether the version moves:
 
-- **Minor** (0.2 → 0.3): something new the user can do or see (a stage, a
-  feature), or a change an older Kapelle can't read: the database format
+- **Minor** (0.4 → 0.5): a milestone (a stage of the plan is finished), or
+  a change an older Kapelle can't read: the database format
   (`SCHEMA_VERSION` in `crates/core/src/store.rs`) moves up, or the
   protocol between two Kapelles changes so that an older one can't follow.
-- **Patch** (0.2.0 → 0.2.1): fixes and small changes with nothing new to
-  learn.
+- **Patch** (0.4.0 → 0.4.1): everything else, new features included, as
+  long as an older Kapelle can still read what this one writes. Minor
+  numbers moved too easily when every feature bumped one.
 - **1.0** is the user's call.
 
 Several merges can share one bump if they land together. A bump is its own
