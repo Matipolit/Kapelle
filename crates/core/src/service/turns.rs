@@ -286,9 +286,9 @@ impl Service {
         pasted::found_in(text, &self.paths.pasted_dir()).iter().filter_map(|path| pasted::load(path)).collect()
     }
 
-    /// Makes the project kept for scratch chats, in memory and stored.
-    fn make_scratch_project(&mut self, now: Ts) {
-        let project = Project {
+    /// The project kept for scratch chats, as it is made.
+    pub(super) fn scratch_project(&self, now: Ts) -> Project {
+        Project {
             id: self.store.scratch(),
             machine: self.store.machine(),
             title: "Scratch".into(),
@@ -297,7 +297,12 @@ impl Service {
             last_used_at: now,
             color: Some(next_project_color(&self.projects)),
             scratch: true,
-        };
+        }
+    }
+
+    /// Makes the project kept for scratch chats, in memory and stored.
+    fn make_scratch_project(&mut self, now: Ts) {
+        let project = self.scratch_project(now);
         let stored = self.store.put_project(&project);
         self.check(stored);
         self.projects.push(project);

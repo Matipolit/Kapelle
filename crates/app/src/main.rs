@@ -176,6 +176,7 @@ fn main() {
         adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>],
         clock: Arc::new(SystemClock),
         timings: Timings::default(),
+        t3_home: kapelle_core::t3::default_home(),
     };
     if args.headless {
         // Nothing of Qt is touched from here on.

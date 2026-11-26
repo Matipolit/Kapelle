@@ -200,6 +200,7 @@ impl Harness {
     pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
+        std::fs::create_dir(dir.path().join("t3")).unwrap();
         let clock = Arc::new(OffsetClock::default());
         let (handle, events) = start(dir.path(), scenario, &program, clock.clone());
         let mut harness = Harness {
@@ -242,6 +243,11 @@ impl Harness {
     /// Where scratch chats' folders are made.
     pub fn scratch_root(&self) -> PathBuf {
         self.dir.path().join("data/scratch")
+    }
+
+    /// T3 Code's home as the service sees it: empty until a test fills it.
+    pub fn t3_home(&self) -> PathBuf {
+        self.dir.path().join("t3")
     }
 
     /// `thread` as the sidebar last showed it.
@@ -350,6 +356,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>) ->
         paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json"), runtime_dir: dir.join("run") },
         adapters: vec![Arc::new(adapter) as Arc<dyn Adapter>],
         clock,
+        t3_home: dir.join("t3"),
         timings: Timings {
             flush: Duration::from_millis(20),
             persist: Duration::from_millis(100),
