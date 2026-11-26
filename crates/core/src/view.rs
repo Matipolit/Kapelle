@@ -578,7 +578,9 @@ impl ChatView {
                 ..row("t", RowKind::Approval)
             }),
             ItemBody::Error { message } => rows.push(ChatRow { text: message.clone(), ..row("t", RowKind::Error) }),
-            ItemBody::Notice { text } => rows.push(ChatRow { text: text.clone(), ..row("t", RowKind::Notice) }),
+            ItemBody::Notice { text, working } => {
+                rows.push(ChatRow { text: text.clone(), streaming: *working, ..row("t", RowKind::Notice) })
+            }
             // Only the line its group begins with.
             ItemBody::TurnStart => {}
         }
@@ -985,7 +987,7 @@ mod tests {
         check(&view, &mut rows, ops, "the queue held");
         let ops = view.queue_changed(vec![]);
         check(&view, &mut rows, ops, "the queue emptied");
-        let ops = view.item_added(item(ItemBody::Notice { text: "Stopped.".into() }));
+        let ops = view.item_added(item(ItemBody::notice("Stopped.")));
         check(&view, &mut rows, ops, "a notice");
         let ops = view.toggle(Id::new());
         check(&view, &mut rows, ops, "toggling nothing");
@@ -1047,7 +1049,7 @@ mod tests {
                 assistant("one", false),
                 item(tool(ToolKind::Command, "ls", "", "")),
                 assistant("two", false),
-                item(ItemBody::Notice { text: "Stopped.".into() }),
+                item(ItemBody::notice("Stopped.")),
                 assistant("three", false),
                 user("b"),
                 user("c"),
@@ -1076,7 +1078,7 @@ mod tests {
         let second = Item { created_at: 2_000, ..user("b") };
         let view = ChatView::open(
             "Claude",
-            vec![first, assistant("one", false), item(ItemBody::Notice { text: "Stopped.".into() }), second.clone()],
+            vec![first, assistant("one", false), item(ItemBody::notice("Stopped.")), second.clone()],
             vec![],
         );
         let rows = view.rows();

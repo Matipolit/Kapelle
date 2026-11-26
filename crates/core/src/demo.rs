@@ -80,7 +80,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
                     summary: "git stash && cargo clean".into(),
                     state: ApprovalState::Allowed,
                 },
-                2 => ItemBody::Notice { text: "Stopped.".into() },
+                2 => ItemBody::notice("Stopped."),
                 _ => ItemBody::Error { message: "Claude Code stopped unexpectedly: the connection was reset".into() },
             }),
             7 => (None, tool(ToolKind::Subagent, "Find where pages are requested", "{\n  \"description\": \"Find where pages are requested\"\n}", "It is in `request_page`.", None)),

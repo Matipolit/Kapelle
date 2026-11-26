@@ -172,7 +172,7 @@ mod tests {
             item(ItemBody::AssistantMessage { text: "inner".into(), streaming: false }, Some(agent)),
             assistant("done"),
             user("second"),
-            item(ItemBody::Notice { text: "Stopped.".into() }, None),
+            item(ItemBody::notice("Stopped."), None),
             user("third"),
             assistant("  ok  "),
         ];
