@@ -127,7 +127,7 @@ fn new_options_restart_the_session_on_the_next_message() {
     // Nothing happens until there is something to send.
     h.settle(Duration::from_millis(100));
     assert_eq!(session_argvs(&h.log()).len(), 1);
-    h.send(Command::Send { thread: t, project: h.project(), text: "b".into(), model: haiku(), permission_mode: PermissionMode::AcceptEdits });
+    h.send(Command::Send { thread: t, project: h.project(), text: "b".into(), images: Vec::new(), model: haiku(), permission_mode: PermissionMode::AcceptEdits });
     h.wait_thread(t, |v| v.state == ThreadState::Working);
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     let argvs = session_argvs(&h.log());

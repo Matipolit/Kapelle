@@ -152,7 +152,7 @@ pub fn default_model() -> ModelChoice {
 
 /// A first or further message to `thread`.
 pub fn send(thread: Id, project: Id, text: &str) -> Command {
-    Command::Send { thread, project, text: text.into(), model: default_model(), permission_mode: PermissionMode::FullAccess }
+    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess }
 }
 
 /// A service on throwaway folders, its agent the fake `claude` following

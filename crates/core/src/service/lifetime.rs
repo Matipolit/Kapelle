@@ -134,7 +134,7 @@ impl Service {
                     && let Some(session) = &live.session
                 {
                     live.unanswered = Some(text);
-                    session.handle.send(SessionCommand::User { text: outgoing });
+                    session.handle.send(SessionCommand::User { text: outgoing, images: Vec::new() });
                 }
             }
             Err(err) => {

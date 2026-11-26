@@ -48,9 +48,9 @@ async fn two_turns_on_one_process() {
     let spec = spec(dir.path());
     let (tx, mut rx) = unbounded_channel();
     let session = fake_adapter("turn", &log).start(spec.clone(), tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     let mut events = collect(&mut rx, finished).await;
-    session.send(SessionCommand::User { text: "b".into() });
+    session.send(SessionCommand::User { text: "b".into(), images: Vec::new() });
     events.extend(collect(&mut rx, finished).await);
     session.send(SessionCommand::Close);
     events.extend(collect(&mut rx, exited).await);
@@ -92,7 +92,7 @@ async fn resume_passes_the_session() {
     let (tx, mut rx) = unbounded_channel();
     let spec = SessionSpec { resume: Some("abc".into()), options: BTreeMap::new(), ..spec(dir.path()) };
     let session = fake_adapter("turn", &log).start(spec, tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     collect(&mut rx, finished).await;
     drop(session);
     // A dropped handle closes the session too.
@@ -122,7 +122,7 @@ async fn a_stop_that_is_ignored_ends_the_process() {
     let log = dir.path().join("log");
     let (tx, mut rx) = unbounded_channel();
     let session = fake_adapter("stop_ignored", &log).start(spec(dir.path()), tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     collect(&mut rx, |e| matches!(e, AgentEvent::ItemStarted { body: ItemBody::ToolCall { .. }, .. })).await;
     let asked = Instant::now();
     session.send(SessionCommand::Stop);
@@ -139,13 +139,13 @@ async fn a_process_that_dies_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, mut rx) = unbounded_channel();
     let session = fake_adapter("dies", &dir.path().join("log")).start(spec(dir.path()), tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     let events = collect(&mut rx, exited).await;
     assert!(!events.iter().any(finished));
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TextDelta { .. })));
     assert!(matches!(events.last(), Some(AgentEvent::Exited { detail }) if detail.contains("boom")), "{events:?}");
     // Sending to a session that is gone does nothing.
-    session.send(SessionCommand::User { text: "b".into() });
+    session.send(SessionCommand::User { text: "b".into(), images: Vec::new() });
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_missing_session_is_reported() {
     let (tx, mut rx) = unbounded_channel();
     let spec = SessionSpec { resume: Some("gone".into()), ..spec(dir.path()) };
     let session = fake_adapter("resume_missing", &dir.path().join("log")).start(spec, tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     let events = collect(&mut rx, exited).await;
     assert!(matches!(events.as_slice(), [AgentEvent::SessionMissing, AgentEvent::Exited { .. }]), "{events:?}");
 }
@@ -172,7 +172,7 @@ async fn a_line_of_any_length() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, mut rx) = unbounded_channel();
     let session = fake_adapter("big_line", &dir.path().join("log")).start(spec(dir.path()), tx).unwrap();
-    session.send(SessionCommand::User { text: "a".into() });
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
     let events = collect(&mut rx, finished).await;
     let output = events
         .iter()

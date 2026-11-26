@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome};
 use crate::model::{
-    ApprovalState, ItemBody, ModelInfo, ModelOption, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
+    ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
     ToolStatus,
 };
 
@@ -569,8 +569,13 @@ pub fn initialize_line() -> String {
     json!({"type": "control_request", "request_id": INITIALIZE_ID, "request": {"subtype": "initialize"}}).to_string()
 }
 
-pub fn user_line(text: &str) -> String {
-    json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}).to_string()
+/// The user's message, its images after the text as Claude takes them.
+pub fn user_line(text: &str, images: &[PastedImage]) -> String {
+    let mut content = vec![json!({"type": "text", "text": text})];
+    content.extend(images.iter().map(|image| {
+        json!({"type": "image", "source": {"type": "base64", "media_type": image.media_type, "data": image.data}})
+    }));
+    json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
 pub fn interrupt_line() -> String {
@@ -1138,11 +1143,20 @@ mod tests {
     fn our_lines() {
         let v: Value = serde_json::from_str(&initialize_line()).unwrap();
         assert_eq!((v["type"].as_str(), v["request"]["subtype"].as_str()), (Some("control_request"), Some("initialize")));
-        let v: Value = serde_json::from_str(&user_line("hi \"there\"\nyou")).unwrap();
+        let v: Value = serde_json::from_str(&user_line("hi \"there\"\nyou", &[])).unwrap();
         assert_eq!(v["type"], "user");
         assert_eq!(v["message"]["role"], "user");
-        assert_eq!(v["message"]["content"][0], json!({"type": "text", "text": "hi \"there\"\nyou"}));
-        assert!(!user_line("a\nb").contains('\n'));
+        assert_eq!(v["message"]["content"], json!([{"type": "text", "text": "hi \"there\"\nyou"}]));
+        assert!(!user_line("a\nb", &[]).contains('\n'));
+        let png = PastedImage { media_type: "image/png".into(), data: "AAAA".into() };
+        let v: Value = serde_json::from_str(&user_line("hi", &[png])).unwrap();
+        assert_eq!(
+            v["message"]["content"],
+            json!([
+                {"type": "text", "text": "hi"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+            ])
+        );
         let (a, b): (Value, Value) =
             (serde_json::from_str(&interrupt_line()).unwrap(), serde_json::from_str(&interrupt_line()).unwrap());
         assert_eq!(a["request"]["subtype"], "interrupt");
