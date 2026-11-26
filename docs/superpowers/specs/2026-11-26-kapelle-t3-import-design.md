@@ -158,7 +158,7 @@ goes to Scratch, folder unset, rather than failing.
 | title source | `Manual` if `titleRenamed`, else `Generated` |
 | provider | of the active provider thread: `claude` for `claudeAgent`, `codex` for `codex…` |
 | session | the active provider thread's `nativeThreadRef.nativeId`, if any, Codex's too *(my call: kept so Codex chats can carry on once Codex comes)* |
-| model | `modelSelection.model` and its options as `ModelChoice` |
+| model | `modelSelection.model` and its options as `ModelChoice`; `[1m]` appended when `contextWindow` is `1m`, as Kapelle names 1M models |
 | permission mode | `FullAccess` (`full-access` is all T3 used) |
 | created, last activity | `createdAt`, `updatedAt` |
 | settled / unsettled | `settledAt` when `settledOverride = settled`; `unsettledAt` |

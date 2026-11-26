@@ -115,6 +115,20 @@ fn chats_are_listed_and_marked_once_imported() {
 }
 
 #[test]
+fn a_1m_context_is_named_as_kapelle_names_it() {
+    let h = Harness::new("turn");
+    let t3 = T3Home::new(&h.t3_home());
+    t3.project("p-kap", "Kapelle in T3", &h.project_dir());
+    let mut wide = payload("Read it all", "2026-10-01T09:00:00.000Z");
+    wide["modelSelection"]["options"] = json!([{ "id": "effort", "value": "high" }, { "id": "contextWindow", "value": "1m" }]);
+    chat(&t3, "t-w", "p-kap", wide);
+    assert_eq!(import(&h, &["t-w"]), (1, Vec::new()));
+    let model = imported(&h, "t-w").thread.model;
+    assert_eq!(model.model, "claude-opus-5-5[1m]");
+    assert_eq!(model.options, [("effort".to_string(), "high".to_string())].into());
+}
+
+#[test]
 fn importing_twice_brings_nothing_new() {
     let h = Harness::new("turn");
     let _t3 = with_a_and_b(&h);
