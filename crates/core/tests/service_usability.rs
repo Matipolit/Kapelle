@@ -96,11 +96,11 @@ fn sessions_are_told_kapelle_shows_images() {
 fn images_are_read_through_the_service() {
     let h = Harness::new("turn");
     std::fs::write(h.project_dir().join("shot.png"), b"\x89PNG\r\n\x1a\nxx").unwrap();
-    h.send(Command::ReadImage { project: h.project(), target: "shot.png".into() });
+    h.send(Command::ReadImage { project: h.project(), thread: None, target: "shot.png".into() });
     let Event::ImageRead { target, body, .. } = h.wait(|e| matches!(e, Event::ImageRead { .. })) else { unreachable!() };
     assert_eq!(target, "shot.png");
     assert!(matches!(body, ImageBody::Image { url } if url.starts_with("data:image/png;base64,")));
-    h.send(Command::ReadImage { project: h.project(), target: "gone.png".into() });
+    h.send(Command::ReadImage { project: h.project(), thread: None, target: "gone.png".into() });
     let Event::ImageRead { body, .. } = h.wait(|e| matches!(e, Event::ImageRead { .. })) else { unreachable!() };
     assert_eq!(body, ImageBody::Missing);
 }

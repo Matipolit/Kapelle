@@ -284,8 +284,8 @@ impl Service {
             Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::RefreshProviders => self.describe_providers(),
-            Command::ReadFile { request, project, target } => self.read_file(request, project, &target),
-            Command::ReadImage { project, target } => self.read_image(project, target),
+            Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
+            Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
             Command::ListCommands { project } => self.list_commands(project),
             Command::SetTextSize { size } => self.set_text_size(size),
             // The loop itself handles it.
@@ -428,8 +428,21 @@ impl Service {
 
     /// Reads a file for the reader: the one `target` means in a project.
     /// Anew each time, as an agent may be changing it.
-    fn read_file(&self, request: Id, project: Id, target: &str) {
-        let Some(project) = self.projects.iter().find(|known| known.id == project) else {
+    /// Where a thread works: its own folder if it has one, else its
+    /// project's. The scratch project's folder is known before it is made.
+    pub(super) fn folder(&self, project: Id, thread: Option<Id>) -> Option<PathBuf> {
+        if let Some(folder) = thread.and_then(|thread| self.threads.get(&thread)).and_then(|thread| thread.folder.clone()) {
+            return Some(folder);
+        }
+        match self.projects.iter().find(|known| known.id == project) {
+            Some(known) => Some(known.path.clone()),
+            None if project == self.store.scratch() => Some(self.paths.scratch_dir()),
+            None => None,
+        }
+    }
+
+    fn read_file(&self, request: Id, project: Id, thread: Option<Id>, target: &str) {
+        let Some(folder) = self.folder(project, thread) else {
             return self.emit(Event::FileOpened {
                 request,
                 path: target.into(),
@@ -440,10 +453,10 @@ impl Service {
             });
         };
         let home = dirs::home_dir().unwrap_or_default();
-        let found = files::resolve_target(&project.path, &home, target);
+        let found = files::resolve_target(&folder, &home, target);
         self.emit(Event::FileOpened {
             request,
-            display: files::display_path(&project.path, &found.path),
+            display: files::display_path(&folder, &found.path),
             line: found.line,
             markdown: files::is_markdown(&found.path),
             body: files::read(&found.path),
@@ -452,15 +465,15 @@ impl Service {
     }
 
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
-    fn read_image(&self, project: Id, target: String) {
-        let body = match self.projects.iter().find(|known| known.id == project) {
-            Some(known) => {
+    fn read_image(&self, project: Id, thread: Option<Id>, target: String) {
+        let body = match self.folder(project, thread) {
+            Some(folder) => {
                 let home = dirs::home_dir().unwrap_or_default();
-                files::read_image(&files::resolve_image(&known.path, &home, &target))
+                files::read_image(&files::resolve_image(&folder, &home, &target))
             }
             None => crate::protocol::ImageBody::Missing,
         };
-        self.emit(Event::ImageRead { project, target, body });
+        self.emit(Event::ImageRead { project, thread, target, body });
     }
 
     /// The commands the agent takes in a project: known ones at once, else
@@ -469,9 +482,14 @@ impl Service {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
         }
-        let Some(folder) = self.projects.iter().find(|known| known.id == project).map(|known| known.path.clone()) else {
+        let Some(folder) = self.folder(project, None) else {
             return;
         };
+        if folder == self.paths.scratch_dir()
+            && let Err(err) = std::fs::create_dir_all(&folder)
+        {
+            return self.emit(Event::Problem { message: format!("Kapelle couldn't make {}: {err}", folder.display()) });
+        }
         let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {
             return;
         };
@@ -571,7 +589,7 @@ impl Service {
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
         self.sidebar_sent_at.set(now);
-        self.emit(Event::Sidebar { projects: self.projects.clone(), threads });
+        self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()) });
     }
 
     /// A database call's result; a failure is told and logged, and `None`.
