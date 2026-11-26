@@ -9,6 +9,7 @@ mod time;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -289,6 +290,8 @@ fn open(home: &Path) -> Result<Connection, String> {
         return Err(format!("No T3 Code database at {}.", path.display()));
     }
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(failed)?;
+    // T3 may be writing: wait for it a while rather than fail.
+    db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
     let mut statement = db.prepare("SELECT name FROM pragma_table_info(?1)").map_err(failed)?;
     for (table, columns) in REQUIRED {
         let present: HashSet<String> = statement.query_map([table], |row| row.get(0)).and_then(|rows| rows.collect()).map_err(failed)?;
@@ -504,6 +507,15 @@ mod tests {
 
         assert!(state() == before, "the database file changed");
         assert_eq!(names(), names_before);
+    }
+
+    #[test]
+    fn a_busy_database_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(chat_with_subagents(dir.path()));
+        let db = open(dir.path()).unwrap();
+        let wait: i64 = db.pragma_query_value(None, "busy_timeout", |row| row.get(0)).unwrap();
+        assert_eq!(wait, 5000);
     }
 
     #[test]
