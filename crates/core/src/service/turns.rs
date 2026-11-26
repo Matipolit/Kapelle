@@ -2,6 +2,7 @@
 //! start, grow and finish, and turns that end.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
@@ -9,11 +10,11 @@ use tokio::time::Instant;
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, RequestState,
+    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
-use crate::scratch;
+use crate::{pasted, scratch};
 
 /// What a thread is doing right now. Threads with nothing going on have none.
 #[derive(Default)]
@@ -143,10 +144,28 @@ fn changeable(body: &ItemBody) -> bool {
 }
 
 impl Service {
-    /// The user's message for `thread`; the first one makes the thread.
-    pub(super) fn send(&mut self, thread: Id, project: Id, text: String, model: ModelChoice, permission_mode: PermissionMode) {
+    /// The user's message for `thread`, with the images pasted into it;
+    /// the first one makes the thread.
+    pub(super) fn send(
+        &mut self,
+        thread: Id,
+        project: Id,
+        text: String,
+        images: Vec<PastedImage>,
+        model: ModelChoice,
+        permission_mode: PermissionMode,
+    ) {
         let refuse = |service: &Service, text: String, message: String| {
             service.emit(Event::SendFailed { thread, text, message });
+        };
+        // Pasted images are kept as files the message links to: from here
+        // on its text carries them, wherever it goes.
+        let written = text.clone();
+        let text = match self.save_pasted(&images) {
+            Ok(paths) if paths.is_empty() => text,
+            Ok(paths) if text.trim().is_empty() => pasted::markdown(&paths),
+            Ok(paths) => format!("{}\n\n{}", text.trim_end(), pasted::markdown(&paths)),
+            Err(message) => return refuse(self, text, message),
         };
         let now = self.clock.now();
         // Scratch is made by its first chat; undone if that chat's message isn't taken.
@@ -200,7 +219,7 @@ impl Service {
             Some(folder) => {
                 return refuse(self, text, format!("The chat's folder is missing: {}", folder.display()));
             }
-            None if project.scratch => match scratch::make_folder(&project.path, now, &text, thread) {
+            None if project.scratch => match scratch::make_folder(&project.path, now, &written, thread) {
                 Ok(folder) => {
                     made_folder = Some(folder.clone());
                     self.threads.get_mut(&thread).expect("made above").folder = Some(folder);
@@ -240,6 +259,30 @@ impl Service {
         if is_new {
             self.request_title(thread, text, false);
         }
+    }
+
+    /// Saves pasted images; if one can't be, none is kept.
+    fn save_pasted(&self, images: &[PastedImage]) -> Result<Vec<PathBuf>, String> {
+        let dir = self.paths.pasted_dir();
+        let mut saved = Vec::new();
+        for image in images {
+            match pasted::save(&dir, image) {
+                Ok(path) => saved.push(path),
+                Err(message) => {
+                    for path in saved {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(message);
+                }
+            }
+        }
+        Ok(saved)
+    }
+
+    /// The pasted images a message links to, read to go to the agent; those
+    /// gone from the disk are left out.
+    pub(super) fn attachments(&self, text: &str) -> Vec<PastedImage> {
+        pasted::found_in(text, &self.paths.pasted_dir()).iter().filter_map(|path| pasted::load(path)).collect()
     }
 
     /// Makes the project kept for scratch chats, in memory and stored.
@@ -311,6 +354,7 @@ impl Service {
             self.emit(Event::ItemAdded { item });
         }
         let (outgoing, handed) = self.outgoing(thread, text);
+        let images = self.attachments(text);
         if handed {
             self.append_note(thread, ItemBody::notice(handover::HANDED));
         }
@@ -321,7 +365,7 @@ impl Service {
         live.unanswered = fresh.then(|| text.to_string());
         if let Some(session) = &mut live.session {
             session.last_active = Instant::now();
-            session.handle.send(SessionCommand::User { text: outgoing, images: Vec::new() });
+            session.handle.send(SessionCommand::User { text: outgoing, images });
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
