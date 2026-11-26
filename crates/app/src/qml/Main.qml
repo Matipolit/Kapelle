@@ -125,6 +125,9 @@ Kirigami.ApplicationWindow {
 
         edge: Qt.LeftEdge
         modal: true
+        // Only where the sidebar is in it: dragged out in a wide window, it
+        // would be empty.
+        interactive: window.narrow
         width: Math.min(window.sidebarWidth, window.width * 0.85)
         height: window.height
         padding: 0
