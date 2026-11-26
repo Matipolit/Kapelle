@@ -5,7 +5,7 @@
 #   tools/perf/measure.sh            # on the desktop: two windows, half a minute each
 #   PERF_OFFSCREEN=1 tools/perf/measure.sh
 #
-# A throwaway profile with a made-up thread of 500 items, and the fake
+# Throwaway data with a made-up thread of 500 items, and the fake
 # `claude`: nothing real runs. Builds and measures the release binary.
 # (After qtcord's tools/perf.)
 set -e

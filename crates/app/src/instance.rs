@@ -1,4 +1,4 @@
-//! One Kapelle per profile: two on the same data would both write the same
+//! One Kapelle per data folder (`--data`): two on the same data would both write the same
 //! database and run the same threads' agents. The first one listens on a
 //! socket of its own (`$XDG_RUNTIME_DIR/kapelle-<uid>/<name>.sock`); a
 //! later one finds it there, asks it to show its window and exits.
@@ -18,11 +18,11 @@ pub struct ShowRequest {
 pub enum Claim {
     /// We're the first: serve `Listener` to hear from later ones.
     First(Listener),
-    /// Another Kapelle with this profile runs, and was asked to show itself.
+    /// Another Kapelle on this data runs, and was asked to show itself.
     Running,
 }
 
-/// Claims `name` (the profile's data folder), or hands over to the Kapelle that has it.
+/// Claims `name` (the data folder's), or hands over to the Kapelle that has it.
 /// If neither works out (no runtime directory, say), we run anyway, alone.
 pub fn claim(name: &str) -> Claim {
     match imp::claim(name) {

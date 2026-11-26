@@ -16,8 +16,10 @@ cargo run --release -p kapelle
 cargo run -p kapelle -- --help        # all options
 ```
 
-- `--profile <name>` keeps separate projects, threads and settings side by
-  side. A second Kapelle on the same profile shows the first and exits.
+- `--data <name>` keeps separate projects, threads and settings side by
+  side (for trying things out on data that doesn't matter). A second
+  Kapelle on the same data shows the first and exits. It was called
+  `--profile` before profiles grouped projects, and still takes that name.
 - `--claude <path>` runs that Claude Code for this start.
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Nothing can talk to it yet; that comes with remote access.
@@ -119,7 +121,7 @@ remote access. The design lists them as stages 2 to 6.
 
 ## Settings without a screen
 
-`~/.config/kapelle/config.json` (for another profile:
+`~/.config/kapelle/config.json` (for other data, `--data <name>`:
 `~/.config/kapelle/profiles/<name>/config.json`). Missing keys take these
 defaults:
 
