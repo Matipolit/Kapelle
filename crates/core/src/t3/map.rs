@@ -106,8 +106,10 @@ impl<'a> Mapper<'a, '_> {
             "assistant_message" => ItemBody::AssistantMessage { text: field(payload, "text"), streaming: false },
             "reasoning" => ItemBody::Reasoning { text: field(payload, "text"), streaming: false },
             "command_execution" => {
+                // Titled by its first line, as a live command is.
                 let command = field(payload, "input");
-                call(ToolKind::Command, command.clone(), command, field(payload, "output"))
+                let title = command.trim_start().lines().next().unwrap_or("").trim_end().to_string();
+                call(ToolKind::Command, title, command, field(payload, "output"))
             }
             "file_change" => {
                 let diff = field(payload, "diffStr");
@@ -129,7 +131,7 @@ impl<'a> Mapper<'a, '_> {
             }
             "dynamic_tool" => {
                 let (tool, title) = describe_tool(&field(payload, "toolName"), &payload["input"]);
-                call(tool, title, shown(&payload["input"]), shown(&payload["output"]))
+                call(tool, title, shown(&payload["input"]), output(payload))
             }
             "subagent" => call(ToolKind::Subagent, field(payload, "title"), field(payload, "prompt"), field(payload, "result")),
             "user_input_request" => question(payload, raw.status == "completed"),
@@ -231,12 +233,71 @@ fn changed_lines(diff: &str) -> Option<(u32, u32)> {
     Some((added, removed))
 }
 
-/// A tool's input or output as shown: text as it is, anything else as JSON.
+/// A tool's input, or an output of no text, as shown: text as it is,
+/// anything else as JSON.
 fn shown(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
         value => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
+/// A tool's output as Kapelle shows a live one: its text. An image is named
+/// by its file (T3's `viewedImagePath`), or said to be one; anything else is
+/// JSON, without the data it carries.
+fn output(payload: &Value) -> String {
+    let image = || payload["viewedImagePath"].as_str().filter(|path| !path.is_empty()).unwrap_or("(image)").to_string();
+    let output = &payload["output"];
+    let text = match output {
+        Value::Null => return String::new(),
+        Value::String(text) => return text.clone(),
+        Value::Array(parts) => parts_text(parts, &image),
+        // A file read, an MCP tool's result, or an image read.
+        _ => match (output.pointer("/file/content"), &output["content"]) {
+            (Some(Value::String(text)), _) | (_, Value::String(text)) => Some(text.clone()),
+            (_, Value::Array(parts)) => parts_text(parts, &image),
+            _ if output["type"].as_str() == Some("image") => Some(image()),
+            _ => None,
+        },
+    };
+    text.unwrap_or_else(|| {
+        let mut output = output.clone();
+        leave_out_data(&mut output);
+        shown(&output)
+    })
+}
+
+/// The text of a tool's content parts, an image as `image` says it; `None`
+/// when they have none.
+fn parts_text(parts: &[Value], image: &dyn Fn() -> String) -> Option<String> {
+    let mut lines: Vec<String> = parts
+        .iter()
+        .filter_map(|part| match part["text"].as_str() {
+            Some(text) => Some(text.to_string()),
+            None if part["type"].as_str() == Some("image") || part.pointer("/source/data").is_some() => Some(image()),
+            None => None,
+        })
+        .collect();
+    // Several images of one file are named once.
+    lines.dedup();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Puts a word in place of every `data` text: an image's or a file's bytes.
+fn leave_out_data(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if key == "data" && field.is_string() {
+                    *field = Value::from("(data left out)");
+                } else {
+                    leave_out_data(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(leave_out_data),
+        _ => {}
     }
 }
 
@@ -313,8 +374,8 @@ mod tests {
                 streaming: false,
             }),
             (
-                raw(4, "command_execution", "completed", None, json!({ "input": "ls beds", "output": "north\n" })),
-                tool(ToolKind::Command, "ls beds", "ls beds", "north\n", ToolStatus::Done),
+                raw(4, "command_execution", "completed", None, json!({ "input": "  ls beds\n  | wc -l", "output": "north\n" })),
+                tool(ToolKind::Command, "ls beds", "  ls beds\n  | wc -l", "north\n", ToolStatus::Done),
             ),
             (raw(5, "file_change", "completed", None, json!({ "fileName": "beds.txt", "diffStr": diff })), ItemBody::ToolCall {
                 tool: ToolKind::FileChange,
@@ -449,6 +510,37 @@ mod tests {
         assert_eq!(mapped.len(), cases.len(), "{mapped:#?}");
         for (item, (raw, body)) in mapped.iter().zip(&cases) {
             assert_eq!(item.body, *body, "{}", raw.kind);
+        }
+    }
+
+    #[test]
+    fn tool_outputs_are_their_text() {
+        let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo" } });
+        let cases = [
+            (json!({ "output": "north" }), "north"),
+            (json!({ "output": null }), ""),
+            (json!({ "output": [{ "type": "text", "text": "north" }, { "type": "text", "text": "south" }] }), "north\nsouth"),
+            (json!({ "output": { "type": "text", "file": { "filePath": "/g/beds.txt", "content": "1\tnorth\n", "numLines": 1 } } }), "1\tnorth\n"),
+            (json!({ "output": { "content": [{ "type": "text", "text": "Three issues." }], "_meta": {} } }), "Three issues."),
+            (json!({ "output": { "content": "Sent.", "structuredContent": { "message": "Sent." } } }), "Sent."),
+            (json!({ "output": [image], "viewedImagePath": "/g/plan.png" }), "/g/plan.png"),
+            (json!({ "output": { "content": [image, image], "structuredContent": { "type": "image" } } }), "(image)"),
+            (json!({ "output": { "type": "image", "file": { "type": "image/png", "sizeBytes": 10 } }, "viewedImagePath": "/g/plan.png" }), "/g/plan.png"),
+            (json!({ "output": [{ "type": "text", "text": "The plan:" }, image] }), "The plan:\n(image)"),
+            (json!({ "output": { "ok": true } }), "{\n  \"ok\": true\n}"),
+            (json!({ "output": [{ "type": "tool_reference", "tool_name": "Monitor" }] }), "[\n  {\n    \"tool_name\": \"Monitor\",\n    \"type\": \"tool_reference\"\n  }\n]"),
+            (
+                json!({ "output": { "type": "document", "source": { "data": "JVBERi0", "media_type": "application/pdf" }, "data": "AAAA", "pages": 2 } }),
+                "{\n  \"data\": \"(data left out)\",\n  \"pages\": 2,\n  \"source\": {\n    \"data\": \"(data left out)\",\n    \"media_type\": \"application/pdf\"\n  },\n  \"type\": \"document\"\n}",
+            ),
+        ];
+        for (payload, shown) in cases {
+            let mut payload = payload;
+            payload["toolName"] = json!("Read");
+            payload["input"] = json!({ "file_path": "/g/beds.txt" });
+            let mapped = map(&chat(vec![raw(1, "dynamic_tool", "completed", None, payload.clone())]));
+            let ItemBody::ToolCall { output, .. } = &mapped[0].body else { panic!("not a tool call") };
+            assert_eq!(output, shown, "{payload}");
         }
     }
 
