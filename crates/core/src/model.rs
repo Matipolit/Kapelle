@@ -181,9 +181,18 @@ pub fn settles_at(thread: &Thread, auto_settle_days: u32) -> Option<Ts> {
 /// on it, cut to `TITLE_CHARS`.
 pub fn first_line_title(text: &str) -> String {
     match text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        // A line that is only an image (a pasted one) is named by its words.
+        Some(line) if let Some(alt) = image_alt(line) => alt.chars().take(TITLE_CHARS).collect(),
         Some(line) => line.chars().take(TITLE_CHARS).collect(),
         None => "New thread".into(),
     }
+}
+
+/// `![words](address)`'s words, when that is all the line is and the words
+/// say something.
+fn image_alt(line: &str) -> Option<&str> {
+    let (alt, rest) = line.strip_prefix("![")?.split_once("](")?;
+    (rest.ends_with(')') && !rest[..rest.len() - 1].contains(')') && !alt.trim().is_empty()).then_some(alt.trim())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -295,6 +304,16 @@ pub enum ApprovalState {
     Allowed,
     Denied,
     Cancelled,
+}
+
+/// An image pasted into a message, as it travels to the service and the agent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PastedImage {
+    /// `image/png`.
+    pub media_type: String,
+    /// The image's bytes, in standard base64.
+    pub data: String,
 }
 
 /// A message sent while the agent was busy, waiting its turn.
@@ -450,6 +469,9 @@ pub(crate) mod tests {
         assert_eq!(first_line_title("\n  fix the list  \nmore"), "fix the list");
         assert_eq!(first_line_title(&"é".repeat(80)).chars().count(), 60);
         assert_eq!(first_line_title("  \n "), "New thread");
+        // A message of pasted images is named by the first one's words.
+        assert_eq!(first_line_title("![Pasted image](</d/pasted/a.png>)\n![Pasted image](</d/pasted/b.png>)"), "Pasted image");
+        assert_eq!(first_line_title("look\n\n![Pasted image](</x.png>)"), "look");
     }
 
     #[test]

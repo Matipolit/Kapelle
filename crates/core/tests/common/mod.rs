@@ -92,6 +92,22 @@ pub fn user_texts(log: &Path) -> Vec<String> {
         .collect()
 }
 
+/// For each user message the fake was sent, what came after its text (images).
+pub fn user_images(log: &Path) -> Vec<Vec<Value>> {
+    stdin_lines(log)
+        .iter()
+        .filter(|line| line["type"] == "user")
+        .map(|line| line["message"]["content"].as_array().unwrap()[1..].to_vec())
+        .collect()
+}
+
+/// A tiny PNG as pasted: the start of one and a few bytes.
+pub const PNG_BASE64: &str = "iVBORw0KGgowMTIzNDU2Nzg5";
+
+pub fn png() -> PastedImage {
+    PastedImage { media_type: "image/png".into(), data: PNG_BASE64.into() }
+}
+
 /// Events up to and including the first that `until` accepts.
 pub async fn collect(events: &mut UnboundedReceiver<AgentEvent>, until: impl Fn(&AgentEvent) -> bool) -> Vec<AgentEvent> {
     let mut seen = Vec::new();
@@ -120,7 +136,7 @@ use std::time::Instant;
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::config::Paths;
-use kapelle_core::model::{Id, ModelChoice, PermissionMode, Project, Thread, Ts};
+use kapelle_core::model::{Id, ModelChoice, PastedImage, PermissionMode, Project, Thread, Ts};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::service::{self, Clock, Handle, ServiceConfig, Timings};
 
@@ -151,8 +167,13 @@ pub fn default_model() -> ModelChoice {
 }
 
 /// A first or further message to `thread`.
+/// A message with pasted images.
+pub fn send_images(thread: Id, project: Id, text: &str, images: Vec<PastedImage>) -> Command {
+    Command::Send { thread, project, text: text.into(), images, model: default_model(), permission_mode: PermissionMode::FullAccess }
+}
+
 pub fn send(thread: Id, project: Id, text: &str) -> Command {
-    Command::Send { thread, project, text: text.into(), model: default_model(), permission_mode: PermissionMode::FullAccess }
+    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess }
 }
 
 /// A service on throwaway folders, its agent the fake `claude` following
@@ -211,6 +232,11 @@ impl Harness {
     /// The id of the project kept for scratch chats, made or not.
     pub fn scratch(&self) -> Id {
         self.scratch
+    }
+
+    /// Where pasted images are kept.
+    pub fn pasted_dir(&self) -> PathBuf {
+        self.dir.path().join("data/pasted")
     }
 
     /// Where scratch chats' folders are made.

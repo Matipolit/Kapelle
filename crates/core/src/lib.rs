@@ -7,6 +7,7 @@ pub mod demo;
 pub mod files;
 pub mod markdown;
 pub mod model;
+pub mod pasted;
 pub mod protocol;
 pub mod remote;
 pub mod scratch;

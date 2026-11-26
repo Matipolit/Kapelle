@@ -129,12 +129,13 @@ impl Service {
                 // The new session is given the thread's history with the
                 // message, when there is any.
                 let (outgoing, handed) = self.outgoing(thread, &text);
+                let images = self.attachments(&text);
                 self.append_note(thread, ItemBody::notice(if handed { handover::HANDED_LOST } else { LOST }));
                 if let Some(live) = self.live.get_mut(&thread)
                     && let Some(session) = &live.session
                 {
                     live.unanswered = Some(text);
-                    session.handle.send(SessionCommand::User { text: outgoing });
+                    session.handle.send(SessionCommand::User { text: outgoing, images });
                 }
             }
             Err(err) => {
