@@ -24,6 +24,7 @@ use crate::model::{
     Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
 };
 use crate::files;
+use crate::profiles::Profile;
 use crate::protocol::{Command, Event, FileBody, SettingsView, ThreadView};
 use crate::store::{Store, StoreResult};
 use crate::t3;
@@ -275,7 +276,7 @@ impl Service {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::AddProject { path } => self.add_project(path),
+            Command::AddProject { path, profile } => self.add_project(path, profile),
             Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
                 if self.projects.iter().any(|known| known.id == project && known.scratch) =>
             {
@@ -284,10 +285,16 @@ impl Service {
             Command::RenameProject { project, title } => self.rename_project(project, title),
             Command::SetProjectColor { project, color } => self.set_project_color(project, color),
             Command::RemoveProject { project } => self.remove_project(project),
+            Command::MoveProject { project, profile } => self.move_project(project, profile),
+            Command::MoveThread { thread, profile } => self.move_thread(thread, profile),
+            Command::AddProfile { name } => self.add_profile(name),
+            Command::RenameProfile { profile, name } => self.rename_profile(profile, name),
+            Command::RemoveProfile { profile } => self.remove_profile(profile),
+            Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             Command::OpenThread { thread } => self.open_thread(thread),
             Command::CloseThread => self.close_thread(),
-            Command::Send { thread, project, text, images, model, permission_mode } => {
-                self.send(thread, project, text, images, model, permission_mode)
+            Command::Send { thread, project, text, images, model, permission_mode, profile } => {
+                self.send(thread, project, text, images, model, permission_mode, profile)
             }
             Command::Stop { thread } => self.stop(thread),
             Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
@@ -309,7 +316,7 @@ impl Service {
             Command::ListCommands { project } => self.list_commands(project),
             Command::SetTextSize { size } => self.set_text_size(size),
             Command::ListT3Chats => self.list_t3_chats(),
-            Command::ImportT3Chats { chats } => self.import_t3_chats(chats),
+            Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -374,14 +381,18 @@ impl Service {
 
     // ---- Projects
 
-    fn add_project(&mut self, path: PathBuf) {
+    fn add_project(&mut self, path: PathBuf, profile: Option<Id>) {
         if !path.is_dir() {
             return self.emit(Event::Problem { message: format!("{} isn't a folder.", path.display()) });
         }
         let now = self.clock.now();
         let project = match self.projects.iter_mut().find(|project| project.path == path) {
+            // Added again where it isn't listed: it is wanted there.
             Some(known) => {
                 known.last_used_at = now;
+                if profile.is_some() {
+                    known.profile = profile;
+                }
                 known.clone()
             }
             None => {
@@ -396,6 +407,7 @@ impl Service {
                     last_used_at: now,
                     color,
                     scratch: false,
+                    profile,
                 };
                 self.projects.push(project.clone());
                 project
@@ -425,6 +437,35 @@ impl Service {
         }
         project.color = Some(color);
         let stored = self.store.put_project(project);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    fn move_project(&mut self, id: Id, profile: Id) {
+        if !self.config.profiles.iter().any(|known| known.id == profile) {
+            return;
+        }
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id && !project.scratch) else { return };
+        if project.profile == Some(profile) {
+            return;
+        }
+        project.profile = Some(profile);
+        let stored = self.store.put_project(project);
+        self.check(stored);
+        self.sidebar_dirty = true;
+    }
+
+    /// Only a scratch chat has a profile of its own.
+    fn move_thread(&mut self, id: Id, profile: Id) {
+        if !self.config.profiles.iter().any(|known| known.id == profile) {
+            return;
+        }
+        let Some(thread) = self.threads.get_mut(&id) else { return };
+        if thread.profile == Some(profile) || !self.projects.iter().any(|project| project.id == thread.project && project.scratch) {
+            return;
+        }
+        thread.profile = Some(profile);
+        let stored = self.store.put_thread(thread);
         self.check(stored);
         self.sidebar_dirty = true;
     }
@@ -536,10 +577,64 @@ impl Service {
 
     fn set_text_size(&mut self, size: Option<u32>) {
         self.config.text_size = size.map(|size| size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
+        self.save_config();
+    }
+
+    /// Writes the config and tells the window.
+    fn save_config(&mut self) {
         if let Err(err) = self.config.save(&self.paths.config_file) {
             self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
         }
         self.emit_settings();
+    }
+
+    // ---- Profiles
+
+    fn add_profile(&mut self, name: String) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.config.profiles.push(Profile { id: Id::new(), name: name.to_string(), activity: None });
+        self.save_config();
+        self.sidebar_dirty = true;
+    }
+
+    fn rename_profile(&mut self, id: Id, name: String) {
+        let name = name.trim();
+        let Some(profile) = self.config.profiles.iter_mut().find(|profile| profile.id == id) else { return };
+        if name.is_empty() || profile.name == name {
+            return;
+        }
+        profile.name = name.to_string();
+        self.save_config();
+    }
+
+    /// What was in it is in the first profile after, by itself: a project
+    /// naming no profile there is.
+    fn remove_profile(&mut self, id: Id) {
+        let before = self.config.profiles.len();
+        self.config.profiles.retain(|profile| profile.id != id);
+        if self.config.profiles.len() == before {
+            return;
+        }
+        self.save_config();
+        self.sidebar_dirty = true;
+    }
+
+    fn set_profile_activity(&mut self, id: Id, activity: Option<String>) {
+        if !self.config.profiles.iter().any(|profile| profile.id == id) {
+            return;
+        }
+        let activity = activity.filter(|activity| !activity.is_empty());
+        for profile in &mut self.config.profiles {
+            if profile.id == id {
+                profile.activity = activity.clone();
+            } else if activity.is_some() && profile.activity == activity {
+                profile.activity = None;
+            }
+        }
+        self.save_config();
     }
 
     // ---- Providers
@@ -591,6 +686,7 @@ impl Service {
                 default_model: self.config.default_model.clone(),
                 default_permission_mode: self.config.default_permission_mode,
                 text_size: self.config.text_size,
+                profiles: self.config.profiles.clone(),
             },
         });
     }

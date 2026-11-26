@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Id, ModelChoice, PermissionMode};
+use crate::profiles::Profile;
 
 /// The database is `data_dir/kapelle.sqlite`.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,15 +20,18 @@ pub struct Paths {
 pub const DATABASE_FILE: &str = "kapelle.sqlite";
 
 impl Paths {
-    /// `default` lives in `~/.local/share/kapelle` and `~/.config/kapelle`;
-    /// any other profile in `profiles/<name>` under each, side by side.
-    /// The runtime folder is `$XDG_RUNTIME_DIR/kapelle/<profile>`.
-    pub fn for_profile(profile: &str) -> Paths {
-        Paths::for_profile_in(profile, dirs::runtime_dir())
+    /// The data named `name` (`--data`): `default` lives in
+    /// `~/.local/share/kapelle` and `~/.config/kapelle`; any other in
+    /// `profiles/<name>` under each, side by side (the folder kept from when
+    /// `--data` was `--profile`). The runtime folder is
+    /// `$XDG_RUNTIME_DIR/kapelle/<name>`.
+    pub fn for_data(name: &str) -> Paths {
+        Paths::for_data_in(name, dirs::runtime_dir())
     }
 
-    /// Like `for_profile`, with the base of the runtime folder given; `None`: `data_dir/run`.
-    pub fn for_profile_in(profile: &str, runtime_base: Option<PathBuf>) -> Paths {
+    /// Like `for_data`, with the base of the runtime folder given; `None`: `data_dir/run`.
+    pub fn for_data_in(name: &str, runtime_base: Option<PathBuf>) -> Paths {
+        let profile = name;
         let place = |base: Option<PathBuf>| {
             let dir = base.unwrap_or_else(|| PathBuf::from(".")).join("kapelle");
             if profile == "default" { dir } else { dir.join("profiles").join(profile) }
@@ -64,7 +68,7 @@ impl Paths {
         self.runtime_dir.join("remote.sock")
     }
 
-    /// Held by the running service, so only one runs per profile.
+    /// Held by the running service, so only one runs per data (`--data`).
     pub fn remote_lock(&self) -> PathBuf {
         self.runtime_dir.join("remote.lock")
     }
@@ -94,7 +98,8 @@ pub struct MachineConfig {
     pub name: String,
     /// What ssh is given to reach it: a host from `~/.ssh/config`, or `user@host`.
     pub ssh: String,
-    /// The profile to use on that machine; `None`: `default`.
+    /// The data (`--data`) to use on that machine; `None`: `default`. Named
+    /// `profile` from before `--data` was called that, in the file too.
     pub profile: Option<String>,
     /// The service's id, once seen; `None` until the first connection.
     pub id: Option<Id>,
@@ -118,6 +123,9 @@ pub struct Config {
     pub machines: Vec<MachineConfig>,
     /// The program that runs ssh.
     pub ssh_command: String,
+    /// Groups of projects, the first where those in none are
+    /// (`crate::profiles`); none: one group, as before profiles.
+    pub profiles: Vec<Profile>,
 }
 
 impl Config {
@@ -165,6 +173,7 @@ impl Default for Config {
             text_size: None,
             machines: Vec::new(),
             ssh_command: "ssh".into(),
+            profiles: Vec::new(),
         }
     }
 }
@@ -209,37 +218,41 @@ mod tests {
             default_permission_mode: PermissionMode::Ask,
             title_model: None,
             text_size: Some(14),
-            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }],
+            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
             ssh_command: "/usr/bin/ssh".into(),
+            profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("\"idleCloseMinutes\""));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"idleCloseMinutes\""));
+        // What an older Kapelle reads a machine's data by.
+        assert!(text.contains("\"profile\": \"dev\""), "{text}");
     }
 
     #[test]
-    fn profiles_sit_side_by_side() {
-        let default = Paths::for_profile("default");
+    fn data_sits_side_by_side() {
+        let default = Paths::for_data("default");
         assert!(default.data_dir.ends_with("kapelle"));
         assert!(default.config_file.ends_with("kapelle/config.json"));
         assert!(default.database().ends_with("kapelle/kapelle.sqlite"));
-        let other = Paths::for_profile("work");
+        let other = Paths::for_data("work");
         assert!(other.data_dir.ends_with("kapelle/profiles/work"));
         assert!(other.config_file.ends_with("kapelle/profiles/work/config.json"));
     }
 
     #[test]
-    fn runtime_paths_per_profile() {
+    fn runtime_paths_per_data() {
         let run = PathBuf::from("/run/user/1000");
-        let default = Paths::for_profile_in("default", Some(run.clone()));
+        let default = Paths::for_data_in("default", Some(run.clone()));
         assert_eq!(default.runtime_dir, run.join("kapelle/default"));
         assert_eq!(default.remote_socket(), run.join("kapelle/default/remote.sock"));
         assert_eq!(default.remote_lock(), run.join("kapelle/default/remote.lock"));
-        let other = Paths::for_profile_in("t", Some(run.clone()));
+        let other = Paths::for_data_in("t", Some(run.clone()));
         assert_eq!(other.remote_socket(), run.join("kapelle/t/remote.sock"));
         assert!(other.remote_database().ends_with("kapelle/profiles/t/remote.sqlite"));
         assert!(other.job_logs().ends_with("kapelle/profiles/t/jobs"));
-        let without = Paths::for_profile_in("t", None);
+        let without = Paths::for_data_in("t", None);
         assert_eq!(without.runtime_dir, without.data_dir.join("run"));
     }
 

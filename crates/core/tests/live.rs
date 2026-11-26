@@ -34,6 +34,7 @@ fn a_real_turn_on_haiku() {
         images: Vec::new(),
         model: ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() },
         permission_mode: PermissionMode::FullAccess,
+        profile: None,
     });
     // The real thing takes its time.
     let patient = |wanted: &dyn Fn(&Event) -> bool| {

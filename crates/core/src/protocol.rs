@@ -12,16 +12,33 @@ use crate::model::{
     BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
     ThreadState,
 };
+use crate::profiles::Profile;
 use crate::t3::ChatInfo;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
-    AddProject { path: PathBuf },
+    /// Into `profile` (the one shown); a folder already in Kapelle moves there.
+    AddProject {
+        path: PathBuf,
+        #[serde(default)]
+        profile: Option<Id>,
+    },
     RenameProject { project: Id, title: String },
     /// `color`: one of `model::PROJECT_COLORS`.
     SetProjectColor { project: Id, color: u8 },
     RemoveProject { project: Id },
+    /// Lists the project in another profile; nothing else of it changes.
+    MoveProject { project: Id, profile: Id },
+    /// A scratch chat to another profile (other threads go with their project).
+    MoveThread { thread: Id, profile: Id },
+    AddProfile { name: String },
+    RenameProfile { profile: Id, name: String },
+    /// Its projects and scratch chats are in the first profile after.
+    RemoveProfile { profile: Id },
+    /// `activity`: a Plasma activity's id, taken from any other profile
+    /// that had it; `None`: none.
+    SetProfileActivity { profile: Id, activity: Option<String> },
     /// Item events are sent for this thread until another is opened.
     OpenThread { thread: Id },
     CloseThread,
@@ -35,6 +52,9 @@ pub enum Command {
         images: Vec<PastedImage>,
         model: ModelChoice,
         permission_mode: PermissionMode,
+        /// A new scratch chat's profile (the one shown); ignored otherwise.
+        #[serde(default)]
+        profile: Option<Id>,
     },
     Stop { thread: Id },
     /// `answers`: by question text, the chosen labels or one free text.
@@ -77,7 +97,12 @@ pub enum Command {
     ListT3Chats,
     /// Imports T3 Code's chats `chats` (their ids), one after another;
     /// those already imported are left out.
-    ImportT3Chats { chats: Vec<String> },
+    /// Projects and scratch chats made for them go into `profile`.
+    ImportT3Chats {
+        chats: Vec<String>,
+        #[serde(default)]
+        profile: Option<Id>,
+    },
     Shutdown,
 }
 
@@ -126,6 +151,8 @@ pub struct SettingsView {
     /// The chat's text size in points; `None`: the system's.
     #[serde(default)]
     pub text_size: Option<u32>,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -208,10 +235,16 @@ mod tests {
     fn every_command_round_trips() {
         let model = choice("claude", "haiku", &[("effort", "low")]);
         let commands = [
-            Command::AddProject { path: "/w/proj".into() },
+            Command::AddProject { path: "/w/proj".into(), profile: Some(id()) },
             Command::RenameProject { project: id(), title: "p".into() },
             Command::SetProjectColor { project: id(), color: 3 },
             Command::RemoveProject { project: id() },
+            Command::MoveProject { project: id(), profile: id() },
+            Command::MoveThread { thread: id(), profile: id() },
+            Command::AddProfile { name: "Work".into() },
+            Command::RenameProfile { profile: id(), name: "Home".into() },
+            Command::RemoveProfile { profile: id() },
+            Command::SetProfileActivity { profile: id(), activity: Some("a-1".into()) },
             Command::OpenThread { thread: id() },
             Command::CloseThread,
             Command::Send {
@@ -221,6 +254,7 @@ mod tests {
                 images: vec![PastedImage { media_type: "image/png".into(), data: "iVBO".into() }],
                 model: model.clone(),
                 permission_mode: PermissionMode::AcceptEdits,
+                profile: Some(id()),
             },
             Command::Stop { thread: id() },
             Command::AnswerQuestion {
@@ -246,13 +280,13 @@ mod tests {
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
             Command::ListT3Chats,
-            Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()] },
+            Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
             Command::Shutdown,
         ];
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 33);
         commands.iter().for_each(round_trip);
     }
 
@@ -265,6 +299,7 @@ mod tests {
             images: Vec::new(),
             model: choice("claude", "haiku", &[]),
             permission_mode: PermissionMode::Ask,
+            profile: None,
         };
         let mut json = serde_json::to_value(&send).unwrap();
         assert!(json.as_object_mut().unwrap().remove("images").is_some());
@@ -284,7 +319,7 @@ mod tests {
         };
         let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3 };
         let project =
-            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false };
+            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false, profile: None };
         let provider = ProviderInfo {
             id: "claude".into(),
             name: "Claude".into(),
@@ -328,6 +363,7 @@ mod tests {
                     default_model: choice("claude", "default", &[("effort", "high")]),
                     default_permission_mode: PermissionMode::FullAccess,
                     text_size: Some(13),
+                    profiles: vec![crate::profiles::Profile { id: id(), name: "Work".into(), activity: Some("a-1".into()) }],
                 },
             },
             Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into(), images: Vec::new() },
@@ -428,6 +464,7 @@ mod tests {
             images: Vec::new(),
             model: choice("claude", "haiku", &[]),
             permission_mode: PermissionMode::Ask,
+            profile: None,
         })
         .unwrap();
         assert_eq!(v["permissionMode"], "ask");

@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import kapelle
 
-// The settings that have a screen so far: the chat's text size, and who
-// writes a thread's title. Every change applies at once. And the way to
-// import T3 Code's chats.
+// The settings that have a screen so far: the chat's text size, who
+// writes a thread's title, and the profiles. Every change applies at once.
+// And the way to import T3 Code's chats.
 FormCard.FormCardPage {
     id: page
 
@@ -34,7 +35,13 @@ FormCard.FormCardPage {
     }
     onCurrentChanged: Qt.callLater(showCurrent)
     onModelsChanged: Qt.callLater(showCurrent)
+    // Plasma's activities, for tying a profile to: `[{id, name}]`, asked for
+    // when the page opens; empty without Plasma's activity manager.
+    readonly property var plasmaActivities: session.activities
+    readonly property var activityChoices: [{ id: "", name: "None" }].concat(plasmaActivities)
+
     Component.onCompleted: {
+        Backend.loadActivities()
         Qt.callLater(showCurrent)
         showTextSize()
         textSizeReady = true
@@ -136,6 +143,170 @@ FormCard.FormCardPage {
             text: "Use the first line of the first message"
             checked: page.titleModel === null || page.titleModel === undefined
             onClicked: Backend.setTitleModel(null)
+        }
+    }
+
+    FormCard.FormHeader {
+        title: "Profiles"
+    }
+
+    FormCard.FormCard {
+        FormCard.FormTextDelegate {
+            text: "Groups of projects, such as work and personal"
+            description: "The sidebar shows one profile at a time. A profile tied to a Plasma activity is shown when you switch to that activity. Projects that are in no other profile are in the first one."
+        }
+    }
+
+    Repeater {
+        // Not `profiles`: its counts change as chats wait, which would make
+        // the cards again under the user's hands.
+        model: page.session.profileSettings
+
+        FormCard.FormCard {
+            id: profileCard
+
+            required property var modelData
+            required property int index
+            // Inside FormCard's combo box, `page` is a property of its own.
+            readonly property var choices: page.activityChoices
+            readonly property bool withActivities: page.plasmaActivities.length > 0
+
+            Layout.topMargin: Kirigami.Units.largeSpacing
+
+            NameField {
+                label: profileCard.index === 0 ? "Name (the first profile)" : "Name"
+                value: profileCard.modelData.name
+                onEditingFinished: {
+                    if (value.trim() !== "" && value !== profileCard.modelData.name)
+                        Backend.renameProfile(profileCard.modelData.id, value)
+                }
+            }
+
+            FormCard.FormDelegateSeparator {
+                visible: profileCard.withActivities
+            }
+
+            FormCard.FormComboBoxDelegate {
+                id: activityBox
+
+                // Set once the box has its list, which it forgets its place in.
+                function showActivity() {
+                    activityBox.currentIndex = Math.max(0, profileCard.choices.findIndex(activity => activity.id === profileCard.modelData.activity))
+                }
+
+                visible: profileCard.withActivities
+                text: "Shown on the activity"
+                model: profileCard.choices
+                textRole: "name"
+                onActivated: Backend.setProfileActivity(profileCard.modelData.id, profileCard.choices[currentIndex].id)
+                Component.onCompleted: Qt.callLater(showActivity)
+                // The list comes once the page has asked for it.
+                onModelChanged: Qt.callLater(showActivity)
+            }
+
+            FormCard.FormDelegateSeparator {}
+
+            FormCard.FormButtonDelegate {
+                icon.name: "edit-delete"
+                text: "Remove this profile"
+                onClicked: removeProfile.ask(profileCard.modelData)
+            }
+        }
+    }
+
+    FormCard.FormCard {
+        Layout.topMargin: Kirigami.Units.largeSpacing
+
+        NameField {
+            id: newProfile
+
+            label: "New profile"
+            placeholderText: ["Work", "Personal"][page.session.profileSettings.length] ?? ""
+            onAccepted: addProfile.clicked()
+        }
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormButtonDelegate {
+            id: addProfile
+
+            icon.name: "list-add"
+            text: "Add profile"
+            enabled: newProfile.value.trim() !== ""
+            onClicked: {
+                if (newProfile.value.trim() === "")
+                    return
+                Backend.addProfile(newProfile.value)
+                newProfile.value = ""
+            }
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: removeProfile
+
+        property var profile: null
+        // Where its projects go: the first profile, or the second when the
+        // first is the one removed.
+        readonly property var heir: page.session.profileSettings.find(other => profile && other.id !== profile.id) ?? null
+
+        function ask(profile) {
+            removeProfile.profile = profile
+            open()
+        }
+
+        title: profile ? "Remove the profile “" + profile.name + "”?" : ""
+        subtitle: heir ? "Its projects and scratch chats go to “" + heir.name + "”. Nothing is deleted." : "Nothing is deleted; with no profiles, the sidebar shows every project."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Remove"
+                icon.name: "edit-delete"
+                onTriggered: {
+                    removeProfile.close()
+                    Backend.removeProfile(removeProfile.profile.id)
+                }
+            },
+            Kirigami.Action {
+                text: "Cancel"
+                icon.name: "dialog-cancel"
+                onTriggered: removeProfile.close()
+            }
+        ]
+    }
+
+    // A label over a text field: FormCard's own needs KDE's translations,
+    // which Kapelle doesn't load.
+    component NameField: FormCard.AbstractFormDelegate {
+        id: nameField
+
+        property string label
+        property alias value: field.text
+        property alias placeholderText: field.placeholderText
+
+        signal editingFinished
+        signal accepted
+
+        background: null
+        focusPolicy: Qt.NoFocus
+
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.Label {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: nameField.label
+                elide: Text.ElideRight
+            }
+
+            QQC2.TextField {
+                id: field
+
+                Layout.fillWidth: true
+                onEditingFinished: nameField.editingFinished()
+                onAccepted: nameField.accepted()
+            }
         }
     }
 

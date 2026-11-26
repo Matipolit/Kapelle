@@ -1,3 +1,4 @@
+mod activities;
 mod clipboard;
 mod instance;
 mod qml_cache;
@@ -29,8 +30,8 @@ kapelle - a desktop app for working with coding agents
 Usage: kapelle [options]
 
 Options:
-  --profile <name>   Separate projects, threads and settings, side by side
-                     (default: \"default\")
+  --data <name>      Separate data: projects, threads and settings, side by
+                     side (default: \"default\")
   --claude <path>    The Claude Code program to run, for this start only
                      (default: the config's, or `claude` on PATH)
   --headless         No window: only the part that runs the agents, until
@@ -48,9 +49,10 @@ Options:
 Set RUST_LOG=debug for verbose logs.";
 
 struct Args {
-    profile: String,
+    /// `--data`: which data folder.
+    data: String,
     claude: Option<PathBuf>,
-    /// `--seed-demo [N]`: put a made-up project into the profile and exit.
+    /// `--seed-demo [N]`: put a made-up project into the data and exit.
     seed_demo: Option<usize>,
     /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
     seed_t3: Option<PathBuf>,
@@ -71,16 +73,18 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
         match arg.as_str() {
-            "--profile" => {
-                args.profile = value("--profile")?;
-                let plain = !args.profile.is_empty() && args.profile.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+            // `--profile`: its name before profiles were groups of projects;
+            // kept, as an older Kapelle on another machine passes it.
+            "--data" | "--profile" => {
+                args.data = value(&arg)?;
+                let plain = !args.data.is_empty() && args.data.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
                 if !plain {
-                    return Err("a profile's name is letters, digits, - and _".into());
+                    return Err("a data folder's name is letters, digits, - and _".into());
                 }
             }
             "--claude" => args.claude = Some(value("--claude")?.into()),
@@ -100,6 +104,12 @@ fn parse_args() -> Result<Args, String> {
             "--shot-up" => {
                 value("--shot-up")?;
             }
+            // Main.qml makes the window this wide, or this high, for the picture.
+            "--shot-width" | "--shot-height" => {
+                value(&arg)?;
+            }
+            // Main.qml opens the sidebar over the chat (a narrow window).
+            "--shot-drawer" => {}
             "--open-file" => args.open_file = Some(value("--open-file")?),
             "--headless" => args.headless = true,
             "--serve" => args.serve = true,
@@ -138,16 +148,16 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let paths = Paths::for_profile(&args.profile);
+    let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
     let remote = if args.serve {
-        Some(remote_modes::serve_mode(&paths, &args.profile))
+        Some(remote_modes::serve_mode(&paths, &args.data))
     } else if args.remote_service {
         Some(remote_modes::service_mode(&paths))
     } else if let Some(file) = &args.decode {
         Some(remote_modes::decode_mode(file))
     } else if let Some(destination) = &args.check_machine {
-        Some(remote_modes::check_machine_mode(&paths, &args.profile, destination))
+        Some(remote_modes::check_machine_mode(&paths, &args.data, destination))
     } else {
         None
     };
@@ -172,7 +182,7 @@ fn main() {
     let listener = match instance::claim(&instance_name(&paths.data_dir)) {
         instance::Claim::First(listener) => listener,
         instance::Claim::Running => {
-            log::info!("Kapelle is already running with this profile; showing it");
+            log::info!("Kapelle is already running on this data; showing it");
             std::process::exit(0);
         }
     };
@@ -226,7 +236,7 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
         }
     };
     // There is no window to show to a Kapelle started again; it still learns that this one runs.
-    instance.serve(|_| log::info!("another Kapelle was started with this profile; this one has no window to show"));
+    instance.serve(|_| log::info!("another Kapelle was started on this data; this one has no window to show"));
     log::info!("running without a window; Ctrl+C stops it");
     wait_for_signal();
     // Stops the agents and waits for them.

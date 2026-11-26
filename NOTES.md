@@ -109,9 +109,34 @@ went wrong on the way and what to watch for.
   value to `from` as it is made, which a `onValueChanged` that saves would
   take for the user's choice. The settings page sets both by hand and
   ignores the box until it is made.
+- **Inside Kirigami Addons' `FormComboBoxDelegate`, `page` is a property
+  of its own**: `page.x` there doesn't reach a page with `id: page`. The
+  profiles' boxes get what they need through their card.
+- **`FormTextFieldDelegate` calls `i18ndc`**, which only exists with KDE's
+  translations loaded (Kapelle doesn't); the settings page has its own
+  label-and-field (`NameField`).
+- A `qslot` returning a `serde_json::Value` reaches QML as `undefined`:
+  lists go through a session property instead (`loadActivities`).
+- A submenu that is there only sometimes ("Move to" with two profiles or
+  more) is put in with an `Instantiator` (`insertMenu` / `removeMenu`): a
+  `Menu` inside a `Menu` can't be hidden.
 - `grabToImage` on the page stack doesn't show popups (they are on the
   window's overlay): the slash menu can't be seen in `--shot` pictures.
   `--shot-up <px>` scrolls the chat up before the picture.
+
+## Plasma's activities
+
+- Kapelle asks `org.kde.ActivityManager` (`/ActivityManager/Activities`,
+  interface `org.kde.ActivityManager.Activities`) for `CurrentActivity`,
+  `ListActivities` and `ActivityName`, and listens to
+  `CurrentActivityChanged` (`activities.cpp`). A D-Bus signal is delivered
+  to a slot, so the watcher is a `QObject` and `build.rs` runs moc on its
+  header.
+- On Wayland an app can't put its own window on an activity (only KWin
+  rules can), which is why profiles are groups inside one window and not
+  a Kapelle per activity.
+- Pictures (`--shot`) off-screen still ask the real activity manager on
+  the session bus: they show which activity is current.
 
 ## KSyntaxHighlighting (6.24)
 

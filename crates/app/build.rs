@@ -11,13 +11,19 @@ fn main() {
     for ext in ["rs", "cpp", "h"] {
         println!("cargo::rerun-if-changed=src/qml_cache.{ext}");
         println!("cargo::rerun-if-changed=src/clipboard.{ext}");
+        println!("cargo::rerun-if-changed=src/activities.{ext}");
     }
     println!("cargo::rerun-if-changed=src/app_icon.h");
     let qt = QtInstallation::default();
-    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs", "src/clipboard.rs"]);
-    build.std("c++17").file("src/qml_cache.cpp").file("src/clipboard.cpp");
+    // The activity watcher is a QObject for its slot (a D-Bus signal is
+    // delivered to one): moc makes its meta-object.
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let moc = out_dir.join("moc_activities_watcher.cpp");
+    qt.run_moc(Path::new("src/activities_watcher.h"), &moc);
+    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs", "src/clipboard.rs", "src/activities.rs"]);
+    build.std("c++17").file("src/qml_cache.cpp").file("src/clipboard.cpp").file("src/activities.cpp").file(&moc);
     qt.configure_builder(&mut build);
-    let modules = vec!["Core", "Gui", "Qml"];
+    let modules = vec!["Core", "Gui", "Qml", "DBus"];
     for dir in qt.include_dirs(modules.iter(), false) {
         build.include(dir);
     }

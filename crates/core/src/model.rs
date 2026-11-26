@@ -81,6 +81,9 @@ pub struct Project {
     /// Kept by Kapelle for chats with no project; can't be renamed or removed.
     #[serde(default)]
     pub scratch: bool,
+    /// The profile it is in (`profiles::of_project`); `None`: the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Id>,
 }
 
 /// How many colours a project's tile can have.
@@ -150,6 +153,10 @@ pub struct Thread {
     /// so the original conversation stays as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork_session: bool,
+    /// A scratch chat's profile (`profiles::of_thread`); other threads go
+    /// with their project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Id>,
 }
 
 /// The conversation an imported thread came from.
@@ -436,6 +443,7 @@ pub(crate) mod tests {
             folder: None,
             imported: None,
             fork_session: false,
+            profile: None,
         }
     }
 
@@ -462,7 +470,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn project(color: Option<u8>) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color, scratch: false }
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color, scratch: false, profile: None }
     }
 
     #[test]
