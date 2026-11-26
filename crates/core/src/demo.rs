@@ -1,7 +1,10 @@
 //! A made-up project and threads, for looking at the window and measuring
-//! it without an agent: `kapelle --seed-demo`.
+//! it without an agent: `kapelle --seed-demo`. And a made-up T3 Code home
+//! to import from: `kapelle --seed-t3`.
 
 use std::path::Path;
+
+use serde_json::json;
 
 use crate::model::{
     ApprovalState, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, Question, QuestionOption,
@@ -98,6 +101,59 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         store.append_item(&item)?;
     }
     Ok((project.id, long.id))
+}
+
+/// Makes a T3 Code home at `dir` (`T3CODE_HOME`) with made-up chats in
+/// three projects, whose folders are made under `dir/work`: Claude chats,
+/// two Codex ones and a scratch chat, each a question and its answer.
+pub fn seed_t3(dir: &Path) -> std::io::Result<()> {
+    use crate::t3::fixture::T3Home;
+
+    let work = dir.join("work");
+    let t3 = T3Home::new(dir);
+    let projects = [
+        ("p-garden", "garden", work.join("garden")),
+        ("p-kiln", "kiln-controller", work.join("kiln-controller")),
+        ("p-notes", "notes", work.join("notes")),
+    ];
+    for (id, title, folder) in &projects {
+        std::fs::create_dir_all(folder)?;
+        t3.project(id, title, folder);
+    }
+    let scratch = dir.join("scratch").join("2026-11-20-a1b2");
+    std::fs::create_dir_all(&scratch)?;
+    // Project, title, day of November, provider, items; the scratch chat runs in its own folder.
+    let chats = [
+        ("p-garden", "Plan the raised beds for spring", 25, "claudeAgent", 48),
+        ("p-garden", "Watering schedule from the soil sensors", 24, "claudeAgent", 31),
+        ("p-garden", "Compost temperature log parser", 20, "codex", 12),
+        ("p-garden", "Which beans grow best in partial shade, and how far apart to sow them along the fence", 11, "claudeAgent", 7),
+        ("p-kiln", "PID tuning for the bisque firing", 22, "claudeAgent", 96),
+        ("p-kiln", "Thermocouple reads 40 degrees low", 18, "claudeAgent", 23),
+        ("p-kiln", "Port the display driver", 9, "codex", 64),
+        ("p-notes", "Tag search across notes", 14, "claudeAgent", 5),
+        ("p-notes", "Rename the daily notes to ISO dates", 3, "claudeAgent", 19),
+        ("p-notes", "Quick question about shell globbing", 20, "claudeAgent", 4),
+    ];
+    for (n, (project, title, day, provider, items)) in chats.into_iter().enumerate() {
+        let id = format!("t-{n}");
+        let at = format!("2026-11-{day:02}T{:02}:15:00.000Z", 8 + n);
+        let mut payload = json!({
+            "title": title,
+            "createdAt": at,
+            "updatedAt": at,
+            "modelSelection": { "instanceId": provider, "model": if provider == "codex" { "gpt-5-codex" } else { "claude-opus-5-5" } },
+        });
+        if title.starts_with("Quick question") {
+            payload["worktreePath"] = json!(scratch.to_string_lossy());
+        }
+        t3.thread(&id, project, payload);
+        let run = format!("{id}-r1");
+        t3.item(&id, 1, Some(&run), json!({ "type": "user_message", "status": "completed", "text": format!("{title}?") }));
+        t3.item(&id, 2, Some(&run), json!({ "type": "assistant_message", "status": "completed", "text": "Here is how I would go about it." }));
+        t3.count(&id, items);
+    }
+    Ok(())
 }
 
 fn tool(kind: ToolKind, title: &str, input: &str, output: &str, changed: Option<(u32, u32)>) -> ItemBody {
@@ -209,5 +265,17 @@ mod tests {
         // Seeding twice makes a second project's worth, not a broken store.
         seed(&store, 1_000_000_000_000, 10, dir.path()).unwrap();
         assert_eq!(store.threads().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn the_made_up_t3_home_lists_its_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_t3(dir.path()).unwrap();
+        let chats = crate::t3::list(dir.path()).unwrap();
+        assert_eq!(chats.len(), 10);
+        assert_eq!(chats.iter().filter(|chat| chat.provider == "codex").count(), 2);
+        assert_eq!(chats.iter().filter(|chat| chat.scratch).count(), 1);
+        assert!(chats.iter().all(|chat| chat.folder.is_dir()));
+        assert_eq!(chats[0].title, "Plan the raised beds for spring");
     }
 }

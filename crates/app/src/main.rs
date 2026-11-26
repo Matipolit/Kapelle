@@ -52,6 +52,8 @@ struct Args {
     claude: Option<PathBuf>,
     /// `--seed-demo [N]`: put a made-up project into the profile and exit.
     seed_demo: Option<usize>,
+    /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
+    seed_t3: Option<PathBuf>,
     /// `--shot <file>`: Main.qml takes the picture; here it only means the
     /// newest thread is opened for it.
     shot: bool,
@@ -69,7 +71,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
+    let mut args = Args { profile: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -86,6 +88,7 @@ fn parse_args() -> Result<Args, String> {
                 let count = it.next_if(|next| next.parse::<usize>().is_ok()).and_then(|next| next.parse().ok());
                 args.seed_demo = Some(count.unwrap_or(40));
             }
+            "--seed-t3" => args.seed_t3 = Some(value("--seed-t3")?.into()),
             "--shot" => {
                 value("--shot")?;
                 args.shot = true;
@@ -106,8 +109,9 @@ fn parse_args() -> Result<Args, String> {
             "--check-machine" => args.check_machine = Some(value("--check-machine")?),
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
-            // Main.qml opens the settings page (for pictures).
-            "--settings" => {}
+            // Main.qml opens the settings page, or the import from T3 Code
+            // (for pictures).
+            "--settings" | "--import-t3" => {}
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -157,6 +161,9 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if let Some(dir) = &args.seed_t3 {
+        seed_t3(dir);
     }
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
@@ -265,6 +272,18 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
         .and_then(|store| kapelle_core::demo::seed(&store, SystemClock.now(), items, &folder));
     match seeded {
         Ok(_) => std::process::exit(0),
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--seed-t3 <dir>`: a T3 Code home with made-up chats, to import from
+/// with `T3CODE_HOME=<dir>` (pictures, `tools/qml-smoke.sh`).
+fn seed_t3(dir: &std::path::Path) -> ! {
+    match kapelle_core::demo::seed_t3(dir) {
+        Ok(()) => std::process::exit(0),
         Err(err) => {
             eprintln!("error: {err}");
             std::process::exit(1);
