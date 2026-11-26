@@ -742,7 +742,14 @@ stream-json, in an empty folder.
   tools.`` is used nowhere.** It was for a foreground call Claude Code gave
   up on while it ran. But when Claude Code cancels, the laptop has only the
   call's id; the job's id is in the answer, which never comes back to that
-  call. The job's end comes as a note instead.
+  call. The job's end comes as a note instead. A call Claude Code gives up
+  on while the PC is away is answered `{name} disconnected.` (an error),
+  in case Claude Code still listens; the command goes on all the same.
+- **An answer that reaches the laptop late is followed by its job's end.**
+  A Bash answer saying its job runs (started in the background, or moved
+  there at its timeout) may wait on the PC while the laptop is away; if the
+  job ends meanwhile, its `JobEnded` went to no one, so the PC sends it
+  again right after the late answer. The laptop takes each job's end once.
 
 ### The tools against the real PC
 
