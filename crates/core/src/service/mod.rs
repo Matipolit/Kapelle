@@ -371,6 +371,7 @@ impl Service {
                     created_at: now,
                     last_used_at: now,
                     color,
+                    scratch: false,
                 };
                 self.projects.push(project.clone());
                 project

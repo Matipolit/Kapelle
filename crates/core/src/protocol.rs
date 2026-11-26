@@ -203,7 +203,7 @@ mod tests {
         };
         let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3 };
         let project =
-            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1) };
+            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false };
         let provider = ProviderInfo {
             id: "claude".into(),
             name: "Claude".into(),

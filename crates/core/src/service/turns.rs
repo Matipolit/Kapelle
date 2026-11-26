@@ -161,6 +161,7 @@ impl Service {
             settled_at: None,
             unsettled_at: None,
             context: None,
+            folder: None,
         });
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
