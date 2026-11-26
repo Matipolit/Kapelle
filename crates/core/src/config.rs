@@ -49,6 +49,11 @@ impl Paths {
         self.data_dir.join("scratch")
     }
 
+    /// Where images pasted into messages are kept.
+    pub fn pasted_dir(&self) -> PathBuf {
+        self.data_dir.join("pasted")
+    }
+
     /// The socket the service listens on, for the ssh link to reach.
     pub fn remote_socket(&self) -> PathBuf {
         self.runtime_dir.join("remote.sock")
