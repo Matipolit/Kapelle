@@ -833,7 +833,7 @@ impl Ui {
 
     /// The sidebar's rows from what the service last said and what is folded.
     fn refresh_sidebar(&self) {
-        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow());
+        let rows = view::sidebar(&self.projects.borrow(), &self.threads.borrow(), &self.folds.borrow(), "");
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
