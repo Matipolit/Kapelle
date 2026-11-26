@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.3.2 — 2026-11-26
+
+- A thread where work was done since Kapelle started opens at its newest
+  message again, not about a screen up.
+
 ## 0.3.1 — 2026-11-26
 
 - Scrolled up in a thread, a round button at the bottom right goes back
