@@ -1,6 +1,6 @@
 //! Builds Kapelle's little C++, against the same Qt as qtbridge: handing Qt
 //! the QML compiled ahead of time (`src/qml_cache.cpp`; the compiling is done
-//! here too).
+//! here too), and reading images off the clipboard (`src/clipboard.cpp`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,11 +10,12 @@ use qtbridge_build_utils::qt_build::QtInstallation;
 fn main() {
     for ext in ["rs", "cpp", "h"] {
         println!("cargo::rerun-if-changed=src/qml_cache.{ext}");
+        println!("cargo::rerun-if-changed=src/clipboard.{ext}");
     }
     println!("cargo::rerun-if-changed=src/app_icon.h");
     let qt = QtInstallation::default();
-    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs"]);
-    build.std("c++17").file("src/qml_cache.cpp");
+    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs", "src/clipboard.rs"]);
+    build.std("c++17").file("src/qml_cache.cpp").file("src/clipboard.cpp");
     qt.configure_builder(&mut build);
     let modules = vec!["Core", "Gui", "Qml"];
     for dir in qt.include_dirs(modules.iter(), false) {

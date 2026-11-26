@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::{HashMap, VecDeque};
 
-use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
+use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
@@ -567,6 +567,20 @@ impl Images {
             }
         }
     }
+}
+
+/// The images the composer holds, as it hands them over; what isn't one
+/// is passed over.
+fn pasted_images(held: Value) -> Vec<PastedImage> {
+    let Value::Array(held) = held else { return Vec::new() };
+    held.into_iter().filter_map(|image| serde_json::from_value(image).ok()).collect()
+}
+
+/// An image off the clipboard as the composer holds it: what is sent, and
+/// a `data:` URL to show it with.
+fn pasted_image(encoded: crate::clipboard::Encoded) -> Value {
+    let data = files::base64(&encoded.bytes);
+    json!({"url": format!("data:{};base64,{data}", encoded.media_type), "mediaType": encoded.media_type, "data": data})
 }
 
 /// What an image that can't be shown says instead.
@@ -1301,13 +1315,19 @@ impl Backend {
         self.ui.send(Command::CloseThread);
     }
 
-    /// The user's message for the open thread, with what is picked for it.
-    /// A command Kapelle carries out itself (`/model`, `/effort`, `/clear`,
-    /// `/rename`) is carried out instead.
+    /// The user's message for the open thread, with the images pasted into
+    /// it (`[{mediaType, data}]`) and what is picked for it. A command
+    /// Kapelle carries out itself (`/model`, `/effort`, `/clear`, `/rename`)
+    /// is carried out instead.
     #[qslot]
-    fn send(&self, text: String) {
+    fn send(&self, text: String, images: Value) {
         let Some(thread) = self.ui.open.get() else { return };
+        let images = pasted_images(images);
         if let Some(local) = local_command(&text) {
+            if !images.is_empty() {
+                let command = text.split_whitespace().next().unwrap_or_default().to_string();
+                return self.session.borrow_mut().send_failed(text, format!("Images can't go with {command}."));
+            }
             return self.run_local(thread, text, local);
         }
         let project = self
@@ -1321,7 +1341,7 @@ impl Backend {
         let picked = self.ui.picked.borrow().clone();
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
-                self.ui.send(Command::Send { thread, project, text, images: Vec::new(), model, permission_mode });
+                self.ui.send(Command::Send { thread, project, text, images, model, permission_mode });
             }
             _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into()),
         }
@@ -1515,6 +1535,13 @@ impl Backend {
         self.ui.send(Command::SetTextSize { size: u32::try_from(size).ok().filter(|size| *size > 0) });
     }
 
+    /// The clipboard's image, ready for the composer to hold
+    /// (`{mediaType, data, url}`); `null` when it holds none.
+    #[qslot]
+    fn paste_image(&self) -> Value {
+        crate::clipboard::image().map_or(Value::Null, pasted_image)
+    }
+
     /// An image of the open thread's project, `target` as its Markdown
     /// wrote it: `{url}` or `{problem}` when it has been read, else `{}`
     /// and `imageReady` follows.
@@ -1647,6 +1674,20 @@ mod tests {
         let next = pending.for_project(a, |thread| thread == first);
         assert_ne!(next, first);
         assert_eq!(pending.for_project(a, |thread| thread == first), next);
+    }
+
+    #[test]
+    fn pasted_images_come_from_the_composer_as_it_holds_them() {
+        let held = json!([{"mediaType": "image/png", "data": "AAAA", "url": "data:image/png;base64,AAAA"}]);
+        assert_eq!(pasted_images(held), [PastedImage { media_type: "image/png".into(), data: "AAAA".into() }]);
+        assert!(pasted_images(Value::Null).is_empty());
+        assert!(pasted_images(json!([{"nothing": 1}])).is_empty());
+    }
+
+    #[test]
+    fn a_pasted_image_is_offered_to_the_composer_ready_to_show() {
+        let encoded = crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() };
+        assert_eq!(pasted_image(encoded), json!({"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}));
     }
 
     #[test]
