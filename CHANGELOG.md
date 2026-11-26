@@ -1,0 +1,21 @@
+# Changelog
+
+One line or a few per version: what came in. When a version moves and why
+is in `CLAUDE.md`.
+
+## 0.2.0 — 2026-11-26
+
+- Scratch chats: chats in no project, each in a folder of its own, under
+  Scratch in the sidebar ("New scratch chat" at the top).
+- Every package build is newer than the last (`0.2.0+<time>.g<commit>`), so
+  installing a rebuild upgrades.
+
+## 0.1.0 — 2026-11-25
+
+- Stage 1, the core: projects, threads with Claude Code, Markdown and
+  highlighted code, the composer, the model picker, questions and
+  approvals in the chat, the reader.
+- A usability pass: who said what, the context meter, slash commands,
+  images in the thread, text size, running subagents.
+- The chat laid out from the bottom up.
+- Remote projects, plan 1: the link between two Kapelles over ssh.
