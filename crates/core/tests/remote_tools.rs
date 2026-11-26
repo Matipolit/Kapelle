@@ -843,3 +843,36 @@ async fn file_tools_do_not_block_service() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_answer_saying_its_job_runs_that_comes_late_is_followed_by_the_jobs_end() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_work, dir) = real_dir();
+        let (paths, _service) = start_service(tmp.path());
+        let laptop = Id::new();
+        let (mut r, mut w) = raw_client(&paths, laptop).await;
+        // The answer is never acknowledged, as when it is lost on the way to a laptop going away.
+        let out = run(&mut r, &mut w, Id::new(), &dir, "Bash", json!({"command": "sleep 0.3", "run_in_background": true})).await;
+        let job = out.job.unwrap();
+        drop((r, w));
+        // It ends while no one is connected.
+        let store = kapelle_core::remote::server::store::JobStore::open(&paths.remote_database()).unwrap();
+        let started = Instant::now();
+        while store.job(job).unwrap().status == JobStatus::Running {
+            assert!(started.elapsed() < Duration::from_secs(5), "the job never ended");
+            sleep(Duration::from_millis(10)).await;
+        }
+        // Back: the answer still says the job runs, so its end follows it.
+        let (mut r, _w) = raw_client(&paths, laptop).await;
+        match r.next().await {
+            Some(ToLaptop::Result { outcome, .. }) => assert_eq!(output(outcome).job_info.map(|info| info.status), Some(JobStatus::Running)),
+            other => panic!("{other:?}"),
+        }
+        match r.next().await {
+            Some(ToLaptop::JobEnded { job: info }) => assert_eq!((info.id, info.status.clone()), (job, store.job(job).unwrap().status)),
+            other => panic!("{other:?}"),
+        }
+    })
+    .await;
+}

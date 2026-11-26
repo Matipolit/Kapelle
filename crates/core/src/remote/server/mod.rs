@@ -404,10 +404,21 @@ impl Server {
         for (call, outcome) in self.store.unacked_results() {
             // A result whose laptop isn't known, from before a restart, goes to whoever connects.
             if self.owners.get(&call).is_none_or(|owner| *owner == laptop) {
-                client.send_result(call, outcome);
+                let ended = self.ended_since(&outcome);
+                client.send_result(call, outcome, ended);
             }
         }
         self.clients.insert(key, client);
+    }
+
+    /// The job a Bash answer says runs, if it has ended since: the laptop that gets the answer late
+    /// missed its end, which went only to the laptops connected then.
+    fn ended_since(&self, outcome: &Outcome) -> Option<JobInfo> {
+        let Outcome::Done(Reply::Tool(ToolOutput { job_info: Some(info), .. })) = outcome else { return None };
+        if info.status != JobStatus::Running || self.running.contains(&info.id) {
+            return None;
+        }
+        self.store.job(info.id).filter(|job| job.status != JobStatus::Running)
     }
 
     /// Closes a connection; its tasks end.
@@ -578,9 +589,10 @@ impl Server {
 
     fn send_result(&mut self, call: CallId, outcome: Outcome) {
         let Some(laptop) = self.owners.get(&call) else { return };
-        let Some(key) = self.laptops.get(laptop) else { return };
-        if let Some(client) = self.clients.get_mut(key) {
-            client.send_result(call, outcome);
+        let Some(key) = self.laptops.get(laptop).copied() else { return };
+        let ended = self.ended_since(&outcome);
+        if let Some(client) = self.clients.get_mut(&key) {
+            client.send_result(call, outcome, ended);
         }
     }
 
@@ -850,9 +862,13 @@ impl Server {
 }
 
 impl Client {
-    fn send_result(&mut self, call: CallId, outcome: Outcome) {
+    /// Sends a result once per connection, and after it `ended`, the end of the job it names.
+    fn send_result(&mut self, call: CallId, outcome: Outcome, ended: Option<JobInfo>) {
         if self.sent.insert(call) {
             let _ = self.out.send(Out::Send(ToLaptop::Result { call, outcome }));
+            if let Some(info) = ended {
+                let _ = self.out.send(Out::Ended(info));
+            }
         }
     }
 }

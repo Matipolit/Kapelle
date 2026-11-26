@@ -152,6 +152,10 @@ impl Service {
     /// The machine named `machine` says `info` ended.
     pub(super) fn pc_job_ended(&mut self, machine: &str, info: JobInfo) {
         let ended = &mut self.remote_jobs.ended;
+        // Heard of already: by the other way (its machine's list, or a late answer's end).
+        if ended.contains(&info.id) {
+            return;
+        }
         if ended.len() == ENDED_KEPT {
             ended.pop_front();
         }

@@ -413,6 +413,36 @@ fn jobs_after_reconnect_from_list() {
 }
 
 #[test]
+fn a_job_moved_and_ended_while_away_is_told_after_reconnecting() {
+    let (s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    client.start_bash(5, json!({ "command": WAIT_FOR_GO, "description": "wait", "timeout": 500 }));
+    eventually("the command runs on the PC", || s.pc_jobs().iter().any(|job| job.status == JobStatus::Running));
+    let job = s.pc_jobs()[0].id;
+    gate.close();
+    gate.cut.cut();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    // Moved to the background at its timeout, and ended, while the laptop is away: the answer
+    // saying it runs waits for the laptop, and its end went to no one.
+    eventually("the command is moved to the background", || !s.pc_job(job).foreground);
+    s.go();
+    eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.approve(thread, approval);
+    gate.open();
+    let answer = client.read();
+    assert_eq!(answer["id"], json!(5), "{answer}");
+    assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("was moved to the background"), "{answer}");
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    s.machine_jobs(0);
+    // Told once.
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(s.h.history().iter().filter(|e| added(e, |body| matches!(body, ItemBody::JobNote { .. }))).count(), 1);
+    assert_eq!(view(&s.h, thread).jobs_running, 0);
+}
+
+#[test]
 fn a_call_given_up_while_disconnected_says_so_then_becomes_a_note() {
     let (s, gate) = Setup::gated();
     let (thread, approval, mut client) = s.begin();
