@@ -55,14 +55,33 @@ rust::Vec<std::uint8_t> encode(QImage image, rust::String &media_type)
     return out;
 }
 
+// The image `data` offers, encoded; none when it offers text as well:
+// what is copied with words (cells, a document) is pasted as words.
+rust::Vec<std::uint8_t> image_of(const QMimeData *data, rust::String &media_type)
+{
+    if (!data || !data->hasImage() || !data->text().trimmed().isEmpty())
+        return {};
+    return encode(qvariant_cast<QImage>(data->imageData()), media_type);
+}
+
 } // namespace
 
 rust::Vec<std::uint8_t> clipboard_image(rust::String &media_type)
 {
-    const QMimeData *data = QGuiApplication::clipboard()->mimeData();
-    if (!data || !data->hasImage())
-        return {};
-    return encode(qvariant_cast<QImage>(data->imageData()), media_type);
+    return image_of(QGuiApplication::clipboard()->mimeData(), media_type);
+}
+
+rust::Vec<std::uint8_t> image_from_offer(rust::Str text, bool with_image, rust::String &media_type)
+{
+    QMimeData data;
+    if (!text.empty())
+        data.setText(QString::fromUtf8(text.data(), qsizetype(text.size())));
+    if (with_image) {
+        QImage image(40, 30, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        data.setImageData(image);
+    }
+    return image_of(&data, media_type);
 }
 
 rust::Vec<std::uint8_t> encode_rgba(std::uint32_t width, std::uint32_t height, rust::Slice<const std::uint8_t> pixels, rust::String &media_type)

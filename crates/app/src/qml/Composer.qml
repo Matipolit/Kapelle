@@ -23,9 +23,6 @@ ColumnLayout {
     readonly property alias text: area.text
     // Images pasted and not sent yet: `{mediaType, data, url}` each.
     property var images: []
-    // The images of the message being sent, while it is: a refusal from
-    // the window itself (said while `Backend.send` runs) gives them back.
-    property var sending: []
     // The most base64 one message holds, so it fits in one frame to a
     // remote Kapelle.
     readonly property int maxImageData: 12 * 1024 * 1024
@@ -130,9 +127,7 @@ ColumnLayout {
         root.images = []
         root.draftChanged(root.threadId, "")
         root.imageDraftChanged(root.threadId, [])
-        root.sending = images
         Backend.send(text, images.map(image => ({ mediaType: image.mediaType, data: image.data })))
-        root.sending = []
     }
 
     // The clipboard's image, if it holds one, joins the message: true then.
@@ -180,11 +175,11 @@ ColumnLayout {
         }
 
         // The message wasn't taken: it goes back, with the reason.
-        function onSendFailed(text, message) {
+        function onSendFailed(text, message, images) {
             if (text !== "")
                 area.text = area.text === "" ? text : text + "\n" + area.text
-            if (root.sending.length > 0)
-                root.images = root.sending.concat(root.images)
+            if (images.length > 0)
+                root.images = images.concat(root.images)
             failure.text = message
             failure.visible = true
             area.forceActiveFocus()

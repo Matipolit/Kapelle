@@ -445,9 +445,10 @@ impl Session {
     #[qsignal]
     fn problem_changed(&mut self);
 
-    /// A message wasn't taken: `text` goes back into the composer.
+    /// A message wasn't taken: `text` goes back into the composer, and the
+    /// `images` pasted into it (`[{mediaType, data, url}]`).
     #[qsignal]
-    fn send_failed(&mut self, text: String, message: String);
+    fn send_failed(&mut self, text: String, message: String, images: Value);
 
     #[qsignal]
     fn reader_changed(&mut self);
@@ -576,11 +577,20 @@ fn pasted_images(held: Value) -> Vec<PastedImage> {
     held.into_iter().filter_map(|image| serde_json::from_value(image).ok()).collect()
 }
 
-/// An image off the clipboard as the composer holds it: what is sent, and
-/// a `data:` URL to show it with.
+/// An image as the composer holds it: what is sent, and a `data:` URL to
+/// show it with.
+fn held_image(media_type: &str, data: &str) -> Value {
+    json!({"url": format!("data:{media_type};base64,{data}"), "mediaType": media_type, "data": data})
+}
+
+/// Images handed back to the composer.
+fn held_images(images: &[PastedImage]) -> Value {
+    images.iter().map(|image| held_image(&image.media_type, &image.data)).collect()
+}
+
+/// An image off the clipboard, as the composer holds it.
 fn pasted_image(encoded: crate::clipboard::Encoded) -> Value {
-    let data = files::base64(&encoded.bytes);
-    json!({"url": format!("data:{};base64,{data}", encoded.media_type), "mediaType": encoded.media_type, "data": data})
+    held_image(&encoded.media_type, &files::base64(&encoded.bytes))
 }
 
 /// What an image that can't be shown says instead.
@@ -754,9 +764,9 @@ impl Ui {
                 *self.settings.borrow_mut() = Some(settings);
                 self.refresh_thread();
             }
-            Event::SendFailed { thread, text, message } => {
+            Event::SendFailed { thread, text, message, images } => {
                 if Some(thread) == open {
-                    self.session.borrow_mut().send_failed(text, message);
+                    self.session.borrow_mut().send_failed(text, message, held_images(&images));
                 } else {
                     self.set_problem(message);
                 }
@@ -1326,7 +1336,7 @@ impl Backend {
         if let Some(local) = local_command(&text) {
             if !images.is_empty() {
                 let command = text.split_whitespace().next().unwrap_or_default().to_string();
-                return self.session.borrow_mut().send_failed(text, format!("Images can't go with {command}."));
+                return self.session.borrow_mut().send_failed(text, format!("Images can't go with {command}."), held_images(&images));
             }
             return self.run_local(thread, text, local);
         }
@@ -1343,7 +1353,7 @@ impl Backend {
             (Some(project), Some((model, permission_mode))) => {
                 self.ui.send(Command::Send { thread, project, text, images, model, permission_mode });
             }
-            _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into()),
+            _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into(), held_images(&images)),
         }
     }
 
@@ -1588,7 +1598,7 @@ impl Backend {
     /// Carries out a command Kapelle takes itself. What can't be done is
     /// said, and the text goes back into the composer.
     fn run_local(&self, thread: Id, text: String, local: Local) {
-        let refuse = |message: String| self.session.borrow_mut().send_failed(text.clone(), message);
+        let refuse = |message: String| self.session.borrow_mut().send_failed(text.clone(), message, json!([]));
         let picked = self.ui.picked.borrow().clone();
         let exists = self.ui.threads.borrow().iter().any(|view| view.thread.id == thread);
         match local {
@@ -1682,6 +1692,13 @@ mod tests {
         assert_eq!(pasted_images(held), [PastedImage { media_type: "image/png".into(), data: "AAAA".into() }]);
         assert!(pasted_images(Value::Null).is_empty());
         assert!(pasted_images(json!([{"nothing": 1}])).is_empty());
+    }
+
+    #[test]
+    fn refused_images_go_back_to_the_composer_ready_to_show() {
+        let images = [PastedImage { media_type: "image/png".into(), data: "Zm9v".into() }];
+        assert_eq!(held_images(&images), json!([{"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}]));
+        assert_eq!(held_images(&[]), json!([]));
     }
 
     #[test]

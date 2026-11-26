@@ -62,9 +62,14 @@ fn an_image_kapelle_cant_send_is_refused() {
     let h = Harness::new("turn");
     let t = Id::new();
     let svg = PastedImage { media_type: "image/svg+xml".into(), data: "PHN2Zy8+".into() };
-    h.send(send_images(t, h.project(), "look", vec![png(), svg]));
+    h.send(send_images(t, h.project(), "look", vec![png(), svg.clone()]));
     let refused = h.wait(|e| matches!(e, Event::SendFailed { .. }));
-    assert!(matches!(&refused, Event::SendFailed { thread, text, message } if *thread == t && text == "look" && message.contains("type")), "{refused:?}");
+    // The images go back with the text, for the composer to hold again.
+    assert!(
+        matches!(&refused, Event::SendFailed { thread, text, message, images }
+            if *thread == t && text == "look" && message.contains("type") && *images == [png(), svg.clone()]),
+        "{refused:?}"
+    );
     assert!(h.sidebar().1.is_empty());
     assert_eq!(files_in(&h.pasted_dir()), 0);
 }
@@ -115,4 +120,19 @@ fn a_scratch_chat_of_images_is_named_by_its_words_alone() {
     let name = |thread| h.thread(thread).folder.unwrap().file_name().unwrap().to_str().unwrap().to_string();
     assert!(name(a).contains("-chat-"), "{}", name(a));
     assert!(name(b).contains("-why-") && !name(b).contains("pasted"), "{}", name(b));
+}
+
+#[test]
+fn images_after_an_open_code_block_still_go() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    // The fence is never closed: links after it would be code, not images.
+    let written = "this fails:\n```\nTraceback (most recent call last):";
+    h.send(send_images(t, h.project(), written, vec![png()]));
+    let text = shown_message(&h);
+    assert!(text.contains(written), "{text}");
+    let thread = h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(thread.thread.title, "this fails:");
+    assert_eq!(user_images(&h.log()), [vec![image_block()]]);
 }

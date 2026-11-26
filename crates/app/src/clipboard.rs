@@ -2,7 +2,7 @@
 //! what Claude looks at and encoded small enough for it to take
 //! (`clipboard.cpp`, with Qt's image classes).
 
-// `encode_rgba` is there for the tests.
+// `encode_rgba` and `image_from_offer` are there for the tests.
 #[cfg_attr(not(test), allow(dead_code))]
 #[cxx::bridge(namespace = "kapelle")]
 mod ffi {
@@ -15,6 +15,9 @@ mod ffi {
         /// `pixels` (RGBA, `width` × `height`) encoded as `clipboard_image`
         /// encodes.
         fn encode_rgba(width: u32, height: u32, pixels: &[u8], media_type: &mut String) -> Vec<u8>;
+        /// What `clipboard_image` takes from a clipboard holding `text`
+        /// and, with `with_image`, a small image.
+        fn image_from_offer(text: &str, with_image: bool, media_type: &mut String) -> Vec<u8>;
     }
 }
 
@@ -52,6 +55,22 @@ mod tests {
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         (word(16), word(20))
+    }
+
+    fn from_offer(text: &str, with_image: bool) -> Option<String> {
+        let mut media_type = String::new();
+        let bytes = ffi::image_from_offer(text, with_image, &mut media_type);
+        (!bytes.is_empty()).then_some(media_type)
+    }
+
+    #[test]
+    fn text_on_the_clipboard_is_pasted_as_text() {
+        // Spreadsheet cells come with a picture of them: the text is wanted.
+        assert_eq!(from_offer("a\tb\n1\t2", true), None);
+        assert_eq!(from_offer("", true).as_deref(), Some("image/png"));
+        assert_eq!(from_offer(" \n", true).as_deref(), Some("image/png"));
+        assert_eq!(from_offer("words", false), None);
+        assert_eq!(from_offer("", false), None);
     }
 
     #[test]
