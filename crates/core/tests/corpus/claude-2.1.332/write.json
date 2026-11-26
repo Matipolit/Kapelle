@@ -1,0 +1,228 @@
+[
+ {
+  "name": "write-new-file",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/new.txt",
+     "content": "hello\n"
+    },
+    "output": "File created successfully at: $DIR/new.txt (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "new.txt": "hello\n"
+   }
+  }
+ },
+ {
+  "name": "write-overwrite-after-read",
+  "setup": {
+   "files": {
+    "known.txt": "old\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/known.txt"
+    },
+    "output": "1\told\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/known.txt",
+     "content": "new\n"
+    },
+    "output": "The file $DIR/known.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "known.txt": "new\n"
+   }
+  }
+ },
+ {
+  "name": "write-overwrite-without-read",
+  "setup": {
+   "files": {
+    "unknown.txt": "old\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/unknown.txt",
+     "content": "new\n"
+    },
+    "output": "The file $DIR/unknown.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "unknown.txt": "new\n"
+   }
+  }
+ },
+ {
+  "name": "write-parent-missing",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/deep/er/file.txt",
+     "content": "deep\n"
+    },
+    "output": "File created successfully at: $DIR/deep/er/file.txt (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "deep/er/file.txt": "deep\n"
+   }
+  }
+ },
+ {
+  "name": "write-changed-on-disk",
+  "setup": {
+   "files": {
+    "moved.txt": "old\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/moved.txt"
+    },
+    "output": "1\told\n2\t",
+    "is_error": false
+   },
+   {
+    "disk": {
+     "files": {
+      "moved.txt": "changed\n"
+     }
+    }
+   },
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/moved.txt",
+     "content": "new\n"
+    },
+    "output": "<tool_use_error>File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {
+    "moved.txt": "changed\n"
+   }
+  }
+ },
+ {
+  "name": "write-then-edit",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/fresh.txt",
+     "content": "alpha\n"
+    },
+    "output": "File created successfully at: $DIR/fresh.txt (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/fresh.txt",
+     "old_string": "alpha",
+     "new_string": "ALPHA"
+    },
+    "output": "The file $DIR/fresh.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "fresh.txt": "ALPHA\n"
+   }
+  }
+ },
+ {
+  "name": "write-crlf-file",
+  "setup": {
+   "files": {
+    "crlf-write.txt": "one\r\ntwo\r\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/crlf-write.txt"
+    },
+    "output": "1\tone\n2\ttwo\n3\t",
+    "is_error": false
+   },
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "$DIR/crlf-write.txt",
+     "content": "uno\ndos\n"
+    },
+    "output": "The file $DIR/crlf-write.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "crlf-write.txt": "uno\ndos\n"
+   }
+  }
+ },
+ {
+  "name": "write-relative-path",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Write",
+    "input": {
+     "file_path": "rel-new.txt",
+     "content": "relative\n"
+    },
+    "output": "File created successfully at: rel-new.txt (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "rel-new.txt": "relative\n"
+   }
+  }
+ }
+]

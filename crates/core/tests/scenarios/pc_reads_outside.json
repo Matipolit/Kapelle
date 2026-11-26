@@ -1,0 +1,11 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "control_request", "request_id": "r-inside", "request": {"subtype": "can_use_tool", "tool_name": "mcp__kapelle__Read", "input": {"file_path": "src/../notes.txt"}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-inside"}}},
+  {"send": {"type": "control_request", "request_id": "r-glob", "request": {"subtype": "can_use_tool", "tool_name": "mcp__kapelle__Glob", "input": {"pattern": "**/*.rs"}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-glob"}}},
+  {"send": {"type": "control_request", "request_id": "r-outside", "request": {"subtype": "can_use_tool", "tool_name": "mcp__kapelle__Read", "input": {"file_path": "~/.ssh/id_ed25519"}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-outside"}}},
+  {"replay": "turns", "until": {"type": "result"}}
+]}

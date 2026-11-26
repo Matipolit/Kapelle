@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
+use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
@@ -30,10 +31,25 @@ pub(super) struct Live {
     /// it turns out to have lost the conversation, the message goes to a
     /// fresh one.
     pub unanswered: Option<String>,
+    /// The session waits to start, for a project on another machine.
+    pub starting: Option<Starting>,
+    /// Its jobs running on another machine.
+    pub pc_jobs: u32,
+    /// A note that some of them ended is being put together.
+    pub noting: bool,
+    /// It was stopped, or failed: what comes for its agent by itself waits for the user, until
+    /// the next message.
+    pub held: bool,
 }
 
 impl Live {
+    /// Busy, or with jobs on another machine running or just ended.
     pub fn working(&self) -> bool {
+        self.busy() || self.pc_jobs > 0 || self.noting
+    }
+
+    /// Its agent is at work, or waits for an answer.
+    pub fn busy(&self) -> bool {
         self.turn_running
             || self.needs_user()
             || self.session.as_ref().is_some_and(|session| !session.tasks.is_empty() || session.turn_expected.is_some())
@@ -81,6 +97,8 @@ pub(super) struct Session {
     pub owes_history: bool,
     /// The model, its options and the permission mode it was started with.
     pub started_with: (ModelChoice, PermissionMode),
+    /// Its project is on another machine.
+    pub remote: bool,
 }
 
 /// A task as the agent describes it, as the window shows it: tied to the
@@ -96,6 +114,11 @@ fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[Backgro
         started_at,
         id: task.id,
     }
+}
+
+/// What the user is told when the agent couldn't be started.
+pub(super) fn start_failed(err: &AgentError) -> String {
+    format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.").replace(".. Run", ". Run")
 }
 
 /// How long after its background work ended an agent is given to begin
@@ -187,7 +210,7 @@ impl Service {
                 unmake_scratch(self);
                 return refuse(self, text, format!("Kapelle couldn't make {}: {err}", project.path.display()));
             }
-        } else if !project.path.is_dir() {
+        } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
         let is_new = !self.threads.contains_key(&thread);
@@ -244,7 +267,7 @@ impl Service {
             // The agent is busy: the message waits its turn.
             return self.enqueue(thread, text);
         }
-        if let Err(message) = self.deliver(thread, &text) {
+        if let Err(message) = self.deliver(thread, &text, None) {
             if is_new {
                 // As if it had never been sent.
                 self.threads.remove(&thread);
@@ -313,7 +336,8 @@ impl Service {
 
     /// Puts a message into a thread and before its agent, starting the
     /// agent if it isn't running. On `Err` nothing of the message is left.
-    pub(super) fn deliver(&mut self, thread: Id, text: &str) -> Result<(), String> {
+    /// `note`: it is Kapelle's note that jobs ended, with this title.
+    pub(super) fn deliver(&mut self, thread: Id, text: &str, note: Option<&str>) -> Result<(), String> {
         let now = self.clock.now();
         let Some(known) = self.threads.get_mut(&thread) else { return Err("This thread is gone.".into()) };
         // A message wakes a settled thread, however it came to be settled.
@@ -331,7 +355,10 @@ impl Service {
             parent: None,
             created_at: now,
             updated_at: now,
-            body: ItemBody::UserMessage { text: text.to_string() },
+            body: match note {
+                Some(title) => ItemBody::JobNote { title: title.to_string(), text: text.to_string() },
+                None => ItemBody::UserMessage { text: text.to_string() },
+            },
         };
         // The thread first: its items hang on it.
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
@@ -353,28 +380,26 @@ impl Service {
             // What the process being replaced still had going ends with it.
             self.settle_items(thread, false);
         }
-        if fresh && let Err(err) = self.start_session(thread) {
-            let undone = self.store.delete_item(item.id);
-            self.check(undone);
-            let message = format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.");
-            return Err(message.replace(".. Run", ". Run"));
-        }
+        let started = if fresh { self.begin_session(thread, Then::Deliver(text.to_string())) } else { Ok(true) };
+        let started = match started {
+            Ok(started) => started,
+            Err(err) => {
+                let undone = self.store.delete_item(item.id);
+                self.check(undone);
+                return Err(start_failed(&err));
+            }
+        };
         if self.open == Some(thread) {
             self.emit(Event::ItemAdded { item });
-        }
-        let (outgoing, handed) = self.outgoing(thread, text);
-        let images = self.attachments(text);
-        if handed {
-            self.append_note(thread, ItemBody::notice(handover::HANDED));
         }
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
+        live.held = false;
         live.stopping = false;
-        live.unanswered = fresh.then(|| text.to_string());
-        if let Some(session) = &mut live.session {
-            session.last_active = Instant::now();
-            session.handle.send(SessionCommand::User { text: outgoing, images });
+        // A session that waits to start is handed the message when it does.
+        if started {
+            self.hand_over(thread, text, fresh);
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
@@ -385,14 +410,31 @@ impl Service {
         Ok(())
     }
 
+    /// Hands a thread's agent a message, after the thread's history if its
+    /// session owes it. `fresh`: the session was started for it.
+    pub(super) fn hand_over(&mut self, thread: Id, text: &str, fresh: bool) {
+        let (outgoing, handed) = self.outgoing(thread, text);
+        let images = self.attachments(text);
+        if handed {
+            self.append_note(thread, ItemBody::notice(handover::HANDED));
+        }
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        live.unanswered = fresh.then(|| text.to_string());
+        if let Some(session) = &mut live.session {
+            session.last_active = Instant::now();
+            session.handle.send(SessionCommand::User { text: outgoing, images });
+        }
+    }
+
     /// Starts the agent's process for a thread, carrying on its
-    /// conversation if it has one.
-    pub(super) fn start_session(&mut self, thread: Id) -> Result<(), AgentError> {
+    /// conversation if it has one. For a project on another machine,
+    /// `prompt` says where it works and how; the plain one if `None`.
+    pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
             .ok_or_else(|| AgentError(format!("Kapelle has no agent called `{}`", known.provider)))?;
-        let spec = SessionSpec {
+        let mut spec = SessionSpec {
             cwd: self.folder(known.project, Some(thread)).ok_or_else(|| AgentError("the thread's project is gone".into()))?,
             model: known.model.model.clone(),
             options: known.model.options.clone(),
@@ -400,11 +442,27 @@ impl Service {
             resume: known.session.clone(),
             fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
+            remote: None,
         };
         let started_with = (known.model.clone(), known.permission_mode);
         let owes_history = spec.resume.is_none();
+        // Its folder isn't here: it works in a stand-in, and its tools are
+        // the `kapelle` ones, reached by a bridge that shows its token.
+        let remote = self.remote_project(known.project);
+        if let Some(project) = &remote {
+            spec.remote = Some(self.remote_session(thread, project, prompt)?);
+            spec.cwd = self.paths.stand_in(project.id);
+        }
         let (events, mut receiver) = unbounded_channel();
-        let handle = adapter.start(spec, events)?;
+        let handle = match adapter.start(spec, events) {
+            Ok(handle) => handle,
+            Err(err) => {
+                if remote.is_some() {
+                    self.drop_mcp_token(thread);
+                }
+                return Err(err);
+            }
+        };
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let internal = self.internal.clone();
@@ -428,6 +486,7 @@ impl Service {
             closing: false,
             owes_history,
             started_with,
+            remote: remote.is_some(),
         });
         Ok(())
     }
@@ -480,7 +539,13 @@ impl Service {
                     self.append_note(thread, ItemBody::TurnStart);
                 }
             }
+            AgentEvent::ApprovalAsked { key, body, input } => {
+                if !self.allow_unasked(thread, &body, &input) {
+                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent: None, body });
+                }
+            }
             AgentEvent::ItemStarted { key, parent, body } => {
+                let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
                 let item = Item {
                     id: Id::new(),
                     thread,

@@ -7,17 +7,16 @@ use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kapelle_core::model::{Id, Ts};
-use kapelle_core::remote::PROTOCOL_VERSION;
+use kapelle_core::model::Id;
+use kapelle_core::remote::{MAX_FRAME, PROTOCOL_VERSION};
 use kapelle_core::remote::decode::decode_stream;
 use kapelle_core::remote::link::{Dial, LinkConfig, LinkEvent, SshDial, Streams, spawn_link};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{Decoded, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, decode};
-use kapelle_core::service::Clock;
 use remote_common::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
@@ -109,15 +108,6 @@ async fn answer(ends: &mut UnboundedReceiver<UnixStream>, ours: Hello) -> (Frame
 
 fn pc_hello() -> Hello {
     Hello { machine: MACHINE, kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION }
-}
-
-/// A clock the test moves.
-struct TestClock(AtomicI64);
-
-impl Clock for TestClock {
-    fn now(&self) -> Ts {
-        self.0.load(Ordering::SeqCst)
-    }
 }
 
 #[test]
@@ -388,6 +378,29 @@ async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
 }
 
 #[tokio::test]
+async fn a_failed_call_is_answered_at_once_and_never_sent_again() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, w) = answer(&mut ends, pc_hello()).await;
+    let (sent, sent_result) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: sent, request: Request::Ping }));
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    let (unsent, unsent_result) = link.call(Request::Ping);
+    let failed = Outcome::Failed { message: "Refused.".into() };
+    link.fail(sent, "Refused.".into());
+    link.fail(unsent, "Refused.".into());
+    assert_eq!(sent_result.await.unwrap(), failed);
+    assert_eq!(unsent_result.await.unwrap(), failed);
+    // Neither is sent after the next hello; the result of the one the PC had is taken and acked.
+    link.reconnect_now();
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    w.reply(&ToLaptop::Result { call: sent, outcome: Outcome::Done(Reply::Pong) }).await;
+    assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![sent] }));
+}
+
+#[tokio::test]
 async fn results_are_taken_once_and_only_ours_are_acked() {
     let (pc, mut ends) = FakePc::new();
     let (sender, mut events) = unbounded_channel();
@@ -465,7 +478,7 @@ async fn output_is_passed_on_once_and_watched_again_from_where_it_was() {
     link.reconnect_now();
     let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
     assert_eq!(r.laptop_says().await, Some(ToPc::Watch { job, from: 11 }));
-    let info = JobInfo { id: job, dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1, status: JobStatus::Exited { code: 0, ended_at: 2 }, output_bytes: 11 };
+    let info = JobInfo { id: job, dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1, status: JobStatus::Exited { code: 0, ended_at: 2 }, output_bytes: 11, foreground: false };
     w.reply(&ToLaptop::JobEnded { job: info.clone() }).await;
     assert_eq!(event_where(&mut events, |e| matches!(e, LinkEvent::JobEnded { .. })).await, LinkEvent::JobEnded { job: info });
     // All of its output came, so it isn't watched again.
@@ -482,7 +495,7 @@ const DAY_MS: i64 = 86_400_000;
 async fn link_with_clock() -> (kapelle_core::remote::link::LinkHandle, Arc<TestClock>, UnboundedReceiver<UnixStream>, UnboundedReceiver<LinkEvent>, (FramedRead, FramedWrite)) {
     let (pc, mut ends) = FakePc::new();
     let (sender, events) = unbounded_channel();
-    let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
+    let clock = TestClock::at(1_000_000);
     let mut config = LinkConfig::new("PC", Id::new(), None);
     config.clock = clock.clone();
     config.keep_days = 1;
@@ -492,14 +505,34 @@ async fn link_with_clock() -> (kapelle_core::remote::link::LinkHandle, Arc<TestC
 }
 
 #[tokio::test]
-async fn a_call_waiting_while_the_link_was_away_too_long_is_given_up_not_run_again() {
+async fn link_always_resends() {
+    let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
+    let request = run_job(Path::new("/work"), "make", true);
+    let (call, result) = link.call(request.clone());
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request: request.clone() }));
+    drop((r, w));
+    event_where(&mut events, disconnected).await;
+    // Away far longer than the PC keeps results: the PC still knows the call, so it is sent again.
+    clock.advance(2 * DAY_MS);
+    link.reconnect_now();
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));
+    w.reply(&ToLaptop::Result { call, outcome: Outcome::Expired }).await;
+    let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "The PC no longer has this result (kept 7 days).".into() });
+    assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![call] }));
+}
+
+#[tokio::test]
+async fn a_call_waiting_while_the_link_was_away_longer_than_the_pc_remembers_calls_is_given_up() {
     let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
     let request = run_job(Path::new("/work"), "make", true);
     let (call, result) = link.call(request.clone());
     assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));
     drop((r, w));
     event_where(&mut events, disconnected).await;
-    clock.0.fetch_add(2 * DAY_MS, Ordering::SeqCst);
+    // Longer than the PC remembers a call: sent again, it could run again.
+    clock.advance(31 * DAY_MS);
     // The PC never saw this one, so sending it is safe.
     let (later, _later_result) = link.call(Request::Ping);
     link.reconnect_now();
@@ -511,16 +544,32 @@ async fn a_call_waiting_while_the_link_was_away_too_long_is_given_up_not_run_aga
 }
 
 #[tokio::test]
+async fn a_request_too_large_to_send_fails_its_call() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, _events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    let (_, result) = link.call(run_job(Path::new("/work"), &"x".repeat(MAX_FRAME), true));
+    let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "The request was too large to send.".into() });
+    // The link still works, and the large call was never sent.
+    let (ping, pong) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+    w.reply(&ToLaptop::Result { call: ping, outcome: Outcome::Done(Reply::Pong) }).await;
+    assert_eq!(timeout(Duration::from_secs(5), pong).await.unwrap().unwrap(), Outcome::Done(Reply::Pong));
+}
+
+#[tokio::test]
 async fn a_call_waiting_long_while_connected_is_sent_again_after_a_short_drop() {
     let (link, clock, mut ends, mut events, (mut r, w)) = link_with_clock().await;
     let request = run_job(Path::new("/work"), "make", true);
     let (call, mut result) = link.call(request.clone());
     assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request: request.clone() }));
     // A long job: its result doesn't exist yet, so the PC can't have forgotten it.
-    clock.0.fetch_add(2 * DAY_MS, Ordering::SeqCst);
+    clock.advance(2 * DAY_MS);
     drop((r, w));
     event_where(&mut events, disconnected).await;
-    clock.0.fetch_add(60_000, Ordering::SeqCst);
+    clock.advance(60_000);
     link.reconnect_now();
     let (mut r, _w) = answer(&mut ends, pc_hello()).await;
     assert_eq!(r.laptop_says().await, Some(ToPc::Call { call, request }));

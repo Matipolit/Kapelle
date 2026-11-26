@@ -58,6 +58,12 @@ impl Paths {
         self.data_dir.join("pasted")
     }
 
+    /// The folder Claude Code is started in for a project on another machine: a stand-in, as the
+    /// project's folder isn't on this computer. Kept for the project's life.
+    pub fn stand_in(&self, project: Id) -> PathBuf {
+        self.data_dir.join("remote").join(project.to_string())
+    }
+
     /// Where files attached to imported chats are kept, a folder each.
     pub fn imported_dir(&self) -> PathBuf {
         self.data_dir.join("imported")
@@ -66,6 +72,12 @@ impl Paths {
     /// The socket the service listens on, for the ssh link to reach.
     pub fn remote_socket(&self) -> PathBuf {
         self.runtime_dir.join("remote.sock")
+    }
+
+    /// The socket the service listens on for `kapelle --mcp-bridge`, Claude Code's way to the
+    /// `kapelle` tools.
+    pub fn mcp_socket(&self) -> PathBuf {
+        self.runtime_dir.join("mcp.sock")
     }
 
     /// Held by the running service, so only one runs per data (`--data`).
@@ -81,6 +93,11 @@ impl Paths {
     /// The folder with one log per job.
     pub fn job_logs(&self) -> PathBuf {
         self.data_dir.join("jobs")
+    }
+
+    /// The folder with each tool session's shell folder, a `<session>.cwd` file each.
+    pub fn remote_shells(&self) -> PathBuf {
+        self.data_dir.join("remote-shells")
     }
 }
 
@@ -147,13 +164,62 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let mut text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         text.push('\n');
-        std::fs::write(path, text)
+        write_replacing(path, &text)
     }
+
+    /// Writes the id a machine answered with into the file, beside the rest
+    /// of what is there, this Kapelle's or a later one's: the machine named
+    /// `name` gets it if it has none. With no file, the whole config is
+    /// written; one that can't be read as JSON is left as it is.
+    pub fn save_machine_id(&self, path: &Path, name: &str, id: Id) -> io::Result<()> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return self.save(path),
+            Err(err) => return Err(err),
+        };
+        let mut file: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't a config Kapelle can read ({err})", path.display())))?;
+        let machines = file.get_mut("machines").and_then(serde_json::Value::as_array_mut);
+        let Some(machine) = machines.and_then(|machines| machines.iter_mut().find(|machine| machine["name"] == name)) else { return Ok(()) };
+        let Some(machine) = machine.as_object_mut() else { return Ok(()) };
+        if !machine.get("id").is_none_or(serde_json::Value::is_null) {
+            return Ok(());
+        }
+        machine.insert("id".into(), serde_json::to_value(id).map_err(io::Error::other)?);
+        let mut text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+        text.push('\n');
+        write_replacing(path, &text)
+    }
+}
+
+/// Replaces the file at `path` (through a symlink, which stays) with `text` by a rename, so a crash
+/// part way leaves the old file or the new one, never one cut short that would load as the
+/// defaults. The file keeps its mode; missing folders are made.
+fn write_replacing(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parent = target.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(parent)?;
+    let mode = std::fs::metadata(&target).ok().map(|meta| meta.permissions().mode() & 0o7777);
+    let name = target.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    let temp = parent.join(format!(".{name}.{}.kapelle", &Id::new().0.simple().to_string()[..8]));
+    let mut file = std::fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(0o666)).open(&temp)?;
+    let written = (|| {
+        file.write_all(text.as_bytes())?;
+        if let Some(mode) = mode {
+            // Past the umask, as the file had it.
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 impl Default for Config {
@@ -248,6 +314,7 @@ mod tests {
         assert_eq!(default.runtime_dir, run.join("kapelle/default"));
         assert_eq!(default.remote_socket(), run.join("kapelle/default/remote.sock"));
         assert_eq!(default.remote_lock(), run.join("kapelle/default/remote.lock"));
+        assert_eq!(default.mcp_socket(), run.join("kapelle/default/mcp.sock"));
         let other = Paths::for_data_in("t", Some(run.clone()));
         assert_eq!(other.remote_socket(), run.join("kapelle/t/remote.sock"));
         assert!(other.remote_database().ends_with("kapelle/profiles/t/remote.sqlite"));
@@ -269,6 +336,66 @@ mod tests {
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&old).unwrap();
         assert_eq!(mode(&old), 0o700);
+    }
+
+    #[test]
+    fn a_machine_id_is_saved_beside_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let (id, other) = (Id::new(), Id::new());
+        let before = serde_json::json!({
+            "textSize": 13,
+            "later": [1, 2],
+            "machines": [{"name": "PC", "ssh": "rtx", "extra": true}, {"name": "Lab", "ssh": "lab", "id": other}],
+        });
+        std::fs::write(&path, before.to_string()).unwrap();
+        let config = Config::load(&path);
+        config.save_machine_id(&path, "PC", id).unwrap();
+        // A machine that has one keeps it; one not in the file is no change.
+        config.save_machine_id(&path, "Lab", id).unwrap();
+        config.save_machine_id(&path, "Gone", id).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut expected = before.clone();
+        expected["machines"][0]["id"] = serde_json::to_value(id).unwrap();
+        assert_eq!(after, expected);
+        // Unreadable: left alone.
+        std::fs::write(&path, "not json {").unwrap();
+        assert!(config.save_machine_id(&path, "PC", id).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json {");
+        // None yet: the whole config, as it is in memory.
+        let fresh = dir.path().join("fresh/config.json");
+        let mut config = Config::default();
+        config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id) });
+        config.save_machine_id(&fresh, "PC", id).unwrap();
+        assert_eq!(Config::load(&fresh), config);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "old, and longer than what replaces it").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_replacing(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(names(dir.path()), ["config.json"]);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // Through a link, the file it points at is replaced and the link stays.
+        let real = dir.path().join("dotfiles");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("config.json"), "old").unwrap();
+        let link = dir.path().join("linked.json");
+        std::os::unix::fs::symlink(real.join("config.json"), &link).unwrap();
+        Config::default().save(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(Config::load(&real.join("config.json")), Config::default());
+        assert_eq!(names(&real), ["config.json"]);
     }
 
     #[test]

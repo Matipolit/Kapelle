@@ -584,14 +584,16 @@ impl ChatView {
             }
             // Only the line its group begins with.
             ItemBody::TurnStart => {}
+            // Shown as a notice by its title until it has a row of its own.
+            ItemBody::JobNote { title, .. } => rows.push(ChatRow { text: format!("Kapelle · {title}"), ..row("t", RowKind::Notice) }),
         }
     }
 }
 
-/// What a turn begins with: the user's message, or the agent beginning one
-/// of its own.
+/// What a turn begins with: the user's message, Kapelle's note that jobs
+/// ended, or the agent beginning one of its own.
 fn begins_turn(body: &ItemBody) -> bool {
-    matches!(body, ItemBody::UserMessage { .. } | ItemBody::TurnStart)
+    matches!(body, ItemBody::UserMessage { .. } | ItemBody::JobNote { .. } | ItemBody::TurnStart)
 }
 
 /// What comes from the agent in the course of its work.
@@ -944,7 +946,7 @@ mod tests {
     }
 
     fn queued(text: &str, held: bool) -> QueuedMessage {
-        QueuedMessage { id: Id::new(), thread: Id(uuid::Uuid::nil()), text: text.into(), held, created_at: 0 }
+        QueuedMessage { id: Id::new(), thread: Id(uuid::Uuid::nil()), text: text.into(), held, created_at: 0, note: None }
     }
 
     fn kinds(rows: &[ChatRow]) -> Vec<RowKind> {
@@ -1190,6 +1192,20 @@ mod tests {
     }
 
     #[test]
+    fn a_job_note_is_a_notice_that_begins_a_turn() {
+        let note = Item { created_at: 3_000, ..item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 h 12 min".into(), text: "Job `train` …".into() }) };
+        let view = ChatView::open("Claude", vec![user("a"), assistant("started", false), note.clone(), assistant("it trained", false)], vec![]);
+        let rows = view.rows();
+        let shown: Vec<(RowKind, &str)> = rows.iter().map(|row| (row.kind, row.text.as_str())).collect();
+        use RowKind::*;
+        assert_eq!(
+            shown[4..],
+            [(Turn, "3000"), (Notice, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
+        );
+        assert_eq!(rows[4].item, note.id.to_string());
+    }
+
+    #[test]
     fn work_sits_in_one_panel_and_the_answer_outside() {
         let view = ChatView::open(
             "Claude",
@@ -1394,7 +1410,7 @@ mod tests {
         let mut thread = thread_at(active);
         thread.project = project.id;
         thread.title = title.into();
-        ThreadView { thread, state, needs_user, failed: false, turn_running: false }
+        ThreadView { thread, state, needs_user, failed: false, turn_running: false, jobs_running: 0 }
     }
 
     fn shape(rows: &[SideRow]) -> Vec<(SideKind, &str)> {

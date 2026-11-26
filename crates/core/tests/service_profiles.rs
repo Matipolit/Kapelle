@@ -54,7 +54,7 @@ fn a_project_moves_between_profiles_and_survives_its_profile() {
     // A new project goes where it was added.
     let second = h.project_dir().with_file_name("second");
     std::fs::create_dir(&second).unwrap();
-    h.send(Command::AddProject { path: second.clone(), profile: Some(personal.id) });
+    h.send(Command::AddProject { path: second.clone(), profile: Some(personal.id), machine: None });
     let added = h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = added else { unreachable!() };
     let second = projects.iter().find(|p| p.path == second).unwrap().clone();

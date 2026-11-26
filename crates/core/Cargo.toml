@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros", "net", "fs", "signal"] }
+tokio = { version = "1", features = ["rt", "process", "io-util", "io-std", "sync", "time", "macros", "net", "fs", "signal"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 dirs = "6"
 libc = "0.2"
@@ -16,6 +16,12 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 minicbor = { version = "2.3.1", features = ["derive", "std"] }
 inotify = { version = "0.11.5", features = ["stream"] }
 futures-core = "0.3.34"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ignore = "0.4.35"
+globset = "0.4.22"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+grep-matcher = "0.1.10"
 
 [dev-dependencies]
 tempfile = "3"

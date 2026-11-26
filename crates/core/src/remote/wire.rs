@@ -92,10 +92,13 @@ pub enum Request {
         #[cbor(with = "id_cbor")]
         job: JobId,
     },
+    /// The jobs, newest first, `JOBS_PER_PAGE` at a time; `page` counts from 0 (`None` is 0).
     #[n(4)]
     ListJobs {
         #[n(0)]
         ended_since: Option<Ts>,
+        #[n(1)]
+        page: Option<u32>,
     },
     #[n(5)]
     ReadOutput {
@@ -106,6 +109,31 @@ pub enum Request {
         from: u64,
         #[n(2)]
         max: u32,
+    },
+    /// A tool call of the session `session`, run in the project's folder `dir`; `input` is the call's JSON.
+    #[n(6)]
+    Tool {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        session: Id,
+        #[n(1)]
+        dir: String,
+        #[n(2)]
+        name: String,
+        #[n(3)]
+        input: String,
+    },
+    /// The project's instructions (its CLAUDE.md files) and the machine's status.
+    #[n(7)]
+    ProjectContext {
+        #[n(0)]
+        dir: String,
+    },
+    /// The folders in `path`; "" or "~" is the home folder.
+    #[n(8)]
+    ListDir {
+        #[n(0)]
+        path: String,
     },
 }
 
@@ -133,6 +161,10 @@ pub enum Reply {
     Jobs {
         #[n(0)]
         jobs: Vec<JobInfo>,
+        /// Whether a later page has more.
+        #[n(1)]
+        #[cbor(default)]
+        more: bool,
     },
     #[n(5)]
     Output {
@@ -145,6 +177,73 @@ pub enum Reply {
     },
     #[n(6)]
     Stopped,
+    #[n(7)]
+    Tool(#[n(0)] ToolOutput),
+    #[n(8)]
+    ProjectContext {
+        #[n(0)]
+        files: Vec<InstructionFile>,
+        #[n(1)]
+        status: MachineStatus,
+    },
+    #[n(9)]
+    Dir {
+        /// Absolute and canonical.
+        #[n(0)]
+        path: String,
+        /// Names, sorted, hidden ones last.
+        #[n(1)]
+        folders: Vec<String>,
+    },
+}
+
+/// What a tool call gave back.
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct ToolOutput {
+    #[n(0)]
+    pub blocks: Vec<Block>,
+    #[n(1)]
+    pub is_error: bool,
+    /// The job a Bash call ran as: started in the background, ended in the foreground, or moved to
+    /// the background at its timeout (then still running). A job tool's call names its job here too.
+    #[n(2)]
+    #[cbor(with = "id_opt")]
+    pub job: Option<JobId>,
+    /// A Bash call's job as it was when the call was answered: running (started in the
+    /// background, or moved there at its timeout), or ended.
+    #[n(3)]
+    pub job_info: Option<Box<JobInfo>>,
+}
+
+impl ToolOutput {
+    pub fn text(text: impl Into<String>) -> ToolOutput {
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: false, job: None, job_info: None }
+    }
+
+    pub fn error(text: impl Into<String>) -> ToolOutput {
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: true, job: None, job_info: None }
+    }
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub enum Block {
+    #[n(0)]
+    Text(#[n(0)] String),
+    #[n(1)]
+    Image {
+        #[n(0)]
+        mime: String,
+        #[n(1)]
+        data: ByteVec,
+    },
+}
+
+#[derive(Encode, Decode, Clone, Debug, PartialEq)]
+pub struct InstructionFile {
+    #[n(0)]
+    pub path: String,
+    #[n(1)]
+    pub text: String,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -200,6 +299,10 @@ pub struct MachineStatus {
     /// Whether the service keeps running after its ssh session ends.
     #[n(3)]
     pub lingering: bool,
+    /// The GPUs' names; empty if none was found.
+    #[n(4)]
+    #[cbor(default)]
+    pub gpus: Vec<String>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -222,6 +325,10 @@ pub struct JobInfo {
     pub status: JobStatus,
     #[n(7)]
     pub output_bytes: u64,
+    /// Whether the call that started it waits for its end.
+    #[n(8)]
+    #[cbor(default)]
+    pub foreground: bool,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -372,7 +479,7 @@ mod tests {
     }
 
     fn info(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42 }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false }
     }
 
     fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
@@ -389,9 +496,12 @@ mod tests {
             Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: Some(id(2)), foreground: true },
             Request::RunJob { dir: "/w".into(), command: "ls".into(), label: "l".into(), thread: None, foreground: false },
             Request::StopJob { job: id(3) },
-            Request::ListJobs { ended_since: Some(5) },
-            Request::ListJobs { ended_since: None },
+            Request::ListJobs { ended_since: Some(5), page: Some(2) },
+            Request::ListJobs { ended_since: None, page: None },
             Request::ReadOutput { job: id(3), from: 7, max: 100 },
+            Request::Tool { session: id(2), dir: "/w".into(), name: "Read".into(), input: "{\"file_path\":\"/w/a\"}".into() },
+            Request::ProjectContext { dir: "/w".into() },
+            Request::ListDir { path: "~".into() },
         ];
         for r in &requests {
             round(r.clone());
@@ -415,12 +525,18 @@ mod tests {
         }
         let replies = vec![
             Reply::Pong,
-            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true }),
+            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()] }),
             Reply::JobStarted { job: id(7) },
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
-            Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect() },
+            Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
+            Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
             Reply::Stopped,
+            Reply::Tool(ToolOutput::text("hi")),
+            Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)), job_info: None }),
+            Reply::Tool(ToolOutput { job: Some(id(7)), job_info: Some(Box::new(info(7, JobStatus::Running))), ..ToolOutput::text("started") }),
+            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![] } },
+            Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
         ];
         for r in &replies {
             round(r.clone());
@@ -473,15 +589,57 @@ mod tests {
         #[n(7)]
         output_bytes: u64,
         #[n(8)]
+        foreground: bool,
+        #[n(9)]
         gpu: String,
     }
 
     #[test]
     fn newer_fields_are_skipped() {
         let v1 = info(1, JobStatus::Exited { code: 2, ended_at: 3 });
-        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, gpu: "rtx".into() };
+        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, foreground: false, gpu: "rtx".into() };
         let bytes = minicbor::to_vec(&v2).unwrap();
         assert_eq!(decode::<JobInfo>(&bytes).unwrap(), Decoded::Message(v1));
+    }
+
+    /// `JobInfo` and `Reply::Jobs` as plan 1's build sent them.
+    #[derive(Encode, Decode, Debug)]
+    struct JobInfoV1 {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        id: JobId,
+        #[n(1)]
+        dir: String,
+        #[n(2)]
+        command: String,
+        #[n(3)]
+        label: String,
+        #[n(4)]
+        #[cbor(with = "id_opt")]
+        thread: Option<Id>,
+        #[n(5)]
+        started_at: Ts,
+        #[n(6)]
+        status: JobStatus,
+        #[n(7)]
+        output_bytes: u64,
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    enum ReplyV1 {
+        #[n(4)]
+        Jobs {
+            #[n(0)]
+            jobs: Vec<JobInfoV1>,
+        },
+    }
+
+    #[test]
+    fn fields_added_later_default_from_an_older_peer() {
+        let v1 = JobInfoV1 { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0 };
+        let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
+        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false };
+        assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
     }
 
     /// `JobInfo` as an older peer would send it, before an optional id at a later number existed.
@@ -547,6 +705,63 @@ mod tests {
         assert_eq!(skipped_call(&encode(&ToLaptop::Result { call, outcome: Outcome::Expired })), Some(call));
         assert_eq!(skipped_call(&encode(&ToPc::Cancel { call })), None);
         assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
+    }
+
+    /// A build that doesn't know requests 6 and up: all this test needs of it is `Ping`, so it declares only that.
+    #[derive(Encode, Decode, Debug, PartialEq)]
+    enum RequestV1 {
+        #[n(0)]
+        Ping,
+    }
+
+    #[test]
+    fn a_tool_call_is_skipped_by_a_build_that_does_not_know_it() {
+        let bytes = encode(&Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() });
+        assert_eq!(decode::<RequestV1>(&bytes).unwrap(), Decoded::Skipped);
+        // Written by hand: variant 6 holding four fields.
+        let mut by_hand = vec![0x82, 0x06, 0x84, 0x50];
+        by_hand.extend([1; 16]);
+        by_hand.extend([0x62, b'/', b'w', 0x64, b'R', b'e', b'a', b'd', 0x62, b'{', b'}']);
+        assert_eq!(decode::<RequestV1>(&by_hand).unwrap(), Decoded::Skipped);
+        assert_eq!(decode::<Request>(&by_hand).unwrap(), Decoded::Message(Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() }));
+    }
+
+    /// `ToolOutput` as the build before `job_info` sent it.
+    #[derive(Encode, Decode, Debug)]
+    struct ToolOutputV1 {
+        #[n(0)]
+        blocks: Vec<Block>,
+        #[n(1)]
+        is_error: bool,
+        #[n(2)]
+        #[cbor(with = "id_opt")]
+        job: Option<JobId>,
+    }
+
+    #[test]
+    fn a_tool_output_without_job_info_has_none() {
+        let bytes = minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: Some(id(3)) }).unwrap();
+        assert_eq!(decode::<ToolOutput>(&bytes).unwrap(), Decoded::Message(ToolOutput { job: Some(id(3)), ..ToolOutput::text("done") }));
+        // And one without either is written as before.
+        assert_eq!(encode(&ToolOutput::text("done")), minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: None }).unwrap());
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    struct MachineStatusV1 {
+        #[n(0)]
+        kapelle: String,
+        #[n(1)]
+        os: String,
+        #[n(2)]
+        cpus: u32,
+        #[n(3)]
+        lingering: bool,
+    }
+
+    #[test]
+    fn a_status_without_gpus_has_none() {
+        let bytes = minicbor::to_vec(MachineStatusV1 { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true }).unwrap();
+        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![] }));
     }
 
     #[test]

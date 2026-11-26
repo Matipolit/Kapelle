@@ -1,0 +1,473 @@
+[
+ {
+  "name": "edit-success",
+  "setup": {
+   "files": {
+    "ok.txt": "alpha\nbeta\ngamma\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/ok.txt"
+    },
+    "output": "1\talpha\n2\tbeta\n3\tgamma\n4\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/ok.txt",
+     "old_string": "beta",
+     "new_string": "BETA"
+    },
+    "output": "The file $DIR/ok.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/ok.txt",
+     "old_string": "gamma",
+     "new_string": "GAMMA"
+    },
+    "output": "The file $DIR/ok.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "ok.txt": "alpha\nBETA\nGAMMA\n"
+   }
+  }
+ },
+ {
+  "name": "edit-not-found",
+  "setup": {
+   "files": {
+    "nf.txt": "alpha\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/nf.txt"
+    },
+    "output": "1\talpha\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/nf.txt",
+     "old_string": "delta",
+     "new_string": "DELTA"
+    },
+    "output": "<tool_use_error>String to replace not found in file.\nString: delta</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {
+    "nf.txt": "alpha\n"
+   }
+  }
+ },
+ {
+  "name": "edit-found-twice",
+  "setup": {
+   "files": {
+    "dup.txt": "x = 1\nx = 1\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/dup.txt"
+    },
+    "output": "1\tx = 1\n2\tx = 1\n3\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/dup.txt",
+     "old_string": "x = 1",
+     "new_string": "x = 2"
+    },
+    "output": "<tool_use_error>Found 2 matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: x = 1</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {
+    "dup.txt": "x = 1\nx = 1\n"
+   }
+  }
+ },
+ {
+  "name": "edit-replace-all",
+  "setup": {
+   "files": {
+    "many.txt": "a b a c a\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/many.txt"
+    },
+    "output": "1\ta b a c a\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": true,
+     "file_path": "$DIR/many.txt",
+     "old_string": "a",
+     "new_string": "z"
+    },
+    "output": "The file $DIR/many.txt has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "many.txt": "z b z c z\n"
+   }
+  }
+ },
+ {
+  "name": "edit-not-read",
+  "setup": {
+   "files": {
+    "unread.txt": "alpha\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/unread.txt",
+     "old_string": "alpha",
+     "new_string": "ALPHA"
+    },
+    "output": "The file $DIR/unread.txt has been updated successfully.",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "unread.txt": "ALPHA\n"
+   }
+  }
+ },
+ {
+  "name": "edit-changed-on-disk",
+  "setup": {
+   "files": {
+    "moving.txt": "one\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/moving.txt"
+    },
+    "output": "1\tone\n2\t",
+    "is_error": false
+   },
+   {
+    "disk": {
+     "files": {
+      "moving.txt": "one\ntwo\n"
+     }
+    }
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/moving.txt",
+     "old_string": "one",
+     "new_string": "ONE"
+    },
+    "output": "The file $DIR/moving.txt has been updated successfully. (note: the file had been modified on disk since you last read it — the edit applied cleanly, but the file contains other changes not in your context. Read it before edits that depend on surrounding content.)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "moving.txt": "ONE\ntwo\n"
+   }
+  }
+ },
+ {
+  "name": "edit-touched-only",
+  "setup": {
+   "files": {
+    "touched.txt": "one\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/touched.txt"
+    },
+    "output": "1\tone\n2\t",
+    "is_error": false
+   },
+   {
+    "disk": {
+     "touch": [
+      "touched.txt"
+     ]
+    }
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/touched.txt",
+     "old_string": "one",
+     "new_string": "ONE"
+    },
+    "output": "The file $DIR/touched.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "touched.txt": "ONE\n"
+   }
+  }
+ },
+ {
+  "name": "edit-same-strings",
+  "setup": {
+   "files": {
+    "same.txt": "alpha\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/same.txt"
+    },
+    "output": "1\talpha\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/same.txt",
+     "old_string": "alpha",
+     "new_string": "alpha"
+    },
+    "output": "<tool_use_error>No changes to make: old_string and new_string are exactly the same.</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {
+    "same.txt": "alpha\n"
+   }
+  }
+ },
+ {
+  "name": "edit-create-with-empty-old",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/created.txt",
+     "old_string": "",
+     "new_string": "made by Edit\n"
+    },
+    "output": "The file $DIR/created.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "created.txt": "made by Edit\n"
+   }
+  }
+ },
+ {
+  "name": "edit-empty-old-on-existing",
+  "setup": {
+   "files": {
+    "full.txt": "alpha\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/full.txt"
+    },
+    "output": "1\talpha\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/full.txt",
+     "old_string": "",
+     "new_string": "x"
+    },
+    "output": "<tool_use_error>Cannot create new file - file already exists.</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {
+    "full.txt": "alpha\n"
+   }
+  }
+ },
+ {
+  "name": "edit-empty-old-on-empty-file",
+  "setup": {
+   "files": {
+    "blank.txt": ""
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/blank.txt"
+    },
+    "output": "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/blank.txt",
+     "old_string": "",
+     "new_string": "now full\n"
+    },
+    "output": "The file $DIR/blank.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "blank.txt": "now full\n"
+   }
+  }
+ },
+ {
+  "name": "edit-missing-file",
+  "setup": {
+   "files": {}
+  },
+  "steps": [
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/absent.txt",
+     "old_string": "a",
+     "new_string": "b"
+    },
+    "output": "<tool_use_error>File does not exist. Note: your current working directory is $DIR.</tool_use_error>",
+    "is_error": true
+   }
+  ],
+  "after": {
+   "files": {}
+  }
+ },
+ {
+  "name": "edit-relative-path",
+  "setup": {
+   "files": {
+    "rel-edit.txt": "alpha\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/rel-edit.txt"
+    },
+    "output": "1\talpha\n2\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "rel-edit.txt",
+     "old_string": "alpha",
+     "new_string": "ALPHA"
+    },
+    "output": "The file rel-edit.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "rel-edit.txt": "ALPHA\n"
+   }
+  }
+ },
+ {
+  "name": "edit-crlf",
+  "setup": {
+   "files": {
+    "crlf-edit.txt": "one\r\ntwo\r\nthree\r\n"
+   }
+  },
+  "steps": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "$DIR/crlf-edit.txt"
+    },
+    "output": "1\tone\n2\ttwo\n3\tthree\n4\t",
+    "is_error": false
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "replace_all": false,
+     "file_path": "$DIR/crlf-edit.txt",
+     "old_string": "one\ntwo",
+     "new_string": "one\nTWO"
+    },
+    "output": "The file $DIR/crlf-edit.txt has been updated successfully. (file state is current in your context — no need to Read it back)",
+    "is_error": false
+   }
+  ],
+  "after": {
+   "files": {
+    "crlf-edit.txt": "one\r\nTWO\r\nthree\r\n"
+   }
+  }
+ }
+]

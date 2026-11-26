@@ -303,7 +303,7 @@ mod tests {
     }
 
     fn queued(thread: Id, text: &str, at: Ts) -> QueuedMessage {
-        QueuedMessage { id: Id::new(), thread, text: text.into(), held: false, created_at: at }
+        QueuedMessage { id: Id::new(), thread, text: text.into(), held: false, created_at: at, note: None }
     }
 
     /// A store with one project and one thread in it.

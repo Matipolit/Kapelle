@@ -1,0 +1,474 @@
+//! Jobs on other machines in the threads that started them. A thread with a job running there is
+//! working; when the job ends, the thread is told with a note, as Claude Code's own background
+//! shells tell it: the note goes through the thread's queue like a message, and wakes the agent.
+//! A foreground command whose call Claude Code gave up on is told of the same way when it ends.
+//! Stop kills the thread's foreground commands there, never its jobs.
+//!
+//! What is known of the jobs comes from three places: the answer to each Bash call (which says how
+//! its job stands), the machine's word when a job ends, and its list of jobs each time it connects,
+//! for the jobs that ended while it was away.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::Service;
+use super::machines::Asked;
+use crate::model::{Id, Ts};
+use crate::remote::wire::{CallId, JobId, JobInfo, JobStatus, Outcome, Reply, Request};
+
+/// Jobs that end this close to the first one share its note.
+const GATHER: Duration = Duration::from_secs(2);
+/// How many of a job's last lines its note gives.
+const NOTE_LINES: usize = 20;
+/// How much of the end of a job's output is read for them.
+const TAIL_BYTES: u64 = 64 * 1024;
+/// How many of the jobs seen to end are remembered, for news of them that comes late another way.
+const ENDED_KEPT: usize = 64;
+/// The `kapelle` tool whose calls are commands.
+const BASH: &str = "Bash";
+
+#[derive(Default)]
+pub(super) struct RemoteJobs {
+    /// The `kapelle` tool calls sent and not ended.
+    calls: HashMap<CallId, Call>,
+    /// The jobs threads have running on other machines.
+    running: HashMap<JobId, Running>,
+    /// The last jobs seen to end, newest last.
+    ended: VecDeque<JobId>,
+    /// The notes being put together, by thread.
+    notes: HashMap<Id, Note>,
+    /// Each machine's jobs, being listed since it connected.
+    listings: HashMap<String, Listing>,
+}
+
+struct Call {
+    thread: Id,
+    name: String,
+    /// The user stopped the thread: how it ends isn't news.
+    stopped: bool,
+}
+
+struct Running {
+    thread: Id,
+    machine: String,
+    info: JobInfo,
+}
+
+/// The jobs a thread is about to be told of.
+struct Note {
+    machine: String,
+    /// When jobs stop joining it; `None` once past.
+    until: Option<Instant>,
+    jobs: Vec<Ended>,
+}
+
+struct Ended {
+    info: JobInfo,
+    /// Its output's end, once read.
+    tail: Option<Vec<u8>>,
+}
+
+struct Listing {
+    call: CallId,
+    since: Ts,
+    page: u32,
+    /// The jobs running there when it began.
+    before: Vec<JobId>,
+    seen: HashSet<JobId>,
+}
+
+impl Service {
+    pub(super) fn tool_call_started(&mut self, thread: Id, call: CallId, name: String) {
+        self.remote_jobs.calls.insert(call, Call { thread, name, stopped: false });
+        // Its machine was refused after the call was routed: it would wait for good.
+        if let Some(machine) = self.machine_of(thread)
+            && let Some(reason) = self.machine_refused(&machine).map(str::to_owned)
+            && let Ok(link) = self.link_named(&machine)
+        {
+            link.fail(call, reason);
+        }
+    }
+
+    /// The `kapelle` tool calls waiting for the machine named `machine`.
+    pub(super) fn pc_tool_calls(&self, machine: &str) -> Vec<CallId> {
+        self.remote_jobs.calls.iter().filter(|(_, call)| self.machine_of(call.thread).as_deref() == Some(machine)).map(|(id, _)| *id).collect()
+    }
+
+    /// A `kapelle` tool call ended. A Bash call's job may run on; or, if Claude Code wasn't there
+    /// for the answer any more, its end is told in a note.
+    pub(super) fn tool_call_ended(&mut self, thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool) {
+        let Some(Call { name, stopped, .. }) = self.remote_jobs.calls.remove(&call) else { return };
+        let job = match &outcome {
+            Some(Outcome::Done(Reply::Tool(output))) if name == BASH => output.job_info.as_deref().cloned(),
+            _ => None,
+        };
+        match job {
+            Some(info) if info.status == JobStatus::Running => self.pc_job_running(thread, info),
+            Some(info) if !delivered && !stopped => {
+                let Some(machine) = self.machine_of(thread) else { return };
+                self.note_due(thread, &machine, info);
+            }
+            _ if !delivered => {
+                let answered = if outcome.is_some() { "answered" } else { "given up" };
+                log::info!("mcp: {name} of thread {thread} ended, {answered}, after Claude Code stopped waiting for it");
+            }
+            _ => {}
+        }
+    }
+
+    /// The user stopped `thread`: its commands running on another machine are stopped there. Its
+    /// jobs go on.
+    pub(super) fn stop_pc_calls(&mut self, thread: Id) {
+        let mut stopping = Vec::new();
+        for (id, call) in &mut self.remote_jobs.calls {
+            if call.thread == thread && call.name == BASH && !call.stopped {
+                call.stopped = true;
+                stopping.push(*id);
+            }
+        }
+        if stopping.is_empty() {
+            return;
+        }
+        let machine = self.threads.get(&thread).and_then(|known| self.remote_project(known.project)).map(|project| project.machine);
+        match machine.map(|machine| self.link(machine)) {
+            Some(Ok(link)) => stopping.into_iter().for_each(|call| link.cancel(call)),
+            Some(Err(err)) => log::warn!("couldn't stop the commands of thread {thread}: {err}"),
+            None => {}
+        }
+    }
+
+    /// The name of the machine the session with `token` works on, if it isn't connected.
+    pub(super) fn machine_away(&self, token: &str) -> Option<String> {
+        let machine = self.machine_of(*self.mcp_tokens.get(token)?)?;
+        (!self.machine_connected(&machine)).then_some(machine)
+    }
+
+    /// The name of the machine `thread`'s project is on, if it isn't this one.
+    pub(super) fn machine_of(&self, thread: Id) -> Option<String> {
+        self.remote_machine_of(self.threads.get(&thread)?.project)
+    }
+
+    /// `thread` has `info` running on its machine.
+    fn pc_job_running(&mut self, thread: Id, info: JobInfo) {
+        // Its end came first, by the other way.
+        if self.remote_jobs.ended.contains(&info.id) {
+            return;
+        }
+        let Some(machine) = self.machine_of(thread) else { return };
+        self.remote_jobs.running.insert(info.id, Running { thread, machine, info });
+        self.count_jobs(thread);
+    }
+
+    /// The machine named `machine` says `info` ended.
+    pub(super) fn pc_job_ended(&mut self, machine: &str, info: JobInfo) {
+        let ended = &mut self.remote_jobs.ended;
+        // Heard of already: by the other way (its machine's list, or a late answer's end).
+        if ended.contains(&info.id) {
+            return;
+        }
+        if ended.len() == ENDED_KEPT {
+            ended.pop_front();
+        }
+        ended.push_back(info.id);
+        if let Some(running) = self.remote_jobs.running.remove(&info.id) {
+            self.count_jobs(running.thread);
+        }
+        // A foreground command's end is its call's answer.
+        if let Some(thread) = info.thread.filter(|_| !info.foreground) {
+            self.note_due(thread, machine, info);
+        }
+    }
+
+    /// How many jobs each thread has running changed: the sidebar and the settings are told.
+    fn count_jobs(&mut self, thread: Id) {
+        let count = self.remote_jobs.running.values().filter(|running| running.thread == thread).count() as u32;
+        if count > 0 {
+            self.live.entry(thread).or_default().pc_jobs = count;
+        } else if let Some(live) = self.live.get_mut(&thread) {
+            live.pc_jobs = 0;
+        }
+        self.sidebar_dirty = true;
+        self.emit_machines();
+    }
+
+    /// How many jobs the threads have running on the machine named `machine`.
+    pub(super) fn jobs_running_on(&self, machine: &str) -> u32 {
+        self.remote_jobs.running.values().filter(|running| running.machine == machine).count() as u32
+    }
+
+    /// `thread` is gone, and with it what is known of its jobs.
+    pub(super) fn forget_jobs_of(&mut self, thread: Id) {
+        self.remote_jobs.notes.remove(&thread);
+        let before = self.remote_jobs.running.len();
+        self.remote_jobs.running.retain(|_, running| running.thread != thread);
+        if self.remote_jobs.running.len() != before {
+            self.emit_machines();
+        }
+    }
+
+    // ---- Notes
+
+    /// `thread` is to be told that `info` ended on the machine named `machine`: in a note with the
+    /// other jobs that end soon after, once their output's ends are read.
+    fn note_due(&mut self, thread: Id, machine: &str, info: JobInfo) {
+        if !self.threads.contains_key(&thread) {
+            return;
+        }
+        let note = self.remote_jobs.notes.entry(thread).or_insert_with(|| Note { machine: machine.to_owned(), until: Some(Instant::now() + GATHER), jobs: Vec::new() });
+        if note.jobs.iter().any(|ended| ended.info.id == info.id) {
+            return;
+        }
+        let (job, from) = (info.id, info.output_bytes.saturating_sub(TAIL_BYTES));
+        note.jobs.push(Ended { info, tail: None });
+        let machine = note.machine.clone();
+        self.noting(thread, true);
+        match self.link_named(&machine) {
+            Ok(link) => {
+                let (call, outcome) = link.call(Request::ReadOutput { job, from, max: TAIL_BYTES as u32 });
+                self.ask(call, Asked::Tail { thread, job }, outcome);
+            }
+            Err(err) => {
+                log::warn!("couldn't read the end of job {job}'s output: {err}");
+                self.tail_read(thread, job, None);
+            }
+        }
+    }
+
+    /// The end of `job`'s output, or `None` if it couldn't be read.
+    pub(super) fn tail_read(&mut self, thread: Id, job: JobId, outcome: Option<Outcome>) {
+        let Some(note) = self.remote_jobs.notes.get_mut(&thread) else { return };
+        let Some(ended) = note.jobs.iter_mut().find(|ended| ended.info.id == job) else { return };
+        ended.tail = Some(match outcome {
+            Some(Outcome::Done(Reply::Output { bytes, .. })) => bytes.into(),
+            other => {
+                log::warn!("couldn't read the end of job {job}'s output: {other:?}");
+                Vec::new()
+            }
+        });
+        self.send_note(thread);
+    }
+
+    /// When the first note stops gathering jobs.
+    pub(super) fn note_deadline(&self) -> Option<Instant> {
+        self.remote_jobs.notes.values().filter_map(|note| note.until).min()
+    }
+
+    /// The notes done gathering jobs are sent, those whose output is read.
+    pub(super) fn gather_notes(&mut self, now: Instant) {
+        let mut done = Vec::new();
+        for (thread, note) in &mut self.remote_jobs.notes {
+            if note.until.is_some_and(|until| until <= now) {
+                note.until = None;
+                done.push(*thread);
+            }
+        }
+        for thread in done {
+            self.send_note(thread);
+        }
+    }
+
+    /// Queues `thread`'s note if it is done gathering jobs and has their output.
+    fn send_note(&mut self, thread: Id) {
+        let Some(note) = self.remote_jobs.notes.get(&thread) else { return };
+        if note.until.is_some() || note.jobs.iter().any(|ended| ended.tail.is_none()) {
+            return;
+        }
+        let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
+        let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
+        self.noting(thread, false);
+        self.enqueue_note(thread, note_title(&jobs), note_text(&jobs));
+    }
+
+    /// Whether `thread` has a note being put together: it is working meanwhile.
+    fn noting(&mut self, thread: Id, noting: bool) {
+        let live = self.live.entry(thread).or_default();
+        if live.noting != noting {
+            live.noting = noting;
+            self.sidebar_dirty = true;
+        }
+    }
+
+    // ---- After connecting
+
+    /// The machine named `machine` connected: its jobs are listed, for those that ended while it
+    /// was away, and those running there that this Kapelle doesn't know of yet.
+    pub(super) fn list_jobs(&mut self, machine: &str) {
+        let Ok(link) = self.link_named(machine) else { return };
+        let ours: Vec<&Running> = self.remote_jobs.running.values().filter(|running| running.machine == machine).collect();
+        // Every job known here ended after it started, by the machine's own clock.
+        let since = ours.iter().map(|running| running.info.started_at).min().unwrap_or(Ts::MAX);
+        let before = ours.iter().map(|running| running.info.id).collect();
+        let (call, outcome) = link.call(Request::ListJobs { ended_since: Some(since), page: Some(0) });
+        self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
+        if let Some(earlier) = self.remote_jobs.listings.insert(machine.to_owned(), Listing { call, since, page: 0, before, seen: HashSet::new() }) {
+            link.cancel(earlier.call);
+        }
+    }
+
+    /// A page of the jobs on the machine named `machine`.
+    pub(super) fn jobs_listed(&mut self, machine: &str, call: CallId, outcome: Option<Outcome>) {
+        if self.remote_jobs.listings.get(machine).is_none_or(|listing| listing.call != call) {
+            return;
+        }
+        let (jobs, more) = match outcome {
+            Some(Outcome::Done(Reply::Jobs { jobs, more })) => (jobs, more),
+            other => {
+                log::warn!("{machine} didn't list its jobs: {other:?}");
+                self.remote_jobs.listings.remove(machine);
+                return;
+            }
+        };
+        for info in jobs {
+            if let Some(listing) = self.remote_jobs.listings.get_mut(machine) {
+                listing.seen.insert(info.id);
+            }
+            let Some(thread) = info.thread.filter(|thread| self.threads.contains_key(thread)) else { continue };
+            let known = self.remote_jobs.running.contains_key(&info.id);
+            match info.status {
+                JobStatus::Running if !known && !info.foreground => self.pc_job_running(thread, info),
+                JobStatus::Running => {}
+                // It ended while the machine was away.
+                _ if known => self.pc_job_ended(machine, info),
+                _ => {}
+            }
+        }
+        if more {
+            let Ok(link) = self.link_named(machine) else { return };
+            let Some(listing) = self.remote_jobs.listings.get_mut(machine) else { return };
+            listing.page += 1;
+            let (call, outcome) = link.call(Request::ListJobs { ended_since: Some(listing.since), page: Some(listing.page) });
+            listing.call = call;
+            return self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
+        }
+        let Some(listing) = self.remote_jobs.listings.remove(machine) else { return };
+        // Gone from the machine's records: nothing more will be heard of them.
+        for job in listing.before.into_iter().filter(|job| !listing.seen.contains(job)) {
+            if let Some(running) = self.remote_jobs.running.remove(&job) {
+                log::warn!("{machine} no longer knows job {job}");
+                self.count_jobs(running.thread);
+            }
+        }
+    }
+}
+
+/// A note's title: ``job `{label}` ended, exit {code}, {duration}``, or how else it ended; for
+/// several, how many.
+fn note_title(jobs: &[(JobInfo, Vec<u8>)]) -> String {
+    match jobs {
+        [(info, _)] => {
+            let how = match info.status {
+                JobStatus::Exited { code, .. } => format!("ended, exit {code}"),
+                JobStatus::Killed { signal, .. } => format!("killed by signal {signal}"),
+                JobStatus::Lost { .. } => "lost".to_owned(),
+                JobStatus::EndedUnknown { .. } | JobStatus::Running => "ended".to_owned(),
+            };
+            format!("job `{}` {how}, {}", info.label, duration(ran_for(info)))
+        }
+        _ => format!("{} jobs ended", jobs.len()),
+    }
+}
+
+/// What the agent is told: of each job how it ended, its command and its last lines; then where
+/// the rest is.
+fn note_text(jobs: &[(JobInfo, Vec<u8>)]) -> String {
+    let mut parts: Vec<String> = jobs.iter().map(|(info, tail)| job_text(info, tail)).collect();
+    parts.push("Read the rest with the JobOutput tool.".to_owned());
+    parts.join("\n\n")
+}
+
+fn job_text(info: &JobInfo, tail: &[u8]) -> String {
+    let status = match info.status {
+        JobStatus::Exited { code, .. } => format!("exit {code}"),
+        JobStatus::Killed { signal, .. } => format!("killed by signal {signal}"),
+        JobStatus::Lost { .. } => "lost".to_owned(),
+        JobStatus::EndedUnknown { .. } | JobStatus::Running => "exit status unknown".to_owned(),
+    };
+    let head = format!("Job `{}` ({}) ended: {status}, after {}. Command: {}", info.label, info.id, duration(ran_for(info)), info.command);
+    let text = String::from_utf8_lossy(tail);
+    let lines: Vec<&str> = text.lines().collect();
+    let lines = &lines[lines.len().saturating_sub(NOTE_LINES)..];
+    if lines.is_empty() {
+        return head;
+    }
+    // Longer than any run of backticks in the output, so none of it closes the block.
+    let longest = lines.iter().flat_map(|line| line.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{head}\nLast {} lines of output:\n{fence}\n{}\n{fence}", lines.len(), lines.join("\n"))
+}
+
+/// How long a job ran, in milliseconds.
+fn ran_for(info: &JobInfo) -> Ts {
+    let end = match info.status {
+        JobStatus::Exited { ended_at, .. } | JobStatus::Killed { ended_at, .. } | JobStatus::EndedUnknown { ended_at } => ended_at,
+        JobStatus::Lost { noticed_at } => noticed_at,
+        JobStatus::Running => info.started_at,
+    };
+    end - info.started_at
+}
+
+/// `{s} s` under a minute, `{m} min` under an hour, `{h} h {m} min` from then on.
+fn duration(ms: Ts) -> String {
+    let seconds = ms.max(0) / 1000;
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds / 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(status: JobStatus) -> JobInfo {
+        let id = Id(uuid::Uuid::from_bytes([7; 16]));
+        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false }
+    }
+
+    #[test]
+    fn durations() {
+        let cases = [(0, "0 s"), (59_999, "59 s"), (60_000, "1 min"), (3_599_999, "59 min"), (3_600_000, "1 h 0 min"), ((3 * 3600 + 12 * 60 + 5) * 1000, "3 h 12 min"), (-5, "0 s")];
+        for (ms, said) in cases {
+            assert_eq!(duration(ms), said, "{ms}");
+        }
+    }
+
+    #[test]
+    fn a_title_says_how_its_job_ended() {
+        let title = |status| note_title(&[(info(status), Vec::new())]);
+        assert_eq!(title(JobStatus::Exited { code: 0, ended_at: 1_000 + 11_520_000 }), "job `train` ended, exit 0, 3 h 12 min");
+        assert_eq!(title(JobStatus::Killed { signal: 9, ended_at: 61_000 }), "job `train` killed by signal 9, 1 min");
+        assert_eq!(title(JobStatus::Lost { noticed_at: 3_000 }), "job `train` lost, 2 s");
+        assert_eq!(title(JobStatus::EndedUnknown { ended_at: 1_000 }), "job `train` ended, 0 s");
+        let two = [(info(JobStatus::Lost { noticed_at: 1 }), Vec::new()), (info(JobStatus::Lost { noticed_at: 1 }), Vec::new())];
+        assert_eq!(note_title(&two), "2 jobs ended");
+    }
+
+    #[test]
+    fn the_text_gives_the_last_twenty_lines() {
+        let output: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+        let job = info(JobStatus::Exited { code: 2, ended_at: 4_000 });
+        let lines: Vec<String> = (6..=25).map(|n| format!("line {n}")).collect();
+        let want = format!(
+            "Job `train` ({}) ended: exit 2, after 3 s. Command: make train\nLast 20 lines of output:\n```\n{}\n```\n\nRead the rest with the JobOutput tool.",
+            job.id,
+            lines.join("\n")
+        );
+        assert_eq!(note_text(&[(job, output.into_bytes())]), want);
+    }
+
+    #[test]
+    fn output_with_fences_gets_a_longer_one() {
+        let text = note_text(&[(info(JobStatus::Exited { code: 0, ended_at: 1_000 }), b"a\n````\nb".to_vec())]);
+        assert!(text.contains("Last 3 lines of output:\n`````\na\n````\nb\n`````\n"), "{text}");
+    }
+
+    #[test]
+    fn a_job_with_no_output_says_only_how_it_ended() {
+        let job = info(JobStatus::Exited { code: 0, ended_at: 1_000 });
+        let want = format!("Job `train` ({}) ended: exit 0, after 0 s. Command: make train\n\nRead the rest with the JobOutput tool.", job.id);
+        assert_eq!(note_text(&[(job, Vec::new())]), want);
+    }
+}

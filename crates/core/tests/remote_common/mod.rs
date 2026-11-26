@@ -6,23 +6,24 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kapelle_core::config::Paths;
-use kapelle_core::model::Id;
+use kapelle_core::config::{MachineConfig, Paths};
+use kapelle_core::model::{Id, Ts};
 use kapelle_core::remote::PROTOCOL_VERSION;
 use kapelle_core::remote::frame::{read_frame, write_frame};
 use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
 use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::sync::{oneshot, watch};
+use tokio::task::{JoinHandle, LocalSet};
 use tokio::time::{Instant, sleep, timeout};
 
 /// The machine id every test service has.
@@ -53,6 +54,47 @@ pub fn start_service(dir: &Path) -> (Paths, JoinHandle<()>) {
         }
     });
     (paths, handle)
+}
+
+/// A clock the test moves.
+pub struct TestClock(pub AtomicI64);
+
+impl TestClock {
+    pub fn at(now: Ts) -> Arc<TestClock> {
+        Arc::new(TestClock(AtomicI64::new(now)))
+    }
+
+    pub fn set(&self, now: Ts) {
+        self.0.store(now, Ordering::SeqCst);
+    }
+
+    pub fn advance(&self, by: Ts) {
+        self.0.fetch_add(by, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Ts {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Waits up to 5 s for a stopped service's lock to be free. A child another test has just forked
+/// holds a copy of every descriptor until it execs, the lock's among them, so a service started at
+/// once after another was aborted can find the profile still taken.
+pub async fn lock_released(paths: &Paths) {
+    use std::os::fd::AsRawFd;
+    let started = Instant::now();
+    loop {
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(paths.remote_lock()).expect("the lock file opens");
+        // SAFETY: flock on a descriptor this function owns; closing it lets go of the lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "the stopped service's lock is still held");
+        drop(file);
+        sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// A new call id that every test can tell apart.
@@ -241,8 +283,8 @@ pub async fn running_pid(paths: &Paths) -> i32 {
     let started = Instant::now();
     loop {
         let store = JobStore::open(&paths.remote_database()).expect("the service's store opens");
-        if let Some((_, Some((pid, _)))) = store.running().into_iter().next() {
-            return pid;
+        if let Some((_, Some(process))) = store.running().into_iter().next() {
+            return process.pid;
         }
         assert!(started.elapsed() < Duration::from_secs(5), "no job started");
         drop(store);
@@ -256,5 +298,135 @@ pub fn kill_group(pgid: i32) {
     // SAFETY: a signal to a test job's own process group.
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+/// A PC's service on a thread of its own, in a folder of its own, until dropped: the laptop's
+/// service tests reach it in-process.
+pub struct Pc {
+    pub dir: tempfile::TempDir,
+    pub paths: Paths,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Pc {
+    /// A PC whose machine id is `machine`.
+    pub fn start(machine: Id) -> Pc {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ServerConfig::new(paths_in(dir.path()), machine);
+        let paths = config.paths.clone();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            LocalSet::new().block_on(&runtime, async move {
+                let service = spawn_service(config);
+                let _ = stopped.await;
+                service.abort();
+            });
+        });
+        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
+    }
+
+    /// A folder on the PC, made, by its real path.
+    pub fn folder(&self, name: &str) -> PathBuf {
+        let folder = self.dir.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    /// Reaches this PC as the machine whose ssh destination is `pc`.
+    pub fn dialer(&self) -> Dialer {
+        let cut = Cut::new(&self.paths);
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(cut.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, but only while open: a dial made
+/// while closed waits until it opens.
+pub struct Gate {
+    pub cut: Arc<Cut>,
+    open: watch::Sender<bool>,
+}
+
+impl Gate {
+    pub fn new(pc: &Pc) -> Arc<Gate> {
+        Arc::new(Gate { cut: Cut::new(&pc.paths), open: watch::Sender::new(true) })
+    }
+
+    pub fn open(&self) {
+        self.open.send_replace(true);
+    }
+
+    pub fn close(&self) {
+        self.open.send_replace(false);
+    }
+
+    pub fn dialer(self: &Arc<Gate>) -> Dialer {
+        let gate = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(gate.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Gate {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let mut open = self.open.subscribe();
+        let cut = self.cut.clone();
+        Box::pin(async move {
+            let _ = open.wait_for(|open| *open).await;
+            cut.dial().await
+        })
+    }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, until `to` sends it to another PC:
+/// the machine answering as another computer than before.
+pub struct Swap(Mutex<Arc<Cut>>);
+
+impl Swap {
+    pub fn new(pc: &Pc) -> Arc<Swap> {
+        Arc::new(Swap(Mutex::new(Cut::new(&pc.paths))))
+    }
+
+    /// Cuts the connection there is, and dials `pc` from then on.
+    pub fn to(&self, pc: &Pc) {
+        let before = std::mem::replace(&mut *self.0.lock().unwrap(), Cut::new(&pc.paths));
+        before.cut();
+    }
+
+    pub fn dialer(self: &Arc<Swap>) -> Dialer {
+        let swap = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(swap.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Swap {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let cut = self.0.lock().unwrap().clone();
+        cut.dial()
     }
 }

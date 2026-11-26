@@ -110,7 +110,7 @@ fn projects_get_distinct_colours_that_can_be_changed() {
     let h = Harness::new("turn");
     let second = h.project_dir().with_file_name("second");
     std::fs::create_dir(&second).unwrap();
-    h.send(Command::AddProject { path: second, profile: None });
+    h.send(Command::AddProject { path: second, profile: None, machine: None });
     let projects = loop {
         let (projects, _) = h.sidebar();
         if projects.len() == 2 {

@@ -9,7 +9,36 @@ const SHOWN_BYTES: usize = 200;
 
 /// A message on one line, with long byte strings shortened to `<N bytes>`.
 pub fn describe<T: Debug>(msg: &T) -> String {
-    shorten(&format!("{msg:?}"))
+    shorten(&cut_tool_input(&format!("{msg:?}")))
+}
+
+/// A tool call's input is shown to this many characters.
+const SHOWN_INPUT: usize = 200;
+
+/// Cuts the `input` of a `Tool` request to `SHOWN_INPUT` characters, marking the cut with `…`.
+fn cut_tool_input(line: &str) -> String {
+    const OPEN: &str = "input: \"";
+    let Some(at) = line.find(OPEN).filter(|_| line.contains("Tool {")) else { return line.to_owned() };
+    let start = at + OPEN.len();
+    // The Debug string ends at the first quote not escaped by a backslash.
+    let mut escaped = false;
+    let mut end = line.len();
+    for (i, c) in line[start..].char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => {
+                end = start + i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let body = &line[start..end];
+    match body.char_indices().nth(SHOWN_INPUT) {
+        Some((cut, _)) => format!("{}{}…{}", &line[..start], &body[..cut], &line[end..]),
+        None => line.to_owned(),
+    }
 }
 
 fn shorten(line: &str) -> String {
@@ -32,6 +61,40 @@ fn shorten(line: &str) -> String {
             out.push_str(&rest[at..at + OPEN.len() + end + 2]);
         }
         rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    images_as_text(&out)
+}
+
+/// `Image { mime: "image/png", data: <N bytes> }` (or the list, if short) as `<image/png, N bytes>`.
+fn images_as_text(line: &str) -> String {
+    const OPEN: &str = "Image { mime: \"";
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + OPEN.len()..];
+        let parsed = after.split_once("\", data: ").and_then(|(mime, tail)| {
+            let (count, tail) = if let Some(t) = tail.strip_prefix('<') {
+                let (n, t) = t.split_once(" bytes> }")?;
+                (n.parse::<usize>().ok()?, t)
+            } else {
+                let t = tail.strip_prefix("ByteVec([")?;
+                let (list, t) = t.split_once("]) }")?;
+                (if list.trim().is_empty() { 0 } else { list.split(',').count() }, t)
+            };
+            Some((format!("<{mime}, {count} bytes>"), tail))
+        });
+        match parsed {
+            Some((text, tail)) => {
+                out.push_str(&text);
+                rest = tail;
+            }
+            None => {
+                out.push_str(OPEN);
+                rest = after;
+            }
+        }
     }
     out.push_str(rest);
     out
@@ -87,7 +150,7 @@ mod tests {
     use minicbor::bytes::ByteVec;
     use crate::model::Id;
     use crate::remote::PROTOCOL_VERSION;
-    use crate::remote::wire::{Outcome, Reply, Request, encode};
+    use crate::remote::wire::{Block, Outcome, Reply, Request, ToolOutput, encode};
 
     fn framed(body: Vec<u8>) -> Vec<u8> {
         let mut out = (body.len() as u32).to_be_bytes().to_vec();
@@ -106,6 +169,25 @@ mod tests {
         assert!(lines[0].contains("Hello"));
         assert!(lines[1].contains("Ping"));
         assert!(lines[2].contains("Pong"));
+    }
+
+    #[test]
+    fn a_tool_input_is_cut_and_images_are_named() {
+        let input = format!("{{\"text\":\"{}\"}}", "x".repeat(500));
+        let request = Request::Tool { session: Id::new(), dir: "/w".into(), name: "Write".into(), input };
+        let line = describe(&request);
+        assert!(line.len() < 400, "{line}");
+        assert!(line.contains(&"x".repeat(150)), "{line}");
+        assert!(line.contains("name: \"Write\""), "{line}");
+        let short = describe(&Request::Tool { session: Id::new(), dir: "/w".into(), name: "Read".into(), input: "{\"a\":1}".into() });
+        assert!(short.contains("input: \"{\\\"a\\\":1}\""), "{short}");
+
+        let image = Reply::Tool(ToolOutput { blocks: vec![Block::Text("see".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![7u8; 1234]) }], is_error: false, job: None, job_info: None });
+        let line = describe(&image);
+        assert!(line.contains("<image/png, 1234 bytes>"), "{line}");
+        assert!(!line.contains("ByteVec"), "{line}");
+        let small = describe(&Reply::Tool(ToolOutput { blocks: vec![Block::Image { mime: "image/gif".into(), data: ByteVec::from(vec![1u8, 2]) }], is_error: false, job: None, job_info: None }));
+        assert!(small.contains("<image/gif, 2 bytes>"), "{small}");
     }
 
     #[test]

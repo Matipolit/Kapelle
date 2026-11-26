@@ -1,8 +1,8 @@
 //! The binary's remote modes, end to end: `--check-machine` through a fake ssh that runs
-//! `kapelle --serve` here, which starts `kapelle --remote-service`.
+//! `kapelle --serve` here, which starts `kapelle --remote-service`; and `--mcp-bridge`.
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -176,4 +176,108 @@ fn serve_ends_when_the_service_goes_away_though_its_input_stays_open() {
     // The service needs a moment to see the signal and close its connections.
     assert!(took < Duration::from_millis(1500), "--serve took {took:?} to end");
     assert!(status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn mcp_bridge_relays() {
+    let env = Env::new();
+    // Stands in for the service: it echoes what the bridge sends.
+    let socket = env.dir.path().join("mcp.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = env
+        .kapelle(&["--mcp-bridge", socket.to_str().unwrap(), "f00d"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (line, lines) = std::sync::mpsc::channel();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        while stdout.read_line(&mut text).is_ok_and(|read| read > 0) {
+            let _ = line.send(std::mem::take(&mut text));
+        }
+    });
+    let started = Instant::now();
+    let mut service = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && started.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(10)),
+            Err(err) => panic!("the bridge never connected: {err}"),
+        }
+    };
+    service.set_nonblocking(false).unwrap();
+    service.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut from_bridge = BufReader::new(service.try_clone().unwrap());
+    let mut read = || {
+        let mut text = String::new();
+        from_bridge.read_line(&mut text).unwrap();
+        text
+    };
+    assert_eq!(read(), "f00d\n");
+    // Claude Code to the service, and the service's answer back.
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+    stdin.write_all(request.as_bytes()).unwrap();
+    let got = read();
+    assert_eq!(got, request);
+    service.write_all(got.as_bytes()).unwrap();
+    assert_eq!(lines.recv_timeout(Duration::from_secs(10)).as_deref(), Ok(request));
+    // The service may speak first.
+    service.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n").unwrap();
+    assert_eq!(lines.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n"));
+    // Claude Code closing its end ends the bridge, cleanly.
+    drop(stdin);
+    let closed = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(closed.elapsed() < Duration::from_secs(5), "the bridge still runs 5 s after its input closed");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(status.success(), "{status}: {stderr}");
+    assert_eq!(read(), "", "the bridge's connection is still open");
+}
+
+#[test]
+fn mcp_bridge_ends_with_the_service_though_its_input_stays_open() {
+    let env = Env::new();
+    let socket = env.dir.path().join("mcp.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut child = env.kapelle(&["--mcp-bridge", socket.to_str().unwrap(), "f00d"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // Kept open and never written to, as Claude Code's would be.
+    let stdin = child.stdin.take().unwrap();
+    let (service, _) = listener.accept().unwrap();
+    let mut token = String::new();
+    BufReader::new(&service).read_line(&mut token).unwrap();
+    assert_eq!(token, "f00d\n");
+    // Kapelle quits.
+    drop(service);
+    let closed = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(closed.elapsed() < Duration::from_secs(5), "the bridge still runs 5 s after the service closed its connection");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(status.success(), "{status}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn mcp_bridge_without_kapelle_says_so() {
+    let env = Env::new();
+    let socket = env.dir.path().join("mcp.sock");
+    let output = env.check(&mut env.kapelle(&["--mcp-bridge", socket.to_str().unwrap(), "f00d"]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("Kapelle's tools at {}: ", socket.display())), "{stderr}");
 }

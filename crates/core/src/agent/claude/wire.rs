@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
+use crate::agent::remote::TOOL_PREFIX;
 use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome};
 use crate::model::{
     ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
@@ -30,6 +31,8 @@ pub struct Translator {
     streaming: Vec<Streaming>,
     /// Tool calls waiting for their result, by tool use id.
     tools: HashMap<String, ItemBody>,
+    /// What those of them that are `kapelle` file changes change.
+    changes: HashMap<String, Change>,
     /// The ids of calls to `ASK_TOOL`.
     asks: HashSet<String>,
     /// Requests waiting for the user, by request id: the tool's input.
@@ -67,6 +70,7 @@ impl Translator {
             interrupted: false,
             streaming: Vec::new(),
             tools: HashMap::new(),
+            changes: HashMap::new(),
             asks: HashSet::new(),
             requests: HashMap::new(),
             unstreamed: 0,
@@ -298,6 +302,9 @@ impl Translator {
                         removed: None,
                     };
                     self.tools.insert(call.to_string(), body.clone());
+                    if let Some(change) = kapelle_change(name, &block["input"]) {
+                        self.changes.insert(call.to_string(), change);
+                    }
                     out.push(AgentEvent::ItemStarted { key: call.to_string(), parent: parent.clone(), body });
                 }
                 _ => {}
@@ -352,16 +359,19 @@ impl Translator {
                 continue;
             }
             let Some(ItemBody::ToolCall { tool, title, input, .. }) = self.tools.remove(call) else { continue };
-            let (added, removed) = match changed_lines(&event["tool_use_result"]) {
-                Some((added, removed)) if tool == ToolKind::FileChange => (Some(added), Some(removed)),
+            let change = self.changes.remove(call);
+            let failed = block["is_error"].as_bool() == Some(true);
+            let output = result_text(&block["content"]);
+            let (added, removed) = match (changed_lines(&event["tool_use_result"]), change) {
+                (Some((added, removed)), _) if tool == ToolKind::FileChange => (Some(added), Some(removed)),
+                (_, Some(change)) if !failed => change.counts(&output),
                 _ => (None, None),
             };
-            let failed = block["is_error"].as_bool() == Some(true);
             let body = ItemBody::ToolCall {
                 tool,
                 title,
                 input,
-                output: cut(result_text(&block["content"]), MAX_OUTPUT_BYTES),
+                output: cut(output, MAX_OUTPUT_BYTES),
                 status: if failed { ToolStatus::Failed } else { ToolStatus::Done },
                 added,
                 removed,
@@ -382,22 +392,23 @@ impl Translator {
         };
         let input = &request["input"];
         self.requests.insert(id.to_string(), input.clone());
-        let body = if name == ASK_TOOL {
-            ItemBody::Question {
+        let key = format!("req:{id}");
+        if name == ASK_TOOL {
+            let body = ItemBody::Question {
                 request: id.to_string(),
                 questions: input["questions"].as_array().map(|all| all.iter().map(question).collect()).unwrap_or_default(),
                 state: RequestState::Pending,
                 answers: Default::default(),
-            }
-        } else {
-            ItemBody::Approval {
-                request: id.to_string(),
-                tool: name.to_string(),
-                summary: approval_summary(name, input),
-                state: ApprovalState::Pending,
-            }
+            };
+            return vec![AgentEvent::ItemStarted { key, parent: None, body }];
+        }
+        let body = ItemBody::Approval {
+            request: id.to_string(),
+            tool: name.to_string(),
+            summary: approval_summary(name, input),
+            state: ApprovalState::Pending,
         };
-        vec![AgentEvent::ItemStarted { key: format!("req:{id}"), parent: None, body }]
+        vec![AgentEvent::ApprovalAsked { key, body, input: input.clone() }]
     }
 
     /// The end of a turn.
@@ -518,7 +529,7 @@ fn result_text(content: &Value) -> String {
 /// the user says yes or no to. A command in full; for anything else what
 /// it is called with.
 fn approval_summary(name: &str, input: &Value) -> String {
-    let all = match (name, input["command"].as_str()) {
+    let all = match (name.strip_prefix(TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
         ("Bash", Some(command)) => command.to_string(),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
@@ -562,6 +573,44 @@ fn changed_lines(result: &Value) -> Option<(u32, u32)> {
     Some((added, removed))
 }
 
+/// What a `kapelle` file change changes, as far as its input says: Claude
+/// Code reports no patch for an MCP tool's call.
+enum Change {
+    /// Lines added and removed.
+    Edit(u32, u32),
+    /// The lines written.
+    Write(u32),
+}
+
+impl Change {
+    /// Lines added and removed, once the call succeeded with `output`. A
+    /// file written over had lines that aren't known here.
+    fn counts(&self, output: &str) -> (Option<u32>, Option<u32>) {
+        match *self {
+            Change::Edit(added, removed) => (Some(added), Some(removed)),
+            Change::Write(lines) if output.starts_with("File created successfully") => (Some(lines), Some(0)),
+            Change::Write(_) => (None, None),
+        }
+    }
+}
+
+/// For a call of a `kapelle` tool that changes a file, what it changes. All
+/// occurrences replaced: not known how many.
+fn kapelle_change(name: &str, input: &Value) -> Option<Change> {
+    match name.strip_prefix(TOOL_PREFIX)? {
+        "Edit" if input["replace_all"].as_bool() != Some(true) => {
+            let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+            let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+            // The lines at either end that it kept as they were aren't changes.
+            let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+            Some(Change::Edit((new.len() - start - end) as u32, (old.len() - start - end) as u32))
+        }
+        "Write" => Some(Change::Write(input["content"].as_str()?.lines().count() as u32)),
+        _ => None,
+    }
+}
+
 const INITIALIZE_ID: &str = "kapelle-initialize";
 
 /// The first line Claude Code is sent; its reply lists the models.
@@ -584,11 +633,15 @@ pub fn interrupt_line() -> String {
     json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}).to_string()
 }
 
-/// What kind of call this is and what to show for it.
+/// What kind of call this is and what to show for it. The `kapelle` tools,
+/// which run on another machine, show as Claude Code's own.
 pub fn describe_tool(name: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().unwrap_or("");
-    let (kind, title) = match name {
+    let ours = name.strip_prefix(TOOL_PREFIX);
+    let (kind, title) = match ours.unwrap_or(name) {
         "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
+        "JobOutput" | "JobStop" if ours.is_some() => (ToolKind::Command, field("job_id")),
+        "Jobs" if ours.is_some() => (ToolKind::Command, "jobs"),
         "Read" => (ToolKind::FileRead, field("file_path")),
         "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
         "NotebookEdit" => (ToolKind::FileChange, field("notebook_path")),
@@ -665,6 +718,7 @@ mod tests {
     fn started(events: &[AgentEvent]) -> impl Iterator<Item = (&str, Option<&str>, &ItemBody)> {
         events.iter().filter_map(|e| match e {
             AgentEvent::ItemStarted { key, parent, body } => Some((key.as_str(), parent.as_deref(), body)),
+            AgentEvent::ApprovalAsked { key, body, .. } => Some((key.as_str(), None, body)),
             _ => None,
         })
     }
@@ -675,7 +729,7 @@ mod tests {
         let mut bodies: HashMap<&str, &ItemBody> = HashMap::new();
         for event in events {
             match event {
-                AgentEvent::ItemStarted { key, body, .. } => {
+                AgentEvent::ItemStarted { key, body, .. } | AgentEvent::ApprovalAsked { key, body, .. } => {
                     assert!(!bodies.contains_key(key.as_str()), "{key} started twice");
                     order.push(key);
                     bodies.insert(key, body);
@@ -1058,7 +1112,10 @@ mod tests {
         let request = json!({"type": "control_request", "request_id": "r1",
             "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
         match Translator::new(false).feed(&request.to_string()).as_slice() {
-            [AgentEvent::ItemStarted { body: ItemBody::Approval { summary, .. }, .. }] => summary.clone(),
+            [AgentEvent::ApprovalAsked { body: ItemBody::Approval { summary, .. }, input: given, .. }] => {
+                assert_eq!(*given, input);
+                summary.clone()
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -1137,6 +1194,57 @@ mod tests {
         assert_eq!(describe_tool("mcp__x__y", &json!({})), (ToolKind::Other, "mcp__x__y".into()));
         // Nothing to show: the tool's name.
         assert_eq!(describe_tool("Bash", &json!({})), (ToolKind::Command, "Bash".into()));
+    }
+
+    /// A `kapelle` tool's call and its result, as Claude Code reports MCP calls: the result's
+    /// text alone, no patch.
+    fn kapelle_call(tool: &str, input: Value, result: &str, is_error: bool) -> ItemBody {
+        let mut translator = Translator::new(false);
+        let name = format!("mcp__kapelle__{tool}");
+        let call = json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": name, "input": input}]}});
+        let content = json!([{"type": "text", "text": result}]);
+        let answer = json!({"type": "user", "tool_use_result": content.clone(),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": content, "is_error": is_error}]}});
+        translator.feed(&call.to_string());
+        match translator.feed(&answer.to_string()).as_slice() {
+            [AgentEvent::ItemUpdated { body, .. }] => body.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_tool_names_map_to_kinds() {
+        let ours = |tool: &str, input: Value| describe_tool(&format!("mcp__kapelle__{tool}"), &input);
+        assert_eq!(ours("Read", json!({"file_path": "/a/b.rs"})), (ToolKind::FileRead, "/a/b.rs".into()));
+        assert_eq!(ours("Edit", json!({"file_path": "/a/c.rs"})), (ToolKind::FileChange, "/a/c.rs".into()));
+        assert_eq!(ours("Write", json!({"file_path": "/a/d.rs"})), (ToolKind::FileChange, "/a/d.rs".into()));
+        assert_eq!(ours("Glob", json!({"pattern": "**/*.rs"})), (ToolKind::Search, "**/*.rs".into()));
+        assert_eq!(ours("Grep", json!({"pattern": "fn main"})), (ToolKind::Search, "fn main".into()));
+        assert_eq!(ours("Bash", json!({"command": "cargo build\necho x"})), (ToolKind::Command, "cargo build".into()));
+        assert_eq!(ours("JobOutput", json!({"job_id": "j-7"})), (ToolKind::Command, "j-7".into()));
+        assert_eq!(ours("JobStop", json!({"job_id": "j-8"})), (ToolKind::Command, "j-8".into()));
+        assert_eq!(ours("Jobs", json!({})), (ToolKind::Command, "jobs".into()));
+        // Another server's tools aren't ours.
+        assert_eq!(describe_tool("mcp__other__Read", &json!({"file_path": "/x"})), (ToolKind::Other, "mcp__other__Read".into()));
+
+        let counts = |body: ItemBody| match body {
+            ItemBody::ToolCall { tool, added, removed, .. } => (tool, added, removed),
+            other => panic!("{other:?}"),
+        };
+        // The lines an edit changes, from what it replaced.
+        let edit = json!({"file_path": "/a/c.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc", "replace_all": false});
+        let updated = "The file /a/c.rs has been updated successfully.";
+        assert_eq!(counts(kapelle_call("Edit", edit.clone(), updated, false)), (ToolKind::FileChange, Some(2), Some(1)));
+        let one = json!({"file_path": "/a/c.rs", "old_string": "beta", "new_string": "BETA", "replace_all": false});
+        assert_eq!(counts(kapelle_call("Edit", one, updated, false)), (ToolKind::FileChange, Some(1), Some(1)));
+        assert_eq!(counts(kapelle_call("Edit", edit, "<tool_use_error>String to replace not found in file.</tool_use_error>", true)), (ToolKind::FileChange, None, None));
+        // A new file is all added; a file written over, not known.
+        let write = json!({"file_path": "/a/new.txt", "content": "one\ntwo\n"});
+        let created = "File created successfully at: /a/new.txt (file state is current in your context — no need to Read it back)";
+        assert_eq!(counts(kapelle_call("Write", write.clone(), created, false)), (ToolKind::FileChange, Some(2), Some(0)));
+        assert_eq!(counts(kapelle_call("Write", write, "The file /a/new.txt has been updated successfully.", false)), (ToolKind::FileChange, None, None));
+        // An approval shows a command as the built-in Bash's does.
+        assert_eq!(approval_for("mcp__kapelle__Bash", json!({"command": "cargo build --release"})), "cargo build --release");
     }
 
     #[test]
