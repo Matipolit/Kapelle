@@ -744,6 +744,10 @@ impl Service {
             return Err("This thread's project is on this computer; the kapelle tools are for projects on another machine.".into());
         }
         let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());
+        // It would wait for good.
+        if let Some(reason) = self.machine_refused(&self.machine_name(machine)) {
+            return Err(reason.to_owned());
+        }
         Ok(mcp::Route { thread, link: self.link(machine)?, dir })
     }
 

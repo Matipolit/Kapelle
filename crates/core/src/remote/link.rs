@@ -209,6 +209,7 @@ pub enum LinkEvent {
 enum Order {
     Call { call: CallId, request: Request, reply: oneshot::Sender<Outcome> },
     Cancel(CallId),
+    Fail { call: CallId, message: String },
     Watch { job: JobId, from: u64 },
     Unwatch(JobId),
     ReconnectNow,
@@ -232,6 +233,13 @@ impl LinkHandle {
     /// Stops a foreground call's job. A call not sent yet is dropped instead, and its receiver ends without an outcome.
     pub fn cancel(&self, call: CallId) {
         let _ = self.orders.send(Order::Cancel(call));
+    }
+
+    /// Answers a call at once as failed with `message`, sent or not: for a PC that won't be
+    /// talked to. One the PC was sent is stopped there if it can be told, and its result, if it
+    /// comes, is acknowledged and dropped.
+    pub fn fail(&self, call: CallId, message: String) {
+        let _ = self.orders.send(Order::Fail { call, message });
     }
 
     /// Streams a job's output from `from` on, as `Output` events, across lost connections.
@@ -462,6 +470,15 @@ impl Link {
                 }
                 self.calls[at].cancelled = true;
                 self.send(ToPc::Cancel { call }).await;
+            }
+            Order::Fail { call, message } => {
+                let Some(at) = self.calls.iter().position(|pending| pending.call == call) else { return };
+                let pending = self.calls.remove(at);
+                if pending.sent {
+                    self.done.insert(call, self.config.clock.now());
+                    self.send(ToPc::Cancel { call }).await;
+                }
+                let _ = pending.reply.send(Outcome::Failed { message });
             }
             Order::Watch { job, from } => {
                 self.watches.insert(job, from);

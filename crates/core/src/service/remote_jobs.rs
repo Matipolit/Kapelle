@@ -82,6 +82,18 @@ struct Listing {
 impl Service {
     pub(super) fn tool_call_started(&mut self, thread: Id, call: CallId, name: String) {
         self.remote_jobs.calls.insert(call, Call { thread, name, stopped: false });
+        // Its machine was refused after the call was routed: it would wait for good.
+        if let Some(machine) = self.machine_of(thread)
+            && let Some(reason) = self.machine_refused(&machine).map(str::to_owned)
+            && let Ok(link) = self.link_named(&machine)
+        {
+            link.fail(call, reason);
+        }
+    }
+
+    /// The `kapelle` tool calls waiting for the machine named `machine`.
+    pub(super) fn pc_tool_calls(&self, machine: &str) -> Vec<CallId> {
+        self.remote_jobs.calls.iter().filter(|(_, call)| self.machine_of(call.thread).as_deref() == Some(machine)).map(|(id, _)| *id).collect()
     }
 
     /// A `kapelle` tool call ended. A Bash call's job may run on; or, if Claude Code wasn't there
@@ -134,7 +146,7 @@ impl Service {
     }
 
     /// The name of the machine `thread`'s project is on, if it isn't this one.
-    fn machine_of(&self, thread: Id) -> Option<String> {
+    pub(super) fn machine_of(&self, thread: Id) -> Option<String> {
         self.remote_machine_of(self.threads.get(&thread)?.project)
     }
 
