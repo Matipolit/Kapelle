@@ -760,6 +760,12 @@ stream-json, in an empty folder.
   2026-11-26, one run, under a cent): its own Read of a file in its folder
   came without a request, a Read of a file in another folder sent
   `can_use_tool`.
+- **The appended prompt stays under 120 000 bytes.** It is one argument,
+  and Linux takes at most 128 KiB in one (`MAX_ARG_STRLEN`); past that
+  Claude Code doesn't start. The PC sends each CLAUDE.md up to 40 000
+  characters, and there can be several. When they don't fit, the outermost
+  files go first, then the end of the outermost one kept, and the prompt
+  names what was left out and says to read it with the Read tool.
 
 ### The tools against the real PC
 
