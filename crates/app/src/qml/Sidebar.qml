@@ -15,6 +15,8 @@ ColumnLayout {
     required property var session
 
     signal settingsRequested
+    // "Import from T3 Code…" on an empty list.
+    signal importRequested
 
     // The row whose title is being typed over: a project's or a thread's.
     property string renaming: ""
@@ -298,6 +300,11 @@ ColumnLayout {
                 visible: !root.session.filtering && list.count === 0
                 text: "No projects yet"
                 explanation: "A project is a folder your agents work in."
+                helpfulAction: Kirigami.Action {
+                    icon.name: "document-import"
+                    text: "Import from T3 Code…"
+                    onTriggered: root.importRequested()
+                }
             }
         }
     }
