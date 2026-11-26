@@ -60,6 +60,10 @@ sudo pacman -U target/arch/kapelle-0.1.0-1-$(uname -m).pkg.tar.zst
   under its row, a running turn can be stopped, any earlier thread can be
   carried on. A message sent while the agent is busy waits its turn; after
   a stop or a failure it is held until you say what becomes of it.
+- **Scratch chats** belong to no project: New scratch chat at the top of
+  the sidebar starts one, and each runs in a folder of its own under
+  Kapelle's data folder (`scratch/<date>-<first words>-<id>`), kept when
+  the chat is deleted. They are listed under Scratch.
 - **Reading a thread:** a stripe down each message, grey for yours and in
   the accent colour for the agent's, and a line with the time where each
   turn begins. What the agent did on the way (thinking, tool calls, what

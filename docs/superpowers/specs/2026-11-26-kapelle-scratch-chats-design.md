@@ -1,6 +1,6 @@
 # Kapelle: scratch chats
 
-Date: 2026-11-26 · Status: approved by the user
+Date: 2026-11-26 · Status: built
 
 ## Intent
 
