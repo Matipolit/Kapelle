@@ -297,6 +297,16 @@ pub enum ApprovalState {
     Cancelled,
 }
 
+/// An image pasted into a message, as it travels to the service and the agent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PastedImage {
+    /// `image/png`.
+    pub media_type: String,
+    /// The image's bytes, in standard base64.
+    pub data: String,
+}
+
 /// A message sent while the agent was busy, waiting its turn.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

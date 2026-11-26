@@ -321,7 +321,7 @@ impl Service {
         live.unanswered = fresh.then(|| text.to_string());
         if let Some(session) = &mut live.session {
             session.last_active = Instant::now();
-            session.handle.send(SessionCommand::User { text: outgoing });
+            session.handle.send(SessionCommand::User { text: outgoing, images: Vec::new() });
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;

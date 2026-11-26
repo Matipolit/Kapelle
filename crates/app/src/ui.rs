@@ -693,6 +693,7 @@ impl Ui {
                                 thread: known.id,
                                 project: known.project,
                                 text,
+                                images: Vec::new(),
                                 model: known.model,
                                 permission_mode: known.permission_mode,
                             });
@@ -1320,7 +1321,7 @@ impl Backend {
         let picked = self.ui.picked.borrow().clone();
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
-                self.ui.send(Command::Send { thread, project, text, model, permission_mode });
+                self.ui.send(Command::Send { thread, project, text, images: Vec::new(), model, permission_mode });
             }
             _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into()),
         }
