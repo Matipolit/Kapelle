@@ -225,10 +225,23 @@ pub enum ItemBody {
     },
     Approval { request: String, tool: String, summary: String, state: ApprovalState },
     Error { message: String },
-    Notice { text: String },
+    Notice {
+        text: String,
+        /// What it says is still under way (the agent compacting the
+        /// conversation); written only when so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working: bool,
+    },
     /// The agent began a turn of its own, with no message from the user
     /// (after its background work ended).
     TurnStart,
+}
+
+impl ItemBody {
+    /// A notice of something done.
+    pub fn notice(text: impl Into<String>) -> ItemBody {
+        ItemBody::Notice { text: text.into(), working: false }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +412,15 @@ pub(crate) mod tests {
         old.as_object_mut().unwrap().remove("folder");
         let thread: Thread = serde_json::from_value(old).unwrap();
         assert_eq!(thread.folder, None);
+    }
+
+    #[test]
+    fn a_notice_is_written_as_before_unless_it_is_working() {
+        let old = serde_json::json!({"kind": "notice", "text": "Stopped."});
+        assert_eq!(serde_json::from_value::<ItemBody>(old.clone()).unwrap(), ItemBody::notice("Stopped."));
+        assert_eq!(serde_json::to_value(ItemBody::notice("Stopped.")).unwrap(), old);
+        let working = ItemBody::Notice { text: "Compacting…".into(), working: true };
+        assert_eq!(serde_json::to_value(&working).unwrap()["working"], true);
     }
 
     pub(crate) fn project(color: Option<u8>) -> Project {

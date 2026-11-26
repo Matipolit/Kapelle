@@ -1,0 +1,5 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "compact-failed", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "compact-failed", "until": {"status": "compacting"}},
+  {"exit": 3, "stderr": "boom\n"}
+]}
