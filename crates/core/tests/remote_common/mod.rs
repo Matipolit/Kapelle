@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kapelle_core::config::Paths;
+use kapelle_core::config::{MachineConfig, Paths};
 use kapelle_core::model::{Id, Ts};
 use kapelle_core::remote::PROTOCOL_VERSION;
 use kapelle_core::remote::frame::{read_frame, write_frame};
@@ -18,12 +18,12 @@ use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
 use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
-use kapelle_core::service::Clock;
+use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, LocalSet};
 use tokio::time::{Instant, sleep, timeout};
 
 /// The machine id every test service has.
@@ -298,5 +298,60 @@ pub fn kill_group(pgid: i32) {
     // SAFETY: a signal to a test job's own process group.
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+/// A PC's service on a thread of its own, in a folder of its own, until dropped: the laptop's
+/// service tests reach it in-process.
+pub struct Pc {
+    pub dir: tempfile::TempDir,
+    pub paths: Paths,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Pc {
+    /// A PC whose machine id is `machine`.
+    pub fn start(machine: Id) -> Pc {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ServerConfig::new(paths_in(dir.path()), machine);
+        let paths = config.paths.clone();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            LocalSet::new().block_on(&runtime, async move {
+                let service = spawn_service(config);
+                let _ = stopped.await;
+                service.abort();
+            });
+        });
+        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
+    }
+
+    /// A folder on the PC, made, by its real path.
+    pub fn folder(&self, name: &str) -> PathBuf {
+        let folder = self.dir.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    /// Reaches this PC as the machine whose ssh destination is `pc`.
+    pub fn dialer(&self) -> Dialer {
+        let cut = Cut::new(&self.paths);
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(cut.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
