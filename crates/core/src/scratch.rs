@@ -8,12 +8,25 @@ use crate::model::{Id, Ts};
 
 /// How many of the first message's words go into a folder's name.
 const WORDS: usize = 5;
+/// How many bytes of a folder's name the words take at most, so that a long
+/// word (a pasted hash, a sentence without spaces) can't make a name longer
+/// than a file system allows (255 bytes).
+const WORD_BYTES: usize = 60;
 
-/// `<date>-<at most 5 words of text>-<short>`; `chat` when it has no words.
+/// `<date>-<at most 5 words of text>-<short>`, the words cut to 60 bytes;
+/// `chat` when it has no words.
 pub fn folder_name(date: &str, text: &str, short: &str) -> String {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).take(WORDS).collect();
-    let words = if words.is_empty() { "chat".to_string() } else { words.join("-") };
+    let mut words = words.join("-");
+    if words.len() > WORD_BYTES {
+        let cut = (0..=WORD_BYTES).rev().find(|at| words.is_char_boundary(*at)).unwrap_or(0);
+        words.truncate(cut);
+        words.truncate(words.trim_end_matches('-').len());
+    }
+    if words.is_empty() {
+        words = "chat".into();
+    }
     format!("{date}-{words}-{short}")
 }
 
@@ -76,6 +89,19 @@ mod tests {
     #[test]
     fn a_message_with_no_words() {
         assert_eq!(folder_name("2026-11-26", "??? !!", "0c644f65"), "2026-11-26-chat-0c644f65");
+    }
+
+    #[test]
+    fn a_long_word_is_cut_to_fit() {
+        let name = folder_name("2026-11-26", &format!("{} what is this?", "a1".repeat(150)), "0c644f65");
+        assert_eq!(name, format!("2026-11-26-{}-0c644f65", "a1".repeat(30)));
+    }
+
+    #[test]
+    fn a_sentence_without_spaces_is_cut_on_a_character() {
+        // 3 bytes a character: 20 of them fill the 60 bytes.
+        let name = folder_name("2026-11-26", &"日本語".repeat(40), "0c644f65");
+        assert_eq!(name, format!("2026-11-26-{}-0c644f65", "日本語".repeat(40).chars().take(20).collect::<String>()));
     }
 
     #[test]
