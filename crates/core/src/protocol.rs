@@ -148,6 +148,9 @@ pub struct ThreadView {
     /// A turn is running (background work alone doesn't count).
     #[serde(default)]
     pub turn_running: bool,
+    /// Its jobs running on another machine.
+    #[serde(default)]
+    pub jobs_running: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -345,7 +348,7 @@ mod tests {
             updated_at: 2,
             body: ItemBody::AssistantMessage { text: "**hi**".into(), streaming: true },
         };
-        let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3 };
+        let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3, note: None };
         let project =
             Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false, profile: None };
         let provider = ProviderInfo {
@@ -376,6 +379,7 @@ mod tests {
                     needs_user: false,
                     failed: true,
                     turn_running: true,
+                    jobs_running: 2,
                 }],
                 scratch: Some(id()),
             },
@@ -510,6 +514,7 @@ mod tests {
             needs_user: true,
             failed: false,
             turn_running: false,
+            jobs_running: 0,
         })
         .unwrap();
         // The thread's own fields sit beside the view's.

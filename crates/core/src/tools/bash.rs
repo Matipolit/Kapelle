@@ -138,8 +138,9 @@ fn prelude(cwd_file: &Path, dir: &str) -> String {
 
 /// The answer to a call that started a background job. Claude Code's names its output file and
 /// says to Read it; here the job and JobOutput stand for them.
-pub fn background_started(job: JobId) -> ToolOutput {
-    with_job(ToolOutput::text(format!("Command running in background with ID: {job}. You will be notified when it completes. To check interim output, use JobOutput with that ID.")), job)
+pub fn background_started(info: &JobInfo) -> ToolOutput {
+    let job = info.id;
+    with_info(ToolOutput::text(format!("Command running in background with ID: {job}. You will be notified when it completes. To check interim output, use JobOutput with that ID.")), info)
 }
 
 /// The answer to a foreground call whose job ended within its timeout: its output, as Claude Code
@@ -148,7 +149,7 @@ pub fn background_started(job: JobId) -> ToolOutput {
 pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path, job_cwd_file: &Path) -> ToolOutput {
     let output = match read_head(log) {
         Ok((head, len)) => output_text(&head, len, info.id),
-        Err(err) => return with_job(ToolOutput::error(format!("Couldn't read the command's output on the PC: {err}")), info.id),
+        Err(err) => return with_info(ToolOutput::error(format!("Couldn't read the command's output on the PC: {err}")), info),
     };
     let (exit, is_error) = match info.status {
         JobStatus::Exited { code: 0, .. } | JobStatus::Running => (None, false),
@@ -161,14 +162,14 @@ pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path, job_cwd_file: &Path
     let reset = carry_cwd(job_cwd_file, cwd_file).map(|dir| format!("Shell cwd was reset to {dir}"));
     let parts: Vec<String> = exit.into_iter().chain((!output.is_empty()).then_some(output)).chain(reset).collect();
     let text = if parts.is_empty() { "(Bash completed with no output)".to_owned() } else { parts.join("\n") };
-    with_job(ToolOutput { is_error, ..ToolOutput::text(text) }, info.id)
+    with_info(ToolOutput { is_error, ..ToolOutput::text(text) }, info)
 }
 
 /// The answer to a foreground call still running at its timeout: what it wrote so far, then
 /// Claude Code's text for a command moved to the background, adapted: the job's id and the job
 /// tools instead of an output file and TaskStop. Like Claude Code's, the job is stopped once it has
-/// run `limit` (30 minutes) in the background.
-pub fn moved_to_background(log: &Path, timeout: Duration, limit: Duration, job: JobId) -> ToolOutput {
+/// run `limit` (30 minutes) in the background. `info`: the job as it is now, if known.
+pub fn moved_to_background(log: &Path, timeout: Duration, limit: Duration, job: JobId, info: Option<&JobInfo>) -> ToolOutput {
     let output = read_head(log).map(|(head, len)| output_text(&head, len, job)).unwrap_or_default();
     let moved = format!(
         "Command did not complete within its {} timeout and was moved to the background (ID: {job}). You will be notified when it completes. If it is still running after {} in the background, it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with JobStop. To check interim output, use JobOutput with that ID.",
@@ -176,11 +177,16 @@ pub fn moved_to_background(log: &Path, timeout: Duration, limit: Duration, job: 
         duration(limit)
     );
     let text = if output.is_empty() { moved } else { format!("{output}\n{moved}") };
-    with_job(ToolOutput::text(text), job)
+    ToolOutput { job_info: info.cloned().map(Box::new), ..with_job(ToolOutput::text(text), job) }
 }
 
 fn with_job(out: ToolOutput, job: JobId) -> ToolOutput {
     ToolOutput { job: Some(job), ..out }
+}
+
+/// A Bash call's answer: it names its job, and says how the job stands.
+fn with_info(out: ToolOutput, info: &JobInfo) -> ToolOutput {
+    ToolOutput { job: Some(info.id), job_info: Some(Box::new(info.clone())), ..out }
 }
 
 /// A timeout as Claude Code words it: `1s`, `2m`, `2m 30s`.

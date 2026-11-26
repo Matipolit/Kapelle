@@ -185,11 +185,10 @@ impl Connection {
         let params = message.get("params").unwrap_or(&Value::Null);
         // A notification: never answered.
         let Some(id) = message.get("id") else {
-            // Claude Code gave up on a call: its answer isn't wanted any more.
             if method == "notifications/cancelled"
                 && let Some(request) = params.get("requestId")
             {
-                self.waiting.lock().unwrap().remove(&request.to_string());
+                self.cancelled(request).await;
             }
             return;
         };
@@ -235,6 +234,24 @@ impl Connection {
         let outcome = outcome.await.ok();
         let delivered = self.answer_call(&id, &key, call_result(outcome.as_ref())).await;
         let _ = self.service.send(Internal::ToolCallEnded { thread, call, outcome, delivered });
+    }
+
+    /// Claude Code gave up on a call: its answer isn't wanted any more. The call goes on, and its
+    /// end is still heard of. If it waits for a machine that is away, Claude Code is told so, in
+    /// case it still listens.
+    async fn cancelled(&self, request: &Value) {
+        let key = request.to_string();
+        if !self.waiting.lock().unwrap().contains(&key) {
+            return;
+        }
+        match ask(&self.service, |reply| Internal::McpAway { token: self.token.clone(), reply }).await.flatten() {
+            Some(machine) => {
+                self.answer_call(request, &key, tool_error(&format!("{machine} disconnected."))).await;
+            }
+            None => {
+                self.waiting.lock().unwrap().remove(&key);
+            }
+        }
     }
 
     /// Answers a call if its request is still waiting; whether the answer went.
@@ -419,6 +436,10 @@ mod tests {
                     Internal::McpRoute { reply, .. } => {
                         let route = link.clone().map(|link| Route { thread: THREAD, link, dir: "/w".into() });
                         let _ = reply.send(route.ok_or_else(|| "No machine.".to_owned()));
+                    }
+                    // The machine is there.
+                    Internal::McpAway { reply, .. } => {
+                        let _ = reply.send(None);
                     }
                     other => {
                         let _ = told.send(other);

@@ -182,11 +182,11 @@ mod tests {
         let short = describe(&Request::Tool { session: Id::new(), dir: "/w".into(), name: "Read".into(), input: "{\"a\":1}".into() });
         assert!(short.contains("input: \"{\\\"a\\\":1}\""), "{short}");
 
-        let image = Reply::Tool(ToolOutput { blocks: vec![Block::Text("see".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![7u8; 1234]) }], is_error: false, job: None });
+        let image = Reply::Tool(ToolOutput { blocks: vec![Block::Text("see".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![7u8; 1234]) }], is_error: false, job: None, job_info: None });
         let line = describe(&image);
         assert!(line.contains("<image/png, 1234 bytes>"), "{line}");
         assert!(!line.contains("ByteVec"), "{line}");
-        let small = describe(&Reply::Tool(ToolOutput { blocks: vec![Block::Image { mime: "image/gif".into(), data: ByteVec::from(vec![1u8, 2]) }], is_error: false, job: None }));
+        let small = describe(&Reply::Tool(ToolOutput { blocks: vec![Block::Image { mime: "image/gif".into(), data: ByteVec::from(vec![1u8, 2]) }], is_error: false, job: None, job_info: None }));
         assert!(small.contains("<image/gif, 2 bytes>"), "{small}");
     }
 

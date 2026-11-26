@@ -20,9 +20,10 @@ impl Service {
         self.timings.idle_close.unwrap_or_else(|| Duration::from_secs(u64::from(self.config.idle_close_minutes) * 60))
     }
 
-    /// Whether a thread's process is doing nothing and waiting for nothing.
+    /// Whether a thread's process is doing nothing and waiting for nothing. Jobs on another
+    /// machine don't keep it: the note of their end brings it back.
     fn is_idle(live: &Live, session: &Session) -> bool {
-        !session.closing && !live.working()
+        !session.closing && !live.busy()
     }
 
     /// When the first idle process is due to be closed.
@@ -70,11 +71,17 @@ impl Service {
         if !live.working() {
             return;
         }
+        // Its commands on another machine die with what it was doing; its jobs there go on.
+        self.stop_pc_calls(thread);
         // A session waiting to start never does; the message stays as sent.
         if self.stop_starting(thread) {
             return self.end_stopped(thread);
         }
         let Some(live) = self.live.get_mut(&thread) else { return };
+        if !live.busy() {
+            // Only its jobs on another machine: what comes of them waits for the user.
+            return self.end_stopped(thread);
+        }
         let Some(session) = &mut live.session else { return };
         live.stopping = true;
         session.last_active = Instant::now();
@@ -164,7 +171,7 @@ impl Service {
         self.persist();
         self.drop_mcp_token(thread);
         let Some(live) = self.live.get_mut(&thread) else { return };
-        let (was_working, stopping) = (live.working(), live.stopping);
+        let (was_working, stopping) = (live.busy(), live.stopping);
         if !was_working {
             // It was idle, or told to end: nothing to say.
             live.session = None;
@@ -215,7 +222,7 @@ impl Service {
     /// Kapelle is quitting: what was running is stopped where it is, and
     /// says why.
     pub(super) fn stop_for_quitting(&mut self) {
-        let working: Vec<Id> = self.live.iter().filter(|(_, live)| live.working()).map(|(thread, _)| *thread).collect();
+        let working: Vec<Id> = self.live.iter().filter(|(_, live)| live.busy()).map(|(thread, _)| *thread).collect();
         for thread in working {
             self.settle_items(thread, false);
             self.append_note(thread, ItemBody::notice("Stopped because Kapelle quit."));

@@ -182,7 +182,7 @@ fn read_image(path: &Path, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> 
         smaller(img, format == ImageFormat::Jpeg)
             .ok_or_else(|| ToolOutput::error(format!("The image '{}' could not be made small enough to send.", path.display())))?
     };
-    Ok(ToolOutput { blocks: vec![Block::Image { mime, data: ByteVec::from(data) }], is_error: false, job: None })
+    Ok(ToolOutput { blocks: vec![Block::Image { mime, data: ByteVec::from(data) }], is_error: false, job: None, job_info: None })
 }
 
 /// The image encoded to fit: as a PNG (unless it was a photo), then as a JPEG, each time smaller

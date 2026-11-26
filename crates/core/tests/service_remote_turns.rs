@@ -4,65 +4,16 @@
 mod common;
 mod remote_common;
 
-use std::future::Future;
-use std::io;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Harness, has_pair, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
-use kapelle_core::config::MachineConfig;
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::remote::link::{Dial, Streams};
-use kapelle_core::service::Dialer;
-use remote_common::{Cut, MACHINE, Pc};
+use remote_common::{Gate, MACHINE, Pc};
 use serde_json::{Value, json};
-use tokio::sync::watch;
-
-/// Reaches the PC as the machine whose ssh destination is `pc`, but only while open: a dial made
-/// while closed waits until it opens.
-struct Gate {
-    cut: Arc<Cut>,
-    open: watch::Sender<bool>,
-}
-
-impl Gate {
-    fn new(pc: &Pc) -> Arc<Gate> {
-        Arc::new(Gate { cut: Cut::new(&pc.paths), open: watch::Sender::new(true) })
-    }
-
-    fn open(&self) {
-        self.open.send_replace(true);
-    }
-
-    fn close(&self) {
-        self.open.send_replace(false);
-    }
-
-    fn dialer(self: &Arc<Gate>) -> Dialer {
-        let gate = self.clone();
-        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
-            if machine.ssh != "pc" {
-                return Err(format!("no way to {}", machine.ssh));
-            }
-            Ok(gate.clone() as Arc<dyn Dial>)
-        })
-    }
-}
-
-impl Dial for Gate {
-    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
-        let mut open = self.open.subscribe();
-        let cut = self.cut.clone();
-        Box::pin(async move {
-            let _ = open.wait_for(|open| *open).await;
-            cut.dial().await
-        })
-    }
-}
 
 fn config() -> Value {
     json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })

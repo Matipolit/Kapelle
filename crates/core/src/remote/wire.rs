@@ -209,15 +209,19 @@ pub struct ToolOutput {
     #[n(2)]
     #[cbor(with = "id_opt")]
     pub job: Option<JobId>,
+    /// A Bash call's job as it was when the call was answered: running (started in the
+    /// background, or moved there at its timeout), or ended.
+    #[n(3)]
+    pub job_info: Option<Box<JobInfo>>,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: false, job: None }
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: false, job: None, job_info: None }
     }
 
     pub fn error(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: true, job: None }
+        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: true, job: None, job_info: None }
     }
 }
 
@@ -529,7 +533,8 @@ mod tests {
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
             Reply::Stopped,
             Reply::Tool(ToolOutput::text("hi")),
-            Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)) }),
+            Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)), job_info: None }),
+            Reply::Tool(ToolOutput { job: Some(id(7)), job_info: Some(Box::new(info(7, JobStatus::Running))), ..ToolOutput::text("started") }),
             Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![] } },
             Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
         ];
@@ -719,6 +724,26 @@ mod tests {
         by_hand.extend([0x62, b'/', b'w', 0x64, b'R', b'e', b'a', b'd', 0x62, b'{', b'}']);
         assert_eq!(decode::<RequestV1>(&by_hand).unwrap(), Decoded::Skipped);
         assert_eq!(decode::<Request>(&by_hand).unwrap(), Decoded::Message(Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() }));
+    }
+
+    /// `ToolOutput` as the build before `job_info` sent it.
+    #[derive(Encode, Decode, Debug)]
+    struct ToolOutputV1 {
+        #[n(0)]
+        blocks: Vec<Block>,
+        #[n(1)]
+        is_error: bool,
+        #[n(2)]
+        #[cbor(with = "id_opt")]
+        job: Option<JobId>,
+    }
+
+    #[test]
+    fn a_tool_output_without_job_info_has_none() {
+        let bytes = minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: Some(id(3)) }).unwrap();
+        assert_eq!(decode::<ToolOutput>(&bytes).unwrap(), Decoded::Message(ToolOutput { job: Some(id(3)), ..ToolOutput::text("done") }));
+        // And one without either is written as before.
+        assert_eq!(encode(&ToolOutput::text("done")), minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: None }).unwrap());
     }
 
     #[derive(Encode, Decode, Debug)]

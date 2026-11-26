@@ -2336,6 +2336,7 @@ mod tests {
             needs_user,
             failed: false,
             turn_running: false,
+            jobs_running: 0,
         }
     }
 
@@ -2459,6 +2460,7 @@ mod tests {
             needs_user: false,
             failed: false,
             turn_running: false,
+            jobs_running: 0,
         };
         let (codex, claude) = (thread("codex"), thread("claude"));
         let claude_info = ProviderInfo {
