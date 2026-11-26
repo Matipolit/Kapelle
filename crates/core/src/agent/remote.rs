@@ -8,6 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::RemoteSession;
+use super::claude::KAPELLE_PROMPT;
 use crate::model::PermissionMode;
 use crate::remote::wire::{InstructionFile, MachineStatus};
 use crate::tools::resolve;
@@ -20,6 +21,11 @@ Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger";
 
 /// What Claude Code calls the `kapelle` server's tools: `mcp__kapelle__Read`.
 pub const TOOL_PREFIX: &str = "mcp__kapelle__";
+
+/// The most the appended prompt holds, Kapelle's own and this one's together: it is one argument
+/// of Claude Code's, which Linux takes up to 128 KiB (`MAX_ARG_STRLEN`), or Claude Code doesn't
+/// start.
+const MAX_APPENDED: usize = 120_000;
 
 /// The session whose bridge, `bridge --mcp-bridge <socket> <token>`, reaches
 /// Kapelle's MCP server; `prompt` is `prompt` or `fallback_prompt`.
@@ -46,14 +52,64 @@ every path they take is on that machine. This computer's folder is a stand-in; d
 }
 
 /// The prompt, with the project's instructions as the machine read them,
-/// outermost first.
+/// outermost first. Instructions too long to pass whole lose their outermost
+/// files first, then the end of the outermost one kept, and the prompt says
+/// which.
 pub fn prompt(machine: &str, dir: &str, status: Option<&MachineStatus>, files: &[InstructionFile]) -> String {
-    let mut parts = vec![whereabouts(machine, dir, status)];
-    if !files.is_empty() {
-        parts.push("The project's instructions, from that machine:".into());
-        parts.extend(files.iter().map(|file| format!("Contents of {}:\n\n{}", file.path, file.text)));
+    let mut prompt = whereabouts(machine, dir, status);
+    if files.is_empty() {
+        return prompt;
     }
-    parts.join("\n\n")
+    prompt.push_str("\n\nThe project's instructions, from that machine:");
+    let parts: Vec<String> = files.iter().map(|file| format!("\n\nContents of {}:\n\n{}", file.path, file.text)).collect();
+    let room = MAX_APPENDED.saturating_sub(KAPELLE_PROMPT.len() + 2 + prompt.len());
+    if parts.iter().map(String::len).sum::<usize>() <= room {
+        prompt.extend(parts);
+        return prompt;
+    }
+    // Room for the note however much it names.
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let longest = paths.iter().copied().max_by_key(|path| path.len());
+    let mut room = room.saturating_sub(left_out(&paths, longest).len());
+    // From the innermost out, whole while they fit.
+    let mut first = parts.len();
+    while first > 0 && parts[first - 1].len() <= room {
+        first -= 1;
+        room -= parts[first].len();
+    }
+    let mut cut = None;
+    if first > 0 {
+        let part = &parts[first - 1];
+        let mut end = room;
+        while !part.is_char_boundary(end) {
+            end -= 1;
+        }
+        // Past its heading, or not at all.
+        if end > part.len() - files[first - 1].text.len() {
+            cut = Some(&part[..end]);
+        }
+    }
+    let dropped = &paths[..first - usize::from(cut.is_some())];
+    prompt.extend(cut);
+    prompt.extend(parts[first..].iter().map(String::as_str));
+    prompt.push_str(&left_out(dropped, cut.map(|_| paths[first - 1])));
+    prompt
+}
+
+/// What the prompt says of the instructions left out: the files `dropped`,
+/// and the end of `cut`.
+fn left_out(dropped: &[&str], cut: Option<&str>) -> String {
+    let mut what: Vec<String> = dropped.iter().map(|path| format!("`{path}`")).collect();
+    what.extend(cut.map(|path| format!("the end of `{path}`")));
+    let what = match what.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => String::new(),
+    };
+    format!(
+        "\n\nThe project's instructions were too long to pass whole, so Kapelle left out {what}. \
+Read what was left out with the Read tool before starting."
+    )
 }
 
 /// The prompt when the machine couldn't be asked for the instructions, for
@@ -161,5 +217,55 @@ mod tests {
         assert!(ask("Grep", json!({ "pattern": "/etc/passwd" })));
         // The job tools take no path.
         assert!(ask("JobOutput", json!({ "job_id": "x" })) && ask("Jobs", json!({})));
+    }
+
+    fn file(path: &str, text: String) -> InstructionFile {
+        InstructionFile { path: path.into(), text }
+    }
+
+    /// The size of the whole appended prompt, Kapelle's own with this one.
+    fn appended(prompt: &str) -> usize {
+        crate::agent::claude::KAPELLE_PROMPT.len() + 2 + prompt.len()
+    }
+
+    #[test]
+    fn instructions_that_fit_are_given_whole() {
+        let files = [file("/CLAUDE.md", "Be brief.\n".into()), file("/w/CLAUDE.md", "Use tabs.\n".into())];
+        let want = format!(
+            "{}\n\nThe project's instructions, from that machine:\n\nContents of /CLAUDE.md:\n\nBe brief.\n\n\nContents of /w/CLAUDE.md:\n\nUse tabs.\n",
+            whereabouts("PC", "/w", None)
+        );
+        assert_eq!(prompt("PC", "/w", None, &files), want);
+    }
+
+    #[test]
+    fn instructions_too_long_for_one_argument_leave_out_the_outermost() {
+        // Five files of 40 000 characters, two bytes each: 400 000 bytes, over the 128 KiB Linux
+        // takes in one argument.
+        let paths = ["/CLAUDE.md", "/home/CLAUDE.md", "/home/me/CLAUDE.md", "/home/me/w/CLAUDE.md", "/home/me/w/CLAUDE.local.md"];
+        let files: Vec<InstructionFile> = paths.iter().enumerate().map(|(at, path)| file(path, format!("{at}{}", "é".repeat(39_999)))).collect();
+        let said = prompt("PC", "/home/me/w", None, &files);
+        assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
+        assert!(appended(&said) > MAX_APPENDED - 1_000, "{}", appended(&said));
+        // The innermost whole, the one before it cut, the rest left out.
+        assert!(said.contains(&format!("Contents of {}:\n\n{}", paths[4], files[4].text)));
+        let cut_at = said.find(&format!("Contents of {}:\n\n", paths[3])).expect("the next one, cut");
+        let cut = &said[cut_at..said.find(&format!("\n\nContents of {}", paths[4])).unwrap()];
+        assert!(cut.len() > 1_000 && files[3].text.starts_with(cut.split_once(":\n\n").unwrap().1), "{}", cut.len());
+        for path in &paths[..3] {
+            assert!(!said.contains(&format!("Contents of {path}:")), "{path}");
+        }
+        let note = "\n\nThe project's instructions were too long to pass whole, so Kapelle left out `/CLAUDE.md`, `/home/CLAUDE.md`, \
+`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the Read tool before starting.";
+        assert!(said.ends_with(note), "{}", &said[said.len() - 400..]);
+    }
+
+    #[test]
+    fn one_file_too_long_is_cut() {
+        let files = [file("/w/CLAUDE.md", "x".repeat(130_000))];
+        let said = prompt("PC", "/w", None, &files);
+        assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
+        assert!(said.contains(&format!("Contents of /w/CLAUDE.md:\n\n{}", "x".repeat(100_000))));
+        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the Read tool before starting."), "{}", &said[said.len() - 300..]);
     }
 }
