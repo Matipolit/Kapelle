@@ -3,6 +3,16 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.0 — 2026-11-26
+
+- Projects on another machine, plan 2: a project can live on a PC while
+  Claude Code runs here. Its file and shell tools are Kapelle's, run on
+  the PC over ssh: reading, editing, searching, commands and background
+  jobs, which wake their thread when they end. Stop kills the thread's
+  commands there. There is no window for it yet; README says how to add
+  such a project by hand.
+- A thread with a job's note in it can't be opened by an older Kapelle.
+
 ## 0.4.2 — 2026-11-26
 
 - Profiles split the projects into groups, such as work and personal
