@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    BackgroundTask, Id, Item, ModelChoice, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
+    BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
     ThreadState,
 };
 
@@ -25,8 +25,16 @@ pub enum Command {
     OpenThread { thread: Id },
     CloseThread,
     /// A `thread` nobody has seen yet is made in `project`: whoever sends
-    /// the first message picks the thread's id.
-    Send { thread: Id, project: Id, text: String, model: ModelChoice, permission_mode: PermissionMode },
+    /// the first message picks the thread's id. `images` go with the text.
+    Send {
+        thread: Id,
+        project: Id,
+        text: String,
+        #[serde(default)]
+        images: Vec<PastedImage>,
+        model: ModelChoice,
+        permission_mode: PermissionMode,
+    },
     Stop { thread: Id },
     /// `answers`: by question text, the chosen labels or one free text.
     AnswerQuestion { thread: Id, item: Id, answers: BTreeMap<String, Vec<String>> },
@@ -133,8 +141,15 @@ pub enum Event {
     QueueChanged { thread: Id, queue: Vec<QueuedMessage> },
     Providers { providers: Vec<ProviderInfo> },
     Settings { settings: SettingsView },
-    /// The message wasn't taken; `text` is handed back.
-    SendFailed { thread: Id, text: String, message: String },
+    /// The message wasn't taken; `text` is handed back, and the `images`
+    /// pasted into it that it doesn't link to yet.
+    SendFailed {
+        thread: Id,
+        text: String,
+        message: String,
+        #[serde(default)]
+        images: Vec<PastedImage>,
+    },
     Problem { message: String },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
     ImageRead {
@@ -181,6 +196,7 @@ mod tests {
                 thread: id(),
                 project: id(),
                 text: "hi".into(),
+                images: vec![PastedImage { media_type: "image/png".into(), data: "iVBO".into() }],
                 model: model.clone(),
                 permission_mode: PermissionMode::AcceptEdits,
             },
@@ -214,6 +230,21 @@ mod tests {
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
         assert_eq!(names.len(), 25);
         commands.iter().for_each(round_trip);
+    }
+
+    #[test]
+    fn send_without_images_still_reads() {
+        let send = Command::Send {
+            thread: id(),
+            project: id(),
+            text: "hi".into(),
+            images: Vec::new(),
+            model: choice("claude", "haiku", &[]),
+            permission_mode: PermissionMode::Ask,
+        };
+        let mut json = serde_json::to_value(&send).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("images").is_some());
+        assert_eq!(serde_json::from_value::<Command>(json).unwrap(), send);
     }
 
     #[test]
@@ -275,7 +306,13 @@ mod tests {
                     text_size: Some(13),
                 },
             },
-            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into() },
+            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into(), images: Vec::new() },
+            Event::SendFailed {
+                thread: thread.id,
+                text: "hi".into(),
+                message: "no".into(),
+                images: vec![PastedImage { media_type: "image/png".into(), data: "AAAA".into() }],
+            },
             Event::Problem { message: "p".into() },
             Event::FileOpened {
                 request: id(),
@@ -347,6 +384,7 @@ mod tests {
             thread: id(),
             project: id(),
             text: "hi".into(),
+            images: Vec::new(),
             model: choice("claude", "haiku", &[]),
             permission_mode: PermissionMode::Ask,
         })

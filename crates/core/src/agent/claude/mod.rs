@@ -216,7 +216,7 @@ async fn run(
                 _ => break,
             },
             command = commands.recv(), if listening => match command {
-                Some(SessionCommand::User { text }) => write(&mut stdin, &wire::user_line(&text)).await,
+                Some(SessionCommand::User { text, images }) => write(&mut stdin, &wire::user_line(&text, &images)).await,
                 Some(SessionCommand::Stop) => {
                     write(&mut stdin, &wire::interrupt_line()).await;
                     translator.interrupt_sent();

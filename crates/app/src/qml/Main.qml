@@ -21,6 +21,18 @@ Kirigami.ApplicationWindow {
             now[thread] = text
         drafts = now
     }
+    // Pasted images not sent yet, by thread, the same way.
+    property var imageDrafts: ({})
+    function setImageDraft(thread, images) {
+        if (thread === "")
+            return
+        const now = Object.assign({}, imageDrafts)
+        if (images.length === 0)
+            delete now[thread]
+        else
+            now[thread] = images
+        imageDrafts = now
+    }
 
     // Quitting for real: the service and its agents are stopped first.
     function quit() {
@@ -241,7 +253,9 @@ Kirigami.ApplicationWindow {
                         Layout.fillWidth: true
                         session: window.session
                         drafts: window.drafts
+                        imageDrafts: window.imageDrafts
                         onDraftChanged: (thread, text) => window.setDraft(thread, text)
+                        onImageDraftChanged: (thread, images) => window.setImageDraft(thread, images)
                         onRevealRequested: item => chat.reveal(item)
                     }
                 }

@@ -166,7 +166,7 @@ fn a_missing_folder_fails_the_send_and_keeps_the_text() {
     std::fs::remove_dir(h.project_dir()).unwrap();
     let t = Id::new();
     h.send(send(t, h.project(), "do the thing"));
-    let Event::SendFailed { thread, text, message } = h.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
+    let Event::SendFailed { thread, text, message, .. } = h.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
     assert_eq!((thread, text.as_str()), (t, "do the thing"));
     assert!(message.contains("folder is missing") && message.contains("project"), "{message}");
     assert!(h.sidebar().1.is_empty());

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Id, ItemBody, ModelInfo, PermissionMode, SlashCommand};
+use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCommand};
 
 pub mod claude;
 
@@ -92,8 +92,8 @@ pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// What a running session can be told.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionCommand {
-    /// The user's next message: a turn.
-    User { text: String },
+    /// The user's next message, with the images that go with it: a turn.
+    User { text: String, images: Vec<PastedImage> },
     /// End the turn that is running.
     Stop,
     Answer { request: String, answer: Answer },

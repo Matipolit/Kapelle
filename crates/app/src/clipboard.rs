@@ -1,0 +1,107 @@
+//! An image on the clipboard, ready to go with a message: scaled down to
+//! what Claude looks at and encoded small enough for it to take
+//! (`clipboard.cpp`, with Qt's image classes).
+
+// `encode_rgba` and `image_from_offer` are there for the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+#[cxx::bridge(namespace = "kapelle")]
+mod ffi {
+    unsafe extern "C++" {
+        include!("kapelle/src/clipboard.h");
+
+        /// The clipboard's image, encoded; empty when it holds none.
+        /// `media_type` is set to the encoding's.
+        fn clipboard_image(media_type: &mut String) -> Vec<u8>;
+        /// `pixels` (RGBA, `width` × `height`) encoded as `clipboard_image`
+        /// encodes.
+        fn encode_rgba(width: u32, height: u32, pixels: &[u8], media_type: &mut String) -> Vec<u8>;
+        /// What `clipboard_image` takes from a clipboard holding `text`
+        /// and, with `with_image`, a small image.
+        fn image_from_offer(text: &str, with_image: bool, media_type: &mut String) -> Vec<u8>;
+    }
+}
+
+/// The longest edge an image is sent with; larger ones are scaled down
+/// (`max_edge` in `clipboard.cpp`).
+#[cfg(test)]
+const MAX_EDGE: u32 = 2000;
+
+/// An encoded image and its media type.
+pub struct Encoded {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The clipboard's image, if it holds one. Needs the Qt application.
+pub fn image() -> Option<Encoded> {
+    let mut media_type = String::new();
+    let bytes = ffi::clipboard_image(&mut media_type);
+    (!bytes.is_empty()).then_some(Encoded { media_type, bytes })
+}
+
+#[cfg(test)]
+fn encode(width: u32, height: u32, pixels: &[u8]) -> Encoded {
+    let mut media_type = String::new();
+    let bytes = ffi::encode_rgba(width, height, pixels, &mut media_type);
+    Encoded { media_type, bytes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PNG's size, from its header.
+    fn png_size(bytes: &[u8]) -> (u32, u32) {
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        (word(16), word(20))
+    }
+
+    fn from_offer(text: &str, with_image: bool) -> Option<String> {
+        let mut media_type = String::new();
+        let bytes = ffi::image_from_offer(text, with_image, &mut media_type);
+        (!bytes.is_empty()).then_some(media_type)
+    }
+
+    #[test]
+    fn text_on_the_clipboard_is_pasted_as_text() {
+        // Spreadsheet cells come with a picture of them: the text is wanted.
+        assert_eq!(from_offer("a\tb\n1\t2", true), None);
+        assert_eq!(from_offer("", true).as_deref(), Some("image/png"));
+        assert_eq!(from_offer(" \n", true).as_deref(), Some("image/png"));
+        assert_eq!(from_offer("words", false), None);
+        assert_eq!(from_offer("", false), None);
+    }
+
+    #[test]
+    fn a_small_image_stays_as_it_is_in_png() {
+        let encoded = encode(300, 200, &[200; 300 * 200 * 4]);
+        assert_eq!(encoded.media_type, "image/png");
+        assert_eq!(png_size(&encoded.bytes), (300, 200));
+    }
+
+    #[test]
+    fn a_large_image_is_scaled_to_fit() {
+        let encoded = encode(4000, 1000, &[90; 4000 * 1000 * 4]);
+        assert_eq!(encoded.media_type, "image/png");
+        assert_eq!(png_size(&encoded.bytes), (MAX_EDGE, 500));
+    }
+
+    #[test]
+    fn an_image_too_heavy_for_png_goes_as_jpeg() {
+        // Noise doesn't compress: as a PNG it is far over 3.75 MB.
+        let mut state = 0x2545_f491_u32;
+        let pixels: Vec<u8> = (0..1800 * 1800 * 4)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let encoded = encode(1800, 1800, &pixels);
+        assert_eq!(encoded.media_type, "image/jpeg");
+        assert!(encoded.bytes.starts_with(b"\xff\xd8\xff"));
+        assert!(encoded.bytes.len() <= 3_750_000, "{}", encoded.bytes.len());
+    }
+}

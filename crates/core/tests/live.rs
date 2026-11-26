@@ -31,6 +31,7 @@ fn a_real_turn_on_haiku() {
         thread: t,
         project: h.project(),
         text: "Reply with exactly: ok".into(),
+        images: Vec::new(),
         model: ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() },
         permission_mode: PermissionMode::FullAccess,
     });

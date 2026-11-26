@@ -76,6 +76,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   Subagents still running are listed above the composer until they end;
   a click shows one in the thread. Beside Send, how full the model's
   context is.
+- **Pasting images:** Ctrl+V with an image on the clipboard adds it to
+  the message, shown above the text until it is sent (× takes it out).
+  Claude sees it as an image, and the thread keeps it; the files are kept
+  under Kapelle's data folder (`pasted/`).
 - **Slash commands:** a message starting with `/` offers the commands and
   skills Claude Code takes in that project, and runs them. `/model`,
   `/effort`, `/clear` (a new thread) and `/rename` are carried out by

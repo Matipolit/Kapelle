@@ -14,13 +14,21 @@ ColumnLayout {
     readonly property string threadId: session.threadId
     // Drafts by thread id, kept by the window while Kapelle runs.
     required property var drafts
+    // Pasted images not sent yet, by thread id, kept the same way.
+    required property var imageDrafts
     // What the composer held for the thread shown before.
     property string shownThread: ""
 
     // What is written and not sent yet.
     readonly property alias text: area.text
+    // Images pasted and not sent yet: `{mediaType, data, url}` each.
+    property var images: []
+    // The most base64 one message holds, so it fits in one frame to a
+    // remote Kapelle.
+    readonly property int maxImageData: 12 * 1024 * 1024
 
     signal draftChanged(string thread, string text)
+    signal imageDraftChanged(string thread, var images)
     // A subagent in the strip of running work was picked: its item.
     signal revealRequested(string item)
 
@@ -111,19 +119,47 @@ ColumnLayout {
 
     function send() {
         const text = area.text
-        if (text.trim() === "")
+        const images = root.images
+        if (text.trim() === "" && images.length === 0)
             return
         failure.visible = false
         area.clear()
+        root.images = []
         root.draftChanged(root.threadId, "")
-        Backend.send(text)
+        root.imageDraftChanged(root.threadId, [])
+        Backend.send(text, images.map(image => ({ mediaType: image.mediaType, data: image.data })))
+    }
+
+    // The clipboard's image, if it holds one, joins the message: true then.
+    function pasteImage() {
+        const image = Backend.pasteImage()
+        if (!image)
+            return false
+        const held = root.images.reduce((sum, known) => sum + known.data.length, 0)
+        if (held + image.data.length > root.maxImageData) {
+            failure.text = "That's as many images as one message can take."
+            failure.visible = true
+            return true
+        }
+        root.images = root.images.concat([image])
+        return true
+    }
+
+    function removeImage(index) {
+        const kept = root.images.slice()
+        kept.splice(index, 1)
+        root.images = kept
+        area.forceActiveFocus()
     }
 
     onThreadIdChanged: {
-        if (shownThread !== "")
+        if (shownThread !== "") {
             root.draftChanged(shownThread, area.text)
+            root.imageDraftChanged(shownThread, root.images)
+        }
         shownThread = threadId
         area.text = drafts[threadId] ?? ""
+        root.images = imageDrafts[threadId] ?? []
         area.cursorPosition = area.length
         failure.visible = false
         if (threadId !== "")
@@ -139,9 +175,11 @@ ColumnLayout {
         }
 
         // The message wasn't taken: it goes back, with the reason.
-        function onSendFailed(text, message) {
+        function onSendFailed(text, message, images) {
             if (text !== "")
                 area.text = area.text === "" ? text : text + "\n" + area.text
+            if (images.length > 0)
+                root.images = images.concat(root.images)
             failure.text = message
             failure.visible = true
             area.forceActiveFocus()
@@ -245,6 +283,76 @@ ColumnLayout {
         visible: false
     }
 
+    // The images pasted into the message, above it: each with a button
+    // that takes it out.
+    Flow {
+        id: pastedImages
+
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        visible: root.images.length > 0
+        spacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: root.images
+
+            Item {
+                id: pastedImage
+
+                required property var modelData
+                required property int index
+
+                width: thumbnail.paintedWidth > 0 ? thumbnail.paintedWidth : thumbnail.height
+                height: Kirigami.Units.gridUnit * 4
+
+                Image {
+                    id: thumbnail
+
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    height: parent.height
+                    width: Kirigami.Units.gridUnit * 12
+                    source: pastedImage.modelData.url
+                    fillMode: Image.PreserveAspectFit
+                    horizontalAlignment: Image.AlignLeft
+                    asynchronous: true
+                    smooth: true
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.color: Kirigami.Theme.disabledTextColor
+                    border.width: 1
+                    opacity: 0.5
+                }
+
+                QQC2.ToolButton {
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    icon.name: "edit-delete-remove"
+                    icon.width: Kirigami.Units.iconSizes.small
+                    icon.height: Kirigami.Units.iconSizes.small
+                    display: QQC2.AbstractButton.IconOnly
+                    text: "Remove"
+                    onClicked: root.removeImage(pastedImage.index)
+
+                    background: Rectangle {
+                        radius: height / 2
+                        color: Kirigami.Theme.backgroundColor
+                        opacity: parent.hovered ? 1 : 0.8
+                    }
+
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+            }
+        }
+    }
+
     QQC2.ScrollView {
         id: field
 
@@ -262,6 +370,13 @@ ColumnLayout {
             font: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: root.pointSize })
 
             Keys.onPressed: event => {
+                // An image on the clipboard joins the message; text is
+                // pasted as ever.
+                const paste = event.matches(StandardKey.Paste) || (event.key === Qt.Key_Insert && event.modifiers === Qt.ShiftModifier)
+                if (paste && root.pasteImage()) {
+                    event.accepted = true
+                    return
+                }
                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                 if (root.slashOpen) {
                     const picked = root.slashMatches[root.slashIndex]
@@ -445,7 +560,7 @@ ColumnLayout {
             icon.name: "document-send"
             // While the agent is busy the message waits its turn.
             text: root.session.threadState === "working" ? "Queue" : "Send"
-            enabled: area.text.trim() !== ""
+            enabled: area.text.trim() !== "" || root.images.length > 0
             onClicked: root.send()
         }
     }
