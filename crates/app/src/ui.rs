@@ -991,6 +991,8 @@ impl Ui {
                 // The list again, with the chats just imported marked.
                 self.send(Command::ListT3Chats);
             }
+            // The window doesn't show other machines yet.
+            Event::Machines { .. } => {}
         }
     }
 
@@ -1543,7 +1545,7 @@ impl Backend {
 
     #[qslot]
     fn add_project(&self, url: String) {
-        self.ui.send(Command::AddProject { path: path_from_url(&url), profile: self.ui.shown_profile() });
+        self.ui.send(Command::AddProject { path: path_from_url(&url), profile: self.ui.shown_profile(), machine: None });
     }
 
     #[qslot]

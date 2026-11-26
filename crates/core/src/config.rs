@@ -159,6 +159,30 @@ impl Config {
         text.push('\n');
         std::fs::write(path, text)
     }
+
+    /// Writes the id a machine answered with into the file, beside the rest
+    /// of what is there, this Kapelle's or a later one's: the machine named
+    /// `name` gets it if it has none. With no file, the whole config is
+    /// written; one that can't be read as JSON is left as it is.
+    pub fn save_machine_id(&self, path: &Path, name: &str, id: Id) -> io::Result<()> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return self.save(path),
+            Err(err) => return Err(err),
+        };
+        let mut file: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't a config Kapelle can read ({err})", path.display())))?;
+        let machines = file.get_mut("machines").and_then(serde_json::Value::as_array_mut);
+        let Some(machine) = machines.and_then(|machines| machines.iter_mut().find(|machine| machine["name"] == name)) else { return Ok(()) };
+        let Some(machine) = machine.as_object_mut() else { return Ok(()) };
+        if !machine.get("id").is_none_or(serde_json::Value::is_null) {
+            return Ok(());
+        }
+        machine.insert("id".into(), serde_json::to_value(id).map_err(io::Error::other)?);
+        let mut text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+        text.push('\n');
+        std::fs::write(path, text)
+    }
 }
 
 impl Default for Config {
@@ -274,6 +298,38 @@ mod tests {
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&old).unwrap();
         assert_eq!(mode(&old), 0o700);
+    }
+
+    #[test]
+    fn a_machine_id_is_saved_beside_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let (id, other) = (Id::new(), Id::new());
+        let before = serde_json::json!({
+            "textSize": 13,
+            "later": [1, 2],
+            "machines": [{"name": "PC", "ssh": "rtx", "extra": true}, {"name": "Lab", "ssh": "lab", "id": other}],
+        });
+        std::fs::write(&path, before.to_string()).unwrap();
+        let config = Config::load(&path);
+        config.save_machine_id(&path, "PC", id).unwrap();
+        // A machine that has one keeps it; one not in the file is no change.
+        config.save_machine_id(&path, "Lab", id).unwrap();
+        config.save_machine_id(&path, "Gone", id).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut expected = before.clone();
+        expected["machines"][0]["id"] = serde_json::to_value(id).unwrap();
+        assert_eq!(after, expected);
+        // Unreadable: left alone.
+        std::fs::write(&path, "not json {").unwrap();
+        assert!(config.save_machine_id(&path, "PC", id).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json {");
+        // None yet: the whole config, as it is in memory.
+        let fresh = dir.path().join("fresh/config.json");
+        let mut config = Config::default();
+        config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id) });
+        config.save_machine_id(&fresh, "PC", id).unwrap();
+        assert_eq!(Config::load(&fresh), config);
     }
 
     #[test]

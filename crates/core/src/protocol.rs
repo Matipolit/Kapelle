@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
-    ThreadState,
+    ThreadState, Ts,
 };
 use crate::profiles::Profile;
 use crate::t3::ChatInfo;
@@ -19,10 +19,15 @@ use crate::t3::ChatInfo;
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     /// Into `profile` (the one shown); a folder already in Kapelle moves there.
+    /// `machine`: the name of the machine the folder is on; `None`: this one.
+    /// On another machine, the folder is looked for there and kept by the
+    /// path it answers with.
     AddProject {
         path: PathBuf,
         #[serde(default)]
         profile: Option<Id>,
+        #[serde(default)]
+        machine: Option<String>,
     },
     RenameProject { project: Id, title: String },
     /// `color`: one of `model::PROJECT_COLORS`.
@@ -93,6 +98,9 @@ pub enum Command {
     ListCommands { project: Id },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
+    /// Connects to the machine named `name` at once, without waiting for
+    /// the next try; also after it was refused.
+    ReconnectMachine { name: String },
     /// T3 Code's chats, to choose some to import.
     ListT3Chats,
     /// Imports T3 Code's chats `chats` (their ids), one after another;
@@ -204,6 +212,25 @@ pub enum Event {
     T3ImportProgress { done: usize, total: usize },
     /// The import is over: `imported` chats came in, `failed` didn't.
     T3ImportDone { imported: usize, failed: Vec<ImportFailure> },
+    /// Every machine in the settings, sent at the start and when one
+    /// connects, disconnects or is refused.
+    Machines { machines: Vec<MachineView> },
+}
+
+/// Another machine, as the window shows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineView {
+    pub name: String,
+    /// Its id, once it was seen.
+    pub id: Option<Id>,
+    pub connected: bool,
+    /// Since when it is connected, or not.
+    pub since: Ts,
+    /// Why it isn't connected, if a try failed or it was refused.
+    pub reason: Option<String>,
+    /// Its jobs still running.
+    pub jobs_running: u32,
 }
 
 /// A chat the import couldn't bring in, and why.
@@ -235,7 +262,7 @@ mod tests {
     fn every_command_round_trips() {
         let model = choice("claude", "haiku", &[("effort", "low")]);
         let commands = [
-            Command::AddProject { path: "/w/proj".into(), profile: Some(id()) },
+            Command::AddProject { path: "/w/proj".into(), profile: Some(id()), machine: Some("PC".into()) },
             Command::RenameProject { project: id(), title: "p".into() },
             Command::SetProjectColor { project: id(), color: 3 },
             Command::RemoveProject { project: id() },
@@ -279,6 +306,7 @@ mod tests {
             Command::ListCommands { project: id() },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
+            Command::ReconnectMachine { name: "PC".into() },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
             Command::Shutdown,
@@ -286,7 +314,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
         commands.iter().for_each(round_trip);
     }
 
@@ -416,10 +444,16 @@ mod tests {
             Event::T3Unavailable { message: "No T3 Code database at /h/.t3/userdata/statev2.sqlite.".into() },
             Event::T3ImportProgress { done: 3, total: 7 },
             Event::T3ImportDone { imported: 6, failed: vec![ImportFailure { title: "Lost".into(), message: "Its folder /w no longer exists.".into() }] },
+            Event::Machines {
+                machines: vec![
+                    MachineView { name: "PC".into(), id: Some(id()), connected: true, since: 5, reason: None, jobs_running: 2 },
+                    MachineView { name: "Lab".into(), id: None, connected: false, since: 6, reason: Some("ssh: no route".into()), jobs_running: 0 },
+                ],
+            },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 19);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,
@@ -449,6 +483,8 @@ mod tests {
         assert_eq!(image, Command::ReadImage { project, thread: None, target: "a".into() });
         let sidebar: Event = serde_json::from_value(serde_json::json!({"type": "sidebar", "projects": [], "threads": []})).unwrap();
         assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None });
+        let add: Command = serde_json::from_value(serde_json::json!({"type": "addProject", "path": "/w/p"})).unwrap();
+        assert_eq!(add, Command::AddProject { path: "/w/p".into(), profile: None, machine: None });
     }
 
     #[test]
