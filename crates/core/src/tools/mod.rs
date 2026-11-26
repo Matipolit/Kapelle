@@ -1,8 +1,10 @@
-//! The file tools as they run on the PC: Read, Edit and Write, copying Claude Code 2.1.332's own
-//! (`tests/corpus/claude-2.1.332/` is the authority; NOTES.md, "Claude Code's file and shell tools
-//! (2.1.332)", says what it shows). Plain functions over the file system: the service runs them off
-//! its task.
+//! The tools as they run on the PC: Read, Edit, Write, Glob and Grep, and Bash with the job tools,
+//! copying Claude Code 2.1.332's own (`tests/corpus/claude-2.1.332/` is the authority; NOTES.md,
+//! "Claude Code's file and shell tools (2.1.332)", says what it shows); and what the laptop asks of
+//! a project (`context`). Plain functions over the file system: the service runs them off its task.
 
+pub mod bash;
+pub mod context;
 mod edit;
 mod read;
 mod search;
@@ -307,6 +309,22 @@ impl<'a> Args<'a> {
             None => Err(self.invalid(format!("The required parameter `{key}` is missing"))),
             Some(Value::String(s)) => Ok(s),
             Some(other) => Err(self.wrong_type(key, "string", other)),
+        }
+    }
+
+    fn opt_string(&self, key: &str) -> Result<Option<&'a str>, ToolOutput> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(other) => Err(self.wrong_type(key, "string", other)),
+        }
+    }
+
+    fn opt_number(&self, key: &str) -> Result<Option<f64>, ToolOutput> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::Number(n)) => Ok(n.as_f64()),
+            Some(other) => Err(self.wrong_type(key, "number", other)),
         }
     }
 
