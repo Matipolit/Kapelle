@@ -10,16 +10,24 @@ use crate::remote::wire::InstructionFile;
 /// The most characters of one instructions file that are sent.
 const MAX_CHARS: usize = 40_000;
 
-/// The project's instructions: each `CLAUDE.md` from `/` down to `dir` (outermost first), then
-/// `CLAUDE.local.md` in `dir`. `~/.claude/CLAUDE.md` is left out: the laptop's own applies. Each
-/// is cut to `MAX_CHARS` characters; a file that can't be read, or isn't a regular file, is skipped.
+/// The project's instructions, as Claude Code reads a project's memory: at each level from `/` down
+/// to `dir` (outermost first), `CLAUDE.md` then `.claude/CLAUDE.md`; then `CLAUDE.local.md` in
+/// `dir`. `~/.claude/CLAUDE.md` is left out, also when the home folder is one of the levels: the
+/// laptop's own applies. Each is cut to `MAX_CHARS` characters; a file that can't be read, or isn't
+/// a regular file, is skipped.
 pub fn instructions(dir: &Path) -> Vec<InstructionFile> {
+    instructions_with_home(dir, dirs::home_dir().as_deref())
+}
+
+fn instructions_with_home(dir: &Path, home: Option<&Path>) -> Vec<InstructionFile> {
     if !dir.is_dir() {
         return Vec::new();
     }
-    let users = dirs::home_dir().map(|home| home.join(".claude/CLAUDE.md"));
-    let mut paths: Vec<PathBuf> = dir.ancestors().map(|at| at.join("CLAUDE.md")).filter(|path| Some(path) != users.as_ref()).collect();
-    paths.reverse();
+    // The user's file by its path and by its real one, so a symlink on the way doesn't let it in.
+    let users: Vec<PathBuf> = home.map(|home| home.join(".claude/CLAUDE.md")).into_iter().flat_map(|path| [fs::canonicalize(&path).ok(), Some(path)]).flatten().collect();
+    let theirs = |path: &PathBuf| users.contains(path) || fs::canonicalize(path).is_ok_and(|real| users.contains(&real));
+    let levels: Vec<&Path> = dir.ancestors().collect();
+    let mut paths: Vec<PathBuf> = levels.iter().rev().flat_map(|at| [at.join("CLAUDE.md"), at.join(".claude/CLAUDE.md")]).filter(|path| !theirs(path)).collect();
     paths.push(dir.join("CLAUDE.local.md"));
     paths.into_iter().filter_map(|path| Some(InstructionFile { text: read_cut(&path)?, path: path.to_string_lossy().into_owned() })).collect()
 }
@@ -73,6 +81,21 @@ pub fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_users_own_file_is_left_out_when_home_is_a_level() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        let dir = home.join("project");
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join("CLAUDE.md"), "home\n").unwrap();
+        fs::write(home.join(".claude/CLAUDE.md"), "the user's\n").unwrap();
+        fs::write(dir.join("CLAUDE.md"), "project\n").unwrap();
+        fs::write(dir.join(".claude/CLAUDE.md"), "project memory\n").unwrap();
+        let ours: Vec<String> = instructions_with_home(&dir, Some(&home)).into_iter().filter(|file| file.path.starts_with(home.to_str().unwrap())).map(|file| file.text).collect();
+        assert_eq!(ours, ["home\n", "project\n", "project memory\n"]);
+    }
 
     #[test]
     fn long_files_are_cut_by_characters() {

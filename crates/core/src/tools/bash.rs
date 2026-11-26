@@ -110,11 +110,13 @@ fn quote(text: &str) -> String {
 
 /// The script a foreground call's job runs: start in the session's folder (kept in `cwd_file`; the
 /// project's folder `dir` if there is none or it has gone), run `command`, and if it succeeded,
-/// record the folder it ended in, the way Claude Code chains its `pwd -P` with `&&`. The job exits
-/// with the command's status. A folder outside `dir` isn't kept: `dir` is, with a second line
-/// saying so, for [`finished`] to report and clear.
-pub fn wrap(command: &str, cwd_file: &Path, dir: &str) -> String {
-    let file = quote(&cwd_file.to_string_lossy());
+/// record the folder it ended in into the job's own `job_cwd_file`, the way Claude Code chains its
+/// `pwd -P` with `&&`. The job exits with the command's status. A folder outside `dir` isn't kept:
+/// `dir` is, with a second line saying so. [`finished`] carries the job's file over to the
+/// session's when the call ends within its timeout; a job moved to the background never moves the
+/// session's folder.
+pub fn wrap(command: &str, cwd_file: &Path, job_cwd_file: &Path, dir: &str) -> String {
+    let file = quote(&job_cwd_file.to_string_lossy());
     format!(
         "{}__kapelle_cwd() {{ local d; d=$(pwd -P); case \"$d/\" in \"${{__kapelle_dir%/}}\"/*) printf '%s\\n' \"$d\" ;; *) printf '%s\\n{RESET_MARK}\\n' \"$__kapelle_dir\" ;; esac > {file} 2>/dev/null; return 0; }}\neval {} && __kapelle_cwd\n",
         prelude(cwd_file, dir),
@@ -140,9 +142,10 @@ pub fn background_started(job: JobId) -> ToolOutput {
     with_job(ToolOutput::text(format!("Command running in background with ID: {job}. You will be notified when it completes. To check interim output, use JobOutput with that ID.")), job)
 }
 
-/// The answer to a foreground call whose job ended: its output, as Claude Code gives it. Reads the
-/// job's log and the session's cwd file, so it runs off the service's task.
-pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path) -> ToolOutput {
+/// The answer to a foreground call whose job ended within its timeout: its output, as Claude Code
+/// gives it. The folder the job recorded in `job_cwd_file` becomes the session's (`cwd_file`), and
+/// the job's file goes. Reads and writes files, so it runs off the service's task.
+pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path, job_cwd_file: &Path) -> ToolOutput {
     let output = match read_head(log) {
         Ok((head, len)) => output_text(&head, len, info.id),
         Err(err) => return with_job(ToolOutput::error(format!("Couldn't read the command's output on the PC: {err}")), info.id),
@@ -155,9 +158,7 @@ pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path) -> ToolOutput {
         JobStatus::EndedUnknown { .. } => (Some("Exit code unknown: Kapelle on the PC restarted while the command ran".to_owned()), false),
         JobStatus::Lost { .. } => (Some("The command was lost: Kapelle on the PC restarted and it was gone".to_owned()), true),
     };
-    // Only a command that succeeded records its folder, so only then is a reset in the file its own.
-    let succeeded = matches!(info.status, JobStatus::Exited { code: 0, .. });
-    let reset = take_reset(cwd_file).filter(|_| succeeded).map(|dir| format!("Shell cwd was reset to {dir}"));
+    let reset = carry_cwd(job_cwd_file, cwd_file).map(|dir| format!("Shell cwd was reset to {dir}"));
     let parts: Vec<String> = exit.into_iter().chain((!output.is_empty()).then_some(output)).chain(reset).collect();
     let text = if parts.is_empty() { "(Bash completed with no output)".to_owned() } else { parts.join("\n") };
     with_job(ToolOutput { is_error, ..ToolOutput::text(text) }, info.id)
@@ -165,13 +166,14 @@ pub fn finished(info: &JobInfo, log: &Path, cwd_file: &Path) -> ToolOutput {
 
 /// The answer to a foreground call still running at its timeout: what it wrote so far, then
 /// Claude Code's text for a command moved to the background, adapted: the job's id and the job
-/// tools instead of an output file and TaskStop, and without the 30 minutes after which Claude
-/// Code stops it (a job runs until it ends or is stopped).
-pub fn moved_to_background(log: &Path, timeout: Duration, job: JobId) -> ToolOutput {
+/// tools instead of an output file and TaskStop. Like Claude Code's, the job is stopped once it has
+/// run `limit` (30 minutes) in the background.
+pub fn moved_to_background(log: &Path, timeout: Duration, limit: Duration, job: JobId) -> ToolOutput {
     let output = read_head(log).map(|(head, len)| output_text(&head, len, job)).unwrap_or_default();
     let moved = format!(
-        "Command did not complete within its {} timeout and was moved to the background (ID: {job}). You will be notified when it completes. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with JobStop. To check interim output, use JobOutput with that ID.",
-        duration(timeout)
+        "Command did not complete within its {} timeout and was moved to the background (ID: {job}). You will be notified when it completes. If it is still running after {} in the background, it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with JobStop. To check interim output, use JobOutput with that ID.",
+        duration(timeout),
+        duration(limit)
     );
     let text = if output.is_empty() { moved } else { format!("{output}\n{moved}") };
     with_job(ToolOutput::text(text), job)
@@ -263,19 +265,20 @@ fn strip_blank_lines(text: &str) -> &str {
     start.map_or("", |start| &text[start..end])
 }
 
-/// The folder the session's shell was moved back to, if its last command left the project's: read
-/// once, then the mark is cleared.
-fn take_reset(cwd_file: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(cwd_file).ok()?;
+/// Makes the folder a job recorded (in `job_cwd_file`, written only if its command succeeded) the
+/// session's, in `cwd_file`, and removes the job's file. The project's folder, if the job's shell
+/// was moved back to it from outside.
+fn carry_cwd(job_cwd_file: &Path, cwd_file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(job_cwd_file).ok()?;
+    if let Err(err) = std::fs::remove_file(job_cwd_file) {
+        log::warn!("remote: couldn't remove {}: {err}", job_cwd_file.display());
+    }
     let mut lines = text.lines();
-    let dir = lines.next()?.to_owned();
-    if lines.next() != Some(RESET_MARK) {
-        return None;
-    }
+    let dir = lines.next().filter(|dir| !dir.is_empty())?;
     if let Err(err) = std::fs::write(cwd_file, format!("{dir}\n")) {
-        log::warn!("remote: couldn't clear the shell's reset in {}: {err}", cwd_file.display());
+        log::warn!("remote: couldn't keep the shell's folder in {}: {err}", cwd_file.display());
     }
-    Some(dir)
+    (lines.next() == Some(RESET_MARK)).then(|| dir.to_owned())
 }
 
 /// A job's status as the job tools give it.
@@ -422,6 +425,7 @@ mod tests {
 
     #[test]
     fn timeouts_read_as_claude_code_writes_them() {
+        assert_eq!(duration(Duration::from_secs(30 * 60)), "30m");
         assert_eq!(duration(Duration::from_millis(1000)), "1s");
         assert_eq!(duration(Duration::from_millis(1500)), "1.5s");
         assert_eq!(duration(Duration::from_millis(120_000)), "2m");

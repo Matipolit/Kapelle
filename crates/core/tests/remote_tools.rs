@@ -83,9 +83,28 @@ fn background_text(id: Id) -> String {
 }
 
 fn timeout_text(t: &str, id: Id) -> String {
+    timeout_text_with_limit(t, "30m", id)
+}
+
+fn timeout_text_with_limit(t: &str, limit: &str, id: Id) -> String {
     format!(
-        "Command did not complete within its {t} timeout and was moved to the background (ID: {id}). You will be notified when it completes. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with JobStop. To check interim output, use JobOutput with that ID."
+        "Command did not complete within its {t} timeout and was moved to the background (ID: {id}). You will be notified when it completes. If it is still running after {limit} in the background, it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with JobStop. To check interim output, use JobOutput with that ID."
     )
+}
+
+/// The next end of `job` the laptop hears of, within 10 s.
+async fn ended(r: &mut FramedRead, job: Id) -> kapelle_core::remote::wire::JobInfo {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(ToLaptop::JobEnded { job: info }) = r.recv().await
+                && info.id == job
+            {
+                return info;
+            }
+        }
+    })
+    .await
+    .expect("the job's end")
 }
 
 /// The persisted-output line naming the job instead of a file on the laptop.
@@ -607,6 +626,24 @@ async fn jobs_lists_earlier_sessions() {
             _ => c.is_ascii_digit(),
         }), "{when}");
 
+        // A foreground call still running is listed: another session may want it.
+        let call = call_id();
+        w.send(&ToPc::Call { call, request: tool(Id::new(), &dir, "Bash", json!({"command": "sleep 100"})) }).await;
+        let started = Instant::now();
+        let waiting = loop {
+            let listed = text(&run(&mut r, &mut w, Id::new(), &dir, "Jobs", json!({})).await);
+            if let Some(line) = listed.lines().find(|line| line.ends_with("  sleep 100: sleep 100")) {
+                break line.to_owned();
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "{listed}");
+            sleep(Duration::from_millis(50)).await;
+        };
+        let (waiting, rest) = waiting.split_once("  ").unwrap();
+        assert!(rest.starts_with("running  "), "{rest}");
+        run(&mut r, &mut w, Id::new(), &dir, "JobStop", json!({"job_id": waiting})).await;
+        let out = output(result_of(&mut r, call).await);
+        assert!(out.is_error && text(&out).starts_with("Exit code 143"), "{out:?}");
+
         let (_empty, nothing) = real_dir();
         let out = run(&mut r, &mut w, Id::new(), &nothing, "Jobs", json!({})).await;
         assert_eq!(text(&out), format!("No jobs in {}.", s(&nothing)));
@@ -621,6 +658,70 @@ async fn jobs_lists_earlier_sessions() {
 }
 
 #[tokio::test]
+async fn a_job_moved_to_the_background_is_stopped_after_its_limit() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_work, dir) = real_dir();
+        let mut config = config_in(tmp.path());
+        config.background_limit = Duration::from_secs(2);
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let session = Id::new();
+        let started = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "sleep 100", "run_in_background": true})).await.job.unwrap();
+        let out = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "sleep 100", "timeout": 300})).await;
+        let moved = out.job.unwrap();
+        let at = Instant::now();
+        assert_eq!(text(&out), timeout_text_with_limit("0.3s", "2s", moved));
+        // Stopped, its whole group, once it has run its limit in the background.
+        let info = ended(&mut r, moved).await;
+        assert!(at.elapsed() >= Duration::from_millis(1500), "{:?}", at.elapsed());
+        assert!(matches!(info.status, JobStatus::Killed { .. }), "{:?}", info.status);
+        assert!(!info.foreground);
+        // One the model started in the background runs on.
+        sleep(Duration::from_millis(500)).await;
+        let out = run(&mut r, &mut w, session, &dir, "JobOutput", json!({"job_id": started.to_string()})).await;
+        assert!(text(&out).starts_with("status: running\n"), "{}", text(&out));
+        let out = run(&mut r, &mut w, session, &dir, "JobStop", json!({"job_id": started.to_string()})).await;
+        assert_eq!(text(&out), format!("Stopped job {started}."));
+        ended(&mut r, started).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_job_moved_to_the_background_leaves_the_session_folder_alone() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_work, dir) = real_dir();
+        fs::create_dir(dir.join("sub")).unwrap();
+        let (paths, _service) = start_service(tmp.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let session = Id::new();
+        let mut bash = async |command: Value| run(&mut r, &mut w, session, &dir, "Bash", command).await;
+        // Leaves the project, succeeding, after its call has gone on.
+        let out = bash(json!({"command": "sleep 1; cd /", "timeout": 300})).await;
+        let moved = out.job.unwrap();
+        assert_eq!(text(&out), timeout_text("0.3s", moved));
+        assert_eq!(text(&bash(json!({"command": "cd sub"})).await), "(Bash completed with no output)");
+        ended(&mut r, moved).await;
+        // Neither its folder nor its reset is anyone's.
+        let out = run(&mut r, &mut w, session, &dir, "Bash", json!({"command": "pwd"})).await;
+        assert_eq!(text(&out), format!("{}/sub", s(&dir)));
+        let shells = paths.data_dir.join("remote-shells");
+        let started = Instant::now();
+        while shells.join(format!("{moved}.cwd")).exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the moved job's folder file stays");
+            sleep(Duration::from_millis(20)).await;
+        }
+        // A call that ends in time leaves no file of its own either.
+        let names: Vec<String> = fs::read_dir(&shells).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, [format!("{session}.cwd")]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn project_context_reads_claude_md_upwards() {
     local(async {
         let tmp = tempfile::tempdir().unwrap();
@@ -630,8 +731,11 @@ async fn project_context_reads_claude_md_upwards() {
         fs::write(root.join("CLAUDE.md"), "outer\n").unwrap();
         fs::write(dir.join("CLAUDE.md"), "x".repeat(50_000)).unwrap();
         fs::write(dir.join("CLAUDE.local.md"), "mine\n").unwrap();
+        // Project memory, at each level as Claude Code reads it.
+        fs::write(dir.join(".claude/CLAUDE.md"), "memory\n").unwrap();
+        fs::create_dir(root.join(".claude")).unwrap();
+        fs::write(root.join(".claude/CLAUDE.md"), "outer memory\n").unwrap();
         // Not one of the files read.
-        fs::write(dir.join(".claude/CLAUDE.md"), "hidden\n").unwrap();
         fs::write(root.join("a/CLAUDE.local.md"), "not the project's\n").unwrap();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -645,7 +749,9 @@ async fn project_context_reads_claude_md_upwards() {
             ours,
             vec![
                 (format!("{}/CLAUDE.md", s(&root)), "outer\n".to_owned()),
+                (format!("{}/.claude/CLAUDE.md", s(&root)), "outer memory\n".to_owned()),
                 (format!("{}/CLAUDE.md", s(&dir)), "x".repeat(40_000)),
+                (format!("{}/.claude/CLAUDE.md", s(&dir)), "memory\n".to_owned()),
                 (format!("{}/CLAUDE.local.md", s(&dir)), "mine\n".to_owned()),
             ]
         );
