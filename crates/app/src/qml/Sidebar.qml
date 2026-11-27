@@ -17,6 +17,8 @@ ColumnLayout {
     signal settingsRequested
     // "Import from T3 Code…" on an empty list.
     signal importRequested
+    // "Add project" on the machine named `machine`.
+    signal addOnRequested(string machine)
 
     // The row whose title is being typed over: a project's or a thread's.
     property string renaming: ""
@@ -442,11 +444,14 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
 
+        // With other machines, it asks on which first.
         QQC2.ToolButton {
+            id: addButton
+
             Layout.fillWidth: true
             icon.name: "folder-new"
             text: "Add project"
-            onClicked: folderDialog.open()
+            onClicked: root.session.machines.length === 0 ? folderDialog.open() : addMenu.popup(addButton, 0, addButton.height)
         }
 
         QQC2.ToolButton {
@@ -466,6 +471,28 @@ ColumnLayout {
 
         title: "Add a project"
         onAccepted: Backend.addProject(selectedFolder.toString())
+    }
+
+    QQC2.Menu {
+        id: addMenu
+
+        QQC2.MenuItem {
+            text: "On this computer…"
+            icon.name: "computer"
+            onTriggered: folderDialog.open()
+        }
+
+        Repeater {
+            model: root.session.machines
+
+            QQC2.MenuItem {
+                required property var modelData
+
+                text: "On " + modelData.name + "…"
+                icon.name: "network-server"
+                onTriggered: root.addOnRequested(modelData.name)
+            }
+        }
     }
 
     QQC2.Menu {

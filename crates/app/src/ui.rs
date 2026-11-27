@@ -429,6 +429,11 @@ pub struct Session {
     /// The other machines, for the settings' Machines page: see
     /// `machines_shown`.
     machines: Value,
+    /// A folder on another machine, for adding a project there: `{request,
+    /// machine, path, folders, problem, waiting}` for the last folder asked
+    /// for (`listFolders`). `path` is the folder shown, as the machine
+    /// answered it; `""` while waiting and when it couldn't be listed.
+    folders: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -474,6 +479,7 @@ impl Session {
     qproperty!("t3Progress", Member = t3_progress, Notify = t3_changed);
     qproperty!("t3Done", Member = t3_done, Notify = t3_changed);
     qproperty!("machines", Member = machines, Notify = machines_changed);
+    qproperty!("folders", Member = folders, Notify = folders_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -513,6 +519,9 @@ impl Session {
 
     #[qsignal]
     fn machines_changed(&mut self);
+
+    #[qsignal]
+    fn folders_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -615,6 +624,9 @@ struct Ui {
     machines: RefCell<Vec<MachineView>>,
     /// Each machine's last Test, by its name: `None` while it runs.
     tests: RefCell<HashMap<String, Option<Tested>>>,
+    /// The folders last asked for, by request: an answer to an earlier
+    /// asking is dropped.
+    folders_asked: Cell<Option<Id>>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -765,6 +777,33 @@ fn machines_shown(machines: &[MachineView], projects: &[Project], here: Option<I
     Value::Array(shown.collect())
 }
 
+/// The session's `folders`.
+fn folders_shown(request: Option<Id>, machine: &str, path: &str, folders: &[String], problem: &str, waiting: bool) -> Value {
+    json!({
+        "request": request.map(|request| request.to_string()).unwrap_or_default(),
+        "machine": machine,
+        "path": path,
+        "folders": folders,
+        "problem": problem,
+        "waiting": waiting,
+    })
+}
+
+/// The folder `path` is in, on any machine: `/a/b` is in `/a`, `/a` and
+/// `/` in `/`. A path with nowhere to go up to (`~`) is its own.
+fn parent_folder(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(at) => match trimmed[..at].trim_end_matches('/') {
+            "" => "/".to_owned(),
+            parent => parent.to_owned(),
+        },
+        // `/` itself.
+        None if path.starts_with('/') => "/".to_owned(),
+        None => trimmed.to_owned(),
+    }
+}
+
 /// A command Kapelle carries out itself, so that what it shows stays true.
 #[derive(Debug, PartialEq)]
 enum Local {
@@ -807,6 +846,7 @@ impl Ui {
             session.activities = json!([]);
             session.profile_settings = json!([]);
             session.machines = json!([]);
+            session.folders = folders_shown(None, "", "", &[], "", false);
         }
         Ui {
             session,
@@ -843,6 +883,7 @@ impl Ui {
             t3_chats: RefCell::default(),
             machines: RefCell::default(),
             tests: RefCell::default(),
+            folders_asked: Cell::new(None),
         }
     }
 
@@ -1088,8 +1129,11 @@ impl Ui {
                 self.tests.borrow_mut().insert(name, Some(tested));
                 self.refresh_machines();
             }
-            // Nothing asks for a machine's folders yet.
-            Event::Folders { .. } => {}
+            Event::Folders { request, machine, path, folders, problem } => {
+                if self.folders_asked.get() == Some(request) {
+                    self.show_folders(folders_shown(Some(request), &machine, &path, &folders, problem.as_deref().unwrap_or_default(), false));
+                }
+            }
         }
     }
 
@@ -1199,6 +1243,23 @@ impl Ui {
         self.tests.borrow_mut().insert(name.clone(), None);
         self.refresh_machines();
         self.send(Command::TestMachine { name });
+    }
+
+    /// Asks the machine named `machine` for the folders in `path` (`""`:
+    /// its home): `waiting` until it says.
+    fn list_folders(&self, machine: String, path: String) {
+        let request = Id::new();
+        self.folders_asked.set(Some(request));
+        self.show_folders(folders_shown(Some(request), &machine, "", &[], "", true));
+        self.send(Command::ListFolders { request, machine, path });
+    }
+
+    fn show_folders(&self, shown: Value) {
+        let mut session = self.session.borrow_mut();
+        if session.folders != shown {
+            session.folders = shown;
+            session.folders_changed();
+        }
     }
 
     /// The sidebar's rows from what the service last said and what is folded.
@@ -1834,6 +1895,26 @@ impl Backend {
     #[qslot]
     fn reconnect_machine(&self, name: String) {
         self.ui.send(Command::ReconnectMachine { name });
+    }
+
+    /// The folders in `path` on the machine named `machine` (`""`: its
+    /// home): the session's `folders`.
+    #[qslot]
+    fn list_folders(&self, machine: String, path: String) {
+        self.ui.list_folders(machine, path);
+    }
+
+    /// The folder `path` on the machine named `machine` as a project, in
+    /// the profile shown.
+    #[qslot]
+    fn add_project_on(&self, machine: String, path: String) {
+        self.ui.send(Command::AddProject { path: path.into(), profile: self.ui.shown_profile(), machine: Some(machine) });
+    }
+
+    /// The folder `path` is in: `/a/b` → `/a`.
+    #[qslot]
+    fn parent_folder(&self, path: String) -> String {
+        parent_folder(&path)
     }
 
     /// Asks Plasma for its activities, for tying profiles to: the session's
@@ -2802,6 +2883,62 @@ mod tests {
         ui.service_event(Event::Machines { machines: vec![machine("Lab", None)] });
         ui.service_event(Event::Machines { machines: vec![machine("Lab", None), machine("Box", None)] });
         assert_eq!(shown(&ui, 1), (json!(false), Value::Null));
+    }
+
+    #[test]
+    fn parent_folder_goes_up_one() {
+        assert_eq!(parent_folder("/a/b"), "/a");
+        assert_eq!(parent_folder("/a"), "/");
+        assert_eq!(parent_folder("/"), "/");
+        assert_eq!(parent_folder("/a/b/"), "/a");
+        assert_eq!(parent_folder("/a//b"), "/a");
+        assert_eq!(parent_folder("/home/me/my project"), "/home/me");
+        assert_eq!(parent_folder("~/x"), "~");
+        assert_eq!(parent_folder("~"), "~");
+        assert_eq!(parent_folder(""), "");
+    }
+
+    #[test]
+    fn a_machines_folders_follow_the_last_ask() {
+        let ui = bare_ui();
+        let folders = |ui: &Ui| ui.session.borrow().folders.clone();
+        let request = |ui: &Ui| id(folders(ui)["request"].as_str().unwrap()).unwrap();
+        assert_eq!(folders(&ui)["waiting"], false);
+
+        ui.list_folders("PC".into(), String::new());
+        let home = request(&ui);
+        assert_eq!(folders(&ui), json!({ "request": home.to_string(), "machine": "PC", "path": "", "folders": [], "problem": "", "waiting": true }));
+        // Asked again before it said: only the last answer counts.
+        ui.list_folders("PC".into(), "/srv".into());
+        let srv = request(&ui);
+        assert_ne!(srv, home);
+        let answer = |request: Id, path: &str, names: &[&str], problem: Option<&str>| Event::Folders {
+            request,
+            machine: "PC".into(),
+            path: path.into(),
+            folders: names.iter().map(|name| name.to_string()).collect(),
+            problem: problem.map(Into::into),
+        };
+        ui.service_event(answer(home, "/home/me", &["code"], None));
+        assert_eq!(folders(&ui)["waiting"], true);
+        assert_eq!(folders(&ui)["request"], srv.to_string());
+        ui.service_event(answer(srv, "/srv", &["a b", "new\nline", ".dot"], None));
+        assert_eq!(
+            folders(&ui),
+            json!({ "request": srv.to_string(), "machine": "PC", "path": "/srv", "folders": ["a b", "new\nline", ".dot"], "problem": "", "waiting": false })
+        );
+
+        // One that can't be listed says why, and shows nothing.
+        ui.list_folders("PC".into(), "/srv/notes.txt".into());
+        let file = request(&ui);
+        ui.service_event(answer(file, "", &[], Some("/srv/notes.txt isn't a folder on pc.")));
+        assert_eq!(
+            folders(&ui),
+            json!({ "request": file.to_string(), "machine": "PC", "path": "", "folders": [], "problem": "/srv/notes.txt isn't a folder on pc.", "waiting": false })
+        );
+        // A late answer to an earlier asking changes nothing.
+        ui.service_event(answer(srv, "/srv", &["a b"], None));
+        assert_eq!(folders(&ui)["problem"], "/srv/notes.txt isn't a folder on pc.");
     }
 
     #[test]

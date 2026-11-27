@@ -143,6 +143,10 @@ fn parse_args() -> Result<Args, String> {
             // Main.qml opens the settings page, the machines over it, or the
             // import from T3 Code (for pictures).
             "--settings" | "--machines" | "--import-t3" => {}
+            // Main.qml opens adding a project on this machine (for pictures).
+            "--add-on" => {
+                value("--add-on")?;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
