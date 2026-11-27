@@ -579,9 +579,20 @@ impl Service {
         let machines = &mut self.machines;
         machines.links.retain(|linked| linked.name != name);
         machines.states.retain(|state| state.name != name);
-        machines.asked.retain_mut(|waiting| waiting.asked.machine_mut().is_none_or(|machine| machine != name));
+        // The folders the window waits for are answered, as for a machine it never had.
+        let mut unanswered = Vec::new();
+        machines.asked.retain_mut(|waiting| {
+            let theirs = waiting.asked.machine_mut().is_some_and(|machine| machine == name);
+            if theirs && let Asked::Folders { request, .. } = waiting.asked {
+                unanswered.push(request);
+            }
+            !theirs
+        });
         self.save_config();
         self.emit_machines();
+        for request in unanswered {
+            self.no_folders(request, name.to_owned(), no_machine(name));
+        }
     }
 
     /// The settings of a machine to be named `name`, or why they can't be: `current` is the

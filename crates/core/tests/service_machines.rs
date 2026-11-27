@@ -628,16 +628,23 @@ fn folders_on_a_machine_are_listed() {
     let pc = Pc::start(MACHINE);
     let ways = Ways::new(&[("pc", &pc)]);
     let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
-    // "": the PC's home, its folders sorted regardless of case, hidden ones last.
-    let home = std::fs::canonicalize(std::env::var("HOME").unwrap()).unwrap();
+    // "": the PC's home, its folders sorted regardless of case, hidden ones last; files left out.
+    let work = pc.folder("work");
+    std::fs::create_dir(work.join("src")).unwrap();
+    for name in ["Zeta", "alpha", ".config"] {
+        std::fs::create_dir(pc.home.join(name)).unwrap();
+    }
+    std::fs::write(pc.home.join("notes.txt"), "").unwrap();
+    std::os::unix::fs::symlink(&work, pc.home.join("work")).unwrap();
+    let home = pc.home.to_str().unwrap().to_owned();
     let request = ask_folders(&h, "PC", "");
     let event = h.wait(|e| matches!(e, Event::Folders { request: of, .. } if *of == request));
     let Event::Folders { machine, path, folders: listed, problem, .. } = event else { unreachable!() };
-    assert_eq!((machine.as_str(), path.as_str(), problem), ("PC", home.to_str().unwrap(), None));
-    let hidden = listed.iter().position(|f| f.starts_with('.')).unwrap_or(listed.len());
-    assert!(listed[hidden..].iter().all(|f| f.starts_with('.')), "hidden ones last: {listed:?}");
-    assert!(listed[..hidden].is_sorted_by_key(|f| f.to_lowercase()), "{listed:?}");
-    assert!(listed.iter().all(|f| home.join(f).is_dir()), "{listed:?}");
+    assert_eq!((machine.as_str(), path.as_str(), problem), ("PC", home.as_str(), None));
+    assert_eq!(listed, ["alpha", "work", "Zeta", ".config"]);
+    assert_eq!(folders(&h, "~"), (home.clone(), listed, None));
+    // Typed from home, with a "/" after it: the folder's own path, through the link.
+    assert_eq!(folders(&h, "~/work/"), (work.to_str().unwrap().to_owned(), vec!["src".into()], None));
     // Named as the PC names them.
     let odd = pc.folder("odd");
     for name in ["b", "a b", "new\nline", ".dot", "A"] {
@@ -647,14 +654,6 @@ fn folders_on_a_machine_are_listed() {
     std::fs::write(&file, "").unwrap();
     let listed = folders(&h, odd.to_str().unwrap());
     assert_eq!(listed, (odd.to_str().unwrap().to_owned(), vec!["A".into(), "a b".into(), "b".into(), "new\nline".into(), ".dot".into()], None));
-    // Typed from home, with a "/" after it: the folder's own path. A folder of this test's own in
-    // home, gone after it, links to the PC's `work`.
-    let work = pc.folder("work");
-    let mine = tempfile::Builder::new().prefix(".kapelle-test-").tempdir_in(&home).unwrap();
-    std::os::unix::fs::symlink(&work, mine.path().join("work")).unwrap();
-    let typed = format!("~/{}/work/", mine.path().file_name().unwrap().to_str().unwrap());
-    assert_eq!(folders(&h, &typed), (work.to_str().unwrap().to_owned(), Vec::new(), None));
-    drop(mine);
     // A file: the PC's own words.
     let refused = format!("{} isn't a folder on {}.", file.display(), hostname());
     assert_eq!(folders(&h, file.to_str().unwrap()), (String::new(), Vec::new(), Some(refused)));
@@ -702,6 +701,19 @@ fn folders_on_a_refused_machine_say_why() {
     // A machine Kapelle doesn't know of.
     let request = ask_folders(&h, "Lab", "");
     assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No machine is named Lab in Kapelle's settings.".into())));
+}
+
+#[test]
+fn folders_asked_of_a_removed_machine_are_answered() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer());
+    let request = ask_folders(&h, "PC", "");
+    machines(&h, |m| m[0].linked);
+    h.send(Command::RemoveMachine { name: "PC".into() });
+    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No machine is named PC in Kapelle's settings.".into())));
+    machines_seen(&h, |m| m.is_empty());
 }
 
 #[test]

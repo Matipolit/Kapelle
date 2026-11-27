@@ -46,13 +46,14 @@ fn read_cut(path: &Path) -> Option<String> {
     })
 }
 
-/// The folders in `path` (`""` or `~` is the home folder, `~/…` in it, a relative path from it):
-/// the folder's canonical path and its subfolders' names (symlinks to folders among them), sorted
-/// regardless of case, hidden ones last. A path that isn't a folder is the error to show.
-pub fn list_dir(path: &str) -> Result<(String, Vec<String>), String> {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+/// The folders in `path` (`""` or `~` is the home folder `home`, this process's if `None`; `~/…`
+/// in it, a relative path from it): the folder's canonical path and its subfolders' names
+/// (symlinks to folders among them), sorted regardless of case, hidden ones last. A path that isn't
+/// a folder is the error to show.
+pub fn list_dir(path: &str, home: Option<&Path>) -> Result<(String, Vec<String>), String> {
+    let home = home.map(Path::to_path_buf).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     let not_a_folder = || format!("{path} isn't a folder on {}.", hostname());
-    let given = if path.is_empty() { home.clone() } else { super::resolve(&home, path) };
+    let given = if path.is_empty() { home.clone() } else { super::resolve_with_home(&home, path, Some(&home)) };
     let folder = fs::canonicalize(&given).ok().filter(|folder| folder.is_dir()).ok_or_else(not_a_folder)?;
     let entries = fs::read_dir(&folder).map_err(|err| format!("Couldn't list {} on {}: {err}", folder.display(), hostname()))?;
     let mut folders: Vec<String> = entries
