@@ -925,3 +925,20 @@ there.
   - A job's note reaches the agent as a plain user message. Consider
     marking it as Kapelle's, the way Claude Code marks its own
     notifications.
+
+## The window for projects on another machine (plan 3, 2026-11-27)
+
+### Decided while building it
+
+- **A link closes 5 minutes after nothing of its machine is left**
+  (`Timings::link_grace`): no session or session starting, job tracked,
+  note, question waiting, tool call or output watched. The spec keeps the
+  connection only "while any thread has a live session or a running job";
+  the grace goes beyond its words, so that Reconnect, Test, the reader and
+  back-to-back sessions don't open and close ssh each time. A closed link
+  shows as not linked, since the moment it closed; the next thing that
+  needs the machine dials again.
+- **A running job's time is the PC's `started_at` against this computer's
+  clock** (the job rows, and "{duration} when {name} disconnected"). Clock
+  skew between the two is accepted: both keep time by NTP, and a skewed PC
+  shows a duration off by the skew. A note's durations are the PC's alone.

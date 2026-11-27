@@ -247,6 +247,28 @@ fn a_message_sent_while_fetching_context_waits_its_turn() {
 }
 
 #[test]
+fn a_message_queued_while_starting_keeps_its_own_mode() {
+    let (_pc, gate, h, project) = behind_closed_gate("turn", Duration::from_secs(15));
+    let thread = Id::new();
+    let message = |text: &str, permission_mode| {
+        Command::Send { thread, project, text: text.into(), images: Vec::new(), model: common::default_model(), permission_mode, profile: None }
+    };
+    h.send(Command::OpenThread { thread });
+    h.send(message("One.", PermissionMode::Ask));
+    h.wait_thread(thread, |view| view.turn_running);
+    h.send(message("Two.", PermissionMode::FullAccess));
+    h.wait(|e| matches!(e, Event::QueueChanged { queue, .. } if queue.len() == 1 && queue[0].text == "Two."));
+    gate.open();
+    eventually("both messages reach the agent, in turn", || user_texts(&h.log()) == ["One.", "Two."]);
+    // The first in the mode it was sent in; the second in its own, in a process of its own.
+    let argvs = session_argvs(&h.log());
+    assert_eq!(argvs.len(), 2);
+    assert_eq!(value_of(&argvs[0], "--permission-mode"), "manual");
+    assert_eq!(value_of(&argvs[1], "--permission-mode"), "bypassPermissions");
+    assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
+}
+
+#[test]
 fn ask_mode_allows_reads_on_pc() {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config("pc_approvals", config(), pc.dialer());

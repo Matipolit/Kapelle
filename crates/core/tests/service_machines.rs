@@ -902,3 +902,87 @@ fn a_refused_machine_given_a_new_destination_is_no_longer_shown_refused() {
     let again = machines(&h, |m| m[0].refused);
     assert_eq!((again[0].reason.as_deref(), again[0].id), (Some(ANOTHER), Some(before)));
 }
+
+// ---- A link while its machine is used
+
+/// How long these tests keep a link with nothing of its machine left.
+const LINK_GRACE: Duration = Duration::from_millis(200);
+
+/// A service reaching the PC through `gate`, keeping a link `LINK_GRACE` once unused; and a
+/// project in the PC's folder `work`.
+fn with_grace(pc: &Pc, gate: &Arc<Gate>, scenario: &str) -> (Harness, Id) {
+    let h = Harness::with_link_grace(scenario, config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer(), LINK_GRACE);
+    let project = project_on(&h, &pc.folder("work"));
+    (h, project)
+}
+
+/// Sends `text` to a new thread and waits for its turn and its idle session's end, then for the
+/// link's: the machines as they are shown then.
+fn turn_then_closed(h: &Harness, thread: Id, project: Id, text: &str) -> Vec<MachineView> {
+    h.send(send(thread, project, text));
+    h.wait_thread(thread, |view| !view.turn_running);
+    common::eventually("the idle session is closed", || common::closed_sessions(&h.log()) == 1);
+    machines(h, |m| !m[0].linked)
+}
+
+#[test]
+fn a_link_closes_when_nothing_of_its_machine_is_left() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let (h, project) = with_grace(&pc, &gate, "turn");
+    let up = machines_seen(&h, |m| connected(m, "PC"));
+    let closed = turn_then_closed(&h, Id::new(), project, "Build it.");
+    // Shown as Kapelle not keeping it, since it closed.
+    assert!(!closed[0].connected);
+    assert!(closed[0].since > up[0].since && closed[0].since <= h.clock.now(), "{closed:?}");
+    common::eventually("the PC sees its connection end", || gate.cut.open() == 0);
+    assert_eq!(gate.cut.dials(), 1);
+}
+
+#[test]
+fn a_link_stays_while_a_job_runs() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let (h, project) = with_grace(&pc, &gate, "pc_jobs");
+    let folder = pc.folder("work");
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    h.send(send(thread, project, "Work."));
+    // In `pc_jobs`, the first turn waits for an approval.
+    let asked = h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Approval { .. })));
+    let Event::ItemAdded { item: approval } = asked else { unreachable!() };
+    let mut agent = Agent::connect(&h, thread);
+    agent.background(2, "wait", WAIT_FOR_GO);
+    h.send(Command::AnswerApproval { thread, item: approval.id, allow: true });
+    h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1);
+    common::eventually("the idle session is closed", || common::closed_sessions(&h.log()) == 1);
+    // Well past the grace, the job keeps it.
+    h.settle(LINK_GRACE * 4);
+    let shown = machines_seen(&h, |m| m.len() == 1);
+    assert_eq!((shown[0].linked, shown[0].connected, gate.cut.open()), (true, true, 1), "{shown:?}");
+    // Its note is the last of it.
+    std::fs::write(folder.join("go"), "").unwrap();
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::JobNote { .. })));
+    h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 0);
+    common::eventually("the session the note woke is closed", || common::closed_sessions(&h.log()) == 2);
+    machines(&h, |m| !m[0].linked);
+    common::eventually("the PC sees its connection end", || gate.cut.open() == 0);
+}
+
+#[test]
+fn a_new_message_opens_it_again() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let (h, project) = with_grace(&pc, &gate, "turn");
+    let thread = Id::new();
+    turn_then_closed(&h, thread, project, "One.");
+    common::eventually("the PC sees its connection end", || gate.cut.open() == 0);
+    // The next message dials again, and works there.
+    h.send(send(thread, project, "Two."));
+    machines(&h, |m| m[0].linked && connected(m, "PC"));
+    common::eventually("the message reaches the agent", || common::user_texts(&h.log()) == ["One.", "Two."]);
+    assert_eq!((gate.cut.dials(), gate.cut.open()), (2, 1));
+    // And closes again.
+    common::eventually("the idle session is closed", || common::closed_sessions(&h.log()) == 2);
+    machines(&h, |m| !m[0].linked);
+}

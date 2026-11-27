@@ -3018,6 +3018,7 @@ mod tests {
             linked: false,
             refused: false,
             lingering: None,
+            calls_running: 0,
         }
     }
 

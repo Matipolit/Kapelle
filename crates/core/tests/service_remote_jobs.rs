@@ -17,6 +17,7 @@ use kapelle_core::model::{Id, ItemBody, QueuedMessage, ThreadState};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
+use kapelle_core::service::agent_note;
 use remote_common::{Gate, MACHINE, Pc};
 use serde_json::{Value, json};
 
@@ -218,7 +219,7 @@ fn background_job_end_queues_note_when_idle() {
     let (title, text) = s.note();
     assert_eq!(text, one_job_note(&title, "wait", job));
     // The agent gets the text, in a process carrying the conversation on.
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     let argvs = session_argvs(&s.h.log());
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
@@ -244,7 +245,7 @@ fn note_waits_for_running_turn() {
     s.h.send(Command::AnswerApproval { thread, item: approval, allow: true });
     let (noted, text) = s.note();
     assert_eq!(noted, title);
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     assert_eq!(session_argvs(&s.h.log()).len(), 1);
 }
 
@@ -268,7 +269,7 @@ fn note_held_after_stop() {
     s.h.send(Command::SendQueuedNow { thread, queued: queue[0].id });
     let (_, text) = s.note();
     assert_eq!(text, queue[0].text);
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
 }
 
 #[test]
@@ -508,7 +509,7 @@ fn jobs_survive_a_restart() {
     s.go();
     let (title, text) = s.note();
     assert_eq!(text, one_job_note(&title, "wait", job));
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     let done = s.h.wait_thread(thread, |view| view.jobs_running == 0 && !view.turn_running);
     assert!(done.thread.pc_jobs.is_empty());
 }
@@ -653,11 +654,14 @@ fn send_held_note(s: &Setup, thread: Id, queued: Id, text: &str, job: Id) {
 fn a_command_running_as_kapelle_quit_is_noted_when_it_ends() {
     let mut s = Setup::new();
     let (thread, job) = command_in_flight(&s);
+    // The settings count it, for the quit question: a command waited for, not a job.
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (1, 0)));
     s.h.restart();
     s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
     s.h.send(Command::OpenThread { thread });
     // No call waits for it any more: it is the thread's job now.
     let running = s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (0, 1)));
     assert_eq!(running.thread.pc_jobs.iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>(), [(job, false)]);
     s.go();
     let (queued, text) = held_note(&s.h);

@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use super::Service;
 use super::machines::Asked;
 use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, remote};
-use crate::model::{Id, ItemBody, Project};
+use crate::model::{Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::remote::link::LinkHandle;
 use crate::remote::wire::{CallId, Outcome, Reply, Request};
 
@@ -21,6 +21,9 @@ pub(super) struct Starting {
     /// When the session starts without the answer.
     deadline: Instant,
     then: Then,
+    /// The model, its options and the permission mode picked when it began: it starts with them,
+    /// whatever is picked for the messages after.
+    picked: (ModelChoice, PermissionMode),
 }
 
 impl Starting {
@@ -32,7 +35,7 @@ impl Starting {
 
 /// What a session that waited is started for.
 pub(super) enum Then {
-    /// To be handed the user's message.
+    /// To be handed the user's message, or Kapelle's note, as the agent is to get it.
     Deliver(String),
     /// To carry on the conversation a process found missing, with the message it was sent, if any.
     Missing(Option<String>),
@@ -54,11 +57,12 @@ impl Service {
     pub(super) fn begin_session(&mut self, thread: Id, then: Then) -> Result<bool, AgentError> {
         let known = &self.threads[&thread];
         let Some(project) = self.remote_project(known.project) else {
-            return self.start_session(thread, None).map(|()| true);
+            return self.start_session(thread, None, None).map(|()| true);
         };
         if self.adapter(&known.provider).is_none() {
             return Err(AgentError(format!("Kapelle has no agent called `{}`", known.provider)));
         }
+        let picked = (known.model.clone(), known.permission_mode);
         let (machine, dir) = (self.machine_name(project.machine), project.path.to_string_lossy().into_owned());
         let link = match self.machine_refused(&machine) {
             // It would never answer.
@@ -69,7 +73,7 @@ impl Service {
             Ok(link) => link,
             Err(reason) => {
                 let prompt = remote::fallback_prompt(&machine, &dir, reason.trim_end_matches('.'));
-                return self.start_session(thread, Some(prompt)).map(|()| true);
+                return self.start_session(thread, Some(prompt), None).map(|()| true);
             }
         };
         let (call, outcome) = link.call(Request::ProjectContext { dir });
@@ -77,7 +81,7 @@ impl Service {
         let deadline = Instant::now() + self.timings.context_wait;
         let live = self.live.entry(thread).or_default();
         live.unanswered = None;
-        live.starting = Some(Starting { link, call, deadline, then });
+        live.starting = Some(Starting { link, call, deadline, then, picked });
         // A process told to end is no longer the thread's, nor its token.
         if live.session.take().is_some() {
             self.drop_mcp_token(thread);
@@ -121,7 +125,7 @@ impl Service {
             }
             None => remote::fallback_prompt(&machine, &dir, NO_ANSWER),
         };
-        self.start_waiting(thread, starting.then, prompt);
+        self.start_waiting(thread, starting.then, prompt, starting.picked);
     }
 
     /// When the first session waiting for its project's instructions starts without them.
@@ -135,10 +139,10 @@ impl Service {
             self.live.iter().filter(|(_, live)| live.starting.as_ref().is_some_and(|starting| starting.deadline <= now)).map(|(thread, _)| *thread).collect();
         for thread in due {
             let Some(starting) = self.live.get_mut(&thread).and_then(|live| live.starting.take()) else { continue };
-            let Starting { link, call, then, .. } = starting;
+            let Starting { link, call, then, picked, .. } = starting;
             link.cancel(call);
             let (machine, dir) = self.place_of(thread);
-            self.start_waiting(thread, then, remote::fallback_prompt(&machine, &dir, NO_ANSWER));
+            self.start_waiting(thread, then, remote::fallback_prompt(&machine, &dir, NO_ANSWER), picked);
         }
     }
 
@@ -149,9 +153,10 @@ impl Service {
         project.map(|project| (self.machine_name(project.machine), project.path.to_string_lossy().into_owned())).unwrap_or_default()
     }
 
-    /// Starts a session that waited, with `prompt`, and goes on with what it was started for.
-    fn start_waiting(&mut self, thread: Id, then: Then, prompt: String) {
-        match (self.start_session(thread, Some(prompt)), then) {
+    /// Starts a session that waited, with `prompt` and what was `picked` when it began, and goes on
+    /// with what it was started for.
+    fn start_waiting(&mut self, thread: Id, then: Then, prompt: String, picked: (ModelChoice, PermissionMode)) {
+        match (self.start_session(thread, Some(prompt), Some(picked)), then) {
             (Ok(()), Then::Deliver(text)) => self.hand_over(thread, &text, true),
             (Ok(()), Then::Missing(text)) => self.carry_on_missing(thread, text),
             (Err(err), Then::Deliver(_)) => {

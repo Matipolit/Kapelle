@@ -45,6 +45,7 @@ pub mod titles;
 mod turns;
 
 pub use machines::{Dialer, ssh_dialer};
+pub use remote_jobs::agent_note;
 use turns::Live;
 
 /// What time it is, so that tests can say.
@@ -76,6 +77,9 @@ pub struct Timings {
     /// project there, Test) before it is given up. Longer than a link
     /// waits for a hello, so a dial that hangs says so first.
     pub ask_wait: Duration,
+    /// How long a link to another machine is kept once nothing of that
+    /// machine is left, so that what comes back to it soon finds it open.
+    pub link_grace: Duration,
 }
 
 impl Default for Timings {
@@ -86,6 +90,7 @@ impl Default for Timings {
             idle_close: None,
             context_wait: Duration::from_secs(15),
             ask_wait: Duration::from_secs(35),
+            link_grace: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -332,6 +337,8 @@ impl Service {
         self.describe_providers();
         self.listen_for_tools();
         loop {
+            // After each thing handled, as before the first.
+            self.follow_links();
             let deadline = self.next_deadline();
             tokio::select! {
                 command = commands.recv() => match command {
@@ -452,6 +459,7 @@ impl Service {
             self.context_deadline(),
             self.note_deadline(),
             self.ask_deadline(),
+            self.link_deadline(),
         ]
             .into_iter()
             .flatten()
@@ -471,6 +479,7 @@ impl Service {
         self.gather_notes(now);
         self.give_up_asks(now);
         self.close_idle(now);
+        self.close_unused_links(now);
         self.show_newly_settled();
     }
 

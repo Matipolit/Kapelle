@@ -136,6 +136,10 @@ fn mcp_initialize_and_list() {
         assert!(tool["description"].as_str().is_some_and(|text| !text.is_empty()), "{tool}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
     }
+    // Those that change nothing say so; the others say nothing.
+    let annotated: Vec<(&str, &Value)> = tools.iter().filter(|tool| tool.get("annotations").is_some()).map(|tool| (tool["name"].as_str().unwrap(), &tool["annotations"])).collect();
+    let read_only = json!({ "readOnlyHint": true });
+    assert_eq!(annotated, [("Read", &read_only), ("Glob", &read_only), ("Grep", &read_only), ("JobOutput", &read_only), ("Jobs", &read_only)]);
     // The same token, made once for the thread.
     assert_eq!(h.mcp_token(thread), h.mcp_token(thread));
 }
