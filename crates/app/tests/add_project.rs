@@ -57,6 +57,17 @@ impl Env {
         self.kapelle(&["--data", "t", "--add-project", arg]).output().unwrap()
     }
 
+    /// Waits until a Kapelle has claimed the data.
+    fn wait_for_claim(&self) {
+        // SAFETY: getuid can't fail.
+        let sockets = self.dir.path().join(format!("kapelle-{}", unsafe { libc::getuid() }));
+        let started = Instant::now();
+        while !sockets.read_dir().is_ok_and(|mut entries| entries.next().is_some()) {
+            assert!(started.elapsed() < Duration::from_secs(5), "no instance socket after 5 s");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// A folder on the "PC", which is this machine, by its real path.
     fn folder(&self, name: &str) -> PathBuf {
         let folder = self.dir.path().join("pc").join(name);
@@ -170,13 +181,7 @@ fn a_running_kapelle_is_asked_to_add_it() {
     let folder = env.folder("work");
     let mut headless = Killed(env.kapelle(&["--headless", "--data", "t"]).stderr(Stdio::piped()).spawn().unwrap());
     let lines = lines_of(&mut headless.0);
-    let started = Instant::now();
-    // SAFETY: getuid can't fail.
-    let sockets = env.dir.path().join(format!("kapelle-{}", unsafe { libc::getuid() }));
-    while !sockets.read_dir().is_ok_and(|mut entries| entries.next().is_some()) {
-        assert!(started.elapsed() < Duration::from_secs(5), "no instance socket after 5 s");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    env.wait_for_claim();
     let output = env.add(&format!("PC:{}", folder.display()));
     let (stdout, stderr) = texts(&output);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
@@ -196,4 +201,32 @@ fn a_running_kapelle_is_asked_to_add_it() {
     unsafe { libc::kill(headless.0.id() as libc::pid_t, libc::SIGTERM) };
     assert_eq!(headless.0.wait().unwrap().code(), Some(0));
     assert_eq!(env.remote_projects().into_iter().map(|project| project.path).collect::<Vec<_>>(), [folder]);
+}
+
+#[test]
+fn an_add_handed_to_one_without_a_window_is_done_too() {
+    // A PC slow to answer, so that the first add still waits when the second comes.
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().join("ssh");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh");
+    std::fs::write(&ssh, format!("#!/bin/sh\nsleep 2\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = Env::with_ssh(&ssh);
+    let (one, two) = (env.folder("one"), env.folder("two"));
+    let mut first = env.kapelle(&["--data", "t", "--add-project", &format!("PC:{}", one.display())]);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(first.output().unwrap()));
+    env.wait_for_claim();
+    let output = env.add(&format!("PC:{}", two.display()));
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.starts_with(&format!("Asked the Kapelle running on this data to add PC:{}", two.display())), "{stdout}");
+    let output = finished.recv_timeout(Duration::from_secs(60)).expect("the first add still runs after 60 s");
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert_eq!(stdout, format!("Added PC:{}\n", one.display()), "{stderr}");
+    assert!(stderr.contains(&format!("Added PC:{}", two.display())), "{stderr}");
+    let mut added: Vec<PathBuf> = env.remote_projects().into_iter().map(|project| project.path).collect();
+    added.sort();
+    assert_eq!(added, [one, two]);
 }
