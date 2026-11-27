@@ -785,20 +785,21 @@ async fn list_dir_home_and_missing() {
         fs::write(dir.join("file.txt"), "").unwrap();
         std::os::unix::fs::symlink(dir.join("beta"), dir.join("link-to-beta")).unwrap();
         std::os::unix::fs::symlink(dir.join("file.txt"), dir.join("link-to-file")).unwrap();
-        let (paths, _service) = start_service(tmp.path());
+        // The service's own home, not this process's.
+        let (_home, home) = real_dir();
+        for folder in ["b", ".config", "A"] {
+            fs::create_dir(home.join(folder)).unwrap();
+        }
+        let mut config = config_in(tmp.path());
+        config.home = Some(home.clone());
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let mut list = async |path: &str| ask(&mut r, &mut w, Request::ListDir { path: path.to_owned() }).await;
 
-        let home = fs::canonicalize(dirs_home()).unwrap();
-        for path in ["", "~"] {
-            match list(path).await {
-                Outcome::Done(Reply::Dir { path: got, folders }) => {
-                    assert_eq!(got, s(&home));
-                    let hidden_at = folders.iter().position(|f| f.starts_with('.')).unwrap_or(folders.len());
-                    assert!(folders[hidden_at..].iter().all(|f| f.starts_with('.')), "hidden ones last: {folders:?}");
-                }
-                other => panic!("{other:?}"),
-            }
+        for path in ["", "~", "~/"] {
+            let listed = Outcome::Done(Reply::Dir { path: s(&home).to_owned(), folders: vec!["A".into(), "b".into(), ".config".into()] });
+            assert_eq!(list(path).await, listed, "{path:?}");
         }
         let through_link = format!("{}/beta/../", s(&dir));
         match list(&through_link).await {
@@ -813,10 +814,6 @@ async fn list_dir_home_and_missing() {
         }
     })
     .await;
-}
-
-fn dirs_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap())
 }
 
 #[tokio::test]

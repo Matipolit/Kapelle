@@ -19,7 +19,7 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -85,6 +85,9 @@ pub struct ServerConfig {
     pub has_waypipe: Arc<dyn Fn() -> bool + Send + Sync>,
     /// How long a connection has to say hello before it is closed.
     pub hello_wait: Duration,
+    /// The home folder that folders are listed from (`ListDir`'s `""` and `~`); `None`: this
+    /// process's.
+    pub home: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -102,6 +105,7 @@ impl ServerConfig {
             find_gpus: Arc::new(find_gpu_names),
             has_waypipe: Arc::new(|| on_path("waypipe")),
             hello_wait: Duration::from_secs(30),
+            home: None,
         }
     }
 }
@@ -522,7 +526,8 @@ impl Server {
                 });
             }
             Request::ListDir { path } => {
-                return self.off_task(call, move || match context::list_dir(&path) {
+                let home = self.config.home.clone();
+                return self.off_task(call, move || match context::list_dir(&path, home.as_deref()) {
                     Ok((path, folders)) => (Outcome::Done(Reply::Dir { path, folders }), None),
                     Err(message) => (Outcome::Failed { message }, None),
                 });

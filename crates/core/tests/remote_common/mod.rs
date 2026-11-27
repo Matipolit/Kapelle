@@ -306,6 +306,8 @@ pub fn kill_group(pgid: i32) {
 pub struct Pc {
     pub dir: tempfile::TempDir,
     pub paths: Paths,
+    /// Its home folder, empty at first, by its real path: what `""` and `~` list there.
+    pub home: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -314,7 +316,11 @@ impl Pc {
     /// A PC whose machine id is `machine`.
     pub fn start(machine: Id) -> Pc {
         let dir = tempfile::tempdir().unwrap();
-        let config = ServerConfig::new(paths_in(dir.path()), machine);
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let home = std::fs::canonicalize(home).unwrap();
+        let mut config = ServerConfig::new(paths_in(dir.path()), machine);
+        config.home = Some(home.clone());
         let paths = config.paths.clone();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -325,7 +331,7 @@ impl Pc {
                 service.abort();
             });
         });
-        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
+        Pc { dir, paths, home, stop: Some(stop), thread: Some(thread) }
     }
 
     /// A folder on the PC, made, by its real path.
