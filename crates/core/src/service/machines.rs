@@ -234,10 +234,18 @@ impl Service {
         let (late, waiting): (Vec<_>, Vec<_>) = asked.into_iter().partition(|waiting| waiting.until.is_some_and(|until| until <= now));
         self.machines.asked = waiting;
         for Waiting { call, asked, .. } in late {
-            let (machine, path) = match &asked {
-                Asked::Folder { machine, path, .. } => (machine.clone(), Some(path.as_path())),
-                Asked::Test { machine } | Asked::Folders { machine, .. } => (machine.clone(), None),
-                _ => continue,
+            let machine = match &asked {
+                Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
+                Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread),
+            };
+            // Its thread is gone, and with it the way to its machine.
+            let Some(machine) = machine else {
+                log::info!("remote: call {call} of a thread that is gone was given up");
+                continue;
+            };
+            let path = match &asked {
+                Asked::Folder { path, .. } => Some(path.as_path()),
+                _ => None,
             };
             let message = self.no_answer(&machine, path);
             log::info!("remote: {message}");
@@ -245,9 +253,14 @@ impl Service {
                 link.fail(call, message.clone());
             }
             match asked {
+                Asked::Folder { .. } => self.emit(Event::Problem { message }),
                 Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
                 Asked::Folders { request, machine } => self.no_folders(request, machine, message),
-                _ => self.emit(Event::Problem { message }),
+                // Nobody waits for these in the window: they go on as without an answer.
+                Asked::Status { .. } => {}
+                Asked::Context { thread } => self.context_answered(thread, call, None),
+                Asked::Jobs { machine } => self.jobs_listed(&machine, call, None),
+                Asked::Tail { thread, job } => self.tail_read(thread, job, None),
             }
         }
     }
@@ -507,8 +520,14 @@ impl Service {
         if renamed {
             self.rename_machine(&before.name, &machine.name);
         }
+        let moved = machine.ssh != before.ssh || machine.profile != before.profile;
+        // Reached another way, it is what that way finds: not connected until it says hello, and
+        // neither refused nor failed yet.
+        let now = self.clock.now();
+        if moved && let Some(state) = self.machines.states.iter_mut().find(|state| state.name == machine.name) {
+            (state.connected, state.since, state.reason, state.refused) = (false, now, None, false);
+        }
         if let Some(link) = self.machines.link(&machine.name).cloned() {
-            let moved = machine.ssh != before.ssh || machine.profile != before.profile;
             let dial = match moved.then(|| (self.dialer)(&machine, &self.config.ssh_command)) {
                 Some(Ok(dial)) => Some(dial),
                 Some(Err(message)) => {
@@ -585,11 +604,10 @@ impl Service {
     }
 
     /// Asks the machine named `name` what it is, through its own link: a second connection would
-    /// end the first (the PC keeps one per laptop). A refused one is tried again.
+    /// end the first (the PC keeps one per laptop). One not connected is dialed at once, refused
+    /// or waiting to try again, rather than at the end of its wait.
     pub(super) fn test_machine(&mut self, name: String) {
-        if self.machine_refused(&name).is_some()
-            && let Some(link) = self.machines.link(&name)
-        {
+        if let Some(link) = self.machines.link(&name) {
             link.reconnect_now();
         }
         let link = match self.link_named(&name) {
