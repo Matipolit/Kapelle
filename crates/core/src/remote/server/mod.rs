@@ -4,9 +4,10 @@
 //!
 //! All its state lives on one task. Each connection has a task that writes to it and one that reads
 //! from it, and they talk to the state's task by channel. Nothing wakes the service but a message, a
-//! job's end, SIGTERM, the idle deadline, the sweep's, or a tool call's (a Bash timeout, a JobOutput
-//! wait). What touches the file system for a tool (the file tools, reading a job's log for its
-//! answer, a project's instructions) runs on tokio's blocking threads and comes back as an event.
+//! job's end, SIGTERM, the idle deadline, the sweep's, the end of a pause in taking connections, or
+//! a tool call's (a Bash timeout, a JobOutput wait). What touches the file system for a tool (the
+//! file tools, reading a job's log for its answer, a project's instructions) runs on tokio's
+//! blocking threads and comes back as an event.
 
 pub mod jobs;
 pub mod store;
@@ -31,7 +32,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinHandle, LocalSet, spawn_local};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::config::{Paths, ensure_private_dir};
 use crate::model::{Id, Ts};
@@ -58,6 +59,9 @@ const HOUR_MS: Ts = 3_600_000;
 const TAIL: u64 = 64 * 1024;
 /// The most a Unix socket's path may hold: `sun_path` is 108 bytes with a closing NUL.
 const MAX_SOCKET_PATH: usize = 107;
+/// How long no connection is taken after one couldn't be: what failed it (no descriptors left)
+/// lasts until something closes, and trying again at once would spin.
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 
 pub struct ServerConfig {
     pub paths: Paths,
@@ -77,10 +81,12 @@ pub struct ServerConfig {
     pub background_limit: Duration,
     /// Finds the GPUs' names; run once as the service starts, on a thread of its own.
     pub find_gpus: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// How long a connection has to say hello before it is closed.
+    pub hello_wait: Duration,
 }
 
 impl ServerConfig {
-    /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs.
+    /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs; waits 30 s for a hello.
     pub fn new(paths: Paths, machine: Id) -> ServerConfig {
         ServerConfig {
             paths,
@@ -92,6 +98,7 @@ impl ServerConfig {
             max_log_bytes: 1 << 30,
             background_limit: Duration::from_secs(30 * 60),
             find_gpus: Arc::new(find_gpu_names),
+            hello_wait: Duration::from_secs(30),
         }
     }
 }
@@ -169,6 +176,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         gpus,
         idle_since: None,
         sweep_at: None,
+        accept_paused_until: None,
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
@@ -302,6 +310,8 @@ struct Server {
     /// When to let go of old jobs and results next, by the clock: the whole hour after the first
     /// job end since the last sweep.
     sweep_at: Option<Ts>,
+    /// No connection is taken until then, after one couldn't be.
+    accept_paused_until: Option<Instant>,
 }
 
 impl Server {
@@ -310,11 +320,16 @@ impl Server {
             let deadline = self.idle_since.map(|since| since + self.config.idle_quit);
             // Computed again on each wake-up, so a clock that moved is followed.
             let sweep_in = self.sweep_at.map(|at| Duration::from_millis(u64::try_from(at - self.config.clock.now()).unwrap_or(0)));
+            let accept_paused_until = self.accept_paused_until;
             tokio::select! {
-                accepted = listener.accept() => match accepted {
+                accepted = listener.accept(), if accept_paused_until.is_none() => match accepted {
                     Ok((stream, _)) => self.accept(stream),
-                    Err(err) => log::warn!("remote: couldn't take a connection: {err}"),
+                    Err(err) => {
+                        log::warn!("remote: couldn't take a connection: {err}; trying again in {} s", ACCEPT_PAUSE.as_secs());
+                        self.accept_paused_until = Some(Instant::now() + ACCEPT_PAUSE);
+                    }
                 },
+                () = sleep_until(accept_paused_until.unwrap_or_else(Instant::now)), if accept_paused_until.is_some() => self.accept_paused_until = None,
                 Some(event) = events.recv() => self.event(event),
                 Some(info) = ended.recv() => self.job_ended(info),
                 _ = terminate.recv() => {
@@ -342,7 +357,7 @@ impl Server {
     fn accept(&mut self, stream: UnixStream) {
         let key = self.next_key;
         self.next_key += 1;
-        let task = spawn_local(connection(key, stream, self.hello.clone(), self.events.clone()));
+        let task = spawn_local(connection(key, stream, self.hello.clone(), self.config.hello_wait, self.events.clone()));
         self.connections.insert(key, task.abort_handle());
     }
 
@@ -873,10 +888,15 @@ impl Client {
     }
 }
 
-/// A connection: hello both ways, then a task reading while this one writes.
-async fn connection(key: u64, stream: UnixStream, ours: Hello, events: UnboundedSender<Event>) {
+/// A connection: hello both ways, within `hello_wait`, then a task reading while this one writes.
+/// One that says nothing is closed, or it would keep the service from ever quitting.
+async fn connection(key: u64, stream: UnixStream, ours: Hello, hello_wait: Duration, events: UnboundedSender<Event>) {
     let (mut reader, mut writer) = stream.into_split();
-    if let Some(laptop) = handshake(&mut reader, &mut writer, &ours).await {
+    let laptop = timeout(hello_wait, handshake(&mut reader, &mut writer, &ours)).await.unwrap_or_else(|_| {
+        log::info!("remote: a connection said no hello in time, so it is closed");
+        None
+    });
+    if let Some(laptop) = laptop {
         let (out, outgoing) = unbounded_channel();
         let _ = events.send(Event::Hello { key, laptop, out });
         let _reading = AbortOnDrop(spawn_local(read_messages(key, laptop, reader, events.clone())));

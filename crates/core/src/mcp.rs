@@ -34,6 +34,9 @@ use crate::service::Internal;
 const MCP_VERSION: &str = "2025-11-25";
 /// How long a connection has to show its token.
 const TOKEN_WAIT: Duration = Duration::from_secs(10);
+/// How long no connection is taken after one couldn't be: what failed it (no descriptors left)
+/// lasts until something closes, and trying again at once would spin.
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 /// A token's line is short: a longer one isn't a token.
 const MAX_TOKEN_LINE: usize = 128;
 /// The longest message taken: a Write's whole file, escaped as JSON. The link couldn't carry more.
@@ -76,12 +79,23 @@ pub(crate) fn listen(socket: &Path) -> io::Result<UnixListener> {
 
 /// Takes the bridges' connections, each on a task of its own, for as long as the service runs.
 pub(crate) async fn serve(listener: UnixListener, service: UnboundedSender<Internal>) {
+    let listener = &listener;
+    take_connections(move || listener.accept(), |(stream, _)| {
+        tokio::spawn(connection(stream, service.clone()));
+    })
+    .await
+}
+
+/// Hands each connection `accept` takes to `take`, for good; after one it couldn't take, it waits
+/// `ACCEPT_PAUSE` before the next.
+async fn take_connections<T, Accepting: Future<Output = io::Result<T>>>(mut accept: impl FnMut() -> Accepting, mut take: impl FnMut(T)) {
     loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                tokio::spawn(connection(stream, service.clone()));
+        match accept().await {
+            Ok(accepted) => take(accepted),
+            Err(err) => {
+                log::warn!("mcp: couldn't take a connection: {err}; trying again in {} s", ACCEPT_PAUSE.as_secs());
+                tokio::time::sleep(ACCEPT_PAUSE).await;
             }
-            Err(err) => log::warn!("mcp: couldn't take a connection: {err}"),
         }
     }
 }
@@ -366,6 +380,30 @@ mod tests {
         for (bytes, text) in vectors {
             assert_eq!(base64(bytes), text, "{bytes:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_pauses_taking_connections() {
+        let start = tokio::time::Instant::now();
+        let tries = Mutex::new(Vec::new());
+        let mut taken = Vec::new();
+        let accept = || {
+            let mut tries = tries.lock().unwrap();
+            let n = tries.len();
+            tries.push((tokio::time::Instant::now() - start).as_secs());
+            async move {
+                match n {
+                    0 | 3 => Err(io::Error::from_raw_os_error(libc::EMFILE)),
+                    1 | 2 => Ok(n),
+                    _ => std::future::pending().await,
+                }
+            }
+        };
+        let forever = timeout(Duration::from_secs(60), take_connections(accept, |n| taken.push(n))).await;
+        assert!(forever.is_err(), "it takes connections for good");
+        // A second after each failure; at once after each connection taken.
+        assert_eq!(*tries.lock().unwrap(), [0, 1, 1, 1, 2]);
+        assert_eq!(taken, [1, 2]);
     }
 
     #[test]

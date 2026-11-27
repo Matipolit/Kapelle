@@ -211,13 +211,15 @@ impl Service {
                 self.emit_machines();
                 self.list_jobs(&machine);
             }
+            // After a refusal, a try that failed says nothing of which computer answers there: the
+            // link tries again by itself, and what waits for the machine waits again.
             LinkEvent::Disconnected { reason } => {
                 let state = self.machines.state_mut(&machine);
                 if state.connected {
                     state.since = now;
                 }
-                if state.connected || state.reason.as_ref() != Some(&reason) {
-                    (state.connected, state.reason) = (false, Some(reason));
+                if state.connected || state.refused || state.reason.as_ref() != Some(&reason) {
+                    (state.connected, state.reason, state.refused) = (false, Some(reason), false);
                     self.emit_machines();
                 }
             }

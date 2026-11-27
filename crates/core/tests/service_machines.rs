@@ -5,17 +5,20 @@ mod common;
 mod remote_common;
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use common::Harness;
+use common::{Harness, send};
 use kapelle_core::config::MachineConfig;
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineView};
 use kapelle_core::remote::link::Dial;
 use kapelle_core::service::Dialer;
-use remote_common::{Cut, MACHINE, Pc};
+use remote_common::{Cut, Flaky, MACHINE, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
@@ -238,4 +241,83 @@ fn the_reader_leaves_pc_projects_for_later() {
     let read = h.wait(|e| matches!(e, Event::ImageRead { .. }));
     let Event::ImageRead { body, .. } = read else { unreachable!() };
     assert_eq!(body, ImageBody::Unreadable { message: later.into() });
+}
+
+/// What Kapelle says of a PC that answers as another computer.
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+
+/// A thread's agent, calling the `kapelle` tools through the MCP socket.
+struct Agent {
+    lines: BufReader<UnixStream>,
+    stream: UnixStream,
+}
+
+impl Agent {
+    fn connect(h: &Harness, thread: Id) -> Agent {
+        let mut stream = UnixStream::connect(h.mcp_socket()).expect("the service listens for MCP");
+        writeln!(stream, "{}", h.mcp_token(thread)).unwrap();
+        let mut agent = Agent { lines: BufReader::new(stream.try_clone().unwrap()), stream };
+        let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1.332" } });
+        agent.write(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params }));
+        agent.answer(Duration::from_secs(10)).expect("initialized");
+        agent.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        agent
+    }
+
+    fn write(&mut self, message: &Value) {
+        writeln!(self.stream, "{message}").unwrap();
+    }
+
+    fn call(&mut self, id: u64, name: &str, arguments: Value) {
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } }));
+    }
+
+    /// The next message, if one comes within `within`.
+    fn answer(&mut self, within: Duration) -> Option<Value> {
+        self.stream.set_read_timeout(Some(within)).unwrap();
+        let mut line = String::new();
+        match self.lines.read_line(&mut line) {
+            Ok(read) => {
+                assert!(read > 0, "the connection ended");
+                Some(serde_json::from_str(&line).unwrap())
+            }
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => None,
+            Err(err) => panic!("{err}"),
+        }
+    }
+}
+
+#[test]
+fn a_refused_machine_waits_again_after_a_failed_reconnect() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let flaky = Flaky::new(swap.clone());
+    let h = Harness::with_config("hang", config_with(json!([{ "name": "PC", "ssh": "pc" }])), flaky.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.txt"), "kept\n").unwrap();
+    add_on(&h, &folder, "PC");
+    let project = projects(&h, 2).into_iter().find(|p| p.id != h.project()).unwrap().id;
+    let thread = Id::new();
+    h.send(send(thread, project, "Work."));
+    h.wait_thread(thread, |view| view.turn_running);
+    let mut agent = Agent::connect(&h, thread);
+    // Refused: a call fails at once rather than wait for good.
+    swap.to(&other);
+    machines(&h, |m| m[0].reason.as_deref() == Some(ANOTHER));
+    agent.call(2, "Read", json!({ "file_path": "notes.txt" }));
+    let refused = agent.answer(Duration::from_secs(2)).expect("answered at once");
+    assert_eq!(refused["result"], json!({ "content": [{ "type": "text", "text": ANOTHER }], "isError": true }));
+    // Reconnect, and the try fails: what it is is no longer known, so calls wait for it again.
+    flaky.set_down(true);
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    machines(&h, |m| m[0].reason.as_deref() == Some(UNREACHABLE));
+    agent.call(3, "Read", json!({ "file_path": "notes.txt" }));
+    assert_eq!(agent.answer(Duration::from_millis(300)), None, "the call waits for the PC");
+    // The PC is back, as itself: the call is answered.
+    swap.to(&pc);
+    flaky.set_down(false);
+    let read = agent.answer(Duration::from_secs(10)).expect("answered once the PC is back");
+    assert_eq!(read["id"], 3, "{read}");
+    assert_eq!(read["result"]["isError"], json!(false), "{read}");
+    assert!(read["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("kept")), "{read}");
 }

@@ -520,6 +520,26 @@ async fn never_idles_out_with_a_job_running() {
     .await;
 }
 
+#[tokio::test]
+async fn a_connection_without_hello_is_closed() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.hello_wait = Duration::from_millis(200);
+        config.idle_quit = Duration::from_millis(300);
+        let paths = config.paths.clone();
+        let service = spawn_service(config);
+        // A connection that says nothing would keep the service from ever idling out.
+        let (mut r, _w) = connect(&paths).await;
+        let opened = Instant::now();
+        assert!(r.ends_within(Duration::from_secs(2)).await, "the connection is closed");
+        assert!(opened.elapsed() >= Duration::from_millis(150), "closed after {:?}, before the wait was over", opened.elapsed());
+        let quit = timeout(Duration::from_secs(5), service).await.expect("the service quits for idleness");
+        assert!(quit.unwrap().is_ok());
+    })
+    .await;
+}
+
 /// A service in `dir` on the test's clock, with `adjust` applied to its settings.
 fn service_at(dir: &Path, clock: &Arc<TestClock>, adjust: impl FnOnce(&mut ServerConfig)) -> (Paths, JoinHandle<Result<(), ServeError>>) {
     let mut config = config_in(dir);

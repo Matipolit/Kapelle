@@ -6,7 +6,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -428,5 +428,44 @@ impl Dial for Swap {
     fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
         let cut = self.0.lock().unwrap().clone();
         cut.dial()
+    }
+}
+
+/// Reaches the PC through `inner` as the machine whose ssh destination is `pc`, but while down a
+/// dial fails at once, as ssh does when the PC can't be reached.
+pub struct Flaky {
+    inner: Arc<dyn Dial>,
+    down: AtomicBool,
+}
+
+/// What a dial says while `Flaky` is down.
+pub const UNREACHABLE: &str = "ssh: connect to host pc port 22: No route to host";
+
+impl Flaky {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Flaky> {
+        Arc::new(Flaky { inner, down: AtomicBool::new(false) })
+    }
+
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+    }
+
+    pub fn dialer(self: &Arc<Flaky>) -> Dialer {
+        let flaky = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(flaky.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Flaky {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        if self.down.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(io::Error::other(UNREACHABLE)) });
+        }
+        self.inner.dial()
     }
 }
