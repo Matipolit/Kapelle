@@ -1,4 +1,5 @@
 mod activities;
+mod add_project;
 mod clipboard;
 mod instance;
 mod qml_cache;
@@ -6,11 +7,12 @@ mod remote_modes;
 mod ui;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
 use kapelle_core::config::{Config, Paths};
+use kapelle_core::protocol::{Command, Event};
 use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
 use kapelle_core::store::Store;
 use qtbridge::QApp;
@@ -42,6 +44,11 @@ Options:
   --check-machine <ssh destination>
                      Try reaching another computer's Kapelle over ssh and
                      say what is there
+  --add-project <machine>:<path>
+                     Add the folder <path> on another computer (a machine
+                     named in config.json, with no : in its name) as a
+                     project: through the Kapelle running on this data, or
+                     without a window
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
   -h, --help         Show this help
@@ -70,12 +77,13 @@ struct Args {
     remote_service: bool,
     decode: Option<PathBuf>,
     check_machine: Option<String>,
+    add_project: Option<add_project::Target>,
     /// `--mcp-bridge <socket> <token>`.
     mcp_bridge: Option<(PathBuf, String)>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -119,6 +127,7 @@ fn parse_args() -> Result<Args, String> {
             "--remote-service" => args.remote_service = true,
             "--decode" => args.decode = Some(value("--decode")?.into()),
             "--check-machine" => args.check_machine = Some(value("--check-machine")?),
+            "--add-project" => args.add_project = Some(add_project::parse(&value("--add-project")?)?),
             // Internal: what Claude Code starts for the `kapelle` tools of a project on another machine.
             "--mcp-bridge" => {
                 let socket = value(&arg)?;
@@ -147,7 +156,6 @@ fn instance_name(data_dir: &std::path::Path) -> String {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = match parse_args() {
         Ok(args) => args,
         Err(err) => {
@@ -155,6 +163,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--add-project` prints its outcome; the service's news would only bury it.
+    let filter = if args.add_project.is_some() { "warn,kapelle::add_project=info" } else { "info" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
     let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
@@ -187,11 +198,27 @@ fn main() {
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
     }
-    // One Kapelle per data folder: a second one shows the first and exits.
-    let listener = match instance::claim(&instance_name(&paths.data_dir)) {
+    let request = match &args.add_project {
+        Some(target) => {
+            if let Err(message) = add_project::check_machine(&paths.config_file, target) {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+            instance::Request::add_project(&target.machine, &target.path)
+        }
+        None => instance::Request::show(),
+    };
+    // One Kapelle per data folder: a second one hands its request to the first and exits.
+    let listener = match instance::claim(&instance_name(&paths.data_dir), &request) {
         instance::Claim::First(listener) => listener,
         instance::Claim::Running => {
-            log::info!("Kapelle is already running on this data; showing it");
+            match &args.add_project {
+                Some(target) => println!(
+                    "Asked the Kapelle running on this data to add {}:{}; it shows the project, or what went wrong, in its window, or in its log if it has none. (A Kapelle older than 0.5.1 ignores this; restart it.)",
+                    target.machine, target.path
+                ),
+                None => log::info!("Kapelle is already running on this data; showing it"),
+            }
             std::process::exit(0);
         }
     };
@@ -209,6 +236,20 @@ fn main() {
             "kapelle".into()
         }),
     };
+    if let Some(target) = args.add_project {
+        // Nothing of Qt is touched, and no agent is asked what it offers.
+        let service = ServiceConfig { adapters: Vec::new(), ..service };
+        match add_project::alone(service, listener, target) {
+            Ok(added) => {
+                println!("{added}");
+                std::process::exit(0);
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.headless {
         // Nothing of Qt is touched from here on.
         headless(service, listener);
@@ -239,21 +280,48 @@ fn main() {
     std::process::exit(code);
 }
 
-/// `--headless`: the service alone, until a signal says to stop. Nothing
-/// talks to it yet; that comes with remote access.
+/// `--headless`: the service alone, until a signal says to stop. Another
+/// Kapelle started on the data can ask it to add a project (`--add-project`).
 fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
-    let service = match kapelle_core::service::spawn(config, Arc::new(|event| log::debug!("{event:?}"))) {
-        Ok(service) => service,
+    // The adds asked for, followed in the service's events: with no window, the log says how they went.
+    let wait = add_project::wait();
+    let watch = Arc::new(Mutex::new(add_project::Watch::new(wait)));
+    let sink = {
+        let watch = watch.clone();
+        Arc::new(move |event: Event| {
+            log::debug!("{event:?}");
+            watch.lock().unwrap().event(&event).into_iter().for_each(add_project::log);
+        })
+    };
+    let service = match kapelle_core::service::spawn(config, sink) {
+        Ok(service) => Arc::new(Mutex::new(Some(service))),
         Err(err) => {
             eprintln!("error: {err}");
             std::process::exit(1);
         }
     };
-    // There is no window to show to a Kapelle started again; it still learns that this one runs.
-    instance.serve(|_| log::info!("another Kapelle was started on this data; this one has no window to show"));
+    let asked = service.clone();
+    instance.serve(move |request| match request {
+        // There is no window to show to a Kapelle started again; it still learns that this one runs.
+        instance::Request::Show { .. } => log::info!("another Kapelle was started on this data; this one has no window to show"),
+        instance::Request::AddProject { machine, path, .. } => {
+            log::info!("another Kapelle asks to add {machine}:{path}");
+            watch.lock().unwrap().asked(add_project::Target { machine: machine.clone(), path: path.clone() }, SystemClock.now());
+            if let Some(service) = &*asked.lock().unwrap() {
+                service.send(Command::AddProject { path: path.into(), profile: None, machine: Some(machine) });
+            }
+            // One that isn't done in time is given up, not kept for as long as this runs.
+            let watch = watch.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                watch.lock().unwrap().expire(SystemClock.now()).into_iter().for_each(add_project::log);
+            });
+        }
+    });
     log::info!("running without a window; Ctrl+C stops it");
     wait_for_signal();
-    // Stops the agents and waits for them.
+    // Stops the agents and waits for them; the listener can't send it more meanwhile.
+    let service = service.lock().unwrap().take();
     drop(service);
     std::process::exit(0);
 }

@@ -827,8 +827,17 @@ impl Ui {
                 session.reader_changed();
                 session.file_opened();
             }
-            UiEvent::Show(request) => {
-                if let Some(token) = request.activation_token {
+            UiEvent::Instance(request) => {
+                let activation_token = match request {
+                    instance::Request::Show { activation_token } => activation_token,
+                    // `--add-project`: added to the profile shown, as from the window. The window
+                    // comes up to show the project, or what went wrong.
+                    instance::Request::AddProject { machine, path, activation_token } => {
+                        self.send(Command::AddProject { path: path.into(), profile: self.shown_profile(), machine: Some(machine) });
+                        activation_token
+                    }
+                };
+                if let Some(token) = activation_token {
                     // QML shows and activates the window right after this.
                     // SAFETY: on the Qt thread, read and unset by Qt there.
                     unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token) };
@@ -1432,8 +1441,8 @@ enum UiEvent {
         body: FileBody,
         rows: Vec<ReaderRow>,
     },
-    /// Another Kapelle with this profile started.
-    Show(instance::ShowRequest),
+    /// Another Kapelle on this data started, with a request.
+    Instance(instance::Request),
 }
 
 /// Applies what the service says, on the Qt thread.
@@ -1521,7 +1530,7 @@ impl Default for Backend {
             Ok(service) => *ui.commands.borrow_mut() = Some(service),
             Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),
         }
-        start.instance.serve(move |request| deliver(UiEvent::Show(request)));
+        start.instance.serve(move |request| deliver(UiEvent::Instance(request)));
         // Profiles follow Plasma's activity.
         *ui.activity.borrow_mut() = crate::activities::current();
         let weak = Rc::downgrade(&ui);
