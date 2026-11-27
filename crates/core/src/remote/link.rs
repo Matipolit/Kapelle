@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, Sleep, sleep, sleep_until};
+use tokio::time::{Instant, Sleep, sleep, sleep_until, timeout};
 
 use crate::model::{Id, Ts};
 use crate::remote::{CALL_ID_DAYS, MAX_FRAME, PROTOCOL_VERSION};
@@ -81,7 +81,7 @@ impl SshDial {
 
     /// ssh's arguments. Nothing else ever goes on its command line: what the PC runs travels inside the protocol.
     pub fn args(&self) -> Vec<String> {
-        let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
+        let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
         args.extend([self.destination.clone(), "kapelle".into(), "--serve".into(), "--profile".into(), self.profile.clone()]);
         args
     }
@@ -176,10 +176,15 @@ pub struct LinkConfig {
     pub keep_days: u32,
     /// Where each connection's frames are written, for `kapelle --decode`.
     pub capture: Option<PathBuf>,
+    /// How long a dial has to reach the PC and hear its hello before it is given up.
+    pub hello_wait: Duration,
+    /// How long a connection must have lasted for the waits before a reconnect to start over.
+    pub healthy: Duration,
 }
 
 impl LinkConfig {
-    /// This Kapelle's version, the system's clock, 7 days, and captures in `KAPELLE_REMOTE_CAPTURE` if it is set.
+    /// This Kapelle's version, the system's clock, 7 days, captures in `KAPELLE_REMOTE_CAPTURE` if
+    /// it is set, 30 s for a hello and a minute to be healthy.
     pub fn new(name: &str, local_machine: Id, expected: Option<Id>) -> LinkConfig {
         LinkConfig {
             name: name.to_owned(),
@@ -189,6 +194,8 @@ impl LinkConfig {
             clock: Arc::new(SystemClock),
             keep_days: 7,
             capture: std::env::var_os("KAPELLE_REMOTE_CAPTURE").filter(|dir| !dir.is_empty()).map(PathBuf::from),
+            hello_wait: Duration::from_secs(30),
+            healthy: Duration::from_secs(60),
         }
     }
 }
@@ -301,6 +308,8 @@ type Opening = Pin<Box<dyn Future<Output = Result<Opened, String>> + Send>>;
 
 /// The connection in use.
 struct Connection {
+    /// When it said hello.
+    since: Instant,
     /// `None` once a write failed; the reader's end then says why.
     writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
     /// Frames from the PC, then why the stream ended.
@@ -324,7 +333,7 @@ struct Link {
     connection: Option<Connection>,
     /// When to dial again; with no connection and none being made, `None` means after a refusal.
     retry_at: Option<Instant>,
-    /// Failures since the last connection that said hello.
+    /// Failures since the last connection that lasted `healthy`.
     failures: usize,
     /// When the last connection that said hello ended, until the next hello.
     disconnected_at: Option<Ts>,
@@ -359,13 +368,18 @@ impl Link {
 
     fn dial_now(&mut self) {
         self.retry_at = None;
-        self.opening = Some(Box::pin(open(self.dial.clone(), self.hello.clone(), self.config.name.clone())));
+        self.opening = Some(Box::pin(open(self.dial.clone(), self.hello.clone(), self.config.name.clone(), self.config.hello_wait)));
     }
 
-    /// A connection was lost or couldn't be made: another is tried after a wait that grows with each failure.
+    /// A connection was lost or couldn't be made: another is tried after a wait that grows with each
+    /// failure. The waits start over only after a connection that lasted: a PC that says hello and
+    /// then breaks at once would otherwise be dialed every second.
     fn lost(&mut self, reason: String) {
-        if self.connection.take().is_some() {
+        if let Some(connection) = self.connection.take() {
             self.disconnected_at = Some(self.config.clock.now());
+            if connection.since.elapsed() >= self.config.healthy {
+                self.failures = 0;
+            }
         }
         let wait = WAITS.get(self.failures).copied().unwrap_or(LAST_WAIT);
         self.failures = self.failures.saturating_add(1);
@@ -395,11 +409,10 @@ impl Link {
         }
         // From now on this link talks to this computer alone.
         self.config.expected.get_or_insert(theirs.machine);
-        self.failures = 0;
         let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
         let reading = AbortOnDrop(tokio::spawn(read_frames(reader, frames_sender, name)));
-        self.connection = Some(Connection { writer: Some(writer), frames, _reading: reading, capture });
+        self.connection = Some(Connection { since: Instant::now(), writer: Some(writer), frames, _reading: reading, capture });
         let _ = self.events.send(LinkEvent::Connected { machine: theirs.machine, kapelle: theirs.kapelle });
         self.catch_up(away_since).await;
     }
@@ -598,8 +611,17 @@ impl Link {
     }
 }
 
+/// `say_hello` within `wait`: a PC that hangs (asleep, no route, ssh waiting on a connect) is
+/// given up, and dialed again after the usual wait.
+async fn open(dial: Arc<dyn Dial>, ours: Hello, name: String, wait: Duration) -> Result<Opened, String> {
+    match timeout(wait, say_hello(dial, ours, &name)).await {
+        Ok(opened) => opened,
+        Err(_) => Err(format!("{name} didn't say hello in time.")),
+    }
+}
+
 /// Dials, sends our hello and reads theirs.
-async fn open(dial: Arc<dyn Dial>, ours: Hello, name: String) -> Result<Opened, String> {
+async fn say_hello(dial: Arc<dyn Dial>, ours: Hello, name: &str) -> Result<Opened, String> {
     let (mut reader, mut writer) = dial.dial().await.map_err(|err| err.to_string())?;
     log::debug!("remote: to {name}: {}", describe(&ours));
     if let Err(err) = write_frame(&mut writer, &wire::encode(&ours)).await {

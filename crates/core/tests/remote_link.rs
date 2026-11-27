@@ -113,7 +113,7 @@ fn pc_hello() -> Hello {
 #[test]
 fn ssh_args_are_exactly_these() {
     let dial = SshDial::new("ssh", "rtx", "default").unwrap();
-    let want = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "rtx", "kapelle", "--serve", "--profile", "default"];
+    let want = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "rtx", "kapelle", "--serve", "--profile", "default"];
     assert_eq!(dial.args(), want);
 }
 
@@ -307,17 +307,41 @@ async fn backoff_is_capped_at_a_minute() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn backoff_starts_over_after_a_hello() {
-    let (pc, mut ends) = FakePc::failing(2);
+async fn backoff_starts_over_after_a_healthy_minute() {
+    let (pc, mut ends) = FakePc::new();
     let (sender, mut events) = unbounded_channel();
     let start = Instant::now();
     let _link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc.clone(), sender);
+    // A hello alone isn't enough: connections that break at once still back off.
+    for _ in 0..3 {
+        let (r, w) = answer(&mut ends, pc_hello()).await;
+        event_where(&mut events, connected).await;
+        drop((r, w));
+        event_where(&mut events, disconnected).await;
+    }
     let (r, w) = answer(&mut ends, pc_hello()).await;
     event_where(&mut events, connected).await;
+    sleep(Duration::from_secs(60)).await;
     drop((r, w));
     event_where(&mut events, disconnected).await;
     let _pc_end = answer(&mut ends, pc_hello()).await;
-    assert_eq!(pc.dialed(start), [0, 1, 3, 4]);
+    assert_eq!(pc.dialed(start), [0, 1, 3, 7, 68]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_never_says_hello_is_given_up() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let mut config = LinkConfig::new("PC", Id::new(), None);
+    config.hello_wait = Duration::from_millis(200);
+    let _link = spawn_link(config, pc.clone(), sender);
+    // The PC takes the connection and says nothing.
+    let _silent = timeout(Duration::from_secs(5), ends.recv()).await.expect("a dial in time").expect("the link dials");
+    assert_eq!(event(&mut events).await, LinkEvent::Disconnected { reason: "PC didn't say hello in time.".into() });
+    let _pc_end = answer(&mut ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let start = pc.dials.lock().unwrap()[0];
+    assert_eq!(pc.dials.lock().unwrap().iter().map(|at| (*at - start).as_millis()).collect::<Vec<_>>(), [0, 1200]);
 }
 
 #[tokio::test(start_paused = true)]
