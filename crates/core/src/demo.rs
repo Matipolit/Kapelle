@@ -40,6 +40,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         fork_session: false,
         profile: None,
         pc_jobs: Vec::new(),
+        pc_calls: Vec::new(),
         held: false,
     };
     let item = |thread: Id, parent: Option<Id>, at: Ts, body: ItemBody| Item { id: Id::new(), thread, parent, created_at: at, updated_at: at, body };
