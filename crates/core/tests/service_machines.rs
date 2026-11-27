@@ -406,8 +406,9 @@ fn a_machine_with_projects_isnt_removed() {
     assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
 }
 
-/// What the background jobs here run: they wait for `go` in the project's folder, then write a line.
-const WAIT_FOR_GO: &str = "until [ -e go ]; do sleep 0.02; done; echo done";
+/// What the background jobs here run: they wait for `go` in the project's folder (or for the
+/// folder to go), then write a line.
+const WAIT_FOR_GO: &str = "until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; echo done";
 
 impl Agent {
     /// The answer to the request `id`, within 10 s.
