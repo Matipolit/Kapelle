@@ -38,13 +38,13 @@ mod import;
 mod lifetime;
 mod machines;
 mod queue;
+mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
 pub mod titles;
 mod turns;
 
 pub use machines::{Dialer, ssh_dialer};
-use machines::reading_later;
 use turns::Live;
 
 /// What time it is, so that tests can say.
@@ -634,17 +634,7 @@ impl Service {
         }
     }
 
-    fn read_file(&self, request: Id, project: Id, thread: Option<Id>, target: &str) {
-        if let Some(machine) = self.remote_machine_of(project) {
-            return self.emit(Event::FileOpened {
-                request,
-                path: target.into(),
-                display: target.into(),
-                line: None,
-                markdown: false,
-                body: FileBody::Unreadable { message: reading_later(&machine) },
-            });
-        }
+    fn read_file(&mut self, request: Id, project: Id, thread: Option<Id>, target: &str) {
         let Some(folder) = self.folder(project, thread) else {
             return self.emit(Event::FileOpened {
                 request,
@@ -655,6 +645,9 @@ impl Service {
                 body: FileBody::Missing,
             });
         };
+        if let Some(machine) = self.remote_machine_of(project) {
+            return self.read_remote_file(request, machine, folder, target);
+        }
         let home = dirs::home_dir().unwrap_or_default();
         let found = files::resolve_target(&folder, &home, target);
         self.emit(Event::FileOpened {
@@ -668,14 +661,14 @@ impl Service {
     }
 
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
-    fn read_image(&self, project: Id, thread: Option<Id>, target: String) {
+    fn read_image(&mut self, project: Id, thread: Option<Id>, target: String) {
         let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
-            (Some(machine), _) => ImageBody::Unreadable { message: reading_later(&machine) },
+            (Some(machine), Some(folder)) => return self.read_remote_image(project, thread, target, machine, folder),
             (None, Some(folder)) => {
                 let home = dirs::home_dir().unwrap_or_default();
                 files::read_image(&files::resolve_image(&folder, &home, &target))
             }
-            (None, None) => ImageBody::Missing,
+            (_, None) => ImageBody::Missing,
         };
         self.emit(Event::ImageRead { project, thread, target, body });
     }
@@ -686,17 +679,19 @@ impl Service {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
         }
-        // Its folder isn't on this computer, and the commands there aren't
-        // listed yet: nothing is answered.
-        if self.remote_machine_of(project).is_some() {
-            return;
-        }
-        let Some(folder) = self.folder(project, None) else {
-            return;
+        // A project on another machine has those its sessions take, in its
+        // stand-in folder here: its own `.claude` there isn't loaded.
+        let (folder, made) = match self.remote_machine_of(project) {
+            Some(_) => (self.paths.stand_in(project), true),
+            None => match self.folder(project, None) {
+                Some(folder) => {
+                    let scratch = folder == self.paths.scratch_dir();
+                    (folder, scratch)
+                }
+                None => return,
+            },
         };
-        if folder == self.paths.scratch_dir()
-            && let Err(err) = std::fs::create_dir_all(&folder)
-        {
+        if made && let Err(err) = std::fs::create_dir_all(&folder) {
             return self.emit(Event::Problem { message: format!("Kapelle couldn't make {}: {err}", folder.display()) });
         }
         let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {

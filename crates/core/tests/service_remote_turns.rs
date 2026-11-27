@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Harness, has_pair, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
+use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
@@ -125,6 +125,24 @@ fn pc_session_works_in_a_stand_in_folder() {
     let argv = &session_argvs(&h.log())[1];
     assert!(!argv.iter().any(|arg| arg == "--mcp-config" || arg == "--tools"), "{argv:?}");
     assert_eq!(session_envs(&h.log())[1], json!({}));
+}
+
+#[test]
+fn pc_project_commands_come_from_its_stand_in() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", config(), pc.dialer());
+    let folder = pc.folder("work");
+    let project = project_on_pc(&h, &folder);
+    let stand_in = h.stand_in(project);
+    assert!(!stand_in.exists());
+    h.send(Command::ListCommands { project });
+    let Event::Commands { commands, .. } = h.wait(|e| matches!(e, Event::Commands { project: p, .. } if *p == project)) else { unreachable!() };
+    assert!(!commands.is_empty());
+    // Asked in the stand-in, made for it: the project's own `.claude` on the PC isn't loaded.
+    let cwds: Vec<Value> = read_log(&h.log()).into_iter().filter_map(|entry| entry.get("cwd").cloned()).collect();
+    assert!(cwds.contains(&json!(stand_in.to_str().unwrap())), "{cwds:?}");
+    assert!(!cwds.contains(&json!(folder.to_str().unwrap())), "{cwds:?}");
+    assert!(session_argvs(&h.log()).is_empty());
 }
 
 #[test]
