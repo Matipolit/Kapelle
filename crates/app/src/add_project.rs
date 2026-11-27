@@ -37,7 +37,7 @@ pub fn parse(arg: &str) -> Result<Target, String> {
     if !(path.starts_with('/') || path == "~" || path.starts_with("~/")) {
         return Err(format!("--add-project's path is the folder's on {machine}: absolute, or starting with ~/"));
     }
-    if !instance::Request::add_project(machine, path).fits() {
+    if !instance::Request::add_project(machine, path, Some(Id::new())).fits() {
         return Err("--add-project's path is too long to hand to a running Kapelle".to_owned());
     }
     Ok(Target { machine: machine.to_owned(), path: path.to_owned() })
@@ -50,6 +50,20 @@ pub fn check_machine(config_file: &Path, target: &Target) -> Result<(), String> 
     } else {
         Err(format!("No machine named \"{}\" in {}", target.machine, config_file.display()))
     }
+}
+
+/// The id of the profile named `name` (exactly) in `config.json`, for `--in`.
+pub fn profile_named(config_file: &Path, name: &str) -> Result<Id, String> {
+    let profiles = Config::load(config_file).profiles;
+    if let Some(profile) = profiles.iter().find(|profile| profile.name == name) {
+        return Ok(profile.id);
+    }
+    let file = config_file.display();
+    if profiles.is_empty() {
+        return Err(format!("There are no profiles in {file}; leave out --in."));
+    }
+    let names: Vec<&str> = profiles.iter().map(|profile| profile.name.as_str()).collect();
+    Err(format!("No profile named \"{name}\" in {file}; the profiles are: {}", names.join(", ")))
 }
 
 /// How long an add may take: 30 s, or `KAPELLE_ADD_PROJECT_SECS` (for tests).
@@ -186,18 +200,18 @@ fn added_since(target: &Target, at: Ts, project: &Project) -> bool {
 enum Input {
     Event(Event),
     /// Another Kapelle started on the data meanwhile asks for this add.
-    Asked(Target),
+    Asked(Target, Option<Id>),
 }
 
 /// With no Kapelle running on the data: the service, started here while this holds the
-/// data's claim, asked to add the project. Says what it added, or why not. Adds another
+/// data's claim, asked to add the project (in `profile`, if given). Says what it added, or why not. Adds another
 /// Kapelle hands over meanwhile are done too, and logged; this ends when all are.
-pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target) -> Result<String, String> {
+pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target, profile: Option<Id>) -> Result<String, String> {
     let (sent, inputs) = channel();
     let handed = sent.clone();
     instance.serve(move |request| match request {
-        instance::Request::AddProject { machine, path, .. } => {
-            let _ = handed.send(Input::Asked(Target { machine, path }));
+        instance::Request::AddProject { machine, path, profile, .. } => {
+            let _ = handed.send(Input::Asked(Target { machine, path }, profile));
         }
         instance::Request::Show { .. } => {
             log::warn!("another Kapelle was started on this data, but this one only adds a project and has no window; start it again once this one has ended");
@@ -208,19 +222,19 @@ pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target
     }))?;
     let mut watch = Watch::new(wait());
     // Noted before it is sent: what the service does after counts.
-    let ask = |watch: &mut Watch, target: Target| {
+    let ask = |watch: &mut Watch, target: Target, profile: Option<Id>| {
         watch.asked(target.clone(), SystemClock.now());
-        service.send(Command::AddProject { path: target.path.into(), profile: None, machine: Some(target.machine) });
+        service.send(Command::AddProject { path: target.path.into(), profile, machine: Some(target.machine) });
     };
-    ask(&mut watch, target.clone());
+    ask(&mut watch, target.clone(), profile);
     let mut outcome = None;
     while outcome.is_none() || watch.pending() > 0 {
         let left = watch.deadline().map_or(0, |deadline| deadline - SystemClock.now()).max(0);
         let settled = match inputs.recv_timeout(Duration::from_millis(left as u64)) {
             Ok(Input::Event(event)) => watch.event(&event),
-            Ok(Input::Asked(other)) => {
+            Ok(Input::Asked(other, profile)) => {
                 log::info!("another Kapelle asks to add {}:{}", other.machine, other.path);
-                ask(&mut watch, other);
+                ask(&mut watch, other, profile);
                 Vec::new()
             }
             Err(RecvTimeoutError::Timeout) => watch.expire(SystemClock.now()),
@@ -275,6 +289,36 @@ mod tests {
         // More than a running Kapelle reads in a request.
         let err = parse(&format!("PC:/{}", "x".repeat(instance::LINE_MAX))).unwrap_err();
         assert!(err.contains("too long"), "{err}");
+    }
+
+    fn config_with_profiles(names: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Id>) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let profiles: Vec<_> = names.iter().map(|name| serde_json::json!({ "id": Id::new(), "name": name })).collect();
+        std::fs::write(&file, serde_json::json!({ "profiles": profiles }).to_string()).unwrap();
+        let ids = profiles.iter().map(|profile| profile["id"].as_str().unwrap().parse().unwrap()).collect();
+        (dir, file, ids)
+    }
+
+    #[test]
+    fn a_profile_is_found_by_its_name() {
+        let (_dir, file, ids) = config_with_profiles(&["Work", "Personal"]);
+        assert_eq!(profile_named(&file, "Work"), Ok(ids[0]));
+        assert_eq!(profile_named(&file, "Personal"), Ok(ids[1]));
+        // Exactly.
+        assert!(profile_named(&file, "work").is_err());
+    }
+
+    #[test]
+    fn an_unknown_profile_lists_the_known_ones() {
+        let (_dir, file, _) = config_with_profiles(&["Work", "Personal"]);
+        let err = profile_named(&file, "Lab").unwrap_err();
+        assert_eq!(err, format!("No profile named \"Lab\" in {}; the profiles are: Work, Personal", file.display()));
+        let (_dir, file, _) = config_with_profiles(&[]);
+        let err = profile_named(&file, "Lab").unwrap_err();
+        assert_eq!(err, format!("There are no profiles in {}; leave out --in.", file.display()));
+        // No file at all is no profiles.
+        assert!(profile_named(&file.with_file_name("none.json"), "Lab").unwrap_err().contains("There are no profiles"));
     }
 
     fn project(machine: Id, path: &str, last_used_at: i64) -> Project {
