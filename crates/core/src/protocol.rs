@@ -124,6 +124,9 @@ pub enum Command {
     /// Asks the machine named `name` what it is, through its link:
     /// `Event::MachineTested`.
     TestMachine { name: String },
+    /// The folders in `path` on the machine named `machine` (`""`: its
+    /// home folder): `Event::Folders`.
+    ListFolders { request: Id, machine: String, path: String },
     /// T3 Code's chats, to choose some to import.
     ListT3Chats,
     /// Imports T3 Code's chats `chats` (their ids), one after another;
@@ -247,6 +250,17 @@ pub enum Event {
         name: String,
         #[serde(default)]
         check: Option<MachineCheck>,
+        #[serde(default)]
+        problem: Option<String>,
+    },
+    /// The folders `ListFolders` asked for: `path` is the folder's path as
+    /// the machine answered it (`""` if it couldn't be listed), `folders`
+    /// its subfolders' names, hidden ones last; `problem` why it couldn't.
+    Folders {
+        request: Id,
+        machine: String,
+        path: String,
+        folders: Vec<String>,
         #[serde(default)]
         problem: Option<String>,
     },
@@ -383,6 +397,7 @@ mod tests {
             Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: None },
             Command::RemoveMachine { name: "PC".into() },
             Command::TestMachine { name: "PC".into() },
+            Command::ListFolders { request: id(), machine: "PC".into(), path: String::new() },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
             Command::Shutdown,
@@ -390,7 +405,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 38);
+        assert_eq!(names.len(), 39);
         commands.iter().for_each(round_trip);
     }
 
@@ -566,10 +581,12 @@ mod tests {
                 problem: None,
             },
             Event::MachineTested { name: "Lab".into(), check: None, problem: Some("Lab didn't answer in time.".into()) },
+            Event::Folders { request: id(), machine: "PC".into(), path: "/home/u".into(), folders: vec!["a b".into(), ".dot".into()], problem: None },
+            Event::Folders { request: id(), machine: "PC".into(), path: String::new(), folders: Vec::new(), problem: Some("PC didn't answer in time.".into()) },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 21);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,

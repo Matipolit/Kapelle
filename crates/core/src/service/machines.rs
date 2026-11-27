@@ -3,8 +3,9 @@
 //! whose folder is on one. A machine is named in the settings by its name, and known by the id it
 //! answered with the first time, kept there too.
 //!
-//! What the window waits for (a folder to add, a Test) is given up after `Timings::ask_wait`: a
-//! machine that hangs rather than fails would otherwise keep it waiting for good.
+//! What the window waits for (a folder to add, a folder's folders, a Test) is given up after
+//! `Timings::ask_wait`: a machine that hangs rather than fails would otherwise keep it waiting for
+//! good.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,6 +55,8 @@ pub(super) enum Asked {
     Status { machine: String },
     /// What the machine says of itself, for `TestMachine`.
     Test { machine: String },
+    /// The folders in a folder there, for the window's `ListFolders` `request`.
+    Folders { request: Id, machine: String },
     /// The project's instructions, for `thread`'s session to start with.
     Context { thread: Id },
     /// The jobs there, after it connected.
@@ -80,7 +83,7 @@ impl Asked {
     /// The name of the machine asked, where it is kept.
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
-            Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Jobs { machine } => Some(machine),
+            Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } => None,
         }
     }
@@ -233,7 +236,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let (machine, path) = match &asked {
                 Asked::Folder { machine, path, .. } => (machine.clone(), Some(path.as_path())),
-                Asked::Test { machine } => (machine.clone(), None),
+                Asked::Test { machine } | Asked::Folders { machine, .. } => (machine.clone(), None),
                 _ => continue,
             };
             let message = self.no_answer(&machine, path);
@@ -243,6 +246,7 @@ impl Service {
             }
             match asked {
                 Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
+                Asked::Folders { request, machine } => self.no_folders(request, machine, message),
                 _ => self.emit(Event::Problem { message }),
             }
         }
@@ -281,10 +285,14 @@ impl Service {
             (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.learned_status(&machine, status),
             (Asked::Test { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.tested(machine, status),
             (Asked::Test { machine }, Some(Outcome::Failed { message })) => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
+            (Asked::Folders { request, machine }, Some(Outcome::Done(Reply::Dir { path, folders }))) => {
+                self.emit(Event::Folders { request, machine, path, folders, problem: None });
+            }
+            (Asked::Folders { request, machine }, Some(Outcome::Failed { message })) => self.no_folders(request, machine, message),
             (Asked::Context { thread }, outcome) => self.context_answered(thread, call, outcome),
             (Asked::Jobs { machine }, outcome) => self.jobs_listed(&machine, call, outcome),
             (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
-            (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine }, Some(outcome)) => {
+            (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
             (_, None) => {}
@@ -410,7 +418,7 @@ impl Service {
         let asked = self.machines.asked.iter().filter(|waiting| match &waiting.asked {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
-            Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Jobs { machine: of } => of == machine,
+            Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
@@ -590,6 +598,31 @@ impl Service {
         };
         let (call, outcome) = link.call(Request::Status);
         self.ask_until(call, Asked::Test { machine: name }, outcome, self.timings.ask_wait);
+    }
+}
+
+// ---- Folders on a machine
+
+impl Service {
+    /// Asks the machine named `machine` for the folders in `path` (`""`: its home folder), for the
+    /// window to browse: `Event::Folders` answers `request`.
+    pub(super) fn list_folders(&mut self, request: Id, machine: String, path: String) {
+        // Refused, it would never be asked.
+        if let Some(reason) = self.machine_refused(&machine) {
+            let reason = reason.to_owned();
+            return self.no_folders(request, machine, reason);
+        }
+        let link = match self.link_named(&machine) {
+            Ok(link) => link,
+            Err(message) => return self.no_folders(request, machine, message),
+        };
+        let (call, outcome) = link.call(Request::ListDir { path });
+        self.ask_until(call, Asked::Folders { request, machine }, outcome, self.timings.ask_wait);
+    }
+
+    /// Tells the window why the folders it asked the machine named `machine` for didn't come.
+    fn no_folders(&self, request: Id, machine: String, problem: String) {
+        self.emit(Event::Folders { request, machine, path: String::new(), folders: Vec::new(), problem: Some(problem) });
     }
 }
 

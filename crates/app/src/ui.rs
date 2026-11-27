@@ -1088,6 +1088,8 @@ impl Ui {
                 self.tests.borrow_mut().insert(name, Some(tested));
                 self.refresh_machines();
             }
+            // Nothing asks for a machine's folders yet.
+            Event::Folders { .. } => {}
         }
     }
 
