@@ -830,10 +830,10 @@ impl Ui {
             UiEvent::Instance(request) => {
                 let activation_token = match request {
                     instance::Request::Show { activation_token } => activation_token,
-                    // `--add-project`: added to the profile shown, as from the window. The window
+                    // `--add-project`: added to the profile asked for (`--in`), else the one shown, as from the window. The window
                     // comes up to show the project, or what went wrong.
-                    instance::Request::AddProject { machine, path, activation_token } => {
-                        self.send(Command::AddProject { path: path.into(), profile: self.shown_profile(), machine: Some(machine) });
+                    instance::Request::AddProject { machine, path, profile, activation_token } => {
+                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine) });
                         activation_token
                     }
                 };

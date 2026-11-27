@@ -49,6 +49,8 @@ Options:
                      named in config.json, with no : in its name) as a
                      project: through the Kapelle running on this data, or
                      without a window
+  --in <profile>     With --add-project: put the project in the profile named
+                     <profile> (in config.json) instead of the one shown
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
   -h, --help         Show this help
@@ -78,12 +80,14 @@ struct Args {
     decode: Option<PathBuf>,
     check_machine: Option<String>,
     add_project: Option<add_project::Target>,
+    /// `--in <profile>`: the name of the profile `--add-project` puts the project in.
+    add_project_in: Option<String>,
     /// `--mcp-bridge <socket> <token>`.
     mcp_bridge: Option<(PathBuf, String)>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -128,6 +132,7 @@ fn parse_args() -> Result<Args, String> {
             "--decode" => args.decode = Some(value("--decode")?.into()),
             "--check-machine" => args.check_machine = Some(value("--check-machine")?),
             "--add-project" => args.add_project = Some(add_project::parse(&value("--add-project")?)?),
+            "--in" => args.add_project_in = Some(value("--in")?),
             // Internal: what Claude Code starts for the `kapelle` tools of a project on another machine.
             "--mcp-bridge" => {
                 let socket = value(&arg)?;
@@ -144,6 +149,9 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown option {other}")),
         }
+    }
+    if args.add_project_in.is_some() && args.add_project.is_none() {
+        return Err("--in goes with --add-project".into());
     }
     Ok(args)
 }
@@ -198,13 +206,23 @@ fn main() {
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
     }
+    let mut profile = None;
     let request = match &args.add_project {
         Some(target) => {
             if let Err(message) = add_project::check_machine(&paths.config_file, target) {
                 eprintln!("{message}");
                 std::process::exit(1);
             }
-            instance::Request::add_project(&target.machine, &target.path)
+            if let Some(name) = &args.add_project_in {
+                match add_project::profile_named(&paths.config_file, name) {
+                    Ok(id) => profile = Some(id),
+                    Err(message) => {
+                        eprintln!("{message}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            instance::Request::add_project(&target.machine, &target.path, profile)
         }
         None => instance::Request::show(),
     };
@@ -239,7 +257,7 @@ fn main() {
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
         let service = ServiceConfig { adapters: Vec::new(), ..service };
-        match add_project::alone(service, listener, target) {
+        match add_project::alone(service, listener, target, profile) {
             Ok(added) => {
                 println!("{added}");
                 std::process::exit(0);
@@ -304,11 +322,11 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     instance.serve(move |request| match request {
         // There is no window to show to a Kapelle started again; it still learns that this one runs.
         instance::Request::Show { .. } => log::info!("another Kapelle was started on this data; this one has no window to show"),
-        instance::Request::AddProject { machine, path, .. } => {
+        instance::Request::AddProject { machine, path, profile, .. } => {
             log::info!("another Kapelle asks to add {machine}:{path}");
             watch.lock().unwrap().asked(add_project::Target { machine: machine.clone(), path: path.clone() }, SystemClock.now());
             if let Some(service) = &*asked.lock().unwrap() {
-                service.send(Command::AddProject { path: path.into(), profile: None, machine: Some(machine) });
+                service.send(Command::AddProject { path: path.into(), profile, machine: Some(machine) });
             }
             // One that isn't done in time is given up, not kept for as long as this runs.
             let watch = watch.clone();
