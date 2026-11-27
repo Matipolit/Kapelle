@@ -232,6 +232,8 @@ ColumnLayout {
                         required property bool open
                         required property int color
                         required property bool scratch
+                        required property string machine
+                        required property bool away
 
                         width: ListView.view.width
                         onClicked: Backend.toggleFold(row_id)
@@ -253,6 +255,8 @@ ColumnLayout {
                             QQC2.Label {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
+                                // With a machine's name, that name follows it.
+                                Layout.maximumWidth: projectRow.machine !== "" ? implicitWidth : Number.POSITIVE_INFINITY
                                 visible: root.renaming !== projectRow.row_id
                                 text: projectRow.title
                                 font.bold: true
@@ -265,6 +269,38 @@ ColumnLayout {
                                 was: projectRow.title
                                 onDone: title => root.rename(projectRow.row_id, "project", projectRow.project, title)
                                 onCancelled: root.renaming = ""
+                            }
+
+                            // The other machine it is on; marked while that
+                            // is disconnected.
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: projectRow.machine !== "" && root.renaming !== projectRow.row_id
+                                spacing: Kirigami.Units.smallSpacing
+
+                                QQC2.ToolTip.text: projectRow.machine + " is disconnected"
+                                QQC2.ToolTip.visible: projectRow.away && machineHover.hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                                HoverHandler {
+                                    id: machineHover
+                                }
+
+                                Kirigami.Icon {
+                                    visible: projectRow.away
+                                    source: "network-disconnect"
+                                    color: Kirigami.Theme.negativeTextColor
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                }
+
+                                QQC2.Label {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: projectRow.machine
+                                    color: projectRow.away ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             QQC2.ToolButton {
@@ -334,6 +370,9 @@ ColumnLayout {
                         required property int color
                         required property string project_title
                         required property bool scratch
+                        required property string machine
+                        required property bool away
+                        required property string detail
 
                         readonly property bool working: kind === "working"
 
@@ -374,7 +413,8 @@ ColumnLayout {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     visible: threadRow.working && threadRow.project_title !== ""
-                                    text: threadRow.project_title
+                                    // `{project} · running on {name}`: its jobs there are all it does.
+                                    text: threadRow.detail !== "" ? threadRow.project_title + " · " + threadRow.detail : threadRow.project_title
                                     elide: Text.ElideRight
                                     color: Kirigami.Theme.disabledTextColor
                                     font: Kirigami.Theme.smallFont
@@ -403,6 +443,23 @@ ColumnLayout {
                                 source: "dialog-warning"
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: Kirigami.Units.iconSizes.small
+                            }
+
+                            // Its project's machine is disconnected.
+                            Kirigami.Icon {
+                                visible: threadRow.working && threadRow.away
+                                source: "network-disconnect"
+                                color: Kirigami.Theme.negativeTextColor
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: Kirigami.Units.iconSizes.small
+
+                                QQC2.ToolTip.text: threadRow.machine + " is disconnected"
+                                QQC2.ToolTip.visible: awayHover.hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                                HoverHandler {
+                                    id: awayHover
+                                }
                             }
 
                             QQC2.BusyIndicator {
