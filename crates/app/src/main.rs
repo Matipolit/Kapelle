@@ -140,9 +140,9 @@ fn parse_args() -> Result<Args, String> {
             }
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
-            // Main.qml opens the settings page, or the import from T3 Code
-            // (for pictures).
-            "--settings" | "--import-t3" => {}
+            // Main.qml opens the settings page, the machines over it, or the
+            // import from T3 Code (for pictures).
+            "--settings" | "--machines" | "--import-t3" => {}
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);

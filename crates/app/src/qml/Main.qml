@@ -168,6 +168,11 @@ Kirigami.ApplicationWindow {
     function openImport() {
         pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: window.session })
     }
+    // Over the settings, as from there.
+    function openMachines() {
+        openSettings()
+        pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: window.session })
+    }
 
     onClosing: close => {
         if (window.session.workingCount > 0) {
@@ -244,7 +249,8 @@ Kirigami.ApplicationWindow {
         return at >= 0 && at + 1 < args.length ? args[at + 1] : ""
     }
     // `--settings`: the settings page is open from the start (for pictures);
-    // `--import-t3`: the import from T3 Code.
+    // `--machines`: the other machines, over it; `--import-t3`: the import
+    // from T3 Code.
     Component.onCompleted: {
         // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
         // a window of another size, the sidebar opened over the chat (for
@@ -259,6 +265,8 @@ Kirigami.ApplicationWindow {
             Qt.callLater(drawer.open)
         if (Qt.application.arguments.includes("--settings"))
             openSettings()
+        if (Qt.application.arguments.includes("--machines"))
+            openMachines()
         if (Qt.application.arguments.includes("--import-t3"))
             openImport()
     }
