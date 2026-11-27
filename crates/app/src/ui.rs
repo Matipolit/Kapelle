@@ -1136,7 +1136,14 @@ impl Ui {
                     Ok(url) => (url.clone(), String::new()),
                     Err(problem) => (String::new(), problem.clone()),
                 };
-                self.images.borrow_mut().keep(((project, thread), target.clone()), result);
+                let key = ((project, thread), target.clone());
+                // Another machine's image may be read once it is back: a
+                // failure isn't kept, and it is asked again when next shown.
+                if result.is_err() && self.on_another_machine(project) {
+                    self.images.borrow_mut().asked.remove(&key);
+                } else {
+                    self.images.borrow_mut().keep(key, result);
+                }
                 if self.open_place() == Some((project, thread)) {
                     self.session.borrow_mut().image_ready(target, url, problem);
                 }
@@ -1255,6 +1262,18 @@ impl Ui {
         let open = self.open.get();
         let own = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.thread.folder.is_some());
         Some((project, open.filter(|_| own)))
+    }
+
+    /// The file an image's address means in the open thread, for opening
+    /// it elsewhere: none (yet) for a project on another machine, whose
+    /// paths are that machine's.
+    fn image_file(&self, target: &str) -> Option<PathBuf> {
+        let (project, _) = self.open_place()?;
+        if self.on_another_machine(project) {
+            return None;
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Some(files::resolve_image(&self.open_folder()?, &home, target))
     }
 
     /// The folder the open thread works in, as the service finds it.
@@ -2511,11 +2530,10 @@ impl Backend {
     }
 
     /// The file an image's address means, for opening it elsewhere; empty
-    /// when there is no project.
+    /// when there is no project, or it is on another machine.
     #[qslot]
     fn image_path(&self, target: String) -> String {
-        let Some(folder) = self.ui.open_folder() else { return String::new() };
-        files::resolve_image(&folder, &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), &target).display().to_string()
+        self.ui.image_file(&target).map(|path| path.display().to_string()).unwrap_or_default()
     }
 
     /// `choice`: the `ModelChoice` that writes titles, or null for none.
@@ -3108,6 +3126,48 @@ mod tests {
         assert_eq!(ui.session.borrow().quit_question, "2 commands keep running on PC. Their threads are told when they end, once Kapelle runs again.");
         ui.service_event(sidebar_with(&[&render], &[&jobs, &turn]));
         assert!(ui.session.borrow().quit_question.starts_with("A thread is still working. Quitting stops it; you can continue it later. 2 commands"));
+    }
+
+    /// A sidebar with this computer's Scratch, a project on it and one on a PC, a thread in each.
+    fn here_and_on_a_pc(ui: &Ui) -> (ThreadView, ThreadView) {
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let (away, home) = (profile_thread(&render, "train", false), profile_thread(&local, "fix", false));
+        let threads = vec![away.clone(), home.clone()];
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local], threads, scratch: Some(scratch.id) });
+        (away, home)
+    }
+
+    #[test]
+    fn an_image_on_another_machine_that_failed_is_asked_again() {
+        let ui = bare_ui();
+        let (away, home) = here_and_on_a_pc(&ui);
+        let failed = |view: &ThreadView| {
+            let key = ((view.thread.project, None), "a.png".to_owned());
+            ui.images.borrow_mut().asked.insert(key.clone());
+            let body = ImageBody::Unreadable { message: "is disconnected".into() };
+            ui.service_event(Event::ImageRead { project: view.thread.project, thread: None, target: "a.png".into(), body });
+            let images = ui.images.borrow();
+            (images.read.contains_key(&key), images.asked.contains(&key))
+        };
+        // A PC's failure may pass: nothing is kept, and it is asked again the next time it is shown.
+        assert_eq!(failed(&away), (false, false));
+        // One here is kept, as it was.
+        assert_eq!(failed(&home), (true, false));
+    }
+
+    #[test]
+    fn an_image_on_another_machine_isnt_opened_here() {
+        let ui = bare_ui();
+        let (away, home) = here_and_on_a_pc(&ui);
+        ui.open.set(Some(away.thread.id));
+        assert_eq!(ui.image_file("shots/a.png"), None);
+        ui.open.set(Some(home.thread.id));
+        assert_eq!(ui.image_file("shots/a.png"), Some(PathBuf::from("/w/shots/a.png")));
+        ui.open.set(None);
+        assert_eq!(ui.image_file("shots/a.png"), None);
     }
 
     #[test]
