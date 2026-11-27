@@ -220,12 +220,14 @@ impl Service {
     }
 
     /// Kapelle is quitting: what was running is stopped where it is, and
-    /// says why.
+    /// says why. Held as a stopped thread is, so that a job ending after the restart doesn't wake
+    /// it; a thread with only jobs on another machine running wasn't stopped, and isn't held.
     pub(super) fn stop_for_quitting(&mut self) {
         let working: Vec<Id> = self.live.iter().filter(|(_, live)| live.busy()).map(|(thread, _)| *thread).collect();
         for thread in working {
             self.settle_items(thread, false);
             self.append_note(thread, ItemBody::notice("Stopped because Kapelle quit."));
+            self.hold_queue(thread);
         }
     }
 
