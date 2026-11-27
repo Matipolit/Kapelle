@@ -56,8 +56,8 @@ Options:
   --seed-pc <ssh command>
                      Put a made-up project on a machine \"PC\", with jobs
                      running there, into the data, and write PC and <ssh
-                     command> into its config.json: for throwaway data only
-                     (pictures, tests), as with --data <new name>
+                     command> into its config.json; only into new data
+                     (--data <new name>), for pictures and tests
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -220,7 +220,7 @@ fn main() {
         seed_demo(&paths, items);
     }
     if let Some(ssh_command) = &args.seed_pc {
-        seed_pc(&paths, ssh_command);
+        seed_pc(&paths, &args.data, ssh_command);
     }
     let mut profile = None;
     let request = match &args.add_project {
@@ -407,13 +407,19 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
 
 /// `--seed-pc <ssh command>`: the machine "PC" in the config, reached with
 /// `ssh_command`, and a project there with jobs running, for pictures and
-/// `tools/qml-smoke.sh`. A machine already named "PC" is replaced.
-fn seed_pc(paths: &Paths, ssh_command: &str) -> ! {
+/// `tools/qml-smoke.sh`. Only into new data (`data`): one with a database or
+/// a config already is someone's, and its machines are left alone.
+fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
+    if let Some(there) = [paths.database(), paths.config_file.clone()].into_iter().find(|file| file.exists()) {
+        eprintln!("error: --seed-pc puts made-up data in, so only into new data; the data \"{data}\" has {} already. Give --data a new name.", there.display());
+        std::process::exit(2);
+    }
     let machine = kapelle_core::model::Id::new();
-    let mut config = Config::load(&paths.config_file);
-    config.ssh_command = ssh_command.into();
-    config.machines.retain(|known| known.name != "PC");
-    config.machines.push(MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) });
+    let config = Config {
+        ssh_command: ssh_command.into(),
+        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) }],
+        ..Config::default()
+    };
     let seeded = config
         .save(&paths.config_file)
         .map_err(|err| err.to_string())

@@ -42,7 +42,8 @@ $(HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_CONF
       --add-on PC --shot "$tmp/shot.png" --shot-delay 3000 2>&1)"
     # And a project on a PC that ssh never reaches, with jobs running
     # there: its marks in the sidebar, and the thread's header.
-    XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" "$root/target/debug/kapelle" --seed-pc false
+    # (It takes only new data: these folders are.)
+    XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" "$root/target/debug/kapelle" --seed-pc false || { rm -rf "$tmp"; exit 1; }
     out="$out
 $(XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \

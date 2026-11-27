@@ -272,9 +272,11 @@ ColumnLayout {
                             }
 
                             // The other machine it is on; marked while that
-                            // is disconnected.
+                            // is disconnected. A long title gives way to it,
+                            // and a long name of its own is cut.
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: implicitWidth
                                 visible: projectRow.machine !== "" && root.renaming !== projectRow.row_id
                                 spacing: Kirigami.Units.smallSpacing
 
@@ -296,7 +298,8 @@ ColumnLayout {
 
                                 QQC2.Label {
                                     textFormat: Text.PlainText
-                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6)
+                                    Layout.minimumWidth: Layout.preferredWidth
                                     text: projectRow.machine
                                     color: projectRow.away ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                                     elide: Text.ElideRight
