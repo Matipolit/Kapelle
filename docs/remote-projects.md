@@ -79,26 +79,30 @@ then, add it from a terminal on the laptop:
 kapelle --add-project PC:/home/me/proj
 ```
 
-`PC` is the machine's `name` in `config.json`. The path is the folder's on
-the PC: absolute, or starting with `~/` for the PC's home folder. The
-folder must already exist there. Kapelle asks the PC, and keeps the path
-the PC answers with, symlinks resolved. Adding the same folder again
-changes nothing. For other data, add `--data <name>`, as always.
+`PC` is the machine's `name` in `config.json`; a name with a `:` in it
+can't be given here. The path is the folder's on the PC: absolute, or
+starting with `~/` for the PC's home folder. The folder must already exist
+there. Kapelle asks the PC, and keeps the path the PC answers with,
+symlinks resolved. Adding the same folder again changes nothing. For other
+data, add `--data <name>`, as always. A name that isn't in `config.json`
+is refused at once (`No machine named "Lab" in …`).
 
 - **With Kapelle open on the laptop**, the command hands the folder to it,
   prints that it did, and ends. The window shows the new project, in the
-  profile shown, or says what went wrong. A Kapelle started with
-  `--headless` writes it to its log instead.
+  profile shown, or says what went wrong, and waits for the PC's answer
+  with no time limit. A Kapelle started with `--headless` writes the
+  outcome to its log instead, and gives up after 30 seconds. A Kapelle
+  older than 0.5.1 ignores the request; restart it and add the project
+  again.
 - **With Kapelle not open**, the command does it without a window. It
   prints `Added PC:/home/me/proj` and exits 0, or prints what went wrong
   and exits 1: the folder isn't there, say. The project goes in the first
-  profile; its menu moves it to another.
-
-Either way, a name that isn't in `config.json` is refused at once
-(`No machine named "Lab" in …`). The PC gets 30 seconds to answer, the
-first connection and starting its service included. If it doesn't answer
-in time, nothing is added, and the command says so, with ssh's last error
-if there was one. `kapelle --check-machine rtx` then tells you more.
+  profile; its menu moves it to another. The PC gets 30 seconds to answer,
+  the first connection and starting its service included. If it doesn't
+  answer in time, nothing is added, and the command says so, with ssh's
+  last error if there was one; `kapelle --check-machine rtx` then tells
+  you more. Another `--add-project` started meanwhile is handed to this
+  one and done too.
 
 ## Working in a PC thread
 
