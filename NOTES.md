@@ -880,6 +880,11 @@ Found while building plan 1 (the link) and its reviews, not fixed there.
   start; no window listing was found; stopping the invisible screen must
   kill its whole private session (a `knighttimed` it started outlived the
   spike by two hours).
+- **Plan 4, Test:** the spec has "Test" report whether waypipe *and the
+  invisible screen* are there on both ends. Plan 3's Test (Settings →
+  Machines, and `--check-machine`) reports waypipe only (the PC's status
+  says, as `MachineStatus.waypipe`; this end looks on `PATH`). The
+  invisible screen's check comes with the invisible screen, in plan 4.
 
 
 ## Projects on another machine: plan 2 left for plans 3–4

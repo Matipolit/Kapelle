@@ -1001,7 +1001,7 @@ impl Ui {
                 self.send(Command::ListT3Chats);
             }
             // The window doesn't show other machines yet.
-            Event::Machines { .. } => {}
+            Event::Machines { .. } | Event::MachineTested { .. } => {}
         }
     }
 

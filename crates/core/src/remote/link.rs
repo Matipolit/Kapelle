@@ -220,6 +220,7 @@ enum Order {
     Watch { job: JobId, from: u64 },
     Unwatch(JobId),
     ReconnectNow,
+    Reconfigure { name: String, dial: Option<Arc<dyn Dial>> },
 }
 
 /// Talks to a running link. The link ends when every handle is dropped.
@@ -261,6 +262,14 @@ impl LinkHandle {
     /// Dials at once if there is no connection, also after a refusal.
     pub fn reconnect_now(&self) {
         let _ = self.orders.send(Order::ReconnectNow);
+    }
+
+    /// The machine is called `name` from now on. With `dial`, it is reached that way: the
+    /// connection there is is dropped and the new way dialed at once, also after a refusal; calls
+    /// wait across, as for a lost connection. The PC it answered as before is still the only one
+    /// it talks to.
+    pub fn reconfigure(&self, name: String, dial: Option<Arc<dyn Dial>>) {
+        let _ = self.orders.send(Order::Reconfigure { name, dial });
     }
 }
 
@@ -505,6 +514,18 @@ impl Link {
                 if self.connection.is_none() && self.opening.is_none() {
                     self.dial_now();
                 }
+            }
+            Order::Reconfigure { name, dial } => {
+                self.config.name = name;
+                let Some(dial) = dial else { return };
+                log::info!("remote: {} is reached another way now", self.config.name);
+                self.dial = dial;
+                if self.connection.take().is_some() {
+                    self.disconnected_at = Some(self.config.clock.now());
+                }
+                // A new way starts with the shortest wait.
+                self.failures = 0;
+                self.dial_now();
             }
         }
     }

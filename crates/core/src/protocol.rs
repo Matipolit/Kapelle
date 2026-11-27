@@ -101,6 +101,29 @@ pub enum Command {
     /// Connects to the machine named `name` at once, without waiting for
     /// the next try; also after it was refused.
     ReconnectMachine { name: String },
+    /// A machine reached by `ssh ssh`, using the data `data` there (`None`
+    /// or empty: `default`). Nothing is dialed until it is used.
+    AddMachine {
+        name: String,
+        ssh: String,
+        #[serde(default)]
+        data: Option<String>,
+    },
+    /// The machine named `name` is named `new_name` from now on, and
+    /// reached that way. What it is doing goes on; a new destination is
+    /// dialed at once, and refused if it answers as another computer.
+    EditMachine {
+        name: String,
+        new_name: String,
+        ssh: String,
+        #[serde(default)]
+        data: Option<String>,
+    },
+    /// Refused while it has projects.
+    RemoveMachine { name: String },
+    /// Asks the machine named `name` what it is, through its link:
+    /// `Event::MachineTested`.
+    TestMachine { name: String },
     /// T3 Code's chats, to choose some to import.
     ListT3Chats,
     /// Imports T3 Code's chats `chats` (their ids), one after another;
@@ -218,6 +241,15 @@ pub enum Event {
     /// Every machine in the settings, sent at the start and when one
     /// connects, disconnects or is refused.
     Machines { machines: Vec<MachineView> },
+    /// What `TestMachine` found: what the machine says of itself, or why
+    /// it couldn't be asked.
+    MachineTested {
+        name: String,
+        #[serde(default)]
+        check: Option<MachineCheck>,
+        #[serde(default)]
+        problem: Option<String>,
+    },
 }
 
 /// Another machine, as the window shows it.
@@ -228,12 +260,49 @@ pub struct MachineView {
     /// Its id, once it was seen.
     pub id: Option<Id>,
     pub connected: bool,
-    /// Since when it is connected, or not.
+    /// Since when it is connected, or not: when its link opened, if it
+    /// hasn't connected since.
     pub since: Ts,
     /// Why it isn't connected, if a try failed or it was refused.
     pub reason: Option<String>,
     /// Its jobs still running.
     pub jobs_running: u32,
+    /// What ssh is given to reach it.
+    #[serde(default)]
+    pub ssh: String,
+    /// The data used there; `None`: `default`.
+    #[serde(default)]
+    pub data: Option<String>,
+    /// Kapelle keeps a link to it now; without one, `connected` says
+    /// nothing of it.
+    #[serde(default)]
+    pub linked: bool,
+    /// Nothing is tried again until asked (`ReconnectMachine`).
+    #[serde(default)]
+    pub refused: bool,
+    /// Whether its service outlives the ssh session, as its status last
+    /// said; `None` until it said.
+    #[serde(default)]
+    pub lingering: Option<bool>,
+}
+
+/// What a machine said of itself when it was tested.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineCheck {
+    /// Its Kapelle's version.
+    pub kapelle: String,
+    pub id: Id,
+    pub os: String,
+    pub cpus: u32,
+    /// The GPUs' names; empty if none was found.
+    pub gpus: Vec<String>,
+    pub lingering: bool,
+    /// Whether waypipe is installed there; `None`: its Kapelle is older
+    /// than the question.
+    pub waypipe_there: Option<bool>,
+    /// Whether waypipe is installed on this computer.
+    pub waypipe_here: bool,
 }
 
 /// A chat the import couldn't bring in, and why.
@@ -310,6 +379,10 @@ mod tests {
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
             Command::ReconnectMachine { name: "PC".into() },
+            Command::AddMachine { name: "PC".into(), ssh: "me@pc.lan".into(), data: Some("dev".into()) },
+            Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: None },
+            Command::RemoveMachine { name: "PC".into() },
+            Command::TestMachine { name: "PC".into() },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
             Command::Shutdown,
@@ -317,7 +390,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 34);
+        assert_eq!(names.len(), 38);
         commands.iter().for_each(round_trip);
     }
 
@@ -450,14 +523,53 @@ mod tests {
             Event::T3ImportDone { imported: 6, failed: vec![ImportFailure { title: "Lost".into(), message: "Its folder /w no longer exists.".into() }] },
             Event::Machines {
                 machines: vec![
-                    MachineView { name: "PC".into(), id: Some(id()), connected: true, since: 5, reason: None, jobs_running: 2 },
-                    MachineView { name: "Lab".into(), id: None, connected: false, since: 6, reason: Some("ssh: no route".into()), jobs_running: 0 },
+                    MachineView {
+                        name: "PC".into(),
+                        id: Some(id()),
+                        connected: true,
+                        since: 5,
+                        reason: None,
+                        jobs_running: 2,
+                        ssh: "pc".into(),
+                        data: Some("dev".into()),
+                        linked: true,
+                        refused: false,
+                        lingering: Some(false),
+                    },
+                    MachineView {
+                        name: "Lab".into(),
+                        id: None,
+                        connected: false,
+                        since: 6,
+                        reason: Some("ssh: no route".into()),
+                        jobs_running: 0,
+                        ssh: "lab".into(),
+                        data: None,
+                        linked: false,
+                        refused: true,
+                        lingering: None,
+                    },
                 ],
             },
+            Event::MachineTested {
+                name: "PC".into(),
+                check: Some(MachineCheck {
+                    kapelle: "0.5.1".into(),
+                    id: id(),
+                    os: "Fedora Linux 43".into(),
+                    cpus: 16,
+                    gpus: vec!["NVIDIA GeForce RTX 4090".into()],
+                    lingering: true,
+                    waypipe_there: Some(true),
+                    waypipe_here: false,
+                }),
+                problem: None,
+            },
+            Event::MachineTested { name: "Lab".into(), check: None, problem: Some("Lab didn't answer in time.".into()) },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,
@@ -489,6 +601,20 @@ mod tests {
         assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addProject", "path": "/w/p"})).unwrap();
         assert_eq!(add, Command::AddProject { path: "/w/p".into(), profile: None, machine: None });
+    }
+
+    #[test]
+    fn machines_from_before_the_settings_page_still_read() {
+        let machines: Event = serde_json::from_value(serde_json::json!({"type": "machines", "machines": [
+            {"name": "PC", "id": null, "connected": false, "since": 5, "reason": null, "jobsRunning": 0}
+        ]}))
+        .unwrap();
+        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None };
+        assert_eq!(machines, Event::Machines { machines: vec![shown] });
+        let add: Command = serde_json::from_value(serde_json::json!({"type": "addMachine", "name": "PC", "ssh": "pc"})).unwrap();
+        assert_eq!(add, Command::AddMachine { name: "PC".into(), ssh: "pc".into(), data: None });
+        let tested: Event = serde_json::from_value(serde_json::json!({"type": "machineTested", "name": "PC"})).unwrap();
+        assert_eq!(tested, Event::MachineTested { name: "PC".into(), check: None, problem: None });
     }
 
     #[test]

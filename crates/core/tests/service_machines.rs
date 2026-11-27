@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use common::{Harness, send};
 use kapelle_core::config::MachineConfig;
-use kapelle_core::model::{Id, Project};
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineView};
+use kapelle_core::model::{Id, ItemBody, Project};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView};
 use kapelle_core::remote::link::Dial;
-use kapelle_core::service::Dialer;
-use remote_common::{Cut, Flaky, MACHINE, Pc, Swap, UNREACHABLE};
+use kapelle_core::service::{Clock, Dialer};
+use remote_common::{Cut, Flaky, Gate, MACHINE, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
@@ -320,4 +320,279 @@ fn a_refused_machine_waits_again_after_a_failed_reconnect() {
     assert_eq!(read["id"], 3, "{read}");
     assert_eq!(read["result"]["isError"], json!(false), "{read}");
     assert!(read["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("kept")), "{read}");
+}
+
+// ---- The machines in the settings
+
+/// The config file as it is now.
+fn saved(h: &Harness) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(h.config_file()).unwrap()).unwrap()
+}
+
+fn named<'a>(machines: &'a [MachineView], name: &str) -> &'a MachineView {
+    machines.iter().find(|m| m.name == name).unwrap_or_else(|| panic!("no {name} in {machines:?}"))
+}
+
+#[test]
+fn machines_are_added_edited_and_removed() {
+    let known = Id::new();
+    let config = json!({ "textSize": 13, "machines": [{ "name": "PC", "ssh": "pc", "id": known }] });
+    let h = Harness::with_config("turn", config, Ways::new(&[]).dialer());
+    h.send(Command::AddMachine { name: " Lab ".into(), ssh: "me@lab.lan".into(), data: Some("dev".into()) });
+    let shown = machines(&h, |m| m.len() == 2);
+    let lab = named(&shown, "Lab");
+    assert_eq!((lab.ssh.as_str(), lab.data.as_deref(), lab.id, lab.linked, lab.connected), ("me@lab.lan", Some("dev"), None, false, false));
+    let file = saved(&h);
+    assert_eq!(file["machines"][1], json!({ "name": "Lab", "ssh": "me@lab.lan", "profile": "dev", "id": null }));
+    assert_eq!(file["textSize"], 13);
+    // Renamed and reached another way; empty data is `default`.
+    h.send(Command::EditMachine { name: "Lab".into(), new_name: "Lab 2".into(), ssh: "lab2".into(), data: Some(String::new()) });
+    let shown = machines(&h, |m| m.iter().any(|m| m.name == "Lab 2"));
+    let lab = named(&shown, "Lab 2");
+    assert_eq!((lab.ssh.as_str(), lab.data.as_deref()), ("lab2", None));
+    assert_eq!(saved(&h)["machines"][1], json!({ "name": "Lab 2", "ssh": "lab2", "profile": null, "id": null }));
+    // A machine keeps the id it answered with.
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: Some("work".into()) });
+    let shown = machines(&h, |m| m.iter().any(|m| m.name == "Box"));
+    assert_eq!((named(&shown, "Box").id, named(&shown, "Box").ssh.as_str()), (Some(known), "box"));
+    assert_eq!(saved(&h)["machines"][0], json!({ "name": "Box", "ssh": "box", "profile": "work", "id": known }));
+    h.send(Command::RemoveMachine { name: "Lab 2".into() });
+    let shown = machines(&h, |m| m.len() == 1);
+    assert_eq!(shown[0].name, "Box");
+    let file = saved(&h);
+    assert_eq!(file["machines"].as_array().unwrap().len(), 1);
+    assert_eq!(file["textSize"], 13);
+}
+
+#[test]
+fn machine_settings_are_checked() {
+    let config = config_with(json!([{ "name": "PC", "ssh": "pc" }, { "name": "Lab", "ssh": "lab" }]));
+    let h = Harness::with_config("turn", config, Ways::new(&[]).dialer());
+    let before = std::fs::read_to_string(h.config_file()).unwrap();
+    let add = |name: &str, ssh: &str, data: Option<&str>| Command::AddMachine { name: name.into(), ssh: ssh.into(), data: data.map(str::to_owned) };
+    let edit = |new_name: &str, ssh: &str, data: Option<&str>| Command::EditMachine { name: "PC".into(), new_name: new_name.into(), ssh: ssh.into(), data: data.map(str::to_owned) };
+    let checks = [
+        (add(" ", "box", None), "A machine needs a name."),
+        (add("a:b", "box", None), "A machine's name can't have \":\" in it."),
+        (add("Lab", "box", None), "There is already a machine named Lab."),
+        (add("Box", "-x", None), "\"-x\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."),
+        (add("Box", "box", Some("a b")), "A profile used on another machine is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
+        (edit("", "pc", None), "A machine needs a name."),
+        (edit("a:b", "pc", None), "A machine's name can't have \":\" in it."),
+        (edit("Lab", "pc", None), "There is already a machine named Lab."),
+        (edit("PC", "-x", None), "\"-x\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."),
+        (edit("PC", "pc", Some("a b")), "A profile used on another machine is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
+        (Command::EditMachine { name: "Gone".into(), new_name: "Gone".into(), ssh: "gone".into(), data: None }, "No machine is named Gone in Kapelle's settings."),
+        (Command::RemoveMachine { name: "Gone".into() }, "No machine is named Gone in Kapelle's settings."),
+    ];
+    for (command, copy) in checks {
+        h.send(command);
+        assert_eq!(problem(&h), copy);
+    }
+    assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines.len() != 2 || machines[0].name != "PC")));
+}
+
+#[test]
+fn a_machine_with_projects_isnt_removed() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    add_on(&h, &pc.folder("work"), "PC");
+    projects(&h, 2);
+    let before = std::fs::read_to_string(h.config_file()).unwrap();
+    h.send(Command::RemoveMachine { name: "PC".into() });
+    assert_eq!(problem(&h), "PC still has projects: work. Remove them first.");
+    assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
+}
+
+/// What the background jobs here run: they wait for `go` in the project's folder, then write a line.
+const WAIT_FOR_GO: &str = "until [ -e go ]; do sleep 0.02; done; echo done";
+
+impl Agent {
+    /// The answer to the request `id`, within 10 s.
+    fn answer_to(&mut self, id: u64) -> Value {
+        loop {
+            let message = self.answer(Duration::from_secs(10)).expect("an answer in time");
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    }
+
+    /// Starts `command` in the background as `label`.
+    fn background(&mut self, id: u64, label: &str, command: &str) {
+        self.call(id, "Bash", json!({ "command": command, "description": label, "run_in_background": true }));
+        let started = self.answer_to(id);
+        assert_eq!(started["result"]["isError"], json!(false), "{started}");
+    }
+}
+
+/// A thread of a project in the PC's folder `folder`, open, whose first turn runs; and its agent,
+/// connected to the `kapelle` tools.
+fn working(h: &Harness, folder: &Path) -> (Id, Agent) {
+    add_on(h, folder, "PC");
+    let project = projects(h, 2).into_iter().find(|p| p.id != h.project()).unwrap().id;
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    h.send(send(thread, project, "Work."));
+    h.wait_thread(thread, |view| view.turn_running);
+    (thread, Agent::connect(h, thread))
+}
+
+#[test]
+fn renaming_a_machine_keeps_its_work() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("pc_jobs", config_with(json!([{ "name": "PC", "ssh": "pc" }])), pc.dialer());
+    let folder = pc.folder("work");
+    let (thread, mut agent) = working(&h, &folder);
+    // In `pc_jobs`, the first turn waits for an approval.
+    let asked = h.seen_or_wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Approval { .. })));
+    let Event::ItemAdded { item: approval } = asked else { unreachable!() };
+    agent.background(2, "wait", WAIT_FOR_GO);
+    h.send(Command::AnswerApproval { thread, item: approval.id, allow: true });
+    h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1);
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "pc".into(), data: None });
+    let shown = machines(&h, |m| m[0].name == "Box");
+    assert_eq!((shown.len(), shown[0].jobs_running, shown[0].id), (1, 1, Some(MACHINE)));
+    std::fs::write(folder.join("go"), "").unwrap();
+    let note = h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::JobNote { .. })));
+    let Event::ItemAdded { item } = note else { unreachable!() };
+    let ItemBody::JobNote { text, .. } = item.body else { unreachable!() };
+    assert!(text.contains("done"), "the note has the job's output: {text}");
+    machines_seen(&h, |m| m[0].name == "Box" && m[0].jobs_running == 0);
+    h.wait_thread(thread, |view| view.jobs_running == 0);
+}
+
+#[test]
+fn a_new_ssh_destination_is_dialed_and_calls_wait_across() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc), ("pc2", &pc)]);
+    let h = Harness::with_config("hang", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    let (_, mut agent) = working(&h, &folder);
+    agent.call(2, "Bash", json!({ "command": WAIT_FOR_GO, "description": "wait" }));
+    common::eventually("the command runs on the PC", || {
+        kapelle_core::remote::server::store::JobStore::open(&pc.paths.remote_database()).is_ok_and(|store| !store.running().is_empty())
+    });
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
+    common::eventually("the new way is dialed", || ways.cut("pc2").dials() == 1);
+    std::fs::write(folder.join("go"), "").unwrap();
+    let answer = agent.answer_to(2);
+    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    assert!(answer["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("done")), "{answer}");
+    assert_eq!((ways.cut("pc").dials(), ways.cut("pc2").dials(), ways.asked("pc2")), (1, 1, 1));
+    assert_eq!(saved(&h)["machines"][0]["ssh"], "pc2");
+}
+
+#[test]
+fn a_new_destination_answering_as_another_computer_is_refused() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let ways = Ways::new(&[("pc", &pc), ("other", &other)]);
+    let h = Harness::with_config("hang", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.txt"), "kept\n").unwrap();
+    let (_, mut agent) = working(&h, &folder);
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "other".into(), data: None });
+    let shown = machines(&h, |m| m[0].refused);
+    assert_eq!((shown[0].connected, shown[0].reason.as_deref(), shown[0].id), (false, Some(ANOTHER), Some(MACHINE)));
+    agent.call(2, "Read", json!({ "file_path": "notes.txt" }));
+    let refused = agent.answer(Duration::from_secs(2)).expect("answered at once");
+    assert_eq!(refused["result"], json!({ "content": [{ "type": "text", "text": ANOTHER }], "isError": true }));
+}
+
+#[test]
+fn an_add_on_a_machine_that_doesnt_answer_is_given_up() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let h = Harness::with_ask_wait("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer(), Duration::from_millis(300));
+    let folder = pc.folder("work");
+    add_on(&h, &folder, "PC");
+    assert_eq!(problem(&h), format!("PC didn't answer in time, so {} wasn't added.", folder.display()));
+    // The PC answers later: nothing is added.
+    gate.open();
+    machines(&h, |m| connected(m, "PC"));
+    h.settle(Duration::from_millis(500));
+    assert_eq!(h.sidebar().0.len(), 1);
+}
+
+/// The next `MachineTested` of the machine named `name`.
+fn tested(h: &Harness, name: &str) -> (Option<MachineCheck>, Option<String>) {
+    let event = h.wait(|e| matches!(e, Event::MachineTested { name: of, .. } if of == name));
+    let Event::MachineTested { check, problem, .. } = event else { unreachable!() };
+    (check, problem)
+}
+
+#[test]
+fn test_reports_what_the_machine_says() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    h.send(Command::TestMachine { name: "PC".into() });
+    let (check, problem) = tested(&h, "PC");
+    assert_eq!(problem, None);
+    let check = check.expect("what the PC said");
+    assert_eq!((check.id, check.kapelle.as_str()), (MACHINE, env!("CARGO_PKG_VERSION")));
+    assert!(check.cpus > 0 && !check.os.is_empty(), "{check:?}");
+    assert!(check.waypipe_there.is_some(), "{check:?}");
+    // Through the machine's own link: one dial.
+    assert_eq!(ways.cut("pc").dials(), 1);
+    let shown = machines_seen(&h, |m| m[0].lingering.is_some());
+    assert_eq!(shown[0].lingering, Some(check.lingering));
+    h.send(Command::TestMachine { name: "Lab".into() });
+    assert_eq!(tested(&h, "Lab"), (None, Some("No machine is named Lab in Kapelle's settings.".into())));
+}
+
+#[test]
+fn test_of_a_machine_that_doesnt_answer_says_so() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let h = Harness::with_ask_wait("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer(), Duration::from_millis(300));
+    h.send(Command::TestMachine { name: "PC".into() });
+    assert_eq!(tested(&h, "PC"), (None, Some("PC didn't answer in time.".into())));
+}
+
+#[test]
+fn test_of_a_machine_that_failed_says_why() {
+    let pc = Pc::start(MACHINE);
+    let flaky = Flaky::new(Cut::new(&pc.paths));
+    flaky.set_down(true);
+    let h = Harness::with_ask_wait("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), flaky.dialer(), Duration::from_millis(300));
+    h.send(Command::TestMachine { name: "PC".into() });
+    assert_eq!(tested(&h, "PC"), (None, Some(format!("PC didn't answer in time. The last try: {UNREACHABLE}"))));
+}
+
+#[test]
+fn test_of_a_refused_machine_gives_the_refusal() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc", "id": Id::new() }])), ways.dialer());
+    h.send(Command::TestMachine { name: "PC".into() });
+    assert_eq!(tested(&h, "PC"), (None, Some(ANOTHER.into())));
+    machines_seen(&h, |m| m[0].refused);
+    // Tested again, it is tried again.
+    h.send(Command::TestMachine { name: "PC".into() });
+    assert_eq!(tested(&h, "PC"), (None, Some(ANOTHER.into())));
+    assert_eq!(ways.cut("pc").dials(), 2);
+}
+
+#[test]
+fn linked_and_since_follow_the_link() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer());
+    let start = machines_seen(&h, |m| m.len() == 1);
+    assert_eq!((start[0].linked, start[0].connected, start[0].refused), (false, false, false));
+    h.clock.advance(Duration::from_secs(3600));
+    let opened = h.clock.now();
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    let linked = machines(&h, |m| m[0].linked);
+    assert!(!linked[0].connected);
+    assert!(linked[0].since >= opened && linked[0].since <= h.clock.now(), "{} not from {opened}", linked[0].since);
+    gate.open();
+    let up = machines(&h, |m| connected(m, "PC"));
+    assert!(up[0].linked && up[0].since >= linked[0].since);
 }

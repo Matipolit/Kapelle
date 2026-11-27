@@ -371,6 +371,7 @@ mod tests {
             cpus: 16,
             lingering: true,
             gpus: gpus.iter().map(|gpu| gpu.to_string()).collect(),
+            waypipe: None,
         };
         let first = "You are working on the machine `rtx` (Fedora Linux 43, RTX 4090, RTX 3060, 16 CPUs), in the folder `/home/u/work`. \
 Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it.";

@@ -47,6 +47,21 @@ pub(super) struct RemoteJobs {
     listings: HashMap<String, Listing>,
 }
 
+impl RemoteJobs {
+    /// The machine named `from` is named `to` now.
+    pub(super) fn machine_renamed(&mut self, from: &str, to: &str) {
+        for running in self.running.values_mut().filter(|running| running.machine == from) {
+            running.machine = to.to_owned();
+        }
+        for note in self.notes.values_mut().filter(|note| note.machine == from) {
+            note.machine = to.to_owned();
+        }
+        if let Some(listing) = self.listings.remove(from) {
+            self.listings.insert(to.to_owned(), listing);
+        }
+    }
+}
+
 struct Call {
     thread: Id,
     name: String,
