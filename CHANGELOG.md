@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## Unreleased
+
+- `kapelle --add-project PC:/home/me/proj` adds a project on another
+  machine from a terminal, until the window can: through the Kapelle
+  running on that data, or without a window if none runs.
+
 ## 0.5.0 — 2026-11-26
 
 - Projects on another machine, plan 2: a project can live on a PC while

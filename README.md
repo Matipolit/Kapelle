@@ -22,7 +22,9 @@ cargo run -p kapelle -- --help        # all options
   `--profile` before profiles grouped projects, and still takes that name.
 - `--claude <path>` runs that Claude Code for this start.
 - `--headless` runs only the part that runs the agents, with no window,
-  until Ctrl+C. Nothing can talk to it yet; that comes with remote access.
+  until Ctrl+C. Of what a second Kapelle on the same data asks, it takes
+  only a project to add (`--add-project`, under "Projects on another
+  machine").
 
 ### Debian package
 
@@ -195,10 +197,12 @@ machine goes in `config.json`:
 `"profile": "<name>"` uses that machine's data `<name>` instead of its
 default. Kapelle fills in the machine's `id` once it has answered.
 
-There is no window for adding such a project yet: the window gets it in
-plan 3. Underneath it is the service's `AddProject` command with
-`machine: "PC"` and the folder's path on that machine; for now only tests
-send it (`crates/app/tests/remote_live.rs`).
+`docs/remote-projects.md` is the guide to setting up a PC and working on
+it. There is no window for adding such a project yet: the window gets it in
+plan 3. Until then `kapelle --add-project PC:/home/me/proj` adds one from a
+terminal: the PC is asked whether the folder is there, and the project goes
+to the Kapelle running on this data, or is added without a window if none
+runs.
 
 ## What it needs
 
