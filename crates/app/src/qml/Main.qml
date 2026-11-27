@@ -160,6 +160,10 @@ Kirigami.ApplicationWindow {
             drawer.close()
             window.openImport()
         }
+        onAddOnRequested: machine => {
+            drawer.close()
+            window.openRemoteFolder(machine)
+        }
     }
 
     function openSettings() {
@@ -172,6 +176,10 @@ Kirigami.ApplicationWindow {
     function openMachines() {
         openSettings()
         pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: window.session })
+    }
+    // A project on the machine named `machine`, from the folders it lists.
+    function openRemoteFolder(machine) {
+        pageStack.layers.push(Qt.resolvedUrl("RemoteFolderPage.qml"), { session: window.session, machine: machine })
     }
 
     onClosing: close => {
@@ -250,7 +258,7 @@ Kirigami.ApplicationWindow {
     }
     // `--settings`: the settings page is open from the start (for pictures);
     // `--machines`: the other machines, over it; `--import-t3`: the import
-    // from T3 Code.
+    // from T3 Code; `--add-on <name>`: adding a project on that machine.
     Component.onCompleted: {
         // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
         // a window of another size, the sidebar opened over the chat (for
@@ -269,6 +277,8 @@ Kirigami.ApplicationWindow {
             openMachines()
         if (Qt.application.arguments.includes("--import-t3"))
             openImport()
+        if (argument("--add-on") !== "")
+            openRemoteFolder(argument("--add-on"))
     }
     Timer {
         running: window.shotPath !== ""
