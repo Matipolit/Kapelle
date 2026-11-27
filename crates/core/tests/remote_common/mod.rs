@@ -1,9 +1,14 @@
 //! What the tests of the remote service share: a service in a temp folder, a client that talks
 //! frames to its socket directly, and a way to reach it whose connection can be cut on cue.
+//!
+//! A PC's jobs outlive its service, as they are meant to; in a test, the folder they work in goes
+//! when the test ends, and a job waiting for a file there would run for good. So a PC's folder
+//! (`pc_dir`, and `Pc`'s) stops the jobs started there when it goes.
 #![allow(dead_code)]
 
 use std::future::Future;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -28,6 +33,116 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// The machine id every test service has.
 pub const MACHINE: Id = Id(uuid::Uuid::from_bytes([0x5e; 16]));
+
+/// A temp folder for a PC's service to keep its data in, or for its jobs to run in. When it goes,
+/// the jobs its service started go too, and whatever else runs in it: see `stop_jobs`.
+pub struct PcDir(tempfile::TempDir);
+
+/// A new `PcDir`.
+pub fn pc_dir() -> PcDir {
+    PcDir(tempfile::tempdir().unwrap())
+}
+
+impl Deref for PcDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &tempfile::TempDir {
+        &self.0
+    }
+}
+
+impl Drop for PcDir {
+    fn drop(&mut self) {
+        stop_jobs(self.0.path());
+    }
+}
+
+/// Stops the jobs a PC's service with its places in `dir` started, and whatever runs in `dir`
+/// (jobs, and what they left behind): SIGTERM to each one's process group, then SIGKILL to what is
+/// left after a second. Never this test's own group.
+pub fn stop_jobs(dir: &Path) {
+    // SAFETY: getpgrp only reads this process's group.
+    let own = unsafe { libc::getpgrp() };
+    let groups = || {
+        let mut groups: Vec<i32> = job_processes(dir).into_iter().filter_map(group_of).filter(|group| *group > 1 && *group != own).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        groups
+    };
+    let first = groups();
+    if first.is_empty() {
+        return;
+    }
+    for group in first {
+        // SAFETY: a signal to a test job's own process group.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+    let left = gone_within(Duration::from_secs(1), groups);
+    for group in left {
+        // SAFETY: as above; the group still has a live process, so its id is still its own.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let left = gone_within(Duration::from_secs(5), groups);
+    // A test failing already would abort on a second panic.
+    if !left.is_empty() && !std::thread::panicking() {
+        panic!("test jobs left running in {}: groups {left:?}", dir.display());
+    }
+}
+
+/// Waits up to `wait` for `groups` to have none; those it still has.
+fn gone_within(wait: Duration, groups: impl Fn() -> Vec<i32>) -> Vec<i32> {
+    let deadline = std::time::Instant::now() + wait;
+    let mut left = groups();
+    while !left.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        left = groups();
+    }
+    left
+}
+
+/// The processes of the jobs the store in `dir` has running, if they are still those, and those
+/// working in `dir`.
+fn job_processes(dir: &Path) -> Vec<i32> {
+    let mut pids = Vec::new();
+    for database in [paths_in(dir).remote_database(), dir.join("remote.sqlite")] {
+        let Some(store) = database.exists().then(|| JobStore::open(&database).ok()).flatten() else { continue };
+        let processes = store.running().into_iter().filter_map(|(_, process)| process);
+        pids.extend(processes.filter(|process| stat(process.pid).is_some_and(|stat| stat.start == process.start)).map(|process| process.pid));
+    }
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else { continue };
+        if std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&dir)) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// What `/proc/<pid>/stat` says of a process.
+struct Stat {
+    zombie: bool,
+    group: i32,
+    /// In clock ticks since boot, as the store keeps it.
+    start: u64,
+}
+
+fn stat(pid: i32) -> Option<Stat> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields from the third on, after the command name in parentheses.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some(Stat { zombie: *fields.first()? == "Z", group: fields.get(2)?.parse().ok()?, start: fields.get(19)?.parse().ok()? })
+}
+
+/// The process group of a process that is still running: not gone, nor a zombie.
+fn group_of(pid: i32) -> Option<i32> {
+    stat(pid).filter(|stat| !stat.zombie).map(|stat| stat.group)
+}
+
+/// Whether the process is still running: not gone, nor a zombie waiting to be reaped.
+pub fn alive(pid: i32) -> bool {
+    group_of(pid).is_some()
+}
 
 /// A profile's places inside `dir`.
 pub fn paths_in(dir: &Path) -> Paths {
@@ -304,7 +419,8 @@ pub fn kill_group(pgid: i32) {
 /// A PC's service on a thread of its own, in a folder of its own, until dropped: the laptop's
 /// service tests reach it in-process.
 pub struct Pc {
-    pub dir: tempfile::TempDir,
+    /// Dropped after the service has stopped: its jobs are stopped then.
+    pub dir: PcDir,
     pub paths: Paths,
     /// Its home folder, empty at first, by its real path: what `""` and `~` list there.
     pub home: PathBuf,
@@ -315,7 +431,7 @@ pub struct Pc {
 impl Pc {
     /// A PC whose machine id is `machine`.
     pub fn start(machine: Id) -> Pc {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         let home = std::fs::canonicalize(home).unwrap();

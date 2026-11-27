@@ -1,5 +1,7 @@
 //! Jobs on the PC: commands whose output goes to disk and which outlive whoever started them.
 
+mod remote_common;
+
 use std::future::{Future, poll_fn};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
@@ -16,12 +18,13 @@ use kapelle_core::remote::server::store::{JobStore, Process};
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
 use kapelle_core::remote::{MAX_READ, OUTPUT_PIECE};
 use kapelle_core::service::SystemClock;
+use remote_common::{PcDir, pc_dir};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep, timeout};
 
 struct Setup {
-    dir: tempfile::TempDir,
+    dir: PcDir,
     store: Rc<JobStore>,
     jobs: Jobs,
     ended: UnboundedReceiver<JobInfo>,
@@ -29,7 +32,7 @@ struct Setup {
 
 impl Setup {
     fn new() -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         std::fs::create_dir(dir.path().join("work")).unwrap();
         let store = Rc::new(JobStore::open(&dir.path().join("remote.sqlite")).unwrap());
         let (sender, ended) = unbounded_channel();

@@ -25,8 +25,8 @@ async fn local<F: Future>(body: F) -> F::Output {
 }
 
 /// A temp folder by its real path, as `pwd -P` prints it.
-fn real_dir() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+fn real_dir() -> (PcDir, PathBuf) {
+    let tmp = pc_dir();
     let dir = fs::canonicalize(tmp.path()).unwrap();
     (tmp, dir)
 }
@@ -137,7 +137,7 @@ async fn group_gone_within(pgid: i32, within: Duration) -> bool {
 #[tokio::test]
 async fn read_edit_round_trip_through_service() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -167,7 +167,7 @@ async fn read_edit_round_trip_through_service() {
 #[tokio::test]
 async fn a_tool_call_sent_again_runs_once() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let laptop = Id::new();
@@ -201,7 +201,7 @@ async fn a_tool_call_sent_again_runs_once() {
 #[tokio::test]
 async fn bash_keeps_cwd_between_calls() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         fs::create_dir_all(dir.join("sub/deeper")).unwrap();
         let (paths, _service) = start_service(tmp.path());
@@ -288,7 +288,7 @@ fn adapted(case: &str, recorded: &str, job: Id) -> String {
 #[tokio::test]
 async fn bash_output_matches_corpus() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(format!("{CORPUS}/bash.json")).unwrap()).unwrap();
@@ -339,7 +339,7 @@ async fn pid_of_job(paths: &Paths) -> i32 {
 #[tokio::test]
 async fn bash_timeout_goes_background_and_stop_kills_group() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -386,7 +386,7 @@ async fn bash_timeout_goes_background_and_stop_kills_group() {
 #[tokio::test]
 async fn bash_background_then_job_output_then_stop() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -427,7 +427,7 @@ async fn bash_background_then_job_output_then_stop() {
 #[tokio::test]
 async fn job_output_comes_30000_characters_at_a_time() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -472,7 +472,7 @@ fn y_preview() -> String {
 #[tokio::test]
 async fn bash_megabytes_of_output_are_cut() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -512,7 +512,7 @@ fn processes_in(dir: &Path) -> Vec<i32> {
 #[tokio::test]
 async fn bash_answers_when_the_shell_ends_though_a_child_stays() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -532,7 +532,7 @@ async fn bash_answers_when_the_shell_ends_though_a_child_stays() {
 #[tokio::test]
 async fn bash_result_survives_disconnect() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let laptop = Id::new();
@@ -594,7 +594,7 @@ async fn bash_result_survives_disconnect() {
 #[tokio::test]
 async fn jobs_lists_earlier_sessions() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (_other, elsewhere) = real_dir();
         let (paths, _service) = start_service(tmp.path());
@@ -661,7 +661,7 @@ async fn jobs_lists_earlier_sessions() {
 #[tokio::test]
 async fn a_job_moved_to_the_background_is_stopped_after_its_limit() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let mut config = config_in(tmp.path());
         config.background_limit = Duration::from_secs(2);
@@ -698,7 +698,7 @@ async fn a_job_moved_to_the_background_is_stopped_after_its_limit() {
 #[tokio::test]
 async fn a_job_moved_to_the_background_leaves_the_session_folder_alone() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         fs::create_dir(dir.join("sub")).unwrap();
         let (paths, _service) = start_service(tmp.path());
@@ -730,7 +730,7 @@ async fn a_job_moved_to_the_background_leaves_the_session_folder_alone() {
 #[tokio::test]
 async fn project_context_reads_claude_md_upwards() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, root) = real_dir();
         let dir = root.join("a/b");
         fs::create_dir_all(dir.join(".claude")).unwrap();
@@ -777,7 +777,7 @@ fn hostname() -> String {
 #[tokio::test]
 async fn list_dir_home_and_missing() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         for folder in ["beta", "Alpha", ".hidden", "alpha2"] {
             fs::create_dir(dir.join(folder)).unwrap();
@@ -819,7 +819,7 @@ async fn list_dir_home_and_missing() {
 #[tokio::test]
 async fn file_tools_do_not_block_service() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         for n in 0..20_000 {
             let sub = dir.join(format!("d{}", n / 500));
@@ -844,7 +844,7 @@ async fn file_tools_do_not_block_service() {
 #[tokio::test]
 async fn an_answer_saying_its_job_runs_that_comes_late_is_followed_by_the_jobs_end() {
     local(async {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = pc_dir();
         let (_work, dir) = real_dir();
         let (paths, _service) = start_service(tmp.path());
         let laptop = Id::new();

@@ -21,7 +21,8 @@ use remote_common::{Gate, MACHINE, Pc};
 use serde_json::{Value, json};
 
 /// What the background jobs here run: they wait for `go` in the project's folder, then write 30 lines.
-const WAIT_FOR_GO: &str = "until [ -e go ]; do sleep 0.02; done; seq 1 30";
+/// Each loop waiting for a file also ends once the folder is gone, so a test that fails leaves none.
+const WAIT_FOR_GO: &str = "until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 1 30";
 
 fn config() -> Value {
     json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })
@@ -779,9 +780,10 @@ fn stopping_another_threads_job_does_nothing() {
     eventually("the job ends by itself", || matches!(s.pc_job(job).status, JobStatus::Exited { code: 0, .. }));
 }
 
-/// Writes in three steps, each after a file in its folder says so, and waits for `end`.
-const IN_STEPS: &str = "seq 1 3; touch one; until [ -e go ]; do sleep 0.02; done; seq 4 6; touch two; \
-    until [ -e again ]; do sleep 0.02; done; seq 7 9; touch three; until [ -e end ]; do sleep 0.02; done";
+/// Writes in three steps, each after a file in its folder says so, and waits for `end` (or for the
+/// folder to go).
+const IN_STEPS: &str = "seq 1 3; touch one; until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 4 6; touch two; \
+    until [ -e again ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 7 9; touch three; until [ -e end ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
 
 #[test]
 fn watching_a_job_streams_its_output() {
@@ -812,7 +814,7 @@ fn watching_a_big_job_sends_only_its_tail() {
     let s = Setup::new();
     let (thread, approval, mut client) = s.begin();
     let big = "head -c 200000 /dev/zero | tr '\\0' a; printf '\\n\\xff\\xfe not text\\nthe last line\\n'; touch written; \
-        until [ -e go ]; do sleep 0.02; done";
+        until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
     let job = client.background(2, "big", big);
     s.approve(thread, approval);
     eventually("the job writes", || s.folder.join("written").exists());

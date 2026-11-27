@@ -153,7 +153,7 @@ async fn ssh_says_why_it_could_not_connect() {
 #[tokio::test]
 async fn a_call_gets_its_result() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
@@ -168,7 +168,7 @@ async fn a_call_gets_its_result() {
 #[tokio::test]
 async fn a_call_waits_across_a_cut() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -198,7 +198,7 @@ async fn a_call_waits_across_a_cut() {
 #[tokio::test]
 async fn a_call_cut_off_as_it_is_sent_runs_once() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -223,7 +223,7 @@ async fn a_call_cut_off_as_it_is_sent_runs_once() {
 #[tokio::test]
 async fn a_call_made_while_disconnected_is_sent_on_reconnect() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -244,7 +244,7 @@ async fn a_call_made_while_disconnected_is_sent_on_reconnect() {
 #[tokio::test]
 async fn output_resumes_from_where_it_was() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -365,7 +365,7 @@ async fn another_protocol_is_refused_with_the_copy() {
 #[tokio::test]
 async fn another_machine_is_refused_and_told_nothing() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -603,7 +603,7 @@ async fn a_call_waiting_long_while_connected_is_sent_again_after_a_short_drop() 
 #[tokio::test]
 async fn cancel_stops_a_foreground_call() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
@@ -622,8 +622,8 @@ async fn cancel_stops_a_foreground_call() {
 #[tokio::test]
 async fn traffic_is_captured_for_decode() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
-        let captures = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
+        let captures = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let mut config = LinkConfig::new("PC", Id::new(), None);
         config.capture = Some(captures.path().to_owned());
@@ -654,7 +654,7 @@ async fn traffic_is_captured_for_decode() {
 #[tokio::test]
 async fn reconfigure_redials_and_keeps_calls() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (old, new) = (Cut::new(&paths), Cut::new(&paths));
         let (sender, mut events) = unbounded_channel();
@@ -685,7 +685,7 @@ async fn reconfigure_redials_and_keeps_calls() {
 #[tokio::test]
 async fn reconfigure_dials_a_refused_link_at_once() {
     local(async {
-        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (one, two) = (pc_dir(), pc_dir());
         let (paths, _service) = start_service(one.path());
         let mut other = config_in(two.path());
         other.machine = Id::new();

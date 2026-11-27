@@ -45,7 +45,7 @@ fn reaped(pid: i32) -> bool {
 #[tokio::test]
 async fn hello_and_ping() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (theirs, mut r, mut w) = hello(&paths, Id::new()).await;
         assert_eq!(theirs.machine, MACHINE);
@@ -60,7 +60,7 @@ async fn hello_and_ping() {
 #[tokio::test]
 async fn the_status_is_answered() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (_, mut r, mut w) = hello(&paths, Id::new()).await;
         let call = call_id();
@@ -76,7 +76,7 @@ async fn the_status_is_answered() {
 #[tokio::test]
 async fn another_protocol_is_answered_then_closed() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = connect(&paths).await;
         w.send_hello(&Hello { machine: Id::new(), kapelle: "9.9.9".into(), protocol: 2 }).await;
@@ -90,7 +90,7 @@ async fn another_protocol_is_answered_then_closed() {
 #[tokio::test]
 async fn a_foreground_job_survives_its_connection() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let laptop = Id::new();
         let call = call_id();
@@ -115,7 +115,7 @@ async fn a_foreground_job_survives_its_connection() {
 #[tokio::test]
 async fn a_call_sent_twice_runs_once() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let count = dir.path().join("count");
         let laptop = Id::new();
@@ -138,7 +138,7 @@ async fn a_call_sent_twice_runs_once() {
 #[tokio::test]
 async fn a_call_sent_again_while_it_runs_runs_once() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let count = dir.path().join("count");
         let laptop = Id::new();
@@ -159,7 +159,7 @@ async fn a_call_sent_again_while_it_runs_runs_once() {
 #[tokio::test]
 async fn acked_results_are_not_sent_again() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let laptop = Id::new();
         let (mut r, mut w) = raw_client(&paths, laptop).await;
@@ -179,7 +179,7 @@ async fn acked_results_are_not_sent_again() {
 #[tokio::test]
 async fn unacked_results_are_sent_after_hello() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let laptop = Id::new();
         let (mut r, mut w) = raw_client(&paths, laptop).await;
@@ -196,7 +196,7 @@ async fn unacked_results_are_sent_after_hello() {
 #[tokio::test]
 async fn the_same_laptop_replaces_its_old_connection() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let laptop = Id::new();
         let (mut a, mut a_w) = raw_client(&paths, laptop).await;
@@ -217,7 +217,7 @@ async fn the_same_laptop_replaces_its_old_connection() {
 #[tokio::test]
 async fn another_laptop_keeps_its_connection() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut a, mut a_w) = raw_client(&paths, Id::new()).await;
         let (_b, _b_w) = raw_client(&paths, Id::new()).await;
@@ -231,7 +231,7 @@ async fn another_laptop_keeps_its_connection() {
 #[tokio::test]
 async fn a_reboot_loses_running_jobs_and_says_so() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, service) = start_service(dir.path());
         let laptop = Id::new();
         let call = ToPc::Call { call: call_id(), request: run_job(dir.path(), "sleep 100", true) };
@@ -261,7 +261,7 @@ async fn a_reboot_loses_running_jobs_and_says_so() {
 #[tokio::test]
 async fn cancel_stops_a_foreground_job() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let call = call_id();
@@ -279,9 +279,35 @@ async fn cancel_stops_a_foreground_job() {
 }
 
 #[tokio::test]
+async fn a_pc_stops_its_jobs_when_it_goes() {
+    let pc = Pc::start(MACHINE);
+    let folder = pc.folder("work");
+    let (mut r, mut w) = raw_client(&pc.paths, Id::new()).await;
+    // One that ignores SIGTERM and never ends, and what one that ended left running in its folder.
+    w.send(&ToPc::Call { call: call_id(), request: run_job(&folder, "trap '' TERM; while :; do sleep 0.02; done", false) }).await;
+    started(r.result().await.1);
+    let looping = running_pid(&pc.paths).await;
+    w.send(&ToPc::Call { call: call_id(), request: run_job(&folder, "sleep 1000 & echo $! > left", false) }).await;
+    started(r.result().await.1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let left = loop {
+        if let Some(pid) = std::fs::read_to_string(folder.join("left")).ok().and_then(|pid| pid.trim().parse::<i32>().ok()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the job never said what it left");
+        sleep(Duration::from_millis(10)).await;
+    };
+    assert!(alive(looping) && alive(left));
+    drop((r, w));
+    drop(pc);
+    assert!(!alive(looping), "the job is still running");
+    assert!(!alive(left), "what a job left is still running");
+}
+
+#[tokio::test]
 async fn read_output_past_the_end_gives_the_size() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         w.send(&ToPc::Call { call: call_id(), request: run_job(dir.path(), "printf abcdef", false) }).await;
@@ -315,7 +341,7 @@ async fn read_output_past_the_end_gives_the_size() {
 #[tokio::test]
 async fn watching_from_an_offset() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         w.send(&ToPc::Call { call: call_id(), request: run_job(dir.path(), "printf abcdef", false) }).await;
@@ -341,7 +367,7 @@ async fn watching_from_an_offset() {
 #[tokio::test]
 async fn a_watcher_gets_every_byte_before_the_end() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         w.send(&ToPc::Call { call: call_id(), request: run_job(dir.path(), "sleep 0.2; head -c 300000 /dev/zero; printf end", false) }).await;
@@ -396,7 +422,7 @@ async fn ends_before_pong(r: &mut FramedRead, job: Id, ping: Id) -> usize {
 #[tokio::test]
 async fn unwatching_a_job_whose_end_waits_behind_its_output_still_sends_the_end() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let (mut other, _other_w) = raw_client(&paths, Id::new()).await;
@@ -412,7 +438,7 @@ async fn unwatching_a_job_whose_end_waits_behind_its_output_still_sends_the_end(
 #[tokio::test]
 async fn watching_again_a_job_whose_end_waits_behind_its_output_still_sends_the_end_once() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let (mut other, _other_w) = raw_client(&paths, Id::new()).await;
@@ -442,7 +468,7 @@ async fn watching_again_a_job_whose_end_waits_behind_its_output_still_sends_the_
 #[tokio::test]
 async fn a_request_this_pc_does_not_know_is_answered() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         let call = call_id();
@@ -464,7 +490,7 @@ async fn a_request_this_pc_does_not_know_is_answered() {
 #[tokio::test]
 async fn status_describes_the_machine() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
         w.send(&ToPc::Call { call: call_id(), request: Request::Status }).await;
@@ -483,7 +509,7 @@ async fn status_describes_the_machine() {
 #[tokio::test]
 async fn a_project_context_waits_for_the_gpu_names() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let mut config = config_in(dir.path());
         // Found a second after the service starts.
         config.find_gpus = Arc::new(|| {
@@ -513,7 +539,7 @@ async fn a_project_context_waits_for_the_gpu_names() {
 #[tokio::test]
 async fn only_one_service_per_profile() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let _client = raw_client(&paths, Id::new()).await;
         assert!(matches!(serve(config_in(dir.path())).await, Err(ServeError::AlreadyRunning)));
@@ -524,7 +550,7 @@ async fn only_one_service_per_profile() {
 #[tokio::test(start_paused = true)]
 async fn idles_out_after_thirty_minutes() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let service = spawn_service(config_in(dir.path()));
         sleep(Duration::from_secs(29 * 60)).await;
         assert!(!service.is_finished(), "still running after 29 minutes");
@@ -538,7 +564,7 @@ async fn idles_out_after_thirty_minutes() {
 #[tokio::test(start_paused = true)]
 async fn never_idles_out_with_a_job_running() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let config = config_in(dir.path());
         let paths = config.paths.clone();
         let service = spawn_service(config);
@@ -557,7 +583,7 @@ async fn never_idles_out_with_a_job_running() {
 #[tokio::test]
 async fn a_connection_without_hello_is_closed() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let mut config = config_in(dir.path());
         config.hello_wait = Duration::from_millis(200);
         config.idle_quit = Duration::from_millis(300);
@@ -617,7 +643,7 @@ fn finished_row(n: usize, command: String, at: Ts) -> JobInfo {
 #[tokio::test]
 async fn call_ids_outlive_results() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let clock = TestClock::at(100 * DAY_MS);
         let (paths, service) = service_at(dir.path(), &clock, |_| {});
         let count = dir.path().join("count");
@@ -648,7 +674,7 @@ async fn call_ids_outlive_results() {
 async fn sweep_runs_at_deadline_not_per_job() {
     local(async {
         const JOBS: usize = 50;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let clock = TestClock::at(100 * HOUR_MS + 10 * 60_000);
         // Every finished job's log is over the limit, so a sweep removes them all.
         let (paths, _service) = service_at(dir.path(), &clock, |config| config.max_log_bytes = 0);
@@ -687,7 +713,7 @@ async fn sweep_runs_at_deadline_not_per_job() {
 #[tokio::test]
 async fn oversize_reply_fails_the_call() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let paths = paths_in(dir.path());
         {
             // 20 MB of command lines, more than a frame holds.
@@ -710,7 +736,7 @@ async fn oversize_reply_fails_the_call() {
 #[tokio::test]
 async fn list_jobs_pages() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let paths = paths_in(dir.path());
         {
             let store = JobStore::open(&paths.remote_database()).unwrap();
@@ -742,7 +768,7 @@ async fn list_jobs_pages() {
 #[tokio::test]
 async fn cancel_is_remembered() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let count = dir.path().join("count");
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;
@@ -760,7 +786,7 @@ async fn cancel_is_remembered() {
 #[tokio::test]
 async fn call_recorded_before_job_starts() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let paths = paths_in(dir.path());
         drop(JobStore::open(&paths.remote_database()).unwrap());
         // A database that won't take the call.
@@ -785,7 +811,7 @@ async fn call_recorded_before_job_starts() {
 #[tokio::test]
 async fn a_service_killed_after_starting_a_job_reports_its_result() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, service) = start_service(dir.path());
         let laptop = Id::new();
         let call = call_id();
