@@ -336,11 +336,14 @@ pub struct Cut {
     /// The PC's ends of the connections cut, kept open.
     lingering: Arc<Mutex<Vec<UnixStream>>>,
     dials: AtomicUsize,
+    /// The connections the PC still has open, not cut.
+    open: Arc<AtomicUsize>,
 }
 
 impl Cut {
     pub fn new(paths: &Paths) -> Arc<Cut> {
-        Arc::new(Cut { socket: paths.remote_socket(), current: Mutex::new(None), lingering: Arc::default(), dials: AtomicUsize::new(0) })
+        let open = Arc::new(AtomicUsize::new(0));
+        Arc::new(Cut { socket: paths.remote_socket(), current: Mutex::new(None), lingering: Arc::default(), dials: AtomicUsize::new(0), open })
     }
 
     /// Severs the current connection.
@@ -354,6 +357,12 @@ impl Cut {
     pub fn dials(&self) -> usize {
         self.dials.load(Ordering::SeqCst)
     }
+
+    /// How many of its connections the PC has open: one ends there once the laptop let go of it
+    /// and the PC closed it too. Those cut aren't counted.
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
 }
 
 impl Dial for Cut {
@@ -363,14 +372,17 @@ impl Dial for Cut {
         *self.current.lock().unwrap() = Some(cut);
         let socket = self.socket.clone();
         let lingering = self.lingering.clone();
+        let open = self.open.clone();
         Box::pin(async move {
             let mut stream = connect_to(&socket).await?;
             let (laptop, mut far) = duplex(64 * 1024);
+            open.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 tokio::select! {
                     _ = copy_bidirectional(&mut far, &mut stream) => {}
                     Ok(()) = on_cut => lingering.lock().unwrap().push(stream),
                 }
+                open.fetch_sub(1, Ordering::SeqCst);
             });
             let (read, write) = split(laptop);
             Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))

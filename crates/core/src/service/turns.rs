@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
+use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
@@ -385,7 +386,12 @@ impl Service {
             // What the process being replaced still had going ends with it.
             self.settle_items(thread, false);
         }
-        let started = if fresh { self.begin_session(thread, Then::Deliver(text.to_string())) } else { Ok(true) };
+        // The agent is told a note is Kapelle's, not the user's.
+        let outgoing = match note {
+            Some(_) => agent_note(text),
+            None => text.to_string(),
+        };
+        let started = if fresh { self.begin_session(thread, Then::Deliver(outgoing.clone())) } else { Ok(true) };
         let started = match started {
             Ok(started) => started,
             Err(err) => {
@@ -406,7 +412,7 @@ impl Service {
         live.stopping = false;
         // A session that waits to start is handed the message when it does.
         if started {
-            self.hand_over(thread, text, fresh);
+            self.hand_over(thread, &outgoing, fresh);
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
@@ -434,24 +440,27 @@ impl Service {
     }
 
     /// Starts the agent's process for a thread, carrying on its
-    /// conversation if it has one. For a project on another machine,
-    /// `prompt` says where it works and how; the plain one if `None`.
-    pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>) -> Result<(), AgentError> {
+    /// conversation if it has one, with the model, its options and the
+    /// permission mode `picked`; the thread's if `None`. For a project on
+    /// another machine, `prompt` says where it works and how; the plain one
+    /// if `None`.
+    pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
             .ok_or_else(|| AgentError(format!("Kapelle has no agent called `{}`", known.provider)))?;
+        let (model, permission_mode) = picked.unwrap_or_else(|| (known.model.clone(), known.permission_mode));
         let mut spec = SessionSpec {
             cwd: self.folder(known.project, Some(thread)).ok_or_else(|| AgentError("the thread's project is gone".into()))?,
-            model: known.model.model.clone(),
-            options: known.model.options.clone(),
-            permission_mode: known.permission_mode,
+            model: model.model.clone(),
+            options: model.options.clone(),
+            permission_mode,
             resume: known.session.clone(),
             fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
             remote: None,
         };
-        let started_with = (known.model.clone(), known.permission_mode);
+        let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // Its folder isn't here: it works in a stand-in, and its tools are
         // the `kapelle` ones, reached by a bridge that shows its token.

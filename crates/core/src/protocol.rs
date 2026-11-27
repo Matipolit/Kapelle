@@ -308,6 +308,10 @@ pub struct MachineView {
     /// said; `None` until it said.
     #[serde(default)]
     pub lingering: Option<bool>,
+    /// Commands of its threads that Kapelle waits for the answer of (not
+    /// jobs): they run on there if Kapelle quits.
+    #[serde(default)]
+    pub calls_running: u32,
 }
 
 /// What a machine said of itself when it was tested.
@@ -562,6 +566,7 @@ mod tests {
                         linked: true,
                         refused: false,
                         lingering: Some(false),
+                        calls_running: 1,
                     },
                     MachineView {
                         name: "Lab".into(),
@@ -575,6 +580,7 @@ mod tests {
                         linked: false,
                         refused: true,
                         lingering: None,
+                        calls_running: 0,
                     },
                 ],
             },
@@ -639,7 +645,7 @@ mod tests {
             {"name": "PC", "id": null, "connected": false, "since": 5, "reason": null, "jobsRunning": 0}
         ]}))
         .unwrap();
-        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None };
+        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0 };
         assert_eq!(machines, Event::Machines { machines: vec![shown] });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addMachine", "name": "PC", "ssh": "pc"})).unwrap();
         assert_eq!(add, Command::AddMachine { name: "PC".into(), ssh: "pc".into(), data: None });

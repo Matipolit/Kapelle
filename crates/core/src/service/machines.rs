@@ -6,6 +6,10 @@
 //! What the window waits for (a folder to add, a folder's folders, a Test, a file for the reader)
 //! is given up after `Timings::ask_wait`: a machine that hangs rather than fails would otherwise
 //! keep it waiting for good.
+//!
+//! A link is closed `Timings::link_grace` after nothing of its machine is left: no session or
+//! session starting, job, note, question, tool call or output watched. Whether anything is left is
+//! worked out after each thing the service's loop handles; the close is a deadline.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -76,6 +80,8 @@ struct Linked {
     key: u64,
     name: String,
     handle: LinkHandle,
+    /// Since when nothing of its machine is left.
+    unused_since: Option<Instant>,
 }
 
 /// A call waiting for its answer, given up `until` then if the window waits for it.
@@ -178,7 +184,7 @@ impl Service {
             }
         });
         let link = spawn_link(config, dial, events);
-        self.machines.links.push(Linked { key, name: name.to_owned(), handle: link.clone() });
+        self.machines.links.push(Linked { key, name: name.to_owned(), handle: link.clone(), unused_since: None });
         // Not connected since the link opened, until it is.
         let now = self.clock.now();
         let state = self.machines.state_mut(name);
@@ -187,6 +193,61 @@ impl Service {
         }
         self.emit_machines();
         Ok(link)
+    }
+
+    /// Notes, for each link, whether anything of its machine is left, and since when nothing is.
+    pub(super) fn follow_links(&mut self) {
+        if self.machines.links.is_empty() {
+            return;
+        }
+        let used: Vec<bool> = self.machines.links.iter().map(|linked| self.machine_in_use(&linked.name)).collect();
+        let now = Instant::now();
+        for (linked, used) in self.machines.links.iter_mut().zip(used) {
+            if used {
+                linked.unused_since = None;
+            } else {
+                linked.unused_since.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Whether anything of the machine named `machine` is left: a session of a thread there, or
+    /// one starting, a job, a note, a question or a tool call waiting for its answer, or output
+    /// shown.
+    fn machine_in_use(&self, machine: &str) -> bool {
+        let there = |thread: &Id| self.machine_of(*thread).as_deref() == Some(machine);
+        let session = self.live.iter().any(|(thread, live)| (live.session.is_some() || live.starting.is_some()) && there(thread));
+        let asked = self.machines.asked.iter().any(|waiting| match &waiting.asked {
+            Asked::Folder { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } => of == machine,
+            Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
+        });
+        session || asked || self.jobs_use(machine)
+    }
+
+    /// When the first link nothing is left of is closed.
+    pub(super) fn link_deadline(&self) -> Option<Instant> {
+        self.machines.links.iter().filter_map(|linked| linked.unused_since).min().map(|since| since + self.timings.link_grace)
+    }
+
+    /// Closes the links nothing has been left of for `link_grace` until `now`: not connected from
+    /// then on, and not tried again until something of their machine is wanted.
+    pub(super) fn close_unused_links(&mut self, now: Instant) {
+        let grace = self.timings.link_grace;
+        let (closed, kept): (Vec<Linked>, Vec<Linked>) =
+            std::mem::take(&mut self.machines.links).into_iter().partition(|linked| linked.unused_since.is_some_and(|since| since + grace <= now));
+        self.machines.links = kept;
+        if closed.is_empty() {
+            return;
+        }
+        let at = self.clock.now();
+        for linked in closed {
+            log::info!("remote: nothing of {} is left, so its link is closed", linked.name);
+            // Dropping its handle ends the link, and its connection.
+            let state = self.machines.state_mut(&linked.name);
+            (state.connected, state.since) = (false, at);
+        }
+        self.emit_machines();
     }
 
     /// Asks the machine named `machine` whether `path` is a folder there; the project is added
@@ -501,6 +562,7 @@ impl Service {
                     linked: self.machines.link(&machine.name).is_some(),
                     refused: state.is_some_and(|state| state.refused),
                     lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
+                    calls_running: self.calls_running_on(&machine.name),
                 }
             })
             .collect();

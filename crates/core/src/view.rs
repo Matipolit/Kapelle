@@ -1610,6 +1610,7 @@ mod tests {
             linked: true,
             refused: false,
             lingering: None,
+            calls_running: 0,
         }
     }
 
