@@ -48,12 +48,13 @@ impl Service {
     }
 
     /// The link to read through, or what the reader says instead: a refused machine's refusal, or
-    /// that a machine Kapelle keeps a link to is disconnected. With no link yet, one is started.
+    /// that the machine is disconnected, where the window shows it so. A link on its first dial is
+    /// waited for; with no link yet, one is started.
     fn reader_link(&mut self, machine: &str) -> Result<LinkHandle, String> {
         if let Some(reason) = self.machine_refused(machine) {
             return Err(reason.to_owned());
         }
-        if self.link_if_any(machine).is_some() && !self.machine_connected(machine) {
+        if self.machine_lost(machine) {
             return Err(format!("{machine} is disconnected; its files can be read once it is back."));
         }
         self.link_named(machine)
@@ -72,7 +73,8 @@ impl Service {
                 (PathBuf::from(path), body)
             }
             Some(Outcome::Failed { message }) => (path, FileBody::Unreadable { message }),
-            None => (path, FileBody::Unreadable { message: self.no_answer(machine, None) }),
+            // The PC no longer has the answer: as if it hadn't come.
+            None | Some(Outcome::Expired) => (path, FileBody::Unreadable { message: self.no_answer(machine, None) }),
             Some(other) => (path, FileBody::Unreadable { message: unexpected(machine, other) }),
         };
         self.file_opened(request, folder, path, line, body);
@@ -89,7 +91,7 @@ impl Service {
                 FileKind::Folder | FileKind::Other => ImageBody::NotImage,
             },
             Some(Outcome::Failed { message }) => ImageBody::Unreadable { message },
-            None => ImageBody::Unreadable { message: self.no_answer(machine, None) },
+            None | Some(Outcome::Expired) => ImageBody::Unreadable { message: self.no_answer(machine, None) },
             Some(other) => ImageBody::Unreadable { message: unexpected(machine, other) },
         };
         self.emit(Event::ImageRead { project, thread, target, body });
@@ -111,5 +113,5 @@ impl Service {
 /// What the reader says of an answer that isn't a file.
 fn unexpected(machine: &str, outcome: Outcome) -> String {
     log::warn!("{machine} answered a read with something else than was asked: {outcome:?}");
-    format!("{machine} answered with something else than a file.")
+    format!("{machine} answered with something other than a file.")
 }

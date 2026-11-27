@@ -271,14 +271,17 @@ pub fn mention(display: &str, first_line: u32, last_line: u32, selected: &str) -
     quote
 }
 
-/// `.` and `..` taken out without asking the filesystem.
+/// `.` and `..` taken out without asking the filesystem. A leading `~`,
+/// a home left for another machine to find, is as far up as `..` goes.
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                out.pop();
+                if out.as_os_str() != "~" {
+                    out.pop();
+                }
             }
             part => out.push(part),
         }
@@ -348,6 +351,11 @@ mod tests {
         assert_eq!(resolve_target(p, h, "docs/a.md#L3").line, Some(3));
         assert_eq!(resolve_target(p, h, "docs/a.md#intro"), Target { path: "/w/proj/docs/a.md".into(), line: None });
         assert_eq!(resolve_target(p, h, "/abs/%C3%A9.md").path, Path::new("/abs/%C3%A9.md"));
+        // A home left for another machine, `~`, is as far up as `..` goes, as `/` is.
+        let away = Path::new("~");
+        assert_eq!(resolve_target(p, away, "~/../x.md").path, Path::new("~/x.md"));
+        assert_eq!(resolve_target(p, away, "~/a/../notes.md:3"), Target { path: "~/notes.md".into(), line: Some(3) });
+        assert_eq!(resolve_image(p, away, "~/a/../../b.png"), PathBuf::from("~/b.png"));
     }
 
     #[test]

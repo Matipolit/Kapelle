@@ -480,6 +480,14 @@ impl Service {
         self.machines.state(machine).is_some_and(|state| state.connected)
     }
 
+    /// Whether Kapelle keeps a link to the machine named `machine` that lost it or failed to reach
+    /// it, and says why: the window shows it disconnected (`view::machine_away`). A link still on
+    /// its first dial isn't.
+    pub(super) fn machine_lost(&self, machine: &str) -> bool {
+        let reason = |state: &MachineState| state.reason.as_deref().is_some_and(|reason| !reason.is_empty());
+        self.machines.link(machine).is_some() && self.machines.state(machine).is_some_and(|state| !state.connected && reason(state))
+    }
+
     /// Why the machine named `machine` was refused, if it was: nothing is sent to it until it is
     /// reached again.
     pub(super) fn machine_refused(&self, machine: &str) -> Option<&str> {

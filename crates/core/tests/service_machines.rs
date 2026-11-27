@@ -326,12 +326,39 @@ fn the_reader_gives_up_on_a_pc_that_doesnt_answer() {
     h.wait(|e| matches!(e, Event::Sidebar { .. }));
     let late = "PC didn't answer in time.";
     assert_eq!(opened(&h, project, "notes.md").4, FileBody::Unreadable { message: late.into() });
-    // Its link is there now, and not connected: the reader says so at once.
-    let away = "PC is disconnected; its files can be read once it is back.";
-    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: away.into() });
+    // Its link is there now, still on its first dial, with nothing to say why: it is waited for
+    // again, not called disconnected.
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: late.into() });
+}
+
+#[test]
+fn reads_during_a_first_dial_wait_for_it() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let mut h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    std::fs::write(folder.join("a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let project = project_on(&h, &folder);
+    gate.close();
     h.restart();
     h.wait(|e| matches!(e, Event::Sidebar { .. }));
-    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: late.into() });
+    // The first read starts the link; the others come while it dials.
+    let (first, second) = (Id::new(), Id::new());
+    h.send(Command::ReadFile { request: first, project, thread: None, target: "notes.md".into() });
+    h.send(Command::ReadImage { project, thread: None, target: "a.png".into() });
+    h.send(Command::ReadFile { request: second, project, thread: None, target: "notes.md".into() });
+    h.settle(Duration::from_millis(300));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::FileOpened { .. } | Event::ImageRead { .. })), "answered before the PC was reached");
+    gate.open();
+    for request in [first, second] {
+        let event = h.seen_or_wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
+        let Event::FileOpened { body, .. } = event else { unreachable!() };
+        assert_eq!(body, FileBody::Text { text: "# Notes\n".into() });
+    }
+    let event = h.seen_or_wait(|e| matches!(e, Event::ImageRead { .. }));
+    let Event::ImageRead { body, .. } = event else { unreachable!() };
+    assert_eq!(body, ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
 }
 
 #[test]

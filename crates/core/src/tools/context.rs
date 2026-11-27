@@ -69,10 +69,14 @@ pub fn list_dir(path: &str, home: Option<&Path>) -> Result<(String, Vec<String>)
 }
 
 /// A file for the reader: `path` absolute, or `~/…` in the home folder `home` (this process's if
-/// `None`). Its resolved path, what it is, its size, and its bytes if it is a file of at most `max`
+/// `None`); a relative one is refused. Its resolved path, what it is, its size, and its bytes if it is a file of at most `max`
 /// (none, else). A pipe or a device isn't read, as it might never end; what can't be read is the
 /// error to show.
 pub fn read_file(path: &str, max: u64, home: Option<&Path>) -> Result<(String, FileKind, u64, Vec<u8>), String> {
+    // A relative path would be read from wherever this service happens to run.
+    if !(path.starts_with('/') || path == "~" || path.starts_with("~/")) {
+        return Err(format!("Couldn't read {path} on {}: the path must start with / or ~/.", hostname()));
+    }
     let home = home.map(Path::to_path_buf).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     let resolved = super::resolve_with_home(&home, path, Some(&home));
     let name = resolved.to_string_lossy().into_owned();
@@ -130,6 +134,19 @@ mod tests {
         fs::write(dir.join(".claude/CLAUDE.md"), "project memory\n").unwrap();
         let ours: Vec<String> = instructions_with_home(&dir, Some(&home)).into_iter().filter(|file| file.path.starts_with(home.to_str().unwrap())).map(|file| file.text).collect();
         assert_eq!(ours, ["home\n", "project\n", "project memory\n"]);
+    }
+
+    #[test]
+    fn only_paths_from_the_root_or_home_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        fs::write(home.join("x"), "x").unwrap();
+        // A relative path would be read from wherever the service runs.
+        let refused = format!("Couldn't read x on {}: the path must start with / or ~/.", hostname());
+        assert_eq!(read_file("x", 10, Some(&home)), Err(refused));
+        assert_eq!(read_file("~/x", 10, Some(&home)).map(|read| read.1), Ok(FileKind::File));
+        assert_eq!(read_file(home.join("x").to_str().unwrap(), 10, Some(&home)).map(|read| read.1), Ok(FileKind::File));
+        assert_eq!(read_file("~", 10, Some(&home)).map(|read| read.1), Ok(FileKind::Folder));
     }
 
     #[test]
