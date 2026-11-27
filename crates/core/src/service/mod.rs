@@ -398,6 +398,8 @@ impl Service {
             Command::RemoveMachine { name } => self.remove_machine(&name),
             Command::TestMachine { name } => self.test_machine(name),
             Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
+            Command::StopJob { thread, job } => self.stop_job(thread, job),
+            Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
             // The loop itself handles it.
             Command::Shutdown => {}
         }

@@ -192,11 +192,11 @@ mod tests {
 
     #[test]
     fn long_bytes_are_shortened() {
-        let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![9u8; 5000]), ended: false };
+        let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![9u8; 5000]), ended: false, size: 5000 };
         let line = describe(&msg);
         assert!(line.contains("<5000 bytes>"), "{line}");
         assert!(!line.contains('\n'));
-        let short = describe(&Reply::Output { from: 0, bytes: ByteVec::from(vec![1u8, 2]), ended: false });
+        let short = describe(&Reply::Output { from: 0, bytes: ByteVec::from(vec![1u8, 2]), ended: false, size: 2 });
         assert!(short.contains("[1, 2]"), "{short}");
     }
 }

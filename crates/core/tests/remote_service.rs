@@ -279,6 +279,40 @@ async fn cancel_stops_a_foreground_job() {
 }
 
 #[tokio::test]
+async fn read_output_past_the_end_gives_the_size() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        w.send(&ToPc::Call { call: call_id(), request: run_job(dir.path(), "printf abcdef", false) }).await;
+        let job = started(r.result().await.1);
+        let mut read = async |from: u64, max: u32| {
+            let call = call_id();
+            w.send(&ToPc::Call { call, request: Request::ReadOutput { job, from, max } }).await;
+            loop {
+                match r.next().await.expect("a message before the end") {
+                    ToLaptop::Result { call: of, outcome } if of == call => break outcome,
+                    _ => {}
+                }
+            }
+        };
+        let output = |from: u64, bytes: &[u8], size: u64| Outcome::Done(Reply::Output { from, bytes: bytes.to_vec().into(), ended: true, size });
+        // Once the job has ended.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read(0, 100).await != output(0, b"abcdef", 6) {
+            assert!(Instant::now() < deadline, "the job never ended");
+            sleep(Duration::from_millis(10)).await;
+        }
+        // The size alone, and from past the end, nothing but the size.
+        assert_eq!(read(u64::MAX, 0).await, output(u64::MAX, b"", 6));
+        assert_eq!(read(u64::MAX, 100).await, output(u64::MAX, b"", 6));
+        assert_eq!(read(100, 10).await, output(100, b"", 6));
+        assert_eq!(read(4, 10).await, output(4, b"ef", 6));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn watching_from_an_offset() {
     local(async {
         let dir = tempfile::tempdir().unwrap();

@@ -785,6 +785,7 @@ impl Service {
     /// The window shows this thread now: here is all of it.
     pub(super) fn open_thread(&mut self, thread: Id) {
         self.open = Some(thread);
+        self.thread_shown(self.open);
         let mut items = self.check(self.store.items(thread)).unwrap_or_default();
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
             // What is still changing is newer in memory.
@@ -834,6 +835,7 @@ impl Service {
     }
 
     pub(super) fn close_thread(&mut self) {
+        self.thread_shown(None);
         if let Some(session) = self.open.take().and_then(|thread| self.live.get_mut(&thread)).and_then(|live| live.session.as_mut()) {
             session.pending.clear();
         }
