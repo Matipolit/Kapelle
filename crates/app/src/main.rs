@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
-use kapelle_core::config::{Config, Paths};
+use kapelle_core::config::{Config, MachineConfig, Paths};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
 use kapelle_core::store::Store;
@@ -53,6 +53,11 @@ Options:
                      <profile> (in config.json) instead of the one shown
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
+  --seed-pc <ssh command>
+                     Put a made-up project on a machine \"PC\", with jobs
+                     running there, into the data, and write PC and <ssh
+                     command> into its config.json: for throwaway data only
+                     (pictures, tests), as with --data <new name>
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -65,6 +70,9 @@ struct Args {
     seed_demo: Option<usize>,
     /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
     seed_t3: Option<PathBuf>,
+    /// `--seed-pc <ssh command>`: put a made-up project on a machine into
+    /// the data, and that machine into its config, and exit.
+    seed_pc: Option<String>,
     /// `--shot <file>`: Main.qml takes the picture; here it only means the
     /// newest thread is opened for it.
     shot: bool,
@@ -87,7 +95,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -107,6 +115,7 @@ fn parse_args() -> Result<Args, String> {
                 args.seed_demo = Some(count.unwrap_or(40));
             }
             "--seed-t3" => args.seed_t3 = Some(value("--seed-t3")?.into()),
+            "--seed-pc" => args.seed_pc = Some(value("--seed-pc")?),
             "--shot" => {
                 value("--shot")?;
                 args.shot = true;
@@ -209,6 +218,9 @@ fn main() {
     }
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
+    }
+    if let Some(ssh_command) = &args.seed_pc {
+        seed_pc(&paths, ssh_command);
     }
     let mut profile = None;
     let request = match &args.add_project {
@@ -384,6 +396,29 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
     let folder = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let seeded = Store::open(&paths.database())
         .and_then(|store| kapelle_core::demo::seed(&store, SystemClock.now(), items, &folder));
+    match seeded {
+        Ok(_) => std::process::exit(0),
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--seed-pc <ssh command>`: the machine "PC" in the config, reached with
+/// `ssh_command`, and a project there with jobs running, for pictures and
+/// `tools/qml-smoke.sh`. A machine already named "PC" is replaced.
+fn seed_pc(paths: &Paths, ssh_command: &str) -> ! {
+    let machine = kapelle_core::model::Id::new();
+    let mut config = Config::load(&paths.config_file);
+    config.ssh_command = ssh_command.into();
+    config.machines.retain(|known| known.name != "PC");
+    config.machines.push(MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) });
+    let seeded = config
+        .save(&paths.config_file)
+        .map_err(|err| err.to_string())
+        .and_then(|()| Store::open(&paths.database()).map_err(|err| err.to_string()))
+        .and_then(|store| kapelle_core::demo::seed_pc(&store, SystemClock.now(), machine).map_err(|err| err.to_string()));
     match seeded {
         Ok(_) => std::process::exit(0),
         Err(err) => {

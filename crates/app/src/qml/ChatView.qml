@@ -156,6 +156,36 @@ ColumnLayout {
         }
     }
 
+    // The machine the thread's project is on is disconnected, or refused:
+    // since when, and what of the thread still runs there.
+    Kirigami.InlineMessage {
+        id: machineAway
+
+        readonly property bool shown: root.session.threadId !== "" && root.session.threadMachineAway
+        readonly property int jobs: root.session.threadJobs
+
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.smallSpacing
+        type: Kirigami.MessageType.Warning
+        visible: shown
+        text: root.session.threadMachineProblem !== "" ? root.session.threadMachineProblem
+            : root.session.threadMachine + " disconnected " + gone.ago
+              + (jobs === 1 ? " · 1 job running there" : jobs > 1 ? " · " + jobs + " jobs running there" : "")
+        actions: [
+            Kirigami.Action {
+                text: "Reconnect"
+                icon.name: "view-refresh"
+                onTriggered: Backend.reconnectMachine(root.session.threadMachine)
+            }
+        ]
+
+        property Elapsed gone: Elapsed {
+            since: root.session.threadMachineSince
+            showsAgo: true
+            active: machineAway.shown && root.session.threadMachineProblem === ""
+        }
+    }
+
     Item {
         Layout.fillWidth: true
         Layout.fillHeight: true

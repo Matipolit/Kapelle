@@ -304,7 +304,9 @@ Kirigami.ApplicationWindow {
         window.pageStack.grabToImage(function (result) {
             if (!result.saveToFile(window.shotPath))
                 console.warn("couldn't save the picture to", window.shotPath)
-            Qt.quit()
+            // Not Qt.quit(): that closes the window first, which with a
+            // thread working asks whether to quit, and no one answers.
+            Qt.exit(0)
         })
     }
 

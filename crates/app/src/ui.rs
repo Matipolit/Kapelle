@@ -71,6 +71,13 @@ pub struct SideItem {
     project_title: String,
     /// Project rows: the one kept for scratch chats.
     scratch: bool,
+    /// Project and working rows: the other machine the project is on; empty
+    /// for this computer.
+    machine: String,
+    /// That machine is disconnected (`view::machine_away`).
+    away: bool,
+    /// Working rows: `running on {name}` when its jobs there are all it does.
+    detail: String,
 }
 
 impl From<SideRow> for SideItem {
@@ -96,6 +103,9 @@ impl From<SideRow> for SideItem {
             color: row.color,
             project_title: row.project_title,
             scratch: row.scratch,
+            machine: row.machine,
+            away: row.away,
+            detail: row.detail,
         }
     }
 }
@@ -434,6 +444,17 @@ pub struct Session {
     /// for (`listFolders`). `path` is the folder shown, as the machine
     /// answered it; `""` while waiting and when it couldn't be listed.
     folders: Value,
+    /// The other machine the open thread's project is on; empty for this
+    /// computer.
+    thread_machine: String,
+    /// That machine is disconnected (`view::machine_away`): since
+    /// `thread_machine_since` (ms since the epoch), or refused with
+    /// `thread_machine_problem`.
+    thread_machine_away: bool,
+    thread_machine_since: f64,
+    thread_machine_problem: String,
+    /// How many of the open thread's jobs run on that machine.
+    thread_jobs: i32,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -480,6 +501,11 @@ impl Session {
     qproperty!("t3Done", Member = t3_done, Notify = t3_changed);
     qproperty!("machines", Member = machines, Notify = machines_changed);
     qproperty!("folders", Member = folders, Notify = folders_changed);
+    qproperty!("threadMachine", Member = thread_machine, Notify = thread_machine_changed);
+    qproperty!("threadMachineAway", Member = thread_machine_away, Notify = thread_machine_changed);
+    qproperty!("threadMachineSince", Member = thread_machine_since, Notify = thread_machine_changed);
+    qproperty!("threadMachineProblem", Member = thread_machine_problem, Notify = thread_machine_changed);
+    qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -522,6 +548,9 @@ impl Session {
 
     #[qsignal]
     fn folders_changed(&mut self);
+
+    #[qsignal]
+    fn thread_machine_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -1120,6 +1149,9 @@ impl Ui {
                 self.follow_tests(&machines);
                 *self.machines.borrow_mut() = machines;
                 self.refresh_machines();
+                // Their projects and the open thread say which are away.
+                self.refresh_sidebar();
+                self.refresh_thread_machine();
             }
             Event::MachineTested { name, check, problem } => {
                 let tested = match check {
@@ -1211,15 +1243,64 @@ impl Ui {
 
     /// The session's `machines` from what the service last said.
     fn refresh_machines(&self) {
+        let here = self.here();
         let projects = self.projects.borrow();
-        // The scratch chats' project is on this computer.
-        let here = self.scratch.get().and_then(|scratch| projects.iter().find(|project| project.id == scratch)).map(|project| project.machine);
         let shown = machines_shown(&self.machines.borrow(), &projects, here, &self.tests.borrow());
         drop(projects);
         let mut session = self.session.borrow_mut();
         if session.machines != shown {
             session.machines = shown;
             session.machines_changed();
+        }
+    }
+
+    /// This computer's id, as its projects have it: the scratch chats'
+    /// project is on it.
+    fn here(&self) -> Option<Id> {
+        let scratch = self.scratch.get()?;
+        self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
+    }
+
+    /// The machines other than this computer that Kapelle knows the id of:
+    /// those a project can be on.
+    fn other_machines(&self) -> Vec<MachineView> {
+        let here = self.here();
+        self.machines.borrow().iter().filter(|machine| machine.id.is_some() && machine.id != here).cloned().collect()
+    }
+
+    /// What the session says of the machine the open thread's project is
+    /// on, if it is another.
+    fn refresh_thread_machine(&self) {
+        let open = self.open.get();
+        let known = open.and_then(|id| self.threads.borrow().iter().find(|view| view.thread.id == id).map(|view| (view.thread.project, view.jobs_running)));
+        // A thread not sent to yet is in the project it was started in.
+        let place = known.or_else(|| open.and(self.new_in.get()).map(|project| (project, 0)));
+        let machines = self.other_machines();
+        let machine = place
+            .and_then(|(project, _)| self.projects.borrow().iter().find(|known| known.id == project).map(|project| project.machine))
+            .and_then(|id| machines.iter().find(|machine| machine.id == Some(id)));
+        let jobs = place.map_or(0, |(_, jobs)| jobs.min(i32::MAX as u32) as i32);
+        let shown = match machine {
+            Some(machine) => (
+                machine.name.clone(),
+                view::machine_away(machine),
+                machine.since as f64,
+                if machine.refused { machine.reason.clone().unwrap_or_default() } else { String::new() },
+                jobs,
+            ),
+            None => (String::new(), false, 0.0, String::new(), jobs),
+        };
+        let mut session = self.session.borrow_mut();
+        let now = (
+            session.thread_machine.clone(),
+            session.thread_machine_away,
+            session.thread_machine_since,
+            session.thread_machine_problem.clone(),
+            session.thread_jobs,
+        );
+        if now != shown {
+            (session.thread_machine, session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem, session.thread_jobs) = shown;
+            session.thread_machine_changed();
         }
     }
 
@@ -1268,7 +1349,7 @@ impl Ui {
         let shown = self.shown_profile();
         let rows = {
             let (projects, threads) = view::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            view::sidebar(&projects, &threads, &self.state.borrow().folds, &self.filter.borrow())
+            view::sidebar(&projects, &threads, &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
         };
         let waiting = view::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
         let listed: Vec<Value> = profiles
@@ -1351,6 +1432,7 @@ impl Ui {
         }
         self.refresh_commands();
         self.refresh_read_only();
+        self.refresh_thread_machine();
         let mut session = self.session.borrow_mut();
         let now = (
             session.thread_id.clone(),
@@ -2767,6 +2849,9 @@ mod tests {
             color: -1,
             project_title: String::new(),
             scratch: false,
+            machine: String::new(),
+            away: false,
+            detail: String::new(),
         });
         assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
         let scratch = SideItem::from(SideRow {
@@ -2782,8 +2867,12 @@ mod tests {
             color: 3,
             project_title: String::new(),
             scratch: true,
+            machine: "PC".into(),
+            away: true,
+            detail: String::new(),
         });
         assert!(scratch.scratch);
+        assert_eq!((scratch.machine.as_str(), scratch.away), ("PC", true));
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
     }
 
@@ -2853,6 +2942,55 @@ mod tests {
         assert_eq!(shown[1]["lingering"], Value::Null);
         assert_eq!(shown[2]["projects"], json!([]));
         assert_eq!(shown.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_open_threads_machine_reaches_the_session_and_the_sidebar() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        // Used last, it is listed first.
+        let render = Project { machine: pc, last_used_at: 2, ..project("render", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let train = ThreadView { state: ThreadState::Working, jobs_running: 2, ..profile_thread(&render, "Train", false) };
+        let invoice = profile_thread(&local, "Invoice", false);
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local], threads: vec![train.clone(), invoice.clone()], scratch: Some(scratch.id) });
+        let shown = |ui: &Ui| {
+            let session = ui.session.borrow();
+            (session.thread_machine.clone(), session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem.clone(), session.thread_jobs)
+        };
+        let marks = |ui: &Ui| {
+            ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), item.away, item.detail.clone())).collect::<Vec<_>>()
+        };
+        // A machine set up as this very computer is no other machine.
+        let connected = MachineView { connected: true, linked: true, ..machine("PC", Some(pc)) };
+        ui.service_event(Event::Machines { machines: vec![connected.clone(), machine("Self", Some(here))] });
+        ui.open_thread(train.thread.id);
+        assert_eq!(shown(&ui), ("PC".into(), false, 5.0, String::new(), 2));
+        let s = String::new;
+        assert_eq!(
+            marks(&ui),
+            [
+                ("Working".into(), s(), false, s()),
+                ("Train".into(), "PC".into(), false, "running on PC".into()),
+                ("render".into(), "PC".into(), false, s()),
+                ("Billing".into(), s(), false, s()),
+                ("Invoice".into(), s(), false, s()),
+            ]
+        );
+
+        // It goes away: the sidebar and the header say so.
+        let lost = MachineView { connected: false, since: 1_000, reason: Some("PC closed the connection before saying hello.".into()), ..connected.clone() };
+        ui.service_event(Event::Machines { machines: vec![lost] });
+        assert_eq!(shown(&ui), ("PC".into(), true, 1_000.0, String::new(), 2));
+        assert!(marks(&ui)[1].2 && marks(&ui)[2].2);
+        // Refused: its message.
+        let refused = MachineView { connected: false, refused: true, reason: Some("PC answers as another computer.".into()), ..connected.clone() };
+        ui.service_event(Event::Machines { machines: vec![refused] });
+        assert_eq!(shown(&ui), ("PC".into(), true, 5.0, "PC answers as another computer.".into(), 2));
+        // A thread here has no machine.
+        ui.open_thread(invoice.thread.id);
+        assert_eq!(shown(&ui), (String::new(), false, 0.0, String::new(), 0));
     }
 
     #[test]
