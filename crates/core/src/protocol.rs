@@ -127,6 +127,14 @@ pub enum Command {
     /// The folders in `path` on the machine named `machine` (`""`: its
     /// home folder): `Event::Folders`.
     ListFolders { request: Id, machine: String, path: String },
+    /// Stops `thread`'s job `job` on its machine; its end comes as any
+    /// job's, in a note. A job that isn't the thread's is left alone.
+    StopJob { thread: Id, job: Id },
+    /// Streams the output of `thread`'s job `job` as `Event::JobOutput`
+    /// while `watch`, from its last 64 KiB on. A watch ends with `watch:
+    /// false`, when another thread is opened or this one closed, and when
+    /// the job ends.
+    WatchJob { thread: Id, job: Id, watch: bool },
     /// T3 Code's chats, to choose some to import.
     ListT3Chats,
     /// Imports T3 Code's chats `chats` (their ids), one after another;
@@ -264,6 +272,8 @@ pub enum Event {
         #[serde(default)]
         problem: Option<String>,
     },
+    /// New output of a job `WatchJob` watches, decoded lossily.
+    JobOutput { thread: Id, job: Id, text: String },
 }
 
 /// Another machine, as the window shows it.
@@ -398,6 +408,8 @@ mod tests {
             Command::RemoveMachine { name: "PC".into() },
             Command::TestMachine { name: "PC".into() },
             Command::ListFolders { request: id(), machine: "PC".into(), path: String::new() },
+            Command::StopJob { thread: id(), job: id() },
+            Command::WatchJob { thread: id(), job: id(), watch: true },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
             Command::Shutdown,
@@ -405,7 +417,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 39);
+        assert_eq!(names.len(), 41);
         commands.iter().for_each(round_trip);
     }
 
@@ -583,10 +595,11 @@ mod tests {
             Event::MachineTested { name: "Lab".into(), check: None, problem: Some("Lab didn't answer in time.".into()) },
             Event::Folders { request: id(), machine: "PC".into(), path: "/home/u".into(), folders: vec!["a b".into(), ".dot".into()], problem: None },
             Event::Folders { request: id(), machine: "PC".into(), path: String::new(), folders: Vec::new(), problem: Some("PC didn't answer in time.".into()) },
+            Event::JobOutput { thread: thread.id, job: id(), text: "epoch 3\n".into() },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::NotText,

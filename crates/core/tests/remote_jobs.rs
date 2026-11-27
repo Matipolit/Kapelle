@@ -69,7 +69,7 @@ impl Setup {
     async fn wait_for(&self, job: Id, needle: &[u8]) {
         let started = Instant::now();
         loop {
-            let (bytes, _) = self.jobs.read(job, 0, u32::MAX).unwrap();
+            let (bytes, ..) = self.jobs.read(job, 0, u32::MAX).unwrap();
             if bytes.windows(needle.len()).any(|w| w == needle) {
                 return;
             }
@@ -123,7 +123,7 @@ async fn output_is_kept_byte_for_byte() {
         let job = s.start(r"printf '\377\000x'");
         s.ended().await;
         assert_eq!(s.log(job.id), [0xff, 0, b'x']);
-        assert_eq!(s.jobs.read(job.id, 0, 100).unwrap(), (vec![0xff, 0, b'x'], true));
+        assert_eq!(s.jobs.read(job.id, 0, 100).unwrap(), (vec![0xff, 0, b'x'], true, 3));
     })
     .await;
 }
@@ -283,10 +283,10 @@ async fn reading_stops_at_the_limit() {
         let mut s = Setup::new();
         let job = s.start(&format!("head -c {SIZE} /dev/zero"));
         s.ended().await;
-        let (bytes, ended) = s.jobs.read(job.id, 0, u32::MAX).unwrap();
-        assert_eq!((bytes.len(), ended), (MAX_READ, false));
-        let (bytes, ended) = s.jobs.read(job.id, SIZE - 10, u32::MAX).unwrap();
-        assert_eq!((bytes.len(), ended), (10, true));
+        let (bytes, ended, size) = s.jobs.read(job.id, 0, u32::MAX).unwrap();
+        assert_eq!((bytes.len(), ended, size), (MAX_READ, false, SIZE));
+        let (bytes, ended, size) = s.jobs.read(job.id, SIZE - 10, u32::MAX).unwrap();
+        assert_eq!((bytes.len(), ended, size), (10, true, SIZE));
     })
     .await;
 }

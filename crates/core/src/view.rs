@@ -37,6 +37,9 @@ pub enum RowKind {
     Approval,
     Error,
     Notice,
+    /// Kapelle's note that jobs on another machine ended, by its title;
+    /// opened, what the agent was told.
+    JobNote,
     /// A message waiting its turn.
     Queued,
     /// Where a turn begins: a line with its time.
@@ -81,12 +84,14 @@ pub struct ChatRow {
     pub depth: u32,
     /// Speaker: the name. Text: HTML. Code and Detail: plain text.
     /// Approval: what the tool wants to do. Error, Notice, Queued: the text.
+    /// JobNote: `Kapelle · ` and the note's title.
     /// Turn: when it began, in milliseconds since the epoch. Image: its
     /// address as written.
     pub text: String,
     /// Code: its language.
     pub lang: String,
-    /// Tool: its title. Detail: "Input" or "Output". Approval: the tool.
+    /// Tool: its title. Detail: "Input" or "Output", or under a JobNote
+    /// "What the agent was told". Approval: the tool.
     /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
@@ -97,7 +102,8 @@ pub struct ChatRow {
     /// Tool: lines added and removed; -1 when not known.
     pub added: i32,
     pub removed: i32,
-    /// Thinking and Tool: whether there is anything to open, and whether it is.
+    /// Thinking, Tool and JobNote: whether there is anything to open, and
+    /// whether it is.
     pub openable: bool,
     pub open: bool,
     /// Detail: how many lines were cut off; 0 when all are shown.
@@ -338,7 +344,7 @@ impl ChatView {
         ops
     }
 
-    /// Opens or closes a tool call or reasoning.
+    /// Opens or closes a tool call, reasoning or a job note.
     pub fn toggle(&mut self, item: Id) -> Vec<RowOp> {
         let Some(&at) = self.index.get(&item) else { return Vec::new() };
         if !self.openable(at) {
@@ -473,7 +479,7 @@ impl ChatView {
     fn openable(&self, at: usize) -> bool {
         let item = &self.items[at];
         match &item.body {
-            ItemBody::Reasoning { text, .. } => !text.is_empty(),
+            ItemBody::Reasoning { text, .. } | ItemBody::JobNote { text, .. } => !text.is_empty(),
             ItemBody::ToolCall { input, output, .. } => {
                 !input.is_empty() || !output.is_empty() || self.children.get(&item.id).is_some_and(|children| !children.is_empty())
             }
@@ -584,8 +590,12 @@ impl ChatView {
             }
             // Only the line its group begins with.
             ItemBody::TurnStart => {}
-            // Shown as a notice by its title until it has a row of its own.
-            ItemBody::JobNote { title, .. } => rows.push(ChatRow { text: format!("Kapelle · {title}"), ..row("t", RowKind::Notice) }),
+            ItemBody::JobNote { title, text } => {
+                rows.push(ChatRow { text: format!("Kapelle · {title}"), openable, open, ..row("t", RowKind::JobNote) });
+                if open {
+                    rows.push(ChatRow { title: "What the agent was told".into(), text: text.clone(), ..row("d", RowKind::Detail) });
+                }
+            }
         }
     }
 }
@@ -1225,7 +1235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_note_is_a_notice_that_begins_a_turn() {
+    fn a_job_note_begins_a_turn() {
         let note = Item { created_at: 3_000, ..item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 h 12 min".into(), text: "Job `train` …".into() }) };
         let view = ChatView::open("Claude", vec![user("a"), assistant("started", false), note.clone(), assistant("it trained", false)], vec![]);
         let rows = view.rows();
@@ -1233,9 +1243,28 @@ mod tests {
         use RowKind::*;
         assert_eq!(
             shown[4..],
-            [(Turn, "3000"), (Notice, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
+            [(Turn, "3000"), (JobNote, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
         );
         assert_eq!(rows[4].item, note.id.to_string());
+    }
+
+    #[test]
+    fn a_job_note_opens_to_its_text() {
+        let text = "Job `train` (7) ended: exit 0, after 3 s. Command: make train\n\nRead the rest with the JobOutput tool.";
+        let note = item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 s".into(), text: text.into() });
+        let mut view = ChatView::open("Claude", vec![note.clone()], vec![]);
+        let mut rows = view.rows();
+        let shown = |rows: &[ChatRow]| rows.iter().map(|row| (row.kind, row.title.clone(), row.text.clone(), row.openable, row.open)).collect::<Vec<_>>();
+        let closed = (RowKind::JobNote, String::new(), "Kapelle · job `train` ended, exit 0, 3 s".to_owned(), true, false);
+        assert_eq!(shown(&rows), [closed.clone()]);
+        apply(&mut rows, view.toggle(note.id));
+        assert_eq!(rows, view.rows(), "after opening the note");
+        let opened = (RowKind::JobNote, String::new(), closed.2.clone(), true, true);
+        assert_eq!(shown(&rows), [opened, (RowKind::Detail, "What the agent was told".to_owned(), text.to_owned(), false, false)]);
+        assert_eq!(rows[1].item, note.id.to_string());
+        apply(&mut rows, view.toggle(note.id));
+        assert_eq!(rows, view.rows(), "after closing the note");
+        assert_eq!(shown(&rows), [closed]);
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub(super) enum Asked {
     Jobs { machine: String },
     /// The end of the output of `job`, for a note to `thread`.
     Tail { thread: Id, job: JobId },
+    /// How long the output of `thread`'s `job` is, to show the window its end.
+    OutputSize { thread: Id, job: JobId },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -84,7 +86,7 @@ impl Asked {
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
             Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
-            Asked::Context { .. } | Asked::Tail { .. } => None,
+            Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
         }
     }
 }
@@ -142,6 +144,11 @@ impl Service {
     pub(super) fn remote_machine_of(&self, project: Id) -> Option<String> {
         let project = self.projects.iter().find(|known| known.id == project)?;
         project.is_remote(self.store.machine()).then(|| self.machine_name(project.machine))
+    }
+
+    /// The link to the machine named `name`, if there is one: none is started.
+    pub(super) fn link_if_any(&self, name: &str) -> Option<LinkHandle> {
+        self.machines.link(name).cloned()
     }
 
     /// The link to the machine named `name`, started the first time. It dials at once, and its
@@ -236,7 +243,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
                 Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
-                Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread),
+                Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
             };
             // Its thread is gone, and with it the way to its machine.
             let Some(machine) = machine else {
@@ -261,6 +268,8 @@ impl Service {
                 Asked::Context { thread } => self.context_answered(thread, call, None),
                 Asked::Jobs { machine } => self.jobs_listed(&machine, call, None),
                 Asked::Tail { thread, job } => self.tail_read(thread, job, None),
+                // The window is told, if it still waits for the output.
+                Asked::OutputSize { job, .. } => self.output_sized(job, call, Some(Outcome::Failed { message })),
             }
         }
     }
@@ -305,6 +314,7 @@ impl Service {
             (Asked::Context { thread }, outcome) => self.context_answered(thread, call, outcome),
             (Asked::Jobs { machine }, outcome) => self.jobs_listed(&machine, call, outcome),
             (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
+            (Asked::OutputSize { job, .. }, outcome) => self.output_sized(job, call, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -375,8 +385,7 @@ impl Service {
                 self.give_up_folders(&machine, message);
             }
             LinkEvent::JobEnded { job } => self.pc_job_ended(&machine, job),
-            // No job's output is watched yet.
-            LinkEvent::Output { .. } => {}
+            LinkEvent::Output { job, bytes, .. } => self.job_output(job, bytes),
         }
     }
 
@@ -432,7 +441,7 @@ impl Service {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
             Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
+            Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
         calls.extend(self.pc_tool_calls(machine));

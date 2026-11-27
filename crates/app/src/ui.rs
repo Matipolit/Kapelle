@@ -116,7 +116,8 @@ pub struct ChatItem {
     row_id: String,
     item: String,
     /// `speaker`, `text`, `code`, `rule`, `thinking`, `tool`, `detail`,
-    /// `question`, `approval`, `error`, `notice`, `queued`.
+    /// `question`, `approval`, `error`, `notice`, `jobNote`, `queued`,
+    /// `turn`, `image`.
     kind: String,
     depth: i32,
     text: String,
@@ -152,6 +153,7 @@ impl From<ChatRow> for ChatItem {
                 RowKind::Approval => "approval",
                 RowKind::Error => "error",
                 RowKind::Notice => "notice",
+                RowKind::JobNote => "jobNote",
                 RowKind::Queued => "queued",
                 RowKind::Turn => "turn",
                 RowKind::Image => "image",
@@ -1166,6 +1168,8 @@ impl Ui {
                     self.show_folders(folders_shown(Some(request), &machine, &path, &folders, problem.as_deref().unwrap_or_default(), false));
                 }
             }
+            // No job's output is shown yet.
+            Event::JobOutput { .. } => {}
         }
     }
 
@@ -2836,6 +2840,7 @@ mod tests {
         let item = ChatItem::from(ChatRow { kind: RowKind::Question, data: json!({"questions": []}), ..ChatRow::default() });
         assert_eq!(item.extra, json!({"questions": [], "stripe": "", "panel": ""}));
         assert_eq!(ChatItem::from(ChatRow { kind: RowKind::Turn, ..ChatRow::default() }).kind, "turn");
+        assert_eq!(ChatItem::from(ChatRow { kind: RowKind::JobNote, ..ChatRow::default() }).kind, "jobNote");
         let side = SideItem::from(SideRow {
             id: "settled:x".into(),
             kind: SideKind::SettledHeader,

@@ -726,3 +726,135 @@ fn jobs_on_a_machine_gone_from_the_settings_are_dropped() {
     let Event::Sidebar { threads, .. } = first else { unreachable!() };
     assert!(threads.iter().find(|view| view.thread.id == thread).unwrap().thread.pc_jobs.is_empty());
 }
+
+/// The output of the open thread's job `job` shown so far, joined.
+fn shown(h: &Harness, job: Id) -> String {
+    let texts = h.history().into_iter().filter_map(|e| match e {
+        Event::JobOutput { job: of, text, .. } if of == job => Some(text),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The output of `job` shown once it is as long as `want`, or more.
+fn shown_until(h: &Harness, job: Id, want: &str) -> String {
+    loop {
+        let shown = shown(h, job);
+        if shown.len() >= want.len() {
+            return shown;
+        }
+        h.wait(|e| matches!(e, Event::JobOutput { job: of, .. } if *of == job));
+    }
+}
+
+#[test]
+fn stopping_a_job_from_its_row() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.send(Command::StopJob { thread, job });
+    eventually("the job is stopped", || matches!(s.pc_job(job).status, JobStatus::Killed { signal: 15, .. }));
+    // Its end is told as any job's.
+    let (title, text) = s.note();
+    assert!(title.starts_with("job `wait` killed by signal 15, "), "{title}");
+    assert!(text.starts_with(&format!("Job `wait` ({job}) ended: killed by signal 15, after ")), "{text}");
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+}
+
+#[test]
+fn stopping_another_threads_job_does_nothing() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    // Another thread of the same project, and one there isn't.
+    let (other, _, _other_client) = s.begin();
+    s.h.send(Command::StopJob { thread: other, job });
+    s.h.send(Command::StopJob { thread: Id::new(), job });
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(s.pc_job(job).status, JobStatus::Running);
+    assert_eq!(view(&s.h, thread).jobs_running, 1);
+    s.go();
+    eventually("the job ends by itself", || matches!(s.pc_job(job).status, JobStatus::Exited { code: 0, .. }));
+}
+
+/// Writes in three steps, each after a file in its folder says so, and waits for `end`.
+const IN_STEPS: &str = "seq 1 3; touch one; until [ -e go ]; do sleep 0.02; done; seq 4 6; touch two; \
+    until [ -e again ]; do sleep 0.02; done; seq 7 9; touch three; until [ -e end ]; do sleep 0.02; done";
+
+#[test]
+fn watching_a_job_streams_its_output() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    // What it wrote so far, then what it writes next.
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    s.go();
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n4\n5\n6\n"), "1\n2\n3\n4\n5\n6\n");
+    assert!(s.h.history().iter().all(|e| !matches!(e, Event::JobOutput { thread: of, .. } if *of != thread)));
+    // Not watched any more: nothing more comes.
+    s.h.send(Command::WatchJob { thread, job, watch: false });
+    s.h.settle(Duration::from_millis(100));
+    std::fs::write(s.folder.join("again"), "").unwrap();
+    eventually("the job writes more", || s.folder.join("three").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n4\n5\n6\n");
+    std::fs::write(s.folder.join("end"), "").unwrap();
+    s.note();
+}
+
+#[test]
+fn watching_a_big_job_sends_only_its_tail() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let big = "head -c 200000 /dev/zero | tr '\\0' a; printf '\\n\\xff\\xfe not text\\nthe last line\\n'; touch written; \
+        until [ -e go ]; do sleep 0.02; done";
+    let job = client.background(2, "big", big);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("written").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    let mut output = vec![b'a'; 200_000];
+    output.extend_from_slice(b"\n\xff\xfe not text\nthe last line\n");
+    let tail = String::from_utf8_lossy(&output[output.len() - 64 * 1024..]).into_owned();
+    let first = shown_until(&s.h, job, &tail);
+    // No more than its last 64 KiB crossed, decoded lossily.
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), first);
+    assert!(first.chars().count() <= 64 * 1024, "{} characters", first.chars().count());
+    assert!(first.ends_with("\u{fffd}\u{fffd} not text\nthe last line\n"), "{:?}", &first[first.len() - 40..]);
+    assert_eq!(first, tail);
+    s.go();
+    s.note();
+}
+
+#[test]
+fn a_watch_ends_when_another_thread_is_opened() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    s.h.send(Command::OpenThread { thread: Id::new() });
+    s.h.settle(Duration::from_millis(100));
+    s.go();
+    eventually("the job writes more", || s.folder.join("two").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    // Watched again, it starts over from the end of its output; not for a thread that isn't open.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    s.h.send(Command::OpenThread { thread });
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n1\n2\n3\n4\n5\n6\n"), "1\n2\n3\n1\n2\n3\n4\n5\n6\n");
+    for name in ["again", "end"] {
+        std::fs::write(s.folder.join(name), "").unwrap();
+    }
+    s.note();
+}

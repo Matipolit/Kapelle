@@ -166,6 +166,7 @@ pub enum Reply {
         #[cbor(default)]
         more: bool,
     },
+    /// A read from past the output's end has no bytes.
     #[n(5)]
     Output {
         #[n(0)]
@@ -174,6 +175,10 @@ pub enum Reply {
         bytes: ByteVec,
         #[n(2)]
         ended: bool,
+        /// How long the output is now; 0 from a PC older than this.
+        #[n(3)]
+        #[cbor(default)]
+        size: u64,
     },
     #[n(6)]
     Stopped,
@@ -533,7 +538,7 @@ mod tests {
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
             Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
             Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
-            Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true },
+            Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true, size: 6 },
             Reply::Stopped,
             Reply::Tool(ToolOutput::text("hi")),
             Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)), job_info: None }),
@@ -565,7 +570,7 @@ mod tests {
 
     #[test]
     fn output_is_bytes_not_text() {
-        let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![0xff, 0x00, 0xfe]), ended: false };
+        let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![0xff, 0x00, 0xfe]), ended: false, size: 3 };
         let bytes = encode(&msg);
         assert!(bytes.windows(4).any(|w| w == [0x43, 0xff, 0x00, 0xfe]), "{bytes:02x?}");
         round(msg);
@@ -635,6 +640,15 @@ mod tests {
             #[n(0)]
             jobs: Vec<JobInfoV1>,
         },
+        #[n(5)]
+        Output {
+            #[n(0)]
+            from: u64,
+            #[n(1)]
+            bytes: ByteVec,
+            #[n(2)]
+            ended: bool,
+        },
     }
 
     #[test]
@@ -643,6 +657,8 @@ mod tests {
         let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
         let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false };
         assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
+        let bytes = minicbor::to_vec(ReplyV1::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false }).unwrap();
+        assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false, size: 0 }));
     }
 
     /// `JobInfo` as an older peer would send it, before an optional id at a later number existed.
