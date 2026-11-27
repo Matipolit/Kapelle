@@ -13,6 +13,10 @@ pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// A larger image isn't shown.
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
+/// What the reader says of a folder, and of a pipe, a device or the like.
+pub const IS_A_FOLDER: &str = "It is a folder.";
+pub const NOT_A_FILE: &str = "It isn't a regular file.";
+
 /// The file a link means, and the line it points at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -82,16 +86,12 @@ pub fn read_image(path: &Path) -> ImageBody {
         return ImageBody::NotImage;
     }
     if about.len() > MAX_IMAGE_BYTES {
-        return ImageBody::TooLarge { bytes: about.len() };
+        return image_body(path, &[], about.len());
     }
     let mut bytes = Vec::new();
     match std::fs::File::open(path).and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)) {
         Err(err) => unreadable(err),
-        Ok(_) if bytes.len() as u64 > MAX_IMAGE_BYTES => ImageBody::TooLarge { bytes: bytes.len() as u64 },
-        Ok(_) => match image_type(path, &bytes) {
-            Some(kind) => ImageBody::Image { url: format!("data:{kind};base64,{}", base64(&bytes)) },
-            None => ImageBody::NotImage,
-        },
+        Ok(_) => image_body(path, &bytes, bytes.len() as u64),
     }
 }
 
@@ -113,6 +113,19 @@ fn image_type(path: &Path, bytes: &[u8]) -> Option<&'static str> {
     }
     let svg = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
     (svg && std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg"))).then_some("image/svg+xml")
+}
+
+/// An image's bytes, read here or on another machine, as `read_image` shows them; `size` is the
+/// file's size.
+pub fn image_body(path: &Path, bytes: &[u8], size: u64) -> ImageBody {
+    let size = size.max(bytes.len() as u64);
+    if size > MAX_IMAGE_BYTES {
+        return ImageBody::TooLarge { bytes: size };
+    }
+    match image_type(path, bytes) {
+        Some(kind) => ImageBody::Image { url: format!("data:{kind};base64,{}", base64(bytes)) },
+        None => ImageBody::NotImage,
+    }
 }
 
 /// Standard base64, padded.
@@ -192,25 +205,38 @@ pub fn read(path: &Path) -> FileBody {
         Err(err) => return unreadable(err),
     };
     if about.is_dir() {
-        return FileBody::Unreadable { message: "It is a folder.".into() };
+        return FileBody::Unreadable { message: IS_A_FOLDER.into() };
     }
     // A pipe would never finish and a device might never end: only what is
     // a file is read.
     if !about.is_file() {
-        return FileBody::Unreadable { message: "It isn't a regular file.".into() };
+        return FileBody::Unreadable { message: NOT_A_FILE.into() };
     }
     if about.len() > MAX_FILE_BYTES {
-        return FileBody::TooLarge { bytes: about.len() };
+        return text_body(Vec::new(), about.len());
     }
     // No more than the limit, whatever the file has grown to since it was asked.
     let mut bytes = Vec::new();
     let read = std::fs::File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
     match read {
         Err(err) => unreadable(err),
-        Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => FileBody::TooLarge { bytes: bytes.len() as u64 },
-        Ok(_) if bytes.contains(&0) => FileBody::NotText,
-        Ok(_) => String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text }),
+        Ok(_) => {
+            let size = bytes.len() as u64;
+            text_body(bytes, size)
+        }
     }
+}
+
+/// A file's bytes, read here or on another machine, as `read` shows them; `size` is the file's size.
+pub fn text_body(bytes: Vec<u8>, size: u64) -> FileBody {
+    let size = size.max(bytes.len() as u64);
+    if size > MAX_FILE_BYTES {
+        return FileBody::TooLarge { bytes: size };
+    }
+    if bytes.contains(&0) {
+        return FileBody::NotText;
+    }
+    String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text })
 }
 
 /// The path as it is shown and quoted: within the project where it is in it.
@@ -341,6 +367,22 @@ mod tests {
         assert!(matches!(read(&file("fits", &big[1..])), FileBody::Text { text } if text.len() as u64 == MAX_FILE_BYTES));
         assert_eq!(read(&dir.path().join("nope")), FileBody::Missing);
         assert!(matches!(read(dir.path()), FileBody::Unreadable { message } if !message.is_empty()));
+    }
+
+    #[test]
+    fn bodies_from_bytes_read_elsewhere() {
+        assert_eq!(text_body(b"hi\n".to_vec(), 3), FileBody::Text { text: "hi\n".into() });
+        assert_eq!(text_body(Vec::new(), 0), FileBody::Text { text: String::new() });
+        assert_eq!(text_body(vec![0x66, 0x00], 2), FileBody::NotText);
+        assert_eq!(text_body(vec![0xff, 0xfe], 2), FileBody::NotText);
+        // Its size says it is too large, whatever bytes came.
+        assert_eq!(text_body(Vec::new(), MAX_FILE_BYTES + 1), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+        assert_eq!(text_body(vec![b'a'; MAX_FILE_BYTES as usize + 1], 5), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        assert_eq!(image_body(Path::new("a.png"), png, png.len() as u64), ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
+        assert_eq!(image_body(Path::new("a.png"), b"not a picture", 13), ImageBody::NotImage);
+        assert_eq!(image_body(Path::new("b.svg"), b"<svg/>", 6), ImageBody::Image { url: "data:image/svg+xml;base64,PHN2Zy8+".into() });
+        assert_eq!(image_body(Path::new("a.png"), b"", MAX_IMAGE_BYTES + 1), ImageBody::TooLarge { bytes: MAX_IMAGE_BYTES + 1 });
     }
 
     #[test]

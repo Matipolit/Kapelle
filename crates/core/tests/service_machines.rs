@@ -7,18 +7,19 @@ mod remote_common;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Harness, send};
 use kapelle_core::config::MachineConfig;
+use kapelle_core::files::MAX_FILE_BYTES;
 use kapelle_core::model::{Id, ItemBody, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView};
 use kapelle_core::remote::link::Dial;
 use kapelle_core::service::{Clock, Dialer};
-use remote_common::{Cut, Flaky, Gate, MACHINE, Pc, Swap, UNREACHABLE};
+use remote_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
@@ -222,25 +223,142 @@ fn one_link_per_machine() {
     assert_eq!(ways.calls.load(Ordering::SeqCst), 2);
 }
 
+/// The project on the PC, once `folder` there is added as one.
+fn project_on(h: &Harness, folder: &Path) -> Id {
+    add_on(h, folder, "PC");
+    projects(h, 2).into_iter().find(|p| p.id != h.project()).unwrap().id
+}
+
+/// What the reader is told of `target` in `project`: the path, how it is shown, the line, whether
+/// it is Markdown, and the file.
+fn opened(h: &Harness, project: Id, target: &str) -> (PathBuf, String, Option<u32>, bool, FileBody) {
+    let request = Id::new();
+    h.send(Command::ReadFile { request, project, thread: None, target: target.into() });
+    let event = h.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
+    let Event::FileOpened { path, display, line, markdown, body, .. } = event else { unreachable!() };
+    (path, display, line, markdown, body)
+}
+
+/// The image `target` in `project`, as the window is told it.
+fn image(h: &Harness, project: Id, target: &str) -> ImageBody {
+    h.send(Command::ReadImage { project, thread: None, target: target.into() });
+    let event = h.wait(|e| matches!(e, Event::ImageRead { target: t, .. } if t == target));
+    let Event::ImageRead { body, .. } = event else { unreachable!() };
+    body
+}
+
 #[test]
-fn the_reader_leaves_pc_projects_for_later() {
+fn the_reader_reads_files_on_the_pc() {
     let pc = Pc::start(MACHINE);
     let ways = Ways::new(&[("pc", &pc)]);
     let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
     let folder = pc.folder("work");
     std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
-    add_on(&h, &folder, "PC");
-    let project = projects(&h, 2).into_iter().find(|p| p.id != h.project()).unwrap().id;
-    let later = "Reading files on PC comes in a later version.";
-    let request = Id::new();
-    h.send(Command::ReadFile { request, project, thread: None, target: "notes.md".into() });
-    let opened = h.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
-    let Event::FileOpened { body, .. } = opened else { unreachable!() };
-    assert_eq!(body, FileBody::Unreadable { message: later.into() });
-    h.send(Command::ReadImage { project, thread: None, target: "shot.png".into() });
-    let read = h.wait(|e| matches!(e, Event::ImageRead { .. }));
-    let Event::ImageRead { body, .. } = read else { unreachable!() };
-    assert_eq!(body, ImageBody::Unreadable { message: later.into() });
+    std::fs::create_dir(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src/a.rs"), "fn a() {}\n\nfn b() {}\n").unwrap();
+    std::fs::write(folder.join("big.log"), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+    std::fs::write(folder.join("blob"), b"a\0b").unwrap();
+    std::fs::write(pc.home.join("notes.md"), "At home.\n").unwrap();
+    let project = project_on(&h, &folder);
+    assert_eq!(opened(&h, project, "notes.md"), (folder.join("notes.md"), "notes.md".into(), None, true, FileBody::Text { text: "# Notes\n".into() }));
+    let source = FileBody::Text { text: "fn a() {}\n\nfn b() {}\n".into() };
+    assert_eq!(opened(&h, project, "src/a.rs:3"), (folder.join("src/a.rs"), "src/a.rs".into(), Some(3), false, source));
+    assert_eq!(opened(&h, project, "gone.md").4, FileBody::Missing);
+    assert_eq!(opened(&h, project, "src").4, FileBody::Unreadable { message: "It is a folder.".into() });
+    assert_eq!(opened(&h, project, "big.log").4, FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+    assert_eq!(opened(&h, project, "blob").4, FileBody::NotText);
+    // `~` is the PC's home, not this computer's.
+    let home = pc.home.join("notes.md");
+    assert_eq!(opened(&h, project, "~/notes.md"), (home.clone(), home.display().to_string(), None, true, FileBody::Text { text: "At home.\n".into() }));
+}
+
+#[test]
+fn images_on_the_pc_are_shown() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    std::fs::create_dir(folder.join("shots")).unwrap();
+    std::fs::write(folder.join("shots/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    std::fs::write(folder.join("notes.txt"), "not a picture").unwrap();
+    std::fs::write(pc.home.join("b.png"), b"\x89PNG\r\n\x1a\nhome").unwrap();
+    let project = project_on(&h, &folder);
+    assert_eq!(image(&h, project, "shots/a.png"), ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
+    assert_eq!(image(&h, project, "~/b.png"), ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpob21l".into() });
+    assert_eq!(image(&h, project, "gone.png"), ImageBody::Missing);
+    assert_eq!(image(&h, project, "notes.txt"), ImageBody::NotImage);
+    assert_eq!(image(&h, project, "shots"), ImageBody::NotImage);
+}
+
+#[test]
+fn the_reader_says_when_the_pc_is_disconnected() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    let project = project_on(&h, &folder);
+    gate.close();
+    gate.cut.cut();
+    machines(&h, |m| m[0].linked && !m[0].connected && m[0].reason.is_some());
+    // At once, though a PC is waited for 35 s.
+    let asked = Instant::now();
+    let away = "PC is disconnected; its files can be read once it is back.";
+    assert_eq!(opened(&h, project, "notes.md"), (folder.join("notes.md"), "notes.md".into(), None, true, FileBody::Unreadable { message: away.into() }));
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: away.into() });
+    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    // Back, it is read.
+    gate.open();
+    machines(&h, |m| connected(m, "PC"));
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
+}
+
+#[test]
+fn the_reader_gives_up_on_a_pc_that_doesnt_answer() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let mut h = Harness::with_ask_wait("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), gate.dialer(), Duration::from_millis(300));
+    let folder = pc.folder("work");
+    let project = project_on(&h, &folder);
+    // Started again, Kapelle has no link to the PC until the reader needs one, and the PC hangs.
+    gate.close();
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let late = "PC didn't answer in time.";
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Unreadable { message: late.into() });
+    // Its link is there now, and not connected: the reader says so at once.
+    let away = "PC is disconnected; its files can be read once it is back.";
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: away.into() });
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: late.into() });
+}
+
+#[test]
+fn the_reader_gives_the_refusal_of_a_pc() {
+    let pc = Pc::start(MACHINE);
+    let swap = Swap::new(&pc);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), swap.dialer());
+    let folder = pc.folder("work");
+    let project = project_on(&h, &folder);
+    let other = Pc::start(Id::new());
+    swap.to(&other);
+    machines_seen(&h, |m| m[0].refused);
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Unreadable { message: ANOTHER.into() });
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: ANOTHER.into() });
+}
+
+#[test]
+fn the_reader_asks_to_update_a_pc_that_doesnt_know_it() {
+    let pc = Pc::start(MACHINE);
+    let older = BeforeReadFile::new(&pc);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), older.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    let project = project_on(&h, &folder);
+    let update = format!("The Kapelle on this PC is {} and doesn't know this request; update it.", env!("CARGO_PKG_VERSION"));
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Unreadable { message: update.clone() });
+    assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: update });
 }
 
 /// What Kapelle says of a PC that answers as another computer.

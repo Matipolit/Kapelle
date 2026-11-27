@@ -3,9 +3,9 @@
 //! whose folder is on one. A machine is named in the settings by its name, and known by the id it
 //! answered with the first time, kept there too.
 //!
-//! What the window waits for (a folder to add, a folder's folders, a Test) is given up after
-//! `Timings::ask_wait`: a machine that hangs rather than fails would otherwise keep it waiting for
-//! good.
+//! What the window waits for (a folder to add, a folder's folders, a Test, a file for the reader)
+//! is given up after `Timings::ask_wait`: a machine that hangs rather than fails would otherwise
+//! keep it waiting for good.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
-use crate::protocol::{Event, MachineCheck, MachineView};
+use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
 use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
 use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
 
@@ -65,6 +65,10 @@ pub(super) enum Asked {
     Tail { thread: Id, job: JobId },
     /// How long the output of `thread`'s `job` is, to show the window its end.
     OutputSize { thread: Id, job: JobId },
+    /// The file at `path` there, for the reader's `request`: shown relative to `folder`, at `line`.
+    File { request: Id, machine: String, folder: PathBuf, path: PathBuf, line: Option<u32> },
+    /// An image there, which an agent showed in `project`'s `thread` as `target`.
+    Image { project: Id, thread: Option<Id>, target: String, machine: String },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -86,6 +90,7 @@ impl Asked {
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
             Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
+            Asked::File { machine, .. } | Asked::Image { machine, .. } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
         }
     }
@@ -243,6 +248,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
                 Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
+                Asked::File { machine, .. } | Asked::Image { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
             };
             // Its thread is gone, and with it the way to its machine.
@@ -263,6 +269,8 @@ impl Service {
                 Asked::Folder { .. } => self.emit(Event::Problem { message }),
                 Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
                 Asked::Folders { request, machine } => self.no_folders(request, machine, message),
+                Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
+                Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
                 // Nobody waits for these in the window: they go on as without an answer.
                 Asked::Status { .. } => {}
                 Asked::Context { thread } => self.context_answered(thread, call, None),
@@ -276,7 +284,7 @@ impl Service {
 
     /// What the window is told of the machine named `machine` that didn't answer in time: about
     /// adding `path`, if it was asked for that; and why it isn't connected, if it said.
-    fn no_answer(&self, machine: &str, path: Option<&Path>) -> String {
+    pub(super) fn no_answer(&self, machine: &str, path: Option<&Path>) -> String {
         let mut message = match path {
             Some(path) => format!("{machine} didn't answer in time, so {} wasn't added.", path.display()),
             None => format!("{machine} didn't answer in time."),
@@ -315,6 +323,8 @@ impl Service {
             (Asked::Jobs { machine }, outcome) => self.jobs_listed(&machine, call, outcome),
             (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
             (Asked::OutputSize { job, .. }, outcome) => self.output_sized(job, call, outcome),
+            (Asked::File { request, machine, folder, path, line }, outcome) => self.file_read(request, &machine, &folder, path, line, outcome),
+            (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -441,6 +451,7 @@ impl Service {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
             Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
@@ -588,19 +599,26 @@ impl Service {
         let machines = &mut self.machines;
         machines.links.retain(|linked| linked.name != name);
         machines.states.retain(|state| state.name != name);
-        // The folders the window waits for are answered, as for a machine it never had.
+        // What the window waits for is answered, as for a machine it never had.
         let mut unanswered = Vec::new();
-        machines.asked.retain_mut(|waiting| {
-            let theirs = waiting.asked.machine_mut().is_some_and(|machine| machine == name);
-            if theirs && let Asked::Folders { request, .. } = waiting.asked {
-                unanswered.push(request);
+        for mut waiting in std::mem::take(&mut machines.asked) {
+            if waiting.asked.machine_mut().is_some_and(|machine| machine == name) {
+                unanswered.push(waiting.asked);
+            } else {
+                machines.asked.push(waiting);
             }
-            !theirs
-        });
+        }
         self.save_config();
         self.emit_machines();
-        for request in unanswered {
-            self.no_folders(request, name.to_owned(), no_machine(name));
+        for asked in unanswered {
+            let message = no_machine(name);
+            match asked {
+                Asked::Folders { request, .. } => self.no_folders(request, name.to_owned(), message),
+                Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
+                Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
+                // Nobody waits for the rest in the window.
+                _ => {}
+            }
         }
     }
 
@@ -667,9 +685,4 @@ impl Service {
 /// What is said of a machine the settings don't have.
 fn no_machine(name: &str) -> String {
     format!("No machine is named {name} in Kapelle's settings.")
-}
-
-/// What the reader says of a file on another machine.
-pub(super) fn reading_later(machine: &str) -> String {
-    format!("Reading files on {machine} comes in a later version.")
 }

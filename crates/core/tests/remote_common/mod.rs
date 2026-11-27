@@ -22,7 +22,7 @@ use kapelle_core::remote::frame::{read_frame, write_frame};
 use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
-use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, Request, ToLaptop, ToPc, decode, encode};
 use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
@@ -550,6 +550,70 @@ impl Dial for Swap {
     fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
         let cut = self.0.lock().unwrap().clone();
         cut.dial()
+    }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, as a PC whose Kapelle is older than
+/// `ReadFile`: such a call reaches it as a request it doesn't know.
+pub struct BeforeReadFile {
+    socket: PathBuf,
+}
+
+impl BeforeReadFile {
+    pub fn new(pc: &Pc) -> Arc<BeforeReadFile> {
+        Arc::new(BeforeReadFile { socket: pc.paths.remote_socket() })
+    }
+
+    pub fn dialer(self: &Arc<BeforeReadFile>) -> Dialer {
+        let older = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(older.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+/// The frame `body` from the laptop, with a `ReadFile` call in it made a call of request 99.
+fn before_read_file(body: Vec<u8>) -> Vec<u8> {
+    match decode::<ToPc>(&body) {
+        Ok(Decoded::Message(ToPc::Call { call, request: Request::ReadFile { .. } })) => {
+            // ToPc::Call { call, request: <a variant numbered 99, with no fields> }.
+            let mut unknown = vec![0x82, 0x00, 0x82, 0x50];
+            unknown.extend_from_slice(call.0.as_bytes());
+            unknown.extend_from_slice(&[0x82, 0x18, 99, 0x80]);
+            unknown
+        }
+        _ => body,
+    }
+}
+
+impl Dial for BeforeReadFile {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let socket = self.socket.clone();
+        Box::pin(async move {
+            let stream = connect_to(&socket).await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut from_pc, mut to_pc) = stream.into_split();
+            let (mut from_laptop, mut to_laptop) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut from_pc, &mut to_laptop).await;
+            });
+            tokio::spawn(async move {
+                // The hello first, as it is.
+                let mut hello = true;
+                while let Ok(Some(body)) = read_frame(&mut from_laptop).await {
+                    let body = if hello { body } else { before_read_file(body) };
+                    hello = false;
+                    if write_frame(&mut to_pc, &body).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
     }
 }
 
