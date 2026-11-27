@@ -46,8 +46,9 @@ Options:
                      say what is there
   --add-project <machine>:<path>
                      Add the folder <path> on another computer (a machine
-                     named in config.json) as a project: through the
-                     Kapelle running on this data, or without a window
+                     named in config.json, with no : in its name) as a
+                     project: through the Kapelle running on this data, or
+                     without a window
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
   -h, --help         Show this help
@@ -155,7 +156,6 @@ fn instance_name(data_dir: &std::path::Path) -> String {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = match parse_args() {
         Ok(args) => args,
         Err(err) => {
@@ -163,6 +163,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--add-project` prints its outcome; the service's news would only bury it.
+    let filter = if args.add_project.is_some() { "warn,kapelle::add_project=info" } else { "info" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
     let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
@@ -211,7 +214,7 @@ fn main() {
         instance::Claim::Running => {
             match &args.add_project {
                 Some(target) => println!(
-                    "Asked the Kapelle running on this data to add {}:{}. It shows the project, or what went wrong, in its window (in its log if it has none).",
+                    "Asked the Kapelle running on this data to add {}:{}; it shows the project, or what went wrong, in its window, or in its log if it has none. (A Kapelle older than 0.5.1 ignores this; restart it.)",
                     target.machine, target.path
                 ),
                 None => log::info!("Kapelle is already running on this data; showing it"),
@@ -281,17 +284,13 @@ fn main() {
 /// Kapelle started on the data can ask it to add a project (`--add-project`).
 fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     // The adds asked for, followed in the service's events: with no window, the log says how they went.
-    let watch = Arc::new(Mutex::new(add_project::Watch::default()));
+    let wait = add_project::wait();
+    let watch = Arc::new(Mutex::new(add_project::Watch::new(wait)));
     let sink = {
         let watch = watch.clone();
         Arc::new(move |event: Event| {
             log::debug!("{event:?}");
-            for (target, outcome) in watch.lock().unwrap().event(&event) {
-                match outcome {
-                    Ok(path) => log::info!("Added {}:{}", target.machine, path.display()),
-                    Err(message) => log::warn!("Couldn't add {}:{}: {message}", target.machine, target.path),
-                }
-            }
+            watch.lock().unwrap().event(&event).into_iter().for_each(add_project::log);
         })
     };
     let service = match kapelle_core::service::spawn(config, sink) {
@@ -311,6 +310,12 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
             if let Some(service) = &*asked.lock().unwrap() {
                 service.send(Command::AddProject { path: path.into(), profile: None, machine: Some(machine) });
             }
+            // One that isn't done in time is given up, not kept for as long as this runs.
+            let watch = watch.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                watch.lock().unwrap().expire(SystemClock.now()).into_iter().for_each(add_project::log);
+            });
         }
     });
     log::info!("running without a window; Ctrl+C stops it");
