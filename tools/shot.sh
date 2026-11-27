@@ -5,6 +5,12 @@
 # With FILE (a path in this repository, perhaps with `:line`), the reader is
 # open on it.
 #
+# SHOT_PC=away puts a project on a PC in the data instead (`--seed-pc`): a
+# thread with jobs running there, on a PC that ssh never reaches, so it shows
+# as disconnected. SHOT_PC=here adds a PC that is this computer, through the
+# fake ssh of the tests, with a made-up home of its own, to the made-up
+# threads; for the folders it lists (SHOT_ARGS="--add-on PC").
+#
 # The data is thrown away afterwards and the agent is the fake `claude`,
 # so nothing real runs. Off-screen by default, with Qt's fallback colours;
 # SHOT_ON_SCREEN=1 opens the window on the desktop for a few seconds, for
@@ -22,6 +28,26 @@ export FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json"
 [ -n "$SHOT_ON_SCREEN" ] || export QT_QPA_PLATFORM=offscreen
 cd "$root"
 cargo build -q -p kapelle
-target/debug/kapelle --seed-demo "$items"
+case "$SHOT_PC" in
+    "") target/debug/kapelle --seed-demo "$items" ;;
+    away) target/debug/kapelle --seed-pc false ;;
+    here)
+        # Not --seed-pc: the made-up PC's id would be another computer's
+        # than the one answering, which would be refused. The PC's data is
+        # its own ("pc"), so that it answers as another computer.
+        target/debug/kapelle --seed-demo "$items"
+        mkdir -p "$tmp/config/kapelle"
+        printf '{"sshCommand": "%s", "machines": [{"name": "PC", "ssh": "pc", "profile": "pc"}]}\n' \
+            "$root/crates/app/tests/fake_ssh.sh" > "$tmp/config/kapelle/config.json"
+        # The PC's service runs here as Kapelle itself, in a home of its own;
+        # its socket stays out of the real runtime folder, and it quits soon
+        # after the window.
+        mkdir -p "$tmp/home/projects/render" "$tmp/home/projects/website" "$tmp/home/datasets" "$tmp/home/models" "$tmp/run"
+        chmod 700 "$tmp/run"
+        export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" KAPELLE_BIN="$root/target/debug/kapelle" \
+            KAPELLE_REMOTE_START=direct KAPELLE_REMOTE_IDLE_SECS=1
+        ;;
+    *) echo "SHOT_PC is away or here" >&2; exit 2 ;;
+esac
 # SHOT_ARGS: more arguments for Kapelle, such as --settings.
 timeout 30 target/debug/kapelle --claude "$root/crates/core/tests/fake_claude.py" --shot "$out" --shot-delay "${SHOT_DELAY:-2500}" $SHOT_ARGS

@@ -6,9 +6,9 @@ the project happens over there: reading, editing, searching, building,
 running, using the GPU. This guide calls the computer you sit at the
 laptop and the one with the project the PC.
 
-This is Kapelle 0.5.0, the second of four steps. The PC side works, and so
-do threads in a PC project. What's still missing is listed at the end;
-the biggest gap is that the window can't add a PC project yet.
+This is the third of four steps: the PC side, the tools, and now the
+window. What's still missing, programs with a window of their own on the
+PC, is listed at the end.
 
 ## What you need
 
@@ -17,7 +17,9 @@ On both computers:
 - **The same Kapelle version, 0.5.0 or newer.** Build a package on each
   computer: `tools/build-deb.py` on Debian or Ubuntu, `tools/build-arch.py`
   on Arch. Kapelle never installs itself on the PC. A PC with an older
-  version says so ("update it") instead of running the new tools.
+  version says so ("update it") instead of running the new tools, and a
+  PC older than the laptop can't show a job's output or a file in the
+  reader; the window then says to update Kapelle there.
 
 On the laptop:
 
@@ -39,70 +41,100 @@ On the PC:
 
 ## Setting up
 
-1. **Name the PC in the laptop's settings.** Quit Kapelle on the laptop,
-   then add the PC to `~/.config/kapelle/config.json`:
+1. **Name the PC in Settings → Machines** ("Other machines…"). The last
+   card adds one:
+   - **Name** is what Kapelle calls the PC: `PC`, say. It can't have a
+     `:` in it.
+   - **ssh destination** is what ssh is given: a host from
+     `~/.ssh/config`, or `user@host`.
+   - **Data on it** is left empty for the PC's default data. A name uses
+     that data on the PC instead, like `kapelle --data <name>` there.
 
-   ```json
-   {
-     "machines": [{ "name": "PC", "ssh": "rtx" }]
-   }
-   ```
+   A card saves a field when you leave it. You can rename a machine at
+   any time: its projects follow it.
 
-   Keep the other fields in the file as they are. `name` is what Kapelle
-   calls the PC. `ssh` is what ssh is given: a host from `~/.ssh/config`,
-   or `user@host`. Two fields are optional:
-   - `"profile": "<name>"` uses that data on the PC instead of its
-     default, like `kapelle --data <name>` there.
-   - `"sshCommand": "<program>"`, at the top level of the file, runs
-     another program in place of `ssh`.
+2. **Test it.** The machine's card has a Test button. It connects to the
+   PC if Kapelle isn't connected yet, starting Kapelle's service there if
+   it isn't running, and shows what answered: Kapelle's version, the PC's
+   system, CPUs and GPUs, its id, whether lingering is on, and whether
+   waypipe is on both computers (for the next step). A PC that doesn't
+   answer within 35 seconds says so (`PC didn't answer in time.`), with
+   ssh's last error if there was one.
 
-2. **Check that the PC answers:**
+The first time the PC answers, Kapelle keeps its id. From then on, a
+different computer answering under that name is refused, even after you
+change the ssh destination.
 
-   ```sh
-   kapelle --check-machine rtx
-   ```
+**Without the window**, the same goes in `~/.config/kapelle/config.json`,
+with Kapelle quit:
 
-   It starts Kapelle's service on the PC if it isn't running and prints
-   what answered: Kapelle's version, the PC's id, its system and CPU
-   count, and `lingering: on` or `off`. It needs no window on either side.
+```json
+{
+  "machines": [{ "name": "PC", "ssh": "rtx" }]
+}
+```
 
-3. **Start Kapelle on the laptop.** It connects to the PC the first time a
-   PC project needs it and writes the PC's `id` into `config.json`. From
-   then on, a different computer answering under that name is refused.
+Keep the other fields in the file as they are. `"profile": "<name>"` on a
+machine is the window's "Data on it". `"sshCommand": "<program>"`, at the
+top level of the file, runs another program in place of `ssh`; only the
+file sets it. Then `kapelle --check-machine rtx` does what Test does, from
+a terminal and with no window on either side: it prints Kapelle's version,
+the PC's id, its system and CPU count, and `lingering: on` or `off`.
+
+A machine that still has projects can't be removed; its card names them.
+Remove those projects first. Removing a machine deletes nothing on it.
 
 ## Adding a project on the PC
 
-The window can't do this yet; it comes in the next step (plan 3). Until
-then, add it from a terminal on the laptop:
+**From the window:** Add project, at the bottom of the sidebar, asks where
+once there are other machines: "On this computer…" or "On PC…". The second
+opens a list of the PC's folders, starting at its home:
+
+- Click a folder to go into it; Up and Home go back. The folders are
+  listed as the PC names them, hidden ones last.
+- Or type a path in the field and press Enter: absolute, or starting with
+  `~/` for the PC's home.
+- **Add this folder** adds the folder shown. The project goes in the
+  profile shown, and appears in the sidebar with the PC's name beside it.
+
+Each answer comes from the PC. If it doesn't come within 35 seconds, the
+list says `PC didn't answer in time.`, and adding says
+`PC didn't answer in time, so /home/me/proj wasn't added.`, each with
+ssh's last error when there was one. Adding the same folder again changes
+nothing.
+
+**From a terminal** on the laptop, for a script or another machine's
+window:
 
 ```sh
 kapelle --add-project PC:/home/me/proj
+kapelle --add-project PC:/home/me/proj --in Work
 ```
 
-`PC` is the machine's `name` in `config.json`; a name with a `:` in it
-can't be given here. The path is the folder's on the PC: absolute, or
-starting with `~/` for the PC's home folder. The folder must already exist
-there. Kapelle asks the PC, and keeps the path the PC answers with,
-symlinks resolved. Adding the same folder again changes nothing. For other
-data, add `--data <name>`, as always. A name that isn't in `config.json`
-is refused at once (`No machine named "Lab" in …`).
+`PC` is the machine's name; a name with a `:` in it can't be given here.
+The path is the folder's on the PC: absolute, or starting with `~/`. The
+folder must already exist there. Kapelle asks the PC, and keeps the path
+the PC answers with, symlinks resolved. `--in <profile>` puts the project
+in that profile instead of the one shown; a name `config.json` doesn't
+have is refused at once and the profiles are listed. For other data, add
+`--data <name>`, as always. A machine that isn't in the settings is
+refused at once (`No machine named "Lab" in …`).
 
 - **With Kapelle open on the laptop**, the command hands the folder to it,
-  prints that it did, and ends. The window shows the new project, in the
-  profile shown, or says what went wrong, and waits for the PC's answer
-  with no time limit. A Kapelle started with `--headless` writes the
-  outcome to its log instead, and gives up after 30 seconds. A Kapelle
-  older than 0.5.1 ignores the request; restart it and add the project
-  again.
+  prints that it did, and ends. The window shows the new project, or says
+  what went wrong, as when you add it there. A Kapelle started with
+  `--headless` writes the outcome to its log instead. A Kapelle older than
+  0.5.1 ignores the request, and one older than this step ignores `--in`;
+  restart it and add the project again.
 - **With Kapelle not open**, the command does it without a window. It
   prints `Added PC:/home/me/proj` and exits 0, or prints what went wrong
-  and exits 1: the folder isn't there, say. The project goes in the first
-  profile; its menu moves it to another. The PC gets 30 seconds to answer,
-  the first connection and starting its service included. If it doesn't
-  answer in time, nothing is added, and the command says so, with ssh's
-  last error if there was one; `kapelle --check-machine rtx` then tells
-  you more. Another `--add-project` started meanwhile is handed to this
-  one and done too.
+  and exits 1: the folder isn't there, say. Without `--in` the project goes
+  in the first profile; its menu moves it to another. The PC gets 30
+  seconds to answer, the first connection and starting its service
+  included. If it doesn't answer in time, nothing is added, and the
+  command says so, with ssh's last error if there was one;
+  `kapelle --check-machine rtx` then tells you more. Another
+  `--add-project` started meanwhile is handed to this one and done too.
 
 ## Working in a PC thread
 
@@ -115,6 +147,8 @@ A thread in a PC project looks and works like any other. The differences:
   system, GPUs, CPU count and folder. Your own `~/.claude/CLAUDE.md` comes
   from the laptop, as always. If the PC doesn't answer within 15 seconds,
   the agent starts anyway and is told to read the instructions itself.
+  A message you send while it waits keeps the permission mode you chose
+  for it.
 - **Its tools are Kapelle's.** Read, Edit, Write, Glob, Grep and Bash
   behave like Claude Code's own and take paths on the PC. Three more
   manage long commands: JobOutput, JobStop and Jobs. Claude Code's own
@@ -123,6 +157,10 @@ A thread in a PC project looks and works like any other. The differences:
 - **Claude Code runs in a stand-in folder on the laptop**, under Kapelle's
   data, which is never the project's files. The agent is told not to use
   it.
+- **Slash commands** are the ones Claude Code has there: its own and
+  yours, from `~/.claude` on the laptop. Commands and skills in the
+  project's own `.claude` folder on the PC aren't listed, because Claude
+  Code doesn't load them from the PC and couldn't run them.
 - **Permission modes** work as they do for Claude Code's own tools:
   - *Ask*: reads and searches inside the project folder go through; the
     rest asks.
@@ -134,6 +172,13 @@ A thread in a PC project looks and works like any other. The differences:
   of it counts as inside.
 - **Plan mode isn't offered** in PC threads, because it writes its plan
   file on the laptop.
+- **The reader opens the PC's files.** A file named in the chat opens in
+  the reader as it does on the laptop, read from the PC. A PC that doesn't
+  answer within 35 seconds says so; while it is disconnected the reader
+  says `PC is disconnected; its files can be read once it is back.`, and
+  Reload tries again. "Open in another app" isn't offered, since the file
+  isn't on this computer. Images in the chat come from the PC too, up to
+  15 MiB, and clicking one opens nothing.
 
 ## Long commands and jobs
 
@@ -146,15 +191,24 @@ Every command the agent runs is a job on the PC.
   30 minutes later, as Claude Code does.
 - **A command the agent starts in the background** runs until it ends or
   is stopped, for hours if it must. A training run is the usual case.
-- **When a background job ends**, a note appears in the thread ("job
-  `train` ended, exit 0, 2 h 14 min"). The agent gets the last 20 lines of
-  output and carries on by itself. If it's mid-reply, the note waits for
-  the reply to finish. Jobs that end within 2 seconds of each other make
-  one note.
-- **A thread with a job running counts as working**, in the sidebar too.
-- **Stop** kills the thread's foreground commands on the PC. Background
-  jobs keep running, and their notes wait until you send the thread
-  something.
+- **Each running job has a row** above the message field: its name, its
+  command, and how long it has run.
+  - **Show output** shows its last lines, and follows them as they come.
+    The window keeps the last 64 KiB of it; Hide output lets it go.
+  - **Stop job** asks first (``Stop job `train` on PC?``), then stops it
+    on the PC. The agent is told, as for any job that ends.
+- **When a background job ends**, a row appears in the thread
+  (``Kapelle · job `train` ended, exit 0, 2 h 14 min``); open it to see
+  what the agent was told. The agent gets the last 20 lines of output,
+  marked as Kapelle's, and carries on by itself. If it's mid-reply, the
+  note waits for the reply to finish. Jobs that end within 2 seconds of
+  each other make one note.
+- **A thread with a job running counts as working.** In the sidebar's
+  Working list, a thread with only jobs running reads
+  `render · running on PC`.
+- **Stop**, in the thread's bar, kills the thread's foreground commands on
+  the PC. Background jobs keep running, and their notes wait until you
+  send the thread something.
 - **The agent can look at any job**, from this thread or earlier ones:
   JobOutput reads what's new, Jobs lists the project's jobs, and JobStop
   stops one.
@@ -173,16 +227,46 @@ Close the lid, lose the network or quit Kapelle: the PC carries on.
   `PC disconnected.`. If its command ended meanwhile, the end comes as a
   note.
 
-**One gap until plan 3:** Kapelle on the laptop remembers a thread's
-running jobs only while it is open. Jobs that end while Kapelle is
-**quit**, as opposed to asleep or offline, get no note. After a restart,
-a thread you stopped can wake for a job that ends later. Ask the agent to
-check with Jobs, or read the output with JobOutput.
+**While the PC is disconnected**, the window says so:
+
+- In the sidebar, the PC's name beside its projects turns red, with a
+  disconnected mark; a working thread of the PC has the mark too.
+- An open thread of the PC has a bar at the top:
+  `PC disconnected 14 min ago · 2 jobs running there`, with Reconnect,
+  which tries at once instead of waiting for the next try. A refused PC
+  shows why it was refused instead.
+- Job rows stop counting (`2 h 3 min when PC disconnected`), and Show
+  output and Stop job are off until the PC is back.
+- Settings → Machines shows the machine's state: connected since when,
+  connecting, or disconnected since when and why.
+
+Kapelle says this only while it keeps a connection to the PC. Before it
+first needs the PC, and after it let the connection go, it doesn't know,
+and says nothing.
+
+**Quitting Kapelle** while commands run on a PC asks first, and says how
+many: `2 commands keep running on PC. Their threads are told when they
+end, once Kapelle runs again.` Quitting doesn't stop them.
+
+**What a restart keeps.** Each thread's running jobs, and the notes being
+put together, are saved with the thread; so is a foreground command still
+running at quit, which then counts as a job. When Kapelle starts again, it
+connects to the PCs that have jobs and asks what happened: each job that
+ended while it was closed gives its note once, now or whenever the PC is
+back. A thread that quitting stopped mid-turn stays stopped: its notes
+wait until you send it something. A thread that was only waiting for its
+jobs wakes for them, as before.
+
+**Connections close when unused.** Kapelle keeps its connection to a PC
+while something there needs it: a session, a job, a note, a question, a
+tool call or output shown. Five minutes after the last of these, it lets
+the connection go; the next thing that needs the PC connects again.
 
 ## When something is wrong
 
-- **`kapelle --check-machine rtx` fails.** Try `ssh rtx true`. It must
-  work with no prompt. Then check that Kapelle is installed on the PC.
+- **Test, or `kapelle --check-machine rtx`, fails.** Try `ssh rtx true`.
+  It must work with no prompt. Then check that Kapelle is installed on the
+  PC.
 - **The PC says to update it.** Its Kapelle is older than the laptop's.
   Build and install the same version there.
 - **The PC is refused.** Another computer answered under that name, or
@@ -190,21 +274,18 @@ check with Jobs, or read the output with JobOutput.
   on the laptop, delete the machine's `"id"` from `config.json`, and start
   it again. While a PC is refused, the agent's tool calls fail at once
   with the reason, and new sessions start without the PC's instructions.
-- **Work stops when you log out of the PC.** Lingering is off;
-  `--check-machine` says `lingering: off`. Run `loginctl enable-linger`
-  on the PC.
+- **Work stops when you log out of the PC.** Lingering is off; Test says
+  `Lingering: off`, and the machine's card says so too. Run
+  `loginctl enable-linger` on the PC.
 - **Logs.** `RUST_LOG=debug kapelle` on the laptop. On the PC the service
   runs as a systemd user unit; `journalctl --user -u 'kapelle-remote-*'` shows it.
 
 ## Not there yet
 
-- **Plan 3, the window:** adding a PC project, a page for machines,
-  showing when a PC is disconnected, rows for jobs with their own Stop,
-  the reader for files on the PC, and the PC's slash commands. Remembering
-  running jobs across a Kapelle restart comes first in plan 3.
 - **Plan 4, apps with a window:** running a program with a GUI on the PC,
   such as a game or a viewer, on a screen nobody sees, with screenshots
-  for the agent and a way to show it to you.
+  for the agent and a way to show it to you. Test will then also say
+  whether that screen can be made on the PC.
 
 `NOTES.md`, "Projects on another machine", has the details behind all of
-this, including what plan 2 left for later.
+this, including what plan 3 left for later.
