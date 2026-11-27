@@ -15,34 +15,52 @@ Kirigami.ScrollablePage {
     // The machine's name.
     required property string machine
 
+    // The session has one folder list, for the last asked: this page's
+    // only while it is of this page's machine. Another page over this one
+    // may have asked another machine since; this one asks again when it is
+    // back on top.
     readonly property var folders: session.folders
-    readonly property bool waiting: folders.waiting
+    readonly property bool ours: folders.machine === page.machine
+    readonly property bool waiting: ours && folders.waiting
     // The folder shown, as the machine names it; empty while it is asked
     // and when it couldn't be listed.
-    readonly property string shown: folders.path
+    readonly property string shown: ours ? folders.path : ""
+    // The last folder this page showed, to list again when it is back.
+    property string at: ""
+    // Something was typed into the path since the last asking: an answer
+    // doesn't write over it.
+    property bool typing: false
     // Up from what the path field says, which is the folder shown unless
     // something else was typed.
     readonly property string typed: pathField.text.trim()
     readonly property string up: Backend.parentFolder(typed)
 
     function list(path) {
+        page.typing = false
         Backend.listFolders(page.machine, path)
     }
     function open(name) {
         page.list((shown.endsWith("/") ? shown : shown + "/") + name)
     }
     function add() {
-        Backend.addProjectOn(page.machine, page.shown)
+        Backend.addProjectOn(page.folders.machine, page.shown)
         applicationWindow().pageStack.layers.pop()
     }
 
     title: "Add a project on " + machine
 
-    Component.onCompleted: page.list("")
+    // Opened, or back on top: home the first time, then where it was.
+    QQC2.StackView.onActivated: {
+        page.list(page.at)
+        pathField.forceActiveFocus()
+    }
 
     // Each answer: its path as the machine has it, to go on from.
     onShownChanged: {
-        if (shown !== "")
+        if (shown === "")
+            return
+        page.at = shown
+        if (!page.typing)
             pathField.text = shown
     }
 
@@ -65,20 +83,20 @@ Kirigami.ScrollablePage {
 
                     Layout.fillWidth: true
                     placeholderText: "A folder on " + page.machine + ": /home/me/project or ~/project"
+                    onTextEdited: page.typing = true
                     onAccepted: page.list(page.typed)
                 }
 
                 QQC2.ToolButton {
                     text: "Home"
                     icon.name: "go-home"
-                    enabled: !page.waiting
                     onClicked: page.list("")
                 }
 
                 QQC2.ToolButton {
                     text: "Up"
                     icon.name: "go-up"
-                    enabled: !page.waiting && page.up !== page.typed
+                    enabled: page.up !== page.typed
                     onClicked: page.list(page.up)
                 }
             }
@@ -86,7 +104,7 @@ Kirigami.ScrollablePage {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 type: Kirigami.MessageType.Error
-                text: page.folders.problem
+                text: page.ours ? page.folders.problem : ""
                 visible: text !== ""
             }
         }
@@ -95,7 +113,7 @@ Kirigami.ScrollablePage {
     ListView {
         id: folderList
 
-        model: page.waiting ? [] : page.folders.folders
+        model: page.ours && !page.waiting ? page.folders.folders : []
         reuseItems: false
 
         Kirigami.LoadingPlaceholder {
@@ -108,7 +126,7 @@ Kirigami.ScrollablePage {
             anchors.centerIn: parent
             width: parent.width - Kirigami.Units.gridUnit * 4
             visible: !page.waiting && page.shown !== "" && folderList.count === 0
-            text: "No folders in it"
+            text: "No folders here"
         }
 
         delegate: Delegates.RoundedItemDelegate {
