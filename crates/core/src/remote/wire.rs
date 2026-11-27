@@ -135,6 +135,14 @@ pub enum Request {
         #[n(0)]
         path: String,
     },
+    /// A file for the reader: `path` is absolute or `~/…`; its bytes come if it has at most `max`.
+    #[n(9)]
+    ReadFile {
+        #[n(0)]
+        path: String,
+        #[n(1)]
+        max: u64,
+    },
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -200,6 +208,34 @@ pub enum Reply {
         #[n(1)]
         folders: Vec<String>,
     },
+    #[n(10)]
+    File {
+        /// Absolute, `~` resolved.
+        #[n(0)]
+        path: String,
+        #[n(1)]
+        kind: FileKind,
+        /// Its size, if it is a file.
+        #[n(2)]
+        size: u64,
+        /// Empty unless it is a file of at most the `max` asked for.
+        #[n(3)]
+        bytes: ByteVec,
+    },
+}
+
+/// What a path read for the reader is.
+#[derive(Encode, Decode, Clone, Copy, Debug, PartialEq)]
+pub enum FileKind {
+    #[n(0)]
+    File,
+    #[n(1)]
+    Missing,
+    #[n(2)]
+    Folder,
+    /// A pipe, a device or the like: not read, as it might never end.
+    #[n(3)]
+    Other,
 }
 
 /// What a tool call gave back.
@@ -510,6 +546,7 @@ mod tests {
             Request::Tool { session: id(2), dir: "/w".into(), name: "Read".into(), input: "{\"file_path\":\"/w/a\"}".into() },
             Request::ProjectContext { dir: "/w".into() },
             Request::ListDir { path: "~".into() },
+            Request::ReadFile { path: "~/notes.md".into(), max: 2 << 20 },
         ];
         for r in &requests {
             round(r.clone());
@@ -545,6 +582,10 @@ mod tests {
             Reply::Tool(ToolOutput { job: Some(id(7)), job_info: Some(Box::new(info(7, JobStatus::Running))), ..ToolOutput::text("started") }),
             Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![], waypipe: None } },
             Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
+            Reply::File { path: "/home/u/notes.md".into(), kind: FileKind::File, size: 3, bytes: ByteVec::from(b"hi\n".to_vec()) },
+            Reply::File { path: "/w/gone".into(), kind: FileKind::Missing, size: 0, bytes: ByteVec::from(Vec::new()) },
+            Reply::File { path: "/w".into(), kind: FileKind::Folder, size: 0, bytes: ByteVec::from(Vec::new()) },
+            Reply::File { path: "/dev/zero".into(), kind: FileKind::Other, size: 0, bytes: ByteVec::from(Vec::new()) },
         ];
         for r in &replies {
             round(r.clone());

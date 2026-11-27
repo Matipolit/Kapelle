@@ -85,8 +85,8 @@ pub struct ServerConfig {
     pub has_waypipe: Arc<dyn Fn() -> bool + Send + Sync>,
     /// How long a connection has to say hello before it is closed.
     pub hello_wait: Duration,
-    /// The home folder that folders are listed from (`ListDir`'s `""` and `~`); `None`: this
-    /// process's.
+    /// The home folder that folders are listed from (`ListDir`'s `""` and `~`), and `ReadFile`'s
+    /// `~/…` read from; `None`: this process's.
     pub home: Option<PathBuf>,
 }
 
@@ -529,6 +529,13 @@ impl Server {
                 let home = self.config.home.clone();
                 return self.off_task(call, move || match context::list_dir(&path, home.as_deref()) {
                     Ok((path, folders)) => (Outcome::Done(Reply::Dir { path, folders }), None),
+                    Err(message) => (Outcome::Failed { message }, None),
+                });
+            }
+            Request::ReadFile { path, max } => {
+                let home = self.config.home.clone();
+                return self.off_task(call, move || match context::read_file(&path, max, home.as_deref()) {
+                    Ok((path, kind, size, bytes)) => (Outcome::Done(Reply::File { path, kind, size, bytes: bytes.into() }), None),
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }

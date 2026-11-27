@@ -12,7 +12,8 @@ use kapelle_core::config::Paths;
 use kapelle_core::model::{Id, Ts};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
-use kapelle_core::remote::wire::{Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::remote::wire::{FileKind, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use minicbor::bytes::ByteVec;
 use kapelle_core::service::{Clock, SystemClock};
 use remote_common::*;
 use tokio::task::{JoinHandle, LocalSet};
@@ -483,6 +484,68 @@ async fn a_request_this_pc_does_not_know_is_answered() {
         let ping = call_id();
         w.send(&ToPc::Call { call: ping, request: Request::Ping }).await;
         assert_eq!(r.result().await, (ping, Outcome::Done(Reply::Pong)));
+    })
+    .await;
+}
+
+/// What the PC answers `ReadFile { path, max }` with.
+async fn read_file(r: &mut FramedRead, w: &mut FramedWrite, path: &str, max: u64) -> Outcome {
+    let call = call_id();
+    w.send(&ToPc::Call { call, request: Request::ReadFile { path: path.into(), max } }).await;
+    let (got, outcome) = r.result().await;
+    assert_eq!(got, call);
+    outcome
+}
+
+fn file_reply(path: &Path, kind: FileKind, size: u64, bytes: &[u8]) -> Outcome {
+    Outcome::Done(Reply::File { path: path.to_str().unwrap().into(), kind, size, bytes: ByteVec::from(bytes.to_vec()) })
+}
+
+#[tokio::test]
+async fn read_file_request_kinds() {
+    local(async {
+        let dir = pc_dir();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        let mut config = config_in(dir.path());
+        config.home = Some(home.clone());
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (r, w) = (&mut r, &mut w);
+        let at = |name: &str| work.join(name);
+        let name = |path: &Path| path.to_str().unwrap().to_owned();
+        std::fs::write(at("a.txt"), "hi\n").unwrap();
+        std::fs::write(at("ten"), "0123456789").unwrap();
+        std::fs::write(at("eleven"), "0123456789!").unwrap();
+        std::fs::write(home.join("notes.md"), "home\n").unwrap();
+        assert_eq!(read_file(r, w, &name(&at("a.txt")), 10).await, file_reply(&at("a.txt"), FileKind::File, 3, b"hi\n"));
+        // At most `max`: its bytes; more, its size alone.
+        assert_eq!(read_file(r, w, &name(&at("ten")), 10).await, file_reply(&at("ten"), FileKind::File, 10, b"0123456789"));
+        assert_eq!(read_file(r, w, &name(&at("eleven")), 10).await, file_reply(&at("eleven"), FileKind::File, 11, b""));
+        assert_eq!(read_file(r, w, &name(&at("gone")), 10).await, file_reply(&at("gone"), FileKind::Missing, 0, b""));
+        assert_eq!(read_file(r, w, &name(&at("src")), 10).await, file_reply(&at("src"), FileKind::Folder, 0, b""));
+        // A pipe nobody writes to would never end: it isn't read.
+        let pipe = at("pipe");
+        let c_name = std::ffi::CString::new(name(&pipe)).unwrap();
+        // SAFETY: a path of our own, as a C string.
+        assert_eq!(unsafe { libc::mkfifo(c_name.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_file(r, w, &name(&pipe), 10).await, file_reply(&pipe, FileKind::Other, 0, b""));
+        // `~` is the PC's home.
+        assert_eq!(read_file(r, w, "~/notes.md", 10).await, file_reply(&home.join("notes.md"), FileKind::File, 5, b"home\n"));
+        // What can't be read is the PC's message.
+        // SAFETY: geteuid only reads this process's user.
+        if unsafe { libc::geteuid() } != 0 {
+            let locked = at("locked");
+            std::fs::write(&locked, "secret").unwrap();
+            std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+            match read_file(r, w, &name(&locked), 10).await {
+                Outcome::Failed { message } => assert!(message.starts_with(&format!("Couldn't read {} on ", locked.display())), "{message}"),
+                other => panic!("{other:?}"),
+            }
+        }
     })
     .await;
 }
