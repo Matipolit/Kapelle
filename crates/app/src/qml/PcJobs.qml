@@ -47,6 +47,11 @@ ColumnLayout {
         if (away)
             stopping.close()
     }
+    // Nor a job that has ended.
+    onJobsChanged: {
+        if (!jobs.some(job => job.id === stopping.job.id))
+            stopping.close()
+    }
 
     // Its `describe` only; it keeps no time.
     Elapsed {
@@ -70,6 +75,7 @@ ColumnLayout {
             readonly property bool shown: root.outputs[modelData.id] !== undefined
             readonly property string output: shown ? root.outputs[modelData.id] : ""
             readonly property string ran: root.away ? root.ranUntilAway(modelData.startedAt) : elapsed.duration
+            readonly property alias label: label
             readonly property alias showButton: show
             readonly property alias stopButton: stop
             readonly property alias outputView: tail
@@ -97,9 +103,15 @@ ColumnLayout {
                     implicitHeight: Kirigami.Units.iconSizes.small
                 }
 
+                // The agent names it: a long name is cut, so that the
+                // command, the time and the buttons keep their room.
                 QQC2.Label {
+                    id: label
+
                     textFormat: Text.PlainText
+                    Layout.maximumWidth: root.width / 4
                     text: job.modelData.label
+                    elide: Text.ElideRight
                     color: Kirigami.Theme.textColor
                 }
 

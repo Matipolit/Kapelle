@@ -100,6 +100,33 @@ Item {
             compare(stopped.signalArguments[0][0], "j-train")
         }
 
+        // A job that ends takes its question along.
+        function test_the_question_goes_with_its_job() {
+            strip.rows.itemAt(0).stopButton.clicked()
+            tryCompare(strip.stopping, "opened", true)
+            strip.jobs = [strip.jobs[1]]
+            tryCompare(strip.stopping, "visible", false)
+            // Another job's end leaves it open.
+            strip.rows.itemAt(0).stopButton.clicked()
+            tryCompare(strip.stopping, "opened", true)
+            compare(strip.stopping.job.label, "eval")
+            strip.jobs = [{ id: "j-eval", label: "eval", command: "python eval.py", startedAt: Date.now() }]
+            verify(strip.stopping.opened)
+            strip.jobs = []
+            tryCompare(strip.stopping, "visible", false)
+        }
+
+        // A long name is cut; the command, the time and the buttons stay.
+        function test_a_long_label_is_cut() {
+            strip.jobs = [{ id: "j-long", label: "a-very-long-label-".repeat(12), command: "python train.py", startedAt: Date.now() - 42000 }]
+            const row = strip.rows.itemAt(0)
+            waitForRendering(row)
+            verify(row.label.truncated)
+            verify(row.label.width <= strip.width / 4)
+            const stop = row.stopButton
+            verify(stop.mapToItem(strip, stop.width, 0).x <= strip.width)
+        }
+
         // Disconnected: how long they had run then, and nothing to do.
         function test_while_the_machine_is_away() {
             // 25 s ago.
