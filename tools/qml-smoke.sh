@@ -20,6 +20,14 @@ $(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscr
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
       --settings --shot "$tmp/shot.png" --shot-delay 2000 2>&1)"
+    # And the other machines, on a config with one that ssh never reaches.
+    mkdir -p "$tmp/machines/kapelle"
+    echo '{"sshCommand": "false", "machines": [{"name": "PC", "ssh": "pc"}]}' > "$tmp/machines/kapelle/config.json"
+    out="$out
+$(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/machines" QT_QPA_PLATFORM=offscreen \
+      FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
+      timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
+      --machines --shot "$tmp/shot.png" --shot-delay 2000 2>&1)"
     # And the import from T3 Code, on a made-up T3 home and on none.
     "$root/target/debug/kapelle" --seed-t3 "$tmp/t3"
     for home in "$tmp/t3" "$tmp/no-t3"; do

@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe, UiState};
@@ -426,6 +426,9 @@ pub struct Session {
     /// How the last import went: how many came in, then a line for each
     /// chat that didn't.
     t3_done: String,
+    /// The other machines, for the settings' Machines page: see
+    /// `machines_shown`.
+    machines: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -470,6 +473,7 @@ impl Session {
     qproperty!("t3Importing", Member = t3_importing, Notify = t3_changed);
     qproperty!("t3Progress", Member = t3_progress, Notify = t3_changed);
     qproperty!("t3Done", Member = t3_done, Notify = t3_changed);
+    qproperty!("machines", Member = machines, Notify = machines_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -506,6 +510,9 @@ impl Session {
 
     #[qsignal]
     fn t3_changed(&mut self);
+
+    #[qsignal]
+    fn machines_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -604,6 +611,10 @@ struct Ui {
     images: RefCell<Images>,
     /// T3 Code's chats as last listed, for naming those an import failed.
     t3_chats: RefCell<Vec<ChatInfo>>,
+    /// The other machines, as the service last said.
+    machines: RefCell<Vec<MachineView>>,
+    /// Each machine's last Test, by its name: `None` while it runs.
+    tests: RefCell<HashMap<String, Option<Tested>>>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -695,6 +706,65 @@ fn import_done(imported: usize, failed: &[ImportFailure], listed: &[ChatInfo]) -
     text
 }
 
+/// What a machine's Test found, as the Machines page shows it.
+#[derive(Clone, Debug, PartialEq)]
+struct Tested {
+    lines: Vec<String>,
+    /// Why it couldn't be asked; empty when it was.
+    problem: String,
+}
+
+/// What a Test of the machine named `name` found, a line each.
+fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
+    let gpus = if check.gpus.is_empty() { "no GPU found".to_owned() } else { check.gpus.join(", ") };
+    let lingering = if check.lingering { "Lingering: on" } else { "Lingering: off — work there stops when you log out of it" };
+    let waypipe = match (check.waypipe_here, check.waypipe_there) {
+        (_, None) => format!("waypipe on {name}: unknown (its Kapelle is older)"),
+        (true, Some(true)) => "waypipe: on both".to_owned(),
+        (true, Some(false)) => "waypipe: only on this computer".to_owned(),
+        (false, Some(true)) => format!("waypipe: only on {name}"),
+        (false, Some(false)) => "waypipe: on neither".to_owned(),
+    };
+    vec![
+        format!("Kapelle {}", check.kapelle),
+        format!("{}, {} CPUs, {gpus}", check.os, check.cpus),
+        format!("Machine id {}", check.id),
+        lingering.to_owned(),
+        waypipe,
+    ]
+}
+
+/// The session's `machines`: `[{name, ssh, data, connected, linked, refused,
+/// since, reason, lingering, jobsRunning, projects, testing, test}]`, each
+/// with the titles of its projects and its last Test (`{lines, problem}`,
+/// or null). `here`: this computer's id, if known; a machine that is this
+/// computer has none of its projects (as the service says when removing).
+fn machines_shown(machines: &[MachineView], projects: &[Project], here: Option<Id>, tests: &HashMap<String, Option<Tested>>) -> Value {
+    let shown = machines.iter().map(|machine| {
+        let titles: Vec<&str> = match machine.id {
+            Some(id) if Some(id) != here => projects.iter().filter(|project| project.machine == id).map(|project| project.title.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        let test = tests.get(&machine.name);
+        json!({
+            "name": machine.name,
+            "ssh": machine.ssh,
+            "data": machine.data.as_deref().unwrap_or_default(),
+            "connected": machine.connected,
+            "linked": machine.linked,
+            "refused": machine.refused,
+            "since": machine.since,
+            "reason": machine.reason.as_deref().unwrap_or_default(),
+            "lingering": machine.lingering,
+            "jobsRunning": machine.jobs_running,
+            "projects": titles,
+            "testing": matches!(test, Some(None)),
+            "test": test.and_then(Option::as_ref).map(|tested| json!({ "lines": tested.lines, "problem": tested.problem })),
+        })
+    });
+    Value::Array(shown.collect())
+}
+
 /// A command Kapelle carries out itself, so that what it shows stays true.
 #[derive(Debug, PartialEq)]
 enum Local {
@@ -736,6 +806,7 @@ impl Ui {
             session.profiles = json!([]);
             session.activities = json!([]);
             session.profile_settings = json!([]);
+            session.machines = json!([]);
         }
         Ui {
             session,
@@ -770,6 +841,8 @@ impl Ui {
             background: RefCell::default(),
             images: RefCell::default(),
             t3_chats: RefCell::default(),
+            machines: RefCell::default(),
+            tests: RefCell::default(),
         }
     }
 
@@ -856,6 +929,8 @@ impl Ui {
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
                 self.sidebar_known.set(true);
+                // A machine's projects are named on the Machines page.
+                self.refresh_machines();
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 if self.open_newest.take() {
@@ -1000,8 +1075,19 @@ impl Ui {
                 // The list again, with the chats just imported marked.
                 self.send(Command::ListT3Chats);
             }
-            // The window doesn't show other machines yet.
-            Event::Machines { .. } | Event::MachineTested { .. } => {}
+            Event::Machines { machines } => {
+                self.follow_tests(&machines);
+                *self.machines.borrow_mut() = machines;
+                self.refresh_machines();
+            }
+            Event::MachineTested { name, check, problem } => {
+                let tested = match check {
+                    Some(check) => Tested { lines: test_lines(&name, &check), problem: String::new() },
+                    None => Tested { lines: Vec::new(), problem: problem.unwrap_or_default() },
+                };
+                self.tests.borrow_mut().insert(name, Some(tested));
+                self.refresh_machines();
+            }
         }
     }
 
@@ -1075,6 +1161,42 @@ impl Ui {
         let mut session = self.session.borrow_mut();
         session.problem = message;
         session.problem_changed();
+    }
+
+    /// The session's `machines` from what the service last said.
+    fn refresh_machines(&self) {
+        let projects = self.projects.borrow();
+        // The scratch chats' project is on this computer.
+        let here = self.scratch.get().and_then(|scratch| projects.iter().find(|project| project.id == scratch)).map(|project| project.machine);
+        let shown = machines_shown(&self.machines.borrow(), &projects, here, &self.tests.borrow());
+        drop(projects);
+        let mut session = self.session.borrow_mut();
+        if session.machines != shown {
+            session.machines = shown;
+            session.machines_changed();
+        }
+    }
+
+    /// The Tests kept by machine name, after the machines are `now`: a
+    /// machine renamed (the same id) takes its Test along, one removed lets
+    /// go of it.
+    fn follow_tests(&self, now: &[MachineView]) {
+        let before = self.machines.borrow();
+        let mut tests = self.tests.borrow_mut();
+        for (name, test) in std::mem::take(&mut *tests) {
+            let id = before.iter().find(|machine| machine.name == name).and_then(|machine| machine.id);
+            let found = now.iter().find(|machine| machine.name == name).or_else(|| now.iter().find(|machine| id.is_some() && machine.id == id));
+            if let Some(machine) = found {
+                tests.insert(machine.name.clone(), test);
+            }
+        }
+    }
+
+    /// Tests the machine named `name`: `testing` until it says.
+    fn test_machine(&self, name: String) {
+        self.tests.borrow_mut().insert(name.clone(), None);
+        self.refresh_machines();
+        self.send(Command::TestMachine { name });
     }
 
     /// The sidebar's rows from what the service last said and what is folded.
@@ -1678,6 +1800,38 @@ impl Backend {
             let activity = Some(activity).filter(|activity| !activity.is_empty());
             self.ui.send(Command::SetProfileActivity { profile, activity });
         }
+    }
+
+    // -- Other machines: each change is the service's, which says what is
+    // wrong with it (`problem`) or tells the machines again.
+
+    /// `data`: the data used there; empty for `default`.
+    #[qslot]
+    fn add_machine(&self, name: String, ssh: String, data: String) {
+        self.ui.send(Command::AddMachine { name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
+    }
+
+    /// The machine named `name` named `new_name`, reached by `ssh`, using
+    /// `data` there (empty: `default`).
+    #[qslot]
+    fn edit_machine(&self, name: String, new_name: String, ssh: String, data: String) {
+        self.ui.send(Command::EditMachine { name, new_name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
+    }
+
+    #[qslot]
+    fn remove_machine(&self, name: String) {
+        self.ui.send(Command::RemoveMachine { name });
+    }
+
+    /// What it is, asked through its link: its `test` in `machines`.
+    #[qslot]
+    fn test_machine(&self, name: String) {
+        self.ui.test_machine(name);
+    }
+
+    #[qslot]
+    fn reconnect_machine(&self, name: String) {
+        self.ui.send(Command::ReconnectMachine { name });
     }
 
     /// Asks Plasma for its activities, for tying profiles to: the session's
@@ -2548,5 +2702,124 @@ mod tests {
         });
         assert!(scratch.scratch);
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
+    }
+
+    fn machine(name: &str, id: Option<Id>) -> MachineView {
+        MachineView {
+            name: name.into(),
+            id,
+            connected: false,
+            since: 5,
+            reason: None,
+            jobs_running: 0,
+            ssh: name.to_lowercase(),
+            data: None,
+            linked: false,
+            refused: false,
+            lingering: None,
+        }
+    }
+
+    fn check(gpus: &[&str], lingering: bool, waypipe_there: Option<bool>, waypipe_here: bool) -> MachineCheck {
+        MachineCheck {
+            kapelle: "0.5.1".into(),
+            id: "6f1c0f3e-0000-4000-8000-000000000001".parse().unwrap(),
+            os: "Fedora Linux 43".into(),
+            cpus: 16,
+            gpus: gpus.iter().map(|gpu| gpu.to_string()).collect(),
+            lingering,
+            waypipe_there,
+            waypipe_here,
+        }
+    }
+
+    #[test]
+    fn machines_reach_the_session_with_their_projects() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let notes = Project { machine: pc, ..project("notes", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let away = MachineView {
+            connected: false,
+            linked: true,
+            reason: Some("ssh: connect to host pc port 22: No route to host".into()),
+            jobs_running: 2,
+            data: Some("dev".into()),
+            lingering: Some(false),
+            ..machine("PC", Some(pc))
+        };
+        // A machine set up as this very computer has none of its projects.
+        let machines = vec![away, machine("Lab", None), machine("Self", Some(here))];
+        ui.service_event(Event::Machines { machines: machines.clone() });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local, notes], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert_eq!(*ui.machines.borrow(), machines);
+        let shown = ui.session.borrow().machines.clone();
+        assert_eq!(
+            shown[0],
+            json!({
+                "name": "PC", "ssh": "pc", "data": "dev", "connected": false, "linked": true, "refused": false, "since": 5,
+                "reason": "ssh: connect to host pc port 22: No route to host", "lingering": false, "jobsRunning": 2,
+                "projects": ["render", "notes"], "testing": false, "test": null,
+            })
+        );
+        assert_eq!(shown[1]["projects"], json!([]));
+        assert_eq!(shown[1]["data"], "");
+        assert_eq!(shown[1]["reason"], "");
+        assert_eq!(shown[1]["lingering"], Value::Null);
+        assert_eq!(shown[2]["projects"], json!([]));
+        assert_eq!(shown.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_machines_test_is_shown_until_the_next() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc)), machine("Lab", None)] });
+        let shown = |ui: &Ui, at: usize| {
+            let machines = ui.session.borrow().machines.clone();
+            (machines[at]["testing"].clone(), machines[at]["test"].clone())
+        };
+        ui.test_machine("PC".into());
+        assert_eq!(shown(&ui, 0), (json!(true), Value::Null));
+        assert_eq!(shown(&ui, 1), (json!(false), Value::Null));
+        ui.service_event(Event::MachineTested { name: "PC".into(), check: Some(check(&[], true, Some(true), true)), problem: None });
+        let lines = test_lines("PC", &check(&[], true, Some(true), true));
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": lines, "problem": "" })));
+
+        // Renamed, it keeps what its Test found; another Test starts afresh.
+        ui.service_event(Event::Machines { machines: vec![machine("Box", Some(pc)), machine("Lab", None)] });
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": lines, "problem": "" })));
+        ui.test_machine("Box".into());
+        assert_eq!(shown(&ui, 0), (json!(true), Value::Null));
+        ui.service_event(Event::MachineTested { name: "Box".into(), check: None, problem: Some("Box didn't answer in time.".into()) });
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": [], "problem": "Box didn't answer in time." })));
+
+        // Removed, and added again under its name: nothing tested yet.
+        ui.service_event(Event::Machines { machines: vec![machine("Lab", None)] });
+        ui.service_event(Event::Machines { machines: vec![machine("Lab", None), machine("Box", None)] });
+        assert_eq!(shown(&ui, 1), (json!(false), Value::Null));
+    }
+
+    #[test]
+    fn what_a_test_found_in_words() {
+        assert_eq!(
+            test_lines("PC", &check(&["NVIDIA GeForce RTX 4090", "Intel Arc A380"], true, Some(true), true)),
+            [
+                "Kapelle 0.5.1",
+                "Fedora Linux 43, 16 CPUs, NVIDIA GeForce RTX 4090, Intel Arc A380",
+                "Machine id 6f1c0f3e-0000-4000-8000-000000000001",
+                "Lingering: on",
+                "waypipe: on both",
+            ]
+        );
+        let lines = test_lines("PC", &check(&[], false, Some(false), true));
+        assert_eq!(lines[1], "Fedora Linux 43, 16 CPUs, no GPU found");
+        assert_eq!(lines[3], "Lingering: off — work there stops when you log out of it");
+        assert_eq!(lines[4], "waypipe: only on this computer");
+        assert_eq!(test_lines("PC", &check(&[], true, Some(true), false))[4], "waypipe: only on PC");
+        assert_eq!(test_lines("PC", &check(&[], true, Some(false), false))[4], "waypipe: on neither");
+        assert_eq!(test_lines("PC", &check(&[], true, None, true))[4], "waypipe on PC: unknown (its Kapelle is older)");
     }
 }
