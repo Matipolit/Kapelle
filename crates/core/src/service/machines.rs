@@ -1,16 +1,22 @@
 //! Other machines: one link to each, started the first time it is needed, what is known of each
-//! for the window, and adding a project whose folder is on one. A machine is named in the
-//! settings by its name, and known by the id it answered with the first time, kept there too.
+//! for the window, the settings' machines added, edited, removed and tested, and adding a project
+//! whose folder is on one. A machine is named in the settings by its name, and known by the id it
+//! answered with the first time, kept there too.
+//!
+//! What the window waits for (a folder to add, a Test) is given up after `Timings::ask_wait`: a
+//! machine that hangs rather than fails would otherwise keep it waiting for good.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
-use crate::protocol::{Event, MachineView};
+use crate::protocol::{Event, MachineCheck, MachineView};
 use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
 use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
 
@@ -43,9 +49,11 @@ pub(crate) struct MachineState {
 
 /// What a call to a machine was made for.
 pub(super) enum Asked {
-    /// Whether a folder is there, to add it as a project in `profile`.
-    Folder { machine: String, profile: Option<Id> },
+    /// Whether the folder `path` is there, to add it as a project in `profile`.
+    Folder { machine: String, path: PathBuf, profile: Option<Id> },
     Status { machine: String },
+    /// What the machine says of itself, for `TestMachine`.
+    Test { machine: String },
     /// The project's instructions, for `thread`'s session to start with.
     Context { thread: Id },
     /// The jobs there, after it connected.
@@ -54,23 +62,48 @@ pub(super) enum Asked {
     Tail { thread: Id, job: JobId },
 }
 
+/// A link started: its events come with its key, which stays when the machine is renamed.
+struct Linked {
+    key: u64,
+    name: String,
+    handle: LinkHandle,
+}
+
+/// A call waiting for its answer, given up `until` then if the window waits for it.
+struct Waiting {
+    call: CallId,
+    asked: Asked,
+    until: Option<Instant>,
+}
+
+impl Asked {
+    /// The name of the machine asked, where it is kept.
+    fn machine_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Jobs { machine } => Some(machine),
+            Asked::Context { .. } | Asked::Tail { .. } => None,
+        }
+    }
+}
+
 pub(crate) struct Machines {
-    /// The links started, by machine name.
-    links: Vec<(String, LinkHandle)>,
+    links: Vec<Linked>,
+    /// The key of the next link started.
+    next_key: u64,
     states: Vec<MachineState>,
     /// The calls waiting for their answer.
-    asked: Vec<(CallId, Asked)>,
+    asked: Vec<Waiting>,
     /// When the service started: machines not heard from are disconnected since then.
     started_at: Ts,
 }
 
 impl Machines {
     pub fn new(started_at: Ts) -> Machines {
-        Machines { links: Vec::new(), states: Vec::new(), asked: Vec::new(), started_at }
+        Machines { links: Vec::new(), next_key: 0, states: Vec::new(), asked: Vec::new(), started_at }
     }
 
     fn link(&self, name: &str) -> Option<&LinkHandle> {
-        self.links.iter().find(|(known, _)| known == name).map(|(_, link)| link)
+        self.links.iter().find(|known| known.name == name).map(|known| &known.handle)
     }
 
     fn state(&self, name: &str) -> Option<&MachineState> {
@@ -114,22 +147,30 @@ impl Service {
         if let Some(link) = self.machines.link(name) {
             return Ok(link.clone());
         }
-        let machine = self.config.machines.iter().find(|known| known.name == name);
-        let machine = machine.ok_or_else(|| format!("No machine is named {name} in Kapelle's settings."))?;
+        let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?;
         let dial = (self.dialer)(machine, &self.config.ssh_command)?;
         let mut config = LinkConfig::new(name, self.store.machine(), machine.id);
         config.clock = self.clock.clone();
         let (events, mut receiver) = unbounded_channel();
-        let (internal, named) = (self.internal.clone(), name.to_owned());
+        let key = self.machines.next_key;
+        self.machines.next_key += 1;
+        let internal = self.internal.clone();
         tokio::spawn(async move {
             while let Some(event) = receiver.recv().await {
-                if internal.send(Internal::Link { machine: named.clone(), event }).is_err() {
+                if internal.send(Internal::Link { link: key, event }).is_err() {
                     return;
                 }
             }
         });
         let link = spawn_link(config, dial, events);
-        self.machines.links.push((name.to_owned(), link.clone()));
+        self.machines.links.push(Linked { key, name: name.to_owned(), handle: link.clone() });
+        // Not connected since the link opened, until it is.
+        let now = self.clock.now();
+        let state = self.machines.state_mut(name);
+        if !state.connected {
+            state.since = now;
+        }
+        self.emit_machines();
         Ok(link)
     }
 
@@ -145,7 +186,7 @@ impl Service {
             Err(message) => return self.emit(Event::Problem { message }),
         };
         let (call, outcome) = link.call(Request::ListDir { path: path.to_string_lossy().into_owned() });
-        self.ask(call, Asked::Folder { machine, profile }, outcome);
+        self.ask_until(call, Asked::Folder { machine, path, profile }, outcome, self.timings.ask_wait);
     }
 
     /// Connects to the machine named `name` at once.
@@ -161,19 +202,72 @@ impl Service {
 
     /// Waits, off the loop, for the answer to `call`, which comes back as `Internal::Answered`.
     pub(super) fn ask(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>) {
-        self.machines.asked.push((call, asked));
+        self.wait_for(call, asked, outcome, None);
+    }
+
+    /// As `ask`, for an answer the window waits for: past `wait`, the call is given up on its link
+    /// and answered that the machine didn't answer in time.
+    pub(super) fn ask_until(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>, wait: Duration) {
+        self.wait_for(call, asked, outcome, Some(Instant::now() + wait));
+    }
+
+    fn wait_for(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>, until: Option<Instant>) {
+        self.machines.asked.push(Waiting { call, asked, until });
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let _ = internal.send(Internal::Answered { call, outcome: outcome.await.ok() });
         });
     }
 
+    /// When the first call the window waits for is given up.
+    pub(super) fn ask_deadline(&self) -> Option<Instant> {
+        self.machines.asked.iter().filter_map(|waiting| waiting.until).min()
+    }
+
+    /// Gives up the calls the window waited for until `now` or before: each is failed on its link,
+    /// so an answer that comes later is dropped, and the window is told.
+    pub(super) fn give_up_asks(&mut self, now: Instant) {
+        let asked = std::mem::take(&mut self.machines.asked);
+        let (late, waiting): (Vec<_>, Vec<_>) = asked.into_iter().partition(|waiting| waiting.until.is_some_and(|until| until <= now));
+        self.machines.asked = waiting;
+        for Waiting { call, asked, .. } in late {
+            let (machine, path) = match &asked {
+                Asked::Folder { machine, path, .. } => (machine.clone(), Some(path.as_path())),
+                Asked::Test { machine } => (machine.clone(), None),
+                _ => continue,
+            };
+            let message = self.no_answer(&machine, path);
+            log::info!("remote: {message}");
+            if let Some(link) = self.machines.link(&machine) {
+                link.fail(call, message.clone());
+            }
+            match asked {
+                Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
+                _ => self.emit(Event::Problem { message }),
+            }
+        }
+    }
+
+    /// What the window is told of the machine named `machine` that didn't answer in time: about
+    /// adding `path`, if it was asked for that; and why it isn't connected, if it said.
+    fn no_answer(&self, machine: &str, path: Option<&Path>) -> String {
+        let mut message = match path {
+            Some(path) => format!("{machine} didn't answer in time, so {} wasn't added.", path.display()),
+            None => format!("{machine} didn't answer in time."),
+        };
+        if let Some(reason) = self.machines.state(machine).filter(|state| !state.connected).and_then(|state| state.reason.as_deref()) {
+            message.push_str(" The last try: ");
+            message.push_str(reason);
+        }
+        message
+    }
+
     /// A machine answered a call. `None`: the call was given up.
     pub(super) fn answered(&mut self, call: CallId, outcome: Option<Outcome>) {
-        let Some(at) = self.machines.asked.iter().position(|(known, _)| *known == call) else { return };
-        let (_, asked) = self.machines.asked.remove(at);
+        let Some(at) = self.machines.asked.iter().position(|waiting| waiting.call == call) else { return };
+        let asked = self.machines.asked.remove(at).asked;
         match (asked, outcome) {
-            (Asked::Folder { machine, profile }, Some(Outcome::Done(Reply::Dir { path, .. }))) => {
+            (Asked::Folder { machine, profile, .. }, Some(Outcome::Done(Reply::Dir { path, .. }))) => {
                 // Connected came before any answer, and with it the machine's id.
                 match self.config.machines.iter().find(|known| known.name == machine).and_then(|known| known.id) {
                     Some(id) => self.keep_project(id, PathBuf::from(path), profile),
@@ -185,18 +279,44 @@ impl Service {
             }
             (Asked::Folder { .. }, Some(Outcome::Failed { message })) => self.emit(Event::Problem { message }),
             (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.learned_status(&machine, status),
+            (Asked::Test { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.tested(machine, status),
+            (Asked::Test { machine }, Some(Outcome::Failed { message })) => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
             (Asked::Context { thread }, outcome) => self.context_answered(thread, call, outcome),
             (Asked::Jobs { machine }, outcome) => self.jobs_listed(&machine, call, outcome),
             (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
-            (Asked::Folder { machine, .. } | Asked::Status { machine }, Some(outcome)) => {
+            (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
             (_, None) => {}
         }
     }
 
-    /// The link to the machine named `machine` says what happened.
-    pub(super) fn link_event(&mut self, machine: String, event: LinkEvent) {
+    /// What the machine named `machine` said of itself, for its Test.
+    fn tested(&mut self, machine: String, status: MachineStatus) {
+        self.learned_status(&machine, status.clone());
+        // Connected came before any answer, and with it the machine's id.
+        let Some(id) = self.config.machines.iter().find(|known| known.name == machine).and_then(|known| known.id) else {
+            log::error!("{machine} answered before saying which computer it is");
+            let problem = format!("{machine} hadn't said which computer it is yet. Test it again.");
+            return self.emit(Event::MachineTested { name: machine, check: None, problem: Some(problem) });
+        };
+        let check = MachineCheck {
+            kapelle: status.kapelle,
+            id,
+            os: status.os,
+            cpus: status.cpus,
+            gpus: status.gpus,
+            lingering: status.lingering,
+            waypipe_there: status.waypipe,
+            waypipe_here: self.waypipe_here,
+        };
+        self.emit(Event::MachineTested { name: machine, check: Some(check), problem: None });
+    }
+
+    /// The link with the key `link` says what happened. One let go of (its machine removed) says
+    /// nothing any more.
+    pub(super) fn link_event(&mut self, link: u64, event: LinkEvent) {
+        let Some(machine) = self.machines.links.iter().find(|known| known.key == link).map(|known| known.name.clone()) else { return };
         let now = self.clock.now();
         match event {
             LinkEvent::Connected { machine: id, kapelle } => {
@@ -245,7 +365,12 @@ impl Service {
         if state.status.as_ref() != Some(&status) {
             let gpus = if status.gpus.is_empty() { "no GPU found".to_owned() } else { status.gpus.join(", ") };
             log::info!("remote: {machine} is {}, {gpus}, {} CPUs, Kapelle {}", status.os, status.cpus, status.kapelle);
+            let lingering = state.status.as_ref().map(|known| known.lingering) != Some(status.lingering);
             state.status = Some(status);
+            // The window says when it is off.
+            if lingering {
+                self.emit_machines();
+            }
         }
     }
 
@@ -282,13 +407,13 @@ impl Service {
     /// would wait for good. A session waiting for its instructions starts without them, a note
     /// waiting for its job's output goes without it, and the agent's tool calls are answered.
     fn fail_waiting(&mut self, machine: &str, message: &str) {
-        let asked = self.machines.asked.iter().filter(|(_, asked)| match asked {
+        let asked = self.machines.asked.iter().filter(|waiting| match &waiting.asked {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
-            Asked::Status { machine: of } | Asked::Jobs { machine: of } => of == machine,
+            Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Jobs { machine: of } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
-        let mut calls: Vec<CallId> = asked.map(|(call, _)| *call).collect();
+        let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
         calls.extend(self.pc_tool_calls(machine));
         if calls.is_empty() {
             return;
@@ -303,14 +428,14 @@ impl Service {
     /// asked is told why.
     fn give_up_folders(&mut self, machine: &str, message: String) {
         let asked = std::mem::take(&mut self.machines.asked);
-        let (given_up, waiting): (Vec<_>, Vec<_>) = asked.into_iter().partition(|(_, asked)| matches!(asked, Asked::Folder { machine: of, .. } if of == machine));
+        let (given_up, waiting): (Vec<_>, Vec<_>) = asked.into_iter().partition(|waiting| matches!(&waiting.asked, Asked::Folder { machine: of, .. } if of == machine));
         self.machines.asked = waiting;
         if given_up.is_empty() {
             return;
         }
         if let Some(link) = self.machines.link(machine) {
-            for (call, _) in &given_up {
-                link.cancel(*call);
+            for waiting in &given_up {
+                link.cancel(waiting.call);
             }
         }
         self.emit(Event::Problem { message });
@@ -330,11 +455,147 @@ impl Service {
                     since: state.map_or(self.machines.started_at, |state| state.since),
                     reason: state.and_then(|state| state.reason.clone()),
                     jobs_running: self.jobs_running_on(&machine.name),
+                    ssh: machine.ssh.clone(),
+                    data: machine.profile.clone(),
+                    linked: self.machines.link(&machine.name).is_some(),
+                    refused: state.is_some_and(|state| state.refused),
+                    lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
                 }
             })
             .collect();
         self.emit(Event::Machines { machines });
     }
+}
+
+// ---- The machines in the settings
+
+impl Service {
+    /// A machine to reach by `ssh`, using the data `data` there. Nothing is dialed until it is used.
+    pub(super) fn add_machine(&mut self, name: String, ssh: String, data: Option<String>) {
+        let machine = match self.checked_machine(None, &name, &ssh, data) {
+            Ok(machine) => machine,
+            Err(message) => return self.emit(Event::Problem { message }),
+        };
+        self.config.machines.push(machine);
+        self.save_config();
+        self.emit_machines();
+    }
+
+    /// The machine named `name` is named `new_name`, reached by `ssh` with the data `data`. Its
+    /// work goes on under the new name; a new way to it is dialed at once, and the computer that
+    /// answers there must be the one it was.
+    pub(super) fn edit_machine(&mut self, name: &str, new_name: String, ssh: String, data: Option<String>) {
+        let Some(at) = self.config.machines.iter().position(|known| known.name == name) else {
+            return self.emit(Event::Problem { message: no_machine(name) });
+        };
+        let mut machine = match self.checked_machine(Some(name), &new_name, &ssh, data) {
+            Ok(machine) => machine,
+            Err(message) => return self.emit(Event::Problem { message }),
+        };
+        machine.id = self.config.machines[at].id;
+        let before = std::mem::replace(&mut self.config.machines[at], machine.clone());
+        self.save_config();
+        let renamed = machine.name != before.name;
+        if renamed {
+            self.rename_machine(&before.name, &machine.name);
+        }
+        if let Some(link) = self.machines.link(&machine.name).cloned() {
+            let moved = machine.ssh != before.ssh || machine.profile != before.profile;
+            let dial = match moved.then(|| (self.dialer)(&machine, &self.config.ssh_command)) {
+                Some(Ok(dial)) => Some(dial),
+                Some(Err(message)) => {
+                    self.emit(Event::Problem { message });
+                    None
+                }
+                None => None,
+            };
+            if renamed || dial.is_some() {
+                link.reconfigure(machine.name.clone(), dial);
+            }
+        }
+        self.emit_machines();
+    }
+
+    /// Everything known by the machine's name follows it to its new one.
+    fn rename_machine(&mut self, from: &str, to: &str) {
+        let machines = &mut self.machines;
+        machines.states.retain(|state| state.name != to);
+        for linked in machines.links.iter_mut().filter(|linked| linked.name == from) {
+            linked.name = to.to_owned();
+        }
+        for state in machines.states.iter_mut().filter(|state| state.name == from) {
+            state.name = to.to_owned();
+        }
+        for machine in machines.asked.iter_mut().filter_map(|waiting| waiting.asked.machine_mut()) {
+            if machine == from {
+                *machine = to.to_owned();
+            }
+        }
+        self.remote_jobs.machine_renamed(from, to);
+    }
+
+    /// Refused while projects are on it: they would be left with no way to their folders.
+    pub(super) fn remove_machine(&mut self, name: &str) {
+        let Some(machine) = self.config.machines.iter().find(|known| known.name == name) else {
+            return self.emit(Event::Problem { message: no_machine(name) });
+        };
+        let here = self.store.machine();
+        let titles: Vec<&str> = match machine.id {
+            Some(id) if id != here => self.projects.iter().filter(|project| project.machine == id).map(|project| project.title.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        if !titles.is_empty() {
+            return self.emit(Event::Problem { message: format!("{name} still has projects: {}. Remove them first.", titles.join(", ")) });
+        }
+        self.config.machines.retain(|known| known.name != name);
+        // Dropping its handle ends the link, once no tool call holds it.
+        let machines = &mut self.machines;
+        machines.links.retain(|linked| linked.name != name);
+        machines.states.retain(|state| state.name != name);
+        machines.asked.retain_mut(|waiting| waiting.asked.machine_mut().is_none_or(|machine| machine != name));
+        self.save_config();
+        self.emit_machines();
+    }
+
+    /// The settings of a machine to be named `name`, or why they can't be: `current` is the
+    /// machine's name now, if it is in the settings already.
+    fn checked_machine(&self, current: Option<&str>, name: &str, ssh: &str, data: Option<String>) -> Result<MachineConfig, String> {
+        let (name, ssh) = (name.trim(), ssh.trim());
+        if name.is_empty() {
+            return Err("A machine needs a name.".into());
+        }
+        // `--add-project <machine>:<path>` takes the name up to the first ":".
+        if name.contains(':') {
+            return Err("A machine's name can't have \":\" in it.".into());
+        }
+        if self.config.machines.iter().any(|known| known.name == name && Some(known.name.as_str()) != current) {
+            return Err(format!("There is already a machine named {name}."));
+        }
+        let data = data.map(|data| data.trim().to_owned()).filter(|data| !data.is_empty());
+        SshDial::new(&self.config.ssh_command, ssh, data.as_deref().unwrap_or("default"))?;
+        Ok(MachineConfig { name: name.to_owned(), ssh: ssh.to_owned(), profile: data, id: None })
+    }
+
+    /// Asks the machine named `name` what it is, through its own link: a second connection would
+    /// end the first (the PC keeps one per laptop). A refused one is tried again.
+    pub(super) fn test_machine(&mut self, name: String) {
+        if self.machine_refused(&name).is_some()
+            && let Some(link) = self.machines.link(&name)
+        {
+            link.reconnect_now();
+        }
+        let link = match self.link_named(&name) {
+            Ok(link) => link,
+            Err(message) => return self.emit(Event::MachineTested { name, check: None, problem: Some(message) }),
+        };
+        let (call, outcome) = link.call(Request::Status);
+        self.ask_until(call, Asked::Test { machine: name }, outcome, self.timings.ask_wait);
+    }
+}
+
+/// What is said of a machine the settings don't have.
+fn no_machine(name: &str) -> String {
+    format!("No machine is named {name} in Kapelle's settings.")
 }
 
 /// What the reader says of a file on another machine.

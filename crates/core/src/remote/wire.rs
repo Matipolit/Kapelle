@@ -303,6 +303,9 @@ pub struct MachineStatus {
     #[n(4)]
     #[cbor(default)]
     pub gpus: Vec<String>,
+    /// Whether waypipe is installed there; `None` from a Kapelle that doesn't say.
+    #[n(5)]
+    pub waypipe: Option<bool>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -525,7 +528,7 @@ mod tests {
         }
         let replies = vec![
             Reply::Pong,
-            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()] }),
+            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()], waypipe: Some(true) }),
             Reply::JobStarted { job: id(7) },
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
             Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
@@ -535,7 +538,7 @@ mod tests {
             Reply::Tool(ToolOutput::text("hi")),
             Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)), job_info: None }),
             Reply::Tool(ToolOutput { job: Some(id(7)), job_info: Some(Box::new(info(7, JobStatus::Running))), ..ToolOutput::text("started") }),
-            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![] } },
+            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![], waypipe: None } },
             Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
         ];
         for r in &replies {
@@ -761,7 +764,32 @@ mod tests {
     #[test]
     fn a_status_without_gpus_has_none() {
         let bytes = minicbor::to_vec(MachineStatusV1 { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true }).unwrap();
-        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![] }));
+        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: None }));
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    struct MachineStatusV2 {
+        #[n(0)]
+        kapelle: String,
+        #[n(1)]
+        os: String,
+        #[n(2)]
+        cpus: u32,
+        #[n(3)]
+        lingering: bool,
+        #[n(4)]
+        gpus: Vec<String>,
+    }
+
+    #[test]
+    fn machine_status_without_waypipe_reads_as_none() {
+        let older = MachineStatusV2 { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()] };
+        let bytes = minicbor::to_vec(&older).unwrap();
+        let status = MachineStatus { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()], waypipe: None };
+        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(status));
+        // And an older Kapelle reads one that says, without it.
+        let newer = MachineStatus { kapelle: "0.5.2".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(false) };
+        assert!(matches!(decode::<MachineStatusV2>(&encode(&newer)).unwrap(), Decoded::Message(MachineStatusV2 { lingering: true, .. })));
     }
 
     #[test]

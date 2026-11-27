@@ -72,11 +72,21 @@ pub struct Timings {
     /// How long a new session of a project on another machine waits for the
     /// project's instructions before it starts without them.
     pub context_wait: Duration,
+    /// How long the window waits for another machine's answer (adding a
+    /// project there, Test) before it is given up. Longer than a link
+    /// waits for a hello, so a dial that hangs says so first.
+    pub ask_wait: Duration,
 }
 
 impl Default for Timings {
     fn default() -> Timings {
-        Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None, context_wait: Duration::from_secs(15) }
+        Timings {
+            flush: Duration::from_millis(50),
+            persist: Duration::from_secs(2),
+            idle_close: None,
+            context_wait: Duration::from_secs(15),
+            ask_wait: Duration::from_secs(35),
+        }
     }
 }
 
@@ -180,8 +190,8 @@ pub(crate) enum Internal {
     /// T3 Code's chat `id`, read and made into items for the thread chosen
     /// for it, or why it couldn't be.
     T3Read { id: String, result: Result<Box<import::Read>, String> },
-    /// From the link to the machine named `machine`.
-    Link { machine: String, event: LinkEvent },
+    /// From the link with the key `link`, whatever its machine is named now.
+    Link { link: u64, event: LinkEvent },
     /// A machine answered a call; `None`: the call was given up.
     Answered { call: CallId, outcome: Option<Outcome> },
     /// A bridge's connection showed `token`: whether it is a session's.
@@ -240,6 +250,8 @@ pub(crate) struct Service {
     /// Jobs and tool calls of threads on other machines.
     remote_jobs: remote_jobs::RemoteJobs,
     bridge_program: PathBuf,
+    /// Whether waypipe is installed on this computer, for Test.
+    waypipe_here: bool,
 }
 
 impl Service {
@@ -306,6 +318,7 @@ impl Service {
             mcp_tokens: HashMap::new(),
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
+            waypipe_here: crate::remote::on_path("waypipe"),
         })
     }
 
@@ -380,6 +393,10 @@ impl Service {
             Command::ListT3Chats => self.list_t3_chats(),
             Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
             Command::ReconnectMachine { name } => self.reconnect_machine(name),
+            Command::AddMachine { name, ssh, data } => self.add_machine(name, ssh, data),
+            Command::EditMachine { name, new_name, ssh, data } => self.edit_machine(&name, new_name, ssh, data),
+            Command::RemoveMachine { name } => self.remove_machine(&name),
+            Command::TestMachine { name } => self.test_machine(name),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -402,7 +419,7 @@ impl Service {
             },
             Internal::T3Listed { result } => self.t3_listed(result),
             Internal::T3Read { id, result } => self.t3_read(id, result),
-            Internal::Link { machine, event } => self.link_event(machine, event),
+            Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
             Internal::McpHello { token, reply } => {
                 let _ = reply.send(self.mcp_tokens.contains_key(&token));
@@ -423,7 +440,16 @@ impl Service {
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline(), self.context_deadline(), self.note_deadline()]
+        [
+            self.flush_at,
+            self.persist_at,
+            self.idle_deadline(),
+            self.expectation_deadline(),
+            self.settle_deadline(),
+            self.context_deadline(),
+            self.note_deadline(),
+            self.ask_deadline(),
+        ]
             .into_iter()
             .flatten()
             .min()
@@ -440,6 +466,7 @@ impl Service {
         self.drop_expectations(now);
         self.start_without_context(now);
         self.gather_notes(now);
+        self.give_up_asks(now);
         self.close_idle(now);
         self.show_newly_settled();
     }

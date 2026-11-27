@@ -174,6 +174,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// unless a test says.
 const CONTEXT_WAIT: Duration = Duration::from_secs(15);
 
+/// How long the window waits for another machine's answer, unless a test says.
+const ASK_WAIT: Duration = Duration::from_secs(35);
+
 /// The model a test sends with unless it says otherwise.
 pub fn default_model() -> ModelChoice {
     ModelChoice { provider: "claude".into(), model: "default".into(), options: [("effort".into(), "high".into())].into() }
@@ -206,6 +209,8 @@ pub struct Harness {
     dialer: Dialer,
     /// How long a session of a project on another machine waits for the project's instructions.
     context_wait: Duration,
+    /// How long the window waits for another machine's answer.
+    ask_wait: Duration,
 }
 
 impl Harness {
@@ -215,22 +220,27 @@ impl Harness {
 
     /// With something else in `claude`'s place.
     pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
-        Harness::starting(scenario, program, None, service::ssh_dialer(), CONTEXT_WAIT)
+        Harness::starting(scenario, program, None, service::ssh_dialer(), CONTEXT_WAIT, ASK_WAIT)
     }
 
     /// With `config` in the config file from the start, and other machines
     /// reached through `dialer`.
     pub fn with_config(scenario: &str, config: Value, dialer: Dialer) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, CONTEXT_WAIT)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, CONTEXT_WAIT, ASK_WAIT)
     }
 
     /// As `with_config`, a session of a project on another machine waiting `context_wait` for
     /// the project's instructions.
     pub fn with_context_wait(scenario: &str, config: Value, dialer: Dialer, context_wait: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, context_wait)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, context_wait, ASK_WAIT)
     }
 
-    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, context_wait: Duration) -> Harness {
+    /// As `with_config`, the window waiting `ask_wait` for another machine's answer.
+    pub fn with_ask_wait(scenario: &str, config: Value, dialer: Dialer, ask_wait: Duration) -> Harness {
+        Harness::starting(scenario, fake_program(), Some(config), dialer, CONTEXT_WAIT, ask_wait)
+    }
+
+    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, context_wait: Duration, ask_wait: Duration) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
         std::fs::create_dir(dir.path().join("t3")).unwrap();
@@ -239,7 +249,7 @@ impl Harness {
             std::fs::write(dir.path().join("config/config.json"), serde_json::to_string_pretty(&config).unwrap()).unwrap();
         }
         let clock = Arc::new(OffsetClock::default());
-        let (handle, events) = start(dir.path(), scenario, &program, clock.clone(), dialer.clone(), context_wait);
+        let (handle, events) = start(dir.path(), scenario, &program, clock.clone(), dialer.clone(), context_wait, ask_wait);
         let mut harness = Harness {
             dir,
             scenario: scenario.into(),
@@ -252,6 +262,7 @@ impl Harness {
             scratch: Id::new(),
             dialer,
             context_wait,
+            ask_wait,
         };
         harness.send(Command::AddProject { path: harness.project_dir(), profile: None, machine: None });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
@@ -388,7 +399,7 @@ impl Harness {
     /// Stops the service and starts it again on the same folders.
     pub fn restart(&mut self) {
         self.stop();
-        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone(), self.dialer.clone(), self.context_wait);
+        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone(), self.dialer.clone(), self.context_wait, self.ask_wait);
         self.handle = Some(handle);
         self.events = events;
         self.seen.borrow_mut().clear();
@@ -405,7 +416,7 @@ impl Harness {
     }
 }
 
-fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, dialer: Dialer, context_wait: Duration) -> (Handle, Receiver<Event>) {
+fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, dialer: Dialer, context_wait: Duration, ask_wait: Duration) -> (Handle, Receiver<Event>) {
     let adapter = ClaudeAdapter::new(program.to_path_buf())
         .env("FAKE_CLAUDE_SCENARIO", self::scenario(scenario).to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", dir.join("fake.log").to_str().unwrap())
@@ -421,6 +432,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
             persist: Duration::from_millis(100),
             idle_close: Some(Duration::from_millis(300)),
             context_wait,
+            ask_wait,
         },
         dialer,
         bridge_program: PathBuf::from("/usr/bin/kapelle"),

@@ -36,7 +36,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::config::{Paths, ensure_private_dir};
 use crate::model::{Id, Ts};
-use crate::remote::{MAX_FRAME, PROTOCOL_VERSION};
+use crate::remote::{MAX_FRAME, PROTOCOL_VERSION, on_path};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
@@ -81,6 +81,8 @@ pub struct ServerConfig {
     pub background_limit: Duration,
     /// Finds the GPUs' names; run once as the service starts, on a thread of its own.
     pub find_gpus: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Whether waypipe is installed here; asked once as the service starts.
+    pub has_waypipe: Arc<dyn Fn() -> bool + Send + Sync>,
     /// How long a connection has to say hello before it is closed.
     pub hello_wait: Duration,
 }
@@ -98,6 +100,7 @@ impl ServerConfig {
             max_log_bytes: 1 << 30,
             background_limit: Duration::from_secs(30 * 60),
             find_gpus: Arc::new(find_gpu_names),
+            has_waypipe: Arc::new(|| on_path("waypipe")),
             hello_wait: Duration::from_secs(30),
         }
     }
@@ -144,6 +147,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let (ended_sender, ended) = unbounded_channel();
     let mut jobs = Jobs::new(store.clone(), paths.job_logs(), config.clock.clone(), ended_sender);
     let gpus = find_gpus(config.find_gpus.clone());
+    let waypipe = (config.has_waypipe)();
     jobs.adopt_on_start();
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -174,6 +178,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         moved: HashMap::new(),
         read_to: HashMap::new(),
         gpus,
+        waypipe,
         idle_since: None,
         sweep_at: None,
         accept_paused_until: None,
@@ -305,6 +310,8 @@ struct Server {
     read_to: HashMap<(Id, JobId), u64>,
     /// The GPUs' names, once they are found.
     gpus: Arc<OnceLock<Vec<String>>>,
+    /// Whether waypipe is installed here.
+    waypipe: bool,
     /// Since when there has been no connection and no running job.
     idle_since: Option<Instant>,
     /// When to let go of old jobs and results next, by the clock: the whole hour after the first
@@ -483,7 +490,7 @@ impl Server {
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
             // At once, with the GPUs found so far.
-            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default()))),
+            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default(), self.waypipe))),
             Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
@@ -506,12 +513,12 @@ impl Server {
             }
             Request::Tool { session, dir, name, input } => return self.tool(call, session, dir, &name, &input),
             Request::ProjectContext { dir } => {
-                let (kapelle, gpus) = (self.config.kapelle.clone(), self.gpus.clone());
+                let (kapelle, gpus, waypipe) = (self.config.kapelle.clone(), self.gpus.clone(), self.waypipe);
                 return self.off_task(call, move || {
                     let files = context::instructions(Path::new(&dir));
                     // The agent's prompt says which GPUs there are: it waits for them to be found
                     // (seconds at most, once per service), on this thread, not the service's task.
-                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait()) }), None)
+                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait(), waypipe) }), None)
                 });
             }
             Request::ListDir { path } => {
@@ -1044,11 +1051,11 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn machine_status(kapelle: &str, gpus: &[String]) -> MachineStatus {
+fn machine_status(kapelle: &str, gpus: &[String], waypipe: bool) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec() }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec(), waypipe: Some(waypipe) }
 }
 
 /// Runs `find` on a thread of its own; what it finds goes into the cell returned, empty if it can't run.
