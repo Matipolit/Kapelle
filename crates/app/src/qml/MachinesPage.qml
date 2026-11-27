@@ -100,7 +100,11 @@ FormCard.FormCardPage {
             readonly property string dataName: machine.data
             // Kapelle keeps a link to it, which doesn't connect.
             readonly property bool away: machine.refused || (machine.linked && !machine.connected)
-            readonly property bool disconnected: !machine.refused && machine.linked && !machine.connected
+            // Every failed try and every loss says why, and connecting
+            // forgets it: a link not connected that has no reason is on its
+            // first try.
+            readonly property bool connecting: !machine.refused && machine.linked && !machine.connected && machine.reason === ""
+            readonly property bool disconnected: !machine.refused && machine.linked && !machine.connected && machine.reason !== ""
             readonly property string stateLine: {
                 if (machine.refused)
                     return machine.reason
@@ -108,13 +112,16 @@ FormCard.FormCardPage {
                     return "Not connected; Kapelle connects when a project there needs it."
                 if (machine.connected)
                     return "Connected since " + Qt.formatTime(new Date(machine.since), "hh:mm")
-                return "Disconnected " + gone.ago + (machine.reason !== "" ? ": " + machine.reason : "")
+                if (connecting)
+                    return "Connecting…"
+                return "Disconnected " + gone.ago + ": " + machine.reason
             }
             readonly property string jobs: machine.jobsRunning === 1 ? "1 job running there" : machine.jobsRunning > 0 ? machine.jobsRunning + " jobs running there" : ""
             readonly property string lingering: machine.lingering === false ? "Lingering is off on " + machine.name + ": work there stops when you log out of it." : ""
 
             property Elapsed gone: Elapsed {
                 since: card.machine.since
+                showsAgo: true
                 active: card.disconnected
             }
 
