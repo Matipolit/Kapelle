@@ -1,11 +1,12 @@
 //! What the laptop asks of a project on the PC: its instructions (the `CLAUDE.md` files Claude Code
-//! would read there) and the folders the user picks it from. Plain functions over the file system:
-//! the service runs them off its task.
+//! would read there), the folders the user picks it from, and the files the reader shows. Plain
+//! functions over the file system: the service runs them off its task.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::remote::wire::InstructionFile;
+use crate::remote::wire::{FileKind, InstructionFile};
 
 /// The most characters of one instructions file that are sent.
 const MAX_CHARS: usize = 40_000;
@@ -65,6 +66,39 @@ pub fn list_dir(path: &str, home: Option<&Path>) -> Result<(String, Vec<String>)
         .collect();
     folders.sort_by(|a, b| (a.starts_with('.'), a.to_lowercase(), a).cmp(&(b.starts_with('.'), b.to_lowercase(), b)));
     Ok((folder.to_string_lossy().into_owned(), folders))
+}
+
+/// A file for the reader: `path` absolute, or `~/…` in the home folder `home` (this process's if
+/// `None`). Its resolved path, what it is, its size, and its bytes if it is a file of at most `max`
+/// (none, else). A pipe or a device isn't read, as it might never end; what can't be read is the
+/// error to show.
+pub fn read_file(path: &str, max: u64, home: Option<&Path>) -> Result<(String, FileKind, u64, Vec<u8>), String> {
+    let home = home.map(Path::to_path_buf).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+    let resolved = super::resolve_with_home(&home, path, Some(&home));
+    let name = resolved.to_string_lossy().into_owned();
+    let unreadable = |err: io::Error| format!("Couldn't read {name} on {}: {err}", hostname());
+    let about = match fs::metadata(&resolved) {
+        Ok(about) => about,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((name, FileKind::Missing, 0, Vec::new())),
+        Err(err) => return Err(unreadable(err)),
+    };
+    if about.is_dir() {
+        return Ok((name, FileKind::Folder, 0, Vec::new()));
+    }
+    if !about.is_file() {
+        return Ok((name, FileKind::Other, 0, Vec::new()));
+    }
+    if about.len() > max {
+        return Ok((name, FileKind::File, about.len(), Vec::new()));
+    }
+    // No more than `max`, whatever the file has grown to since.
+    let mut bytes = Vec::new();
+    fs::File::open(&resolved).and_then(|file| file.take(max.saturating_add(1)).read_to_end(&mut bytes)).map_err(unreadable)?;
+    let size = bytes.len() as u64;
+    if size > max {
+        bytes.clear();
+    }
+    Ok((name, FileKind::File, size, bytes))
 }
 
 /// This machine's name.
