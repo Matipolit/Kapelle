@@ -457,6 +457,13 @@ pub struct Session {
     thread_machine_problem: String,
     /// How many of the open thread's jobs run on that machine.
     thread_jobs: i32,
+    /// The open thread's jobs on that machine that haven't ended:
+    /// `[{id, label, command, startedAt}]`, `startedAt` in ms since the
+    /// epoch by that machine's clock.
+    pc_jobs: Value,
+    /// The output of those of them shown (`watchJob`), by job id: the last
+    /// `SHOWN_OUTPUT` bytes of each, `""` until some comes.
+    job_outputs: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -508,6 +515,8 @@ impl Session {
     qproperty!("threadMachineSince", Member = thread_machine_since, Notify = thread_machine_changed);
     qproperty!("threadMachineProblem", Member = thread_machine_problem, Notify = thread_machine_changed);
     qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
+    qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
+    qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -553,6 +562,12 @@ impl Session {
 
     #[qsignal]
     fn thread_machine_changed(&mut self);
+
+    #[qsignal]
+    fn pc_jobs_changed(&mut self);
+
+    #[qsignal]
+    fn job_outputs_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -658,6 +673,9 @@ struct Ui {
     /// The folders last asked for, by request: an answer to an earlier
     /// asking is dropped.
     folders_asked: Cell<Option<Id>>,
+    /// The output of the open thread's jobs shown, by job: see the
+    /// session's `job_outputs`.
+    job_outputs: RefCell<HashMap<Id, String>>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -678,6 +696,18 @@ struct Images {
 
 /// How much image data is kept, as `data:` URLs.
 const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
+
+/// How much of a job's output the window keeps, in bytes: what the service
+/// sends first when it is asked for.
+const SHOWN_OUTPUT: usize = 64 * 1024;
+
+/// Cuts `text` to its last `max` bytes or a few fewer, between characters.
+fn keep_tail(text: &mut String, max: usize) {
+    if text.len() > max {
+        let cut = text.ceil_char_boundary(text.len() - max);
+        text.drain(..cut);
+    }
+}
 
 impl Images {
     fn keep(&mut self, key: (Place, String), result: Result<String, String>) {
@@ -878,6 +908,8 @@ impl Ui {
             session.profile_settings = json!([]);
             session.machines = json!([]);
             session.folders = folders_shown(None, "", "", &[], "", false);
+            session.pc_jobs = json!([]);
+            session.job_outputs = json!({});
         }
         Ui {
             session,
@@ -915,6 +947,7 @@ impl Ui {
             machines: RefCell::default(),
             tests: RefCell::default(),
             folders_asked: Cell::new(None),
+            job_outputs: RefCell::default(),
         }
     }
 
@@ -1168,7 +1201,21 @@ impl Ui {
                     self.show_folders(folders_shown(Some(request), &machine, &path, &folders, problem.as_deref().unwrap_or_default(), false));
                 }
             }
-            // No job's output is shown yet.
+            Event::JobOutput { thread, job, text } if Some(thread) == open => {
+                // Only while it is shown: what was sent before it was
+                // hidden may still come.
+                let kept = match self.job_outputs.borrow_mut().get_mut(&job) {
+                    Some(shown) => {
+                        shown.push_str(&text);
+                        keep_tail(shown, SHOWN_OUTPUT);
+                        true
+                    }
+                    None => false,
+                };
+                if kept {
+                    self.refresh_job_outputs();
+                }
+            }
             Event::JobOutput { .. } => {}
         }
     }
@@ -1437,6 +1484,7 @@ impl Ui {
         self.refresh_commands();
         self.refresh_read_only();
         self.refresh_thread_machine();
+        self.refresh_pc_jobs();
         let mut session = self.session.borrow_mut();
         let now = (
             session.thread_id.clone(),
@@ -1479,7 +1527,11 @@ impl Ui {
 
     /// Shows a thread: its rows come when the service has read it.
     fn open_thread(&self, thread: Id) {
-        self.open.set(Some(thread));
+        // The service stops showing the other thread's jobs' output.
+        if self.open.replace(Some(thread)) != Some(thread) {
+            self.job_outputs.borrow_mut().clear();
+            self.refresh_job_outputs();
+        }
         self.opening.set(Some(std::time::Instant::now()));
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
@@ -1493,11 +1545,65 @@ impl Ui {
     /// Shows no thread.
     fn close_thread(&self) {
         self.open.set(None);
+        self.job_outputs.borrow_mut().clear();
+        self.refresh_job_outputs();
         self.new_in.set(None);
         *self.view.borrow_mut() = ChatView::new(SPEAKER);
         self.reset_chat();
         self.refresh_thread();
         self.send(Command::CloseThread);
+    }
+
+    /// Shows the output of the open thread's job `job`, or stops showing
+    /// it. Shown again, it starts over from the tail the service sends.
+    fn watch_job(&self, job: Id, watch: bool) {
+        let Some(thread) = self.open.get() else { return };
+        if watch {
+            self.job_outputs.borrow_mut().insert(job, String::new());
+        } else {
+            self.job_outputs.borrow_mut().remove(&job);
+        }
+        self.refresh_job_outputs();
+        self.send(Command::WatchJob { thread, job, watch });
+    }
+
+    /// The open thread's jobs on another machine that haven't ended; the
+    /// output shown of those that have is let go of.
+    fn refresh_pc_jobs(&self) {
+        let open = self.open.get();
+        let jobs: Vec<_> = self
+            .threads
+            .borrow()
+            .iter()
+            .find(|view| Some(view.thread.id) == open)
+            .map(|view| view.thread.pc_jobs.iter().filter(|job| !job.ended).cloned().collect())
+            .unwrap_or_default();
+        let before = self.job_outputs.borrow().len();
+        self.job_outputs.borrow_mut().retain(|id, _| jobs.iter().any(|job| job.id == *id));
+        if self.job_outputs.borrow().len() != before {
+            self.refresh_job_outputs();
+        }
+        let listed = Value::Array(
+            jobs.iter()
+                .map(|job| json!({ "id": job.id.to_string(), "label": job.label, "command": job.command, "startedAt": job.started_at }))
+                .collect(),
+        );
+        let mut session = self.session.borrow_mut();
+        if session.pc_jobs != listed {
+            session.pc_jobs = listed;
+            session.pc_jobs_changed();
+        }
+    }
+
+    fn refresh_job_outputs(&self) {
+        let shown: serde_json::Map<String, Value> =
+            self.job_outputs.borrow().iter().map(|(job, text)| (job.to_string(), Value::String(text.clone()))).collect();
+        let shown = Value::Object(shown);
+        let mut session = self.session.borrow_mut();
+        if session.job_outputs != shown {
+            session.job_outputs = shown;
+            session.job_outputs_changed();
+        }
     }
 
     /// The profiles as the settings last said.
@@ -2123,6 +2229,24 @@ impl Backend {
         }
     }
 
+    /// Stops the open thread's job `job` on its machine; the agent is told
+    /// in the job's note.
+    #[qslot]
+    fn stop_job(&self, job: String) {
+        if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
+            self.ui.send(Command::StopJob { thread, job });
+        }
+    }
+
+    /// Shows the output of the open thread's job `job` in the session's
+    /// `jobOutputs`, or stops showing it.
+    #[qslot]
+    fn watch_job(&self, job: String, watch: bool) {
+        if let Some(job) = id(&job) {
+            self.ui.watch_job(job, watch);
+        }
+    }
+
     #[qslot]
     fn settle(&self, thread: String) {
         if let Some(thread) = id(&thread) {
@@ -2462,7 +2586,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use kapelle_core::model::{Thread, TitleSource};
+    use kapelle_core::model::{PcJob, Thread, TitleSource};
 
     use super::*;
 
@@ -3103,5 +3227,115 @@ mod tests {
         assert_eq!(test_lines("PC", &check(&[], true, Some(true), false))[4], "waypipe: only on PC");
         assert_eq!(test_lines("PC", &check(&[], true, Some(false), false))[4], "waypipe: on neither");
         assert_eq!(test_lines("PC", &check(&[], true, None, true))[4], "waypipe on PC: unknown (its Kapelle is older)");
+    }
+
+    fn pc_job(label: &str, started_at: i64, ended: bool) -> PcJob {
+        PcJob { id: Id::new(), label: label.into(), command: format!("python {label}.py"), started_at, ended }
+    }
+
+    #[test]
+    fn the_open_threads_pc_jobs_reach_the_session() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let (train, eval, export) = (pc_job("train", 1_000, false), pc_job("eval", 2_000, false), pc_job("export", 500, true));
+        let mut denoiser = profile_thread(&render, "Train the denoiser", false);
+        denoiser.thread.pc_jobs = vec![export.clone(), train.clone(), eval.clone()];
+        let other = profile_thread(&render, "Other", false);
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+
+        // Those that haven't ended, as they are listed.
+        ui.open_thread(denoiser.thread.id);
+        assert_eq!(
+            ui.session.borrow().pc_jobs,
+            json!([
+                { "id": train.id.to_string(), "label": "train", "command": "python train.py", "startedAt": 1_000 },
+                { "id": eval.id.to_string(), "label": "eval", "command": "python eval.py", "startedAt": 2_000 },
+            ])
+        );
+        // One ends.
+        denoiser.thread.pc_jobs = vec![train.clone(), PcJob { ended: true, ..eval.clone() }];
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(ui.session.borrow().pc_jobs.as_array().unwrap().len(), 1);
+        assert_eq!(ui.session.borrow().pc_jobs[0]["label"], "train");
+        // Another thread has none; nor does no thread.
+        ui.open_thread(other.thread.id);
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+        ui.open_thread(denoiser.thread.id);
+        ui.close_thread();
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+    }
+
+    #[test]
+    fn a_jobs_output_is_shown_from_its_tail_and_kept_to_64_kib() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let (train, eval) = (pc_job("train", 1_000, false), pc_job("eval", 2_000, false));
+        let mut denoiser = profile_thread(&render, "Train the denoiser", false);
+        denoiser.thread.pc_jobs = vec![train.clone(), eval.clone()];
+        let other = profile_thread(&render, "Other", false);
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        ui.open_thread(denoiser.thread.id);
+        let outputs = |ui: &Ui| ui.session.borrow().job_outputs.clone();
+        let output = |thread: Id, job: Id, text: &str| Event::JobOutput { thread, job, text: text.into() };
+        let (thread, train_id) = (denoiser.thread.id, train.id.to_string());
+        assert_eq!(outputs(&ui), json!({}));
+
+        // Output not asked for is dropped.
+        ui.service_event(output(thread, train.id, "epoch 1\n"));
+        assert_eq!(outputs(&ui), json!({}));
+        // Asked for: it shows as it comes; another thread's doesn't.
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        ui.service_event(output(thread, train.id, "epoch 2\n"));
+        ui.service_event(output(other.thread.id, train.id, "not this\n"));
+        ui.service_event(output(thread, train.id, "epoch 3\n"));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "epoch 2\nepoch 3\n" }));
+
+        // A job that wrote a lot: only its last 64 KiB are kept, cut
+        // between characters.
+        let mut all = String::from("epoch 2\nepoch 3\n");
+        for n in 0..40 {
+            let piece = format!("{n}{}\n", "é".repeat(1_000));
+            all.push_str(&piece);
+            ui.service_event(output(thread, train.id, &piece));
+        }
+        let kept = outputs(&ui)[&train_id].as_str().unwrap().to_owned();
+        assert!(all.len() > SHOWN_OUTPUT + 10_000);
+        assert!(kept.len() <= SHOWN_OUTPUT && kept.len() > SHOWN_OUTPUT - 4, "{}", kept.len());
+        assert!(all.ends_with(&kept));
+        assert!(kept.ends_with(&format!("39{}\n", "é".repeat(1_000))));
+
+        // Asked for again, it starts over: the service sends the tail again.
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        ui.service_event(output(thread, train.id, "epoch 4\n"));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "epoch 4\n" }));
+        // Hidden: let go of, and what still comes is dropped.
+        ui.watch_job(train.id, false);
+        ui.service_event(output(thread, train.id, "epoch 5\n"));
+        assert_eq!(outputs(&ui), json!({}));
+
+        // A job that ends takes its output along.
+        ui.watch_job(train.id, true);
+        ui.watch_job(eval.id, true);
+        ui.service_event(output(thread, eval.id, "loss 0.1\n"));
+        denoiser.thread.pc_jobs = vec![train.clone(), PcJob { ended: true, ..eval.clone() }];
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        // So does another thread opened: the service stops the watch then.
+        ui.open_thread(other.thread.id);
+        assert_eq!(outputs(&ui), json!({}));
+        ui.open_thread(denoiser.thread.id);
+        ui.service_event(output(thread, train.id, "epoch 6\n"));
+        assert_eq!(outputs(&ui), json!({}));
+        // And no thread open.
+        ui.watch_job(train.id, true);
+        ui.close_thread();
+        assert_eq!(outputs(&ui), json!({}));
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({}));
     }
 }
