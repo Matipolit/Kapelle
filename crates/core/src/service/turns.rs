@@ -37,9 +37,6 @@ pub(super) struct Live {
     pub pc_jobs: u32,
     /// A note that some of them ended is being put together.
     pub noting: bool,
-    /// It was stopped, or failed: what comes for its agent by itself waits for the user, until
-    /// the next message.
-    pub held: bool,
 }
 
 impl Live {
@@ -233,6 +230,8 @@ impl Service {
             imported: None,
             fork_session: false,
             profile: if project.scratch { profile } else { None },
+            pc_jobs: Vec::new(),
+            held: false,
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -347,6 +346,8 @@ impl Service {
             known.unsettled_at = Some(now);
         }
         known.last_activity_at = now;
+        // What comes by itself goes to the agent again; held again if this fails.
+        let held = std::mem::take(&mut known.held);
         let project = known.project;
         let picked = (known.model.clone(), known.permission_mode);
         let item = Item {
@@ -363,6 +364,9 @@ impl Service {
         // The thread first: its items hang on it.
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
         if self.check(stored).is_none() {
+            if let Some(known) = self.threads.get_mut(&thread) {
+                known.held = held;
+            }
             return Err("The message couldn't be saved.".into());
         }
         // A process started with another model or mode is ended: the next one
@@ -386,6 +390,9 @@ impl Service {
             Err(err) => {
                 let undone = self.store.delete_item(item.id);
                 self.check(undone);
+                if held {
+                    self.change_thread(thread, |known| known.held = true);
+                }
                 return Err(start_failed(&err));
             }
         };
@@ -395,7 +402,6 @@ impl Service {
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
-        live.held = false;
         live.stopping = false;
         // A session that waits to start is handed the message when it does.
         if started {

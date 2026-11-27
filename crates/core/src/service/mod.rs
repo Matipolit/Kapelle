@@ -311,6 +311,7 @@ impl Service {
 
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut internal = self.internal_events.take().expect("run is called once");
+        self.restore_pc_jobs();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();

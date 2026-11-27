@@ -276,7 +276,7 @@ fn json<T: Serialize + ?Sized>(value: &T) -> StoreResult<String> {
 mod tests {
     use super::*;
     use crate::model::tests::thread_at;
-    use crate::model::{ItemBody, ModelInfo, PermissionMode, Ts};
+    use crate::model::{ItemBody, ModelInfo, PcJob, PermissionMode, Ts};
 
     fn project(at: Ts) -> Project {
         Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at, color: None, scratch: false, profile: None }
@@ -367,6 +367,20 @@ mod tests {
         body.as_object_mut().unwrap().remove("imported");
         let read: Thread = serde_json::from_value(body).unwrap();
         assert_eq!((read.imported, read.fork_session), (None, false));
+    }
+
+    #[test]
+    fn a_thread_from_before_reads_without_the_new_fields() {
+        let body = serde_json::to_value(thread_at(1)).unwrap();
+        assert!(body.get("pcJobs").is_none() && body.get("held").is_none(), "{body}");
+        let read: Thread = serde_json::from_value(body).unwrap();
+        assert_eq!((read.pc_jobs, read.held), (Vec::new(), false));
+        // With them, they are written and read back.
+        let job = PcJob { id: Id::new(), label: "train".into(), command: "make train".into(), started_at: 5, ended: true };
+        let thread = Thread { pc_jobs: vec![job], held: true, ..thread_at(1) };
+        let body = serde_json::to_value(&thread).unwrap();
+        assert_eq!((body["pcJobs"][0]["ended"].as_bool(), body["held"].as_bool()), (Some(true), Some(true)), "{body}");
+        assert_eq!(serde_json::from_value::<Thread>(body).unwrap(), thread);
     }
 
     #[test]

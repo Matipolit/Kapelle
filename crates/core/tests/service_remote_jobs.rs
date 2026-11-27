@@ -480,3 +480,138 @@ fn a_job_whose_thread_is_deleted_is_forgotten() {
     assert_eq!(user_texts(&s.h.log()), ["Work."]);
     assert!(!s.h.history().iter().any(|e| matches!(e, Event::Problem { .. })));
 }
+
+/// How many notes the open thread was given so far.
+fn notes(h: &Harness) -> usize {
+    h.history().iter().filter(|e| added(e, |body| matches!(body, ItemBody::JobNote { .. }))).count()
+}
+
+#[test]
+fn jobs_survive_a_restart() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.restart();
+    // Known from the start.
+    let first = s.h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let Event::Sidebar { threads, .. } = first else { unreachable!() };
+    let restored = threads.into_iter().find(|view| view.thread.id == thread).expect("the thread is in the sidebar");
+    assert_eq!((restored.state, restored.jobs_running), (ThreadState::Working, 1));
+    assert_eq!(restored.thread.pc_jobs.len(), 1);
+    assert_eq!((restored.thread.pc_jobs[0].id, restored.thread.pc_jobs[0].ended), (job, false));
+    // The PC is reached for them, with nothing asked of it.
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    let done = s.h.wait_thread(thread, |view| view.jobs_running == 0 && !view.turn_running);
+    assert!(done.thread.pc_jobs.is_empty());
+}
+
+#[test]
+fn a_job_that_ended_while_kapelle_was_closed_is_noted() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.stop();
+    s.go();
+    eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    // Once.
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn a_stopped_thread_stays_held_after_a_restart() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.h.send(Command::Stop { thread });
+    s.h.wait(|e| added(e, |body| matches!(body, ItemBody::Notice { text, .. } if text == "Stopped.")));
+    s.h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1 && view.thread.held);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert!(queue[0].held && queue[0].note.is_some(), "{queue:?}");
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn quitting_mid_turn_holds_the_thread() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.h.wait_thread(thread, |view| view.turn_running && view.jobs_running == 1);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert!(queue[0].held && queue[0].note.is_some(), "{queue:?}");
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn restart_with_the_pc_away_notes_once_after_reconnect() {
+    let (mut s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    gate.close();
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    // It ends while the PC can't be reached.
+    s.go();
+    eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.h.settle(Duration::from_millis(300));
+    assert!(!s.noted());
+    assert_eq!(view(&s.h, thread).jobs_running, 1);
+    gate.open();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn a_note_being_put_together_survives_a_restart() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    client.start_bash(5, json!({ "command": WAIT_FOR_GO, "description": "wait" }));
+    eventually("the command runs on the PC", || s.pc_jobs().iter().any(|job| job.status == JobStatus::Running));
+    client.cancel(5);
+    client.ping(6);
+    s.approve(thread, approval);
+    s.go();
+    // Quit while its note gathers jobs: the note is still owed.
+    let noting = s.h.wait_thread(thread, |view| view.thread.pc_jobs.iter().any(|job| job.ended));
+    let job = noting.thread.pc_jobs[0].id;
+    assert!(s.pc_job(job).foreground);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty());
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}

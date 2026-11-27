@@ -82,7 +82,7 @@ impl Service {
             return;
         }
         let live = self.live.get(&thread);
-        let held = live.is_some_and(|live| live.held || live.failed);
+        let held = self.threads.get(&thread).is_some_and(|known| known.held) || live.is_some_and(|live| live.failed);
         let busy = live.is_some_and(|live| live.turn_running);
         let message = QueuedMessage { id: Id::new(), thread, text, held, created_at: self.clock.now(), note: Some(title) };
         if held || busy {
@@ -138,8 +138,8 @@ impl Service {
     /// What waits for a thread's agent waits for the user from now on, and what comes for it by
     /// itself, until the next message.
     pub(super) fn hold_queue(&mut self, thread: Id) {
-        if let Some(live) = self.live.get_mut(&thread) {
-            live.held = true;
+        if self.threads.get(&thread).is_some_and(|known| !known.held) {
+            self.change_thread(thread, |known| known.held = true);
         }
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
         let mut changed = false;

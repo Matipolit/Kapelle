@@ -7,6 +7,10 @@
 //! What is known of the jobs comes from three places: the answer to each Bash call (which says how
 //! its job stands), the machine's word when a job ends, and its list of jobs each time it connects,
 //! for the jobs that ended while it was away.
+//!
+//! Each thread keeps its jobs, and those it is still to be told of, in its own row
+//! (`Thread::pc_jobs`), so that they outlive a restart: Kapelle tracks them again as it starts, and
+//! reaches their machines to learn which ended meanwhile.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -15,7 +19,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
-use crate::model::{Id, Ts};
+use crate::model::{Id, PcJob, Ts};
 use crate::remote::wire::{CallId, JobId, JobInfo, JobStatus, Outcome, Reply, Request};
 
 /// Jobs that end this close to the first one share its note.
@@ -54,6 +58,8 @@ struct Running {
     thread: Id,
     machine: String,
     info: JobInfo,
+    /// Kapelle was putting its note together when it last ended: its note is still owed.
+    ended: bool,
 }
 
 /// The jobs a thread is about to be told of.
@@ -157,7 +163,7 @@ impl Service {
             return;
         }
         let Some(machine) = self.machine_of(thread) else { return };
-        self.remote_jobs.running.insert(info.id, Running { thread, machine, info });
+        self.remote_jobs.running.insert(info.id, Running { thread, machine, info, ended: false });
         self.count_jobs(thread);
     }
 
@@ -172,12 +178,15 @@ impl Service {
             ended.pop_front();
         }
         ended.push_back(info.id);
-        if let Some(running) = self.remote_jobs.running.remove(&info.id) {
-            self.count_jobs(running.thread);
-        }
-        // A foreground command's end is its call's answer.
-        if let Some(thread) = info.thread.filter(|_| !info.foreground) {
+        let running = self.remote_jobs.running.remove(&info.id);
+        // A foreground command's end is its call's answer; but not if its note was owed before a
+        // restart.
+        let owed = running.as_ref().is_some_and(|running| running.ended);
+        if let Some(thread) = info.thread.filter(|_| !info.foreground || owed) {
             self.note_due(thread, machine, info);
+        }
+        if let Some(running) = running {
+            self.count_jobs(running.thread);
         }
     }
 
@@ -189,8 +198,63 @@ impl Service {
         } else if let Some(live) = self.live.get_mut(&thread) {
             live.pc_jobs = 0;
         }
+        self.save_pc_jobs(thread);
         self.sidebar_dirty = true;
         self.emit_machines();
+    }
+
+    /// Writes down `thread`'s jobs: those running, and those in the note being put together.
+    fn save_pc_jobs(&mut self, thread: Id) {
+        let Some(known) = self.threads.get(&thread) else { return };
+        let job = |info: &JobInfo, ended| PcJob { id: info.id, label: info.label.clone(), command: info.command.clone(), started_at: info.started_at, ended };
+        let running = self.remote_jobs.running.values().filter(|running| running.thread == thread);
+        let mut jobs: Vec<PcJob> = running.map(|running| job(&running.info, running.ended)).collect();
+        if let Some(note) = self.remote_jobs.notes.get(&thread) {
+            jobs.extend(note.jobs.iter().map(|ended| job(&ended.info, true)));
+        }
+        jobs.sort_by_key(|job| (job.started_at, job.id));
+        if known.pc_jobs != jobs {
+            self.change_thread(thread, |known| known.pc_jobs = jobs);
+        }
+    }
+
+    /// Kapelle starts: the jobs its threads had on other machines when it last ended are tracked
+    /// again, those whose note was being put together too, and each of their machines is reached
+    /// at once. Its list of jobs says which ended meanwhile, and they are told of as they would
+    /// have been.
+    pub(super) fn restore_pc_jobs(&mut self) {
+        let mut restored = Vec::new();
+        for thread in self.threads.values().filter(|thread| !thread.pc_jobs.is_empty()) {
+            let Some(machine) = self.machine_of(thread.id) else { continue };
+            let Some(project) = self.projects.iter().find(|project| project.id == thread.project) else { continue };
+            for job in &thread.pc_jobs {
+                let info = JobInfo {
+                    id: job.id,
+                    dir: project.path.to_string_lossy().into_owned(),
+                    command: job.command.clone(),
+                    label: job.label.clone(),
+                    thread: Some(thread.id),
+                    started_at: job.started_at,
+                    status: JobStatus::Running,
+                    output_bytes: 0,
+                    foreground: false,
+                };
+                restored.push(Running { thread: thread.id, machine: machine.clone(), info, ended: job.ended });
+            }
+        }
+        let mut machines: Vec<String> = Vec::new();
+        for running in restored {
+            self.live.entry(running.thread).or_default().pc_jobs += 1;
+            if !machines.contains(&running.machine) {
+                machines.push(running.machine.clone());
+            }
+            self.remote_jobs.running.insert(running.info.id, running);
+        }
+        for machine in machines {
+            if let Err(err) = self.link_named(&machine) {
+                log::warn!("couldn't reach {machine} for its jobs: {err}");
+            }
+        }
     }
 
     /// How many jobs the threads have running on the machine named `machine`.
@@ -224,6 +288,7 @@ impl Service {
         note.jobs.push(Ended { info, tail: None });
         let machine = note.machine.clone();
         self.noting(thread, true);
+        self.save_pc_jobs(thread);
         match self.link_named(&machine) {
             Ok(link) => {
                 let (call, outcome) = link.call(Request::ReadOutput { job, from, max: TAIL_BYTES as u32 });
@@ -277,6 +342,7 @@ impl Service {
         }
         let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
         let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
+        self.save_pc_jobs(thread);
         self.noting(thread, false);
         self.enqueue_note(thread, note_title(&jobs), note_text(&jobs));
     }
