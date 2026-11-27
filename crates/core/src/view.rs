@@ -810,6 +810,30 @@ pub fn machine_away(machine: &MachineView) -> bool {
     machine.refused || (machine.linked && !machine.connected && machine.reason.as_deref().is_some_and(|reason| !reason.is_empty()))
 }
 
+/// What to ask before quitting; "" when nothing would be lost. Quitting
+/// stops the threads that work, but not one whose only work is its jobs on
+/// another machine; the commands running on other machines, jobs or calls
+/// waited for, run on, and are named by machine.
+pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
+    let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
+    let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view)).count();
+    let mut sentences = Vec::new();
+    match stopped {
+        0 => {}
+        1 => sentences.push("A thread is still working. Quitting stops it; you can continue it later.".to_owned()),
+        n => sentences.push(format!("{n} threads are still working. Quitting stops them; you can continue them later.")),
+    }
+    let running: Vec<(u32, &str)> =
+        machines.iter().map(|machine| (machine.jobs_running + machine.calls_running, machine.name.as_str())).filter(|(count, _)| *count > 0).collect();
+    if let [(count, name), rest @ ..] = running.as_slice() {
+        let keep = if *count == 1 { "command keeps" } else { "commands keep" };
+        let others: String = rest.iter().map(|(count, name)| format!(", {count} on {name}")).collect();
+        sentences.push(format!("{count} {keep} running on {name}{others}."));
+        sentences.push("Their threads are told when they end, once Kapelle runs again.".to_owned());
+    }
+    sentences.join(" ")
+}
+
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away. Scratch is left out while it has no
@@ -1679,6 +1703,38 @@ mod tests {
             details,
             [("a turn", ""), ("here", ""), ("jobs and a question", ""), ("jobs and a turn", ""), ("jobs only", "running on PC")]
         );
+    }
+
+    #[test]
+    fn quit_question_names_pc_commands() {
+        let (pc, lab) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", 2) };
+        let working = |title: &str, jobs: u32, turn: bool, needs_user: bool| ThreadView {
+            jobs_running: jobs,
+            turn_running: turn,
+            ..thread(&render, title, 1, ThreadState::Working, needs_user)
+        };
+        let (jobs_only, turn, asking) = (working("jobs only", 3, false, false), working("a turn", 0, true, false), working("a question", 1, false, true));
+        let resting = thread(&render, "done", 1, ThreadState::Active, false);
+        // PC's three: two jobs, and a command a turn waits for.
+        let (on_pc, on_lab) = (MachineView { jobs_running: 2, calls_running: 1, ..machine("PC", pc) }, MachineView { jobs_running: 1, ..machine("Lab", lab) });
+        let machines = [on_pc.clone(), machine("Idle", Id::new()), on_lab.clone()];
+        let after = " Their threads are told when they end, once Kapelle runs again.";
+        assert_eq!(
+            quit_question(&[jobs_only.clone(), turn.clone(), resting.clone()], &machines),
+            format!("A thread is still working. Quitting stops it; you can continue it later. 3 commands keep running on PC, 1 on Lab.{after}")
+        );
+        // Only jobs on a PC: nothing is stopped.
+        assert_eq!(quit_question(&[jobs_only.clone(), resting.clone()], &machines[..2]), format!("3 commands keep running on PC.{after}"));
+        assert_eq!(quit_question(std::slice::from_ref(&jobs_only), &[on_lab.clone(), on_pc]), format!("1 command keeps running on Lab, 3 on PC.{after}"));
+        // A thread asking the user, jobs or not, is stopped; as are several.
+        assert_eq!(
+            quit_question(&[asking, turn, jobs_only.clone()], &[machine("PC", pc)]),
+            "2 threads are still working. Quitting stops them; you can continue them later."
+        );
+        // Nothing to lose: no question.
+        assert_eq!(quit_question(&[resting], &[machine("PC", pc)]), "");
+        assert_eq!(quit_question(&[], &[]), "");
     }
 
     #[test]

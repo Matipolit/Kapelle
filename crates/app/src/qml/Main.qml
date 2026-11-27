@@ -183,7 +183,7 @@ Kirigami.ApplicationWindow {
     }
 
     onClosing: close => {
-        if (window.session.workingCount > 0) {
+        if (window.session.quitQuestion !== "") {
             close.accepted = false
             quitPrompt.open()
         }
@@ -205,10 +205,9 @@ Kirigami.ApplicationWindow {
     Kirigami.PromptDialog {
         id: quitPrompt
 
-        readonly property int working: window.session.workingCount
-
         title: "Quit Kapelle?"
-        subtitle: (working === 1 ? "A thread is" : working + " threads are") + " still working. Quitting stops " + (working === 1 ? "it" : "them") + "; you can continue " + (working === 1 ? "it" : "them") + " later."
+        // What quitting stops, and what it leaves running on other machines.
+        subtitle: window.session.quitQuestion
         standardButtons: Kirigami.Dialog.NoButton
         customFooterActions: [
             Kirigami.Action {

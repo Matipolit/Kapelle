@@ -381,6 +381,9 @@ pub struct Session {
     title_model: Value,
     /// How many threads are working now.
     working_count: i32,
+    /// What to ask before quitting (`view::quit_question`); empty when
+    /// nothing would be lost.
+    quit_question: String,
     /// How many threads wait for the user: a question or a permission prompt.
     waiting_count: i32,
     /// The sidebar put away by the user.
@@ -413,6 +416,8 @@ pub struct Session {
     /// Why it couldn't be read.
     reader_message: String,
     reader_text: String,
+    /// The file is on another machine: no app here can open it.
+    reader_remote: bool,
     /// The chat's text size in points; 0 for the system's.
     text_size: i32,
     /// How much of its model's context the open thread fills, in tokens;
@@ -480,6 +485,7 @@ impl Session {
     qproperty!("permissionMode", Member = permission_mode, Notify = options_changed);
     qproperty!("titleModel", Member = title_model, Notify = settings_changed);
     qproperty!("workingCount", Member = working_count, Notify = counts_changed);
+    qproperty!("quitQuestion", Member = quit_question, Notify = counts_changed);
     qproperty!("waitingCount", Member = waiting_count, Notify = counts_changed);
     qproperty!("sidebarHidden", Member = sidebar_hidden, Notify = layout_changed);
     qproperty!("sidebarWidth", Member = sidebar_width, Notify = layout_changed);
@@ -496,6 +502,7 @@ impl Session {
     qproperty!("readerState", Member = reader_state, Notify = reader_changed);
     qproperty!("readerMessage", Member = reader_message, Notify = reader_changed);
     qproperty!("readerText", Member = reader_text, Notify = reader_changed);
+    qproperty!("readerRemote", Member = reader_remote, Notify = reader_changed);
     qproperty!("textSize", Member = text_size, Notify = settings_changed);
     qproperty!("contextUsed", Member = context_used, Notify = context_changed);
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
@@ -973,9 +980,10 @@ impl Ui {
                 }
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
-                if self.reading.borrow().as_ref().is_none_or(|(asked, ..)| *asked != request) {
+                let Some(project) = self.reading.borrow().as_ref().filter(|(asked, ..)| *asked == request).map(|(_, project, _)| *project) else {
                     return;
-                }
+                };
+                let remote = self.on_another_machine(project);
                 {
                     let mut reader = self.reader.borrow_mut();
                     reader.stage(rows.into_iter().enumerate().map(|(index, row)| ReaderItem::new(index, row)).collect());
@@ -986,6 +994,7 @@ impl Ui {
                 session.reader_path = path.display().to_string();
                 session.reader_line = line.map_or(0, |line| line as i32);
                 session.reader_markdown = markdown;
+                session.reader_remote = remote;
                 session.reader_message.clear();
                 session.reader_text.clear();
                 session.reader_state = match body {
@@ -1312,6 +1321,16 @@ impl Ui {
         self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
     }
 
+    /// Whether `project` is on another machine than this computer: unless
+    /// this computer is known, one with a machine in the settings.
+    fn on_another_machine(&self, project: Id) -> bool {
+        let Some(machine) = self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.machine) else { return false };
+        match self.here() {
+            Some(here) => machine != here,
+            None => self.machines.borrow().iter().any(|known| known.id == Some(machine)),
+        }
+    }
+
     /// The machines other than this computer that Kapelle knows the id of:
     /// those a project can be on.
     fn other_machines(&self) -> Vec<MachineView> {
@@ -1423,11 +1442,13 @@ impl Ui {
         }
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
         let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
+        let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
-        if session.working_count != working || session.waiting_count != waiting {
+        if session.working_count != working || session.waiting_count != waiting || session.quit_question != question {
             session.working_count = working;
             session.waiting_count = waiting;
+            session.quit_question = question;
             session.counts_changed();
         }
     }
@@ -3072,6 +3093,47 @@ mod tests {
         assert_eq!(shown[1]["lingering"], Value::Null);
         assert_eq!(shown[2]["projects"], json!([]));
         assert_eq!(shown.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_quit_question_follows_the_threads_and_the_machines() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let jobs = ThreadView { state: ThreadState::Working, jobs_running: 2, ..profile_thread(&render, "train", false) };
+        let turn = ThreadView { state: ThreadState::Working, turn_running: true, ..profile_thread(&render, "fix", false) };
+        ui.service_event(sidebar_with(&[&render], &[&jobs]));
+        assert_eq!(ui.session.borrow().quit_question, "");
+        ui.service_event(Event::Machines { machines: vec![MachineView { jobs_running: 2, ..machine("PC", Some(pc)) }] });
+        assert_eq!(ui.session.borrow().quit_question, "2 commands keep running on PC. Their threads are told when they end, once Kapelle runs again.");
+        ui.service_event(sidebar_with(&[&render], &[&jobs, &turn]));
+        assert!(ui.session.borrow().quit_question.starts_with("A thread is still working. Quitting stops it; you can continue it later. 2 commands"));
+    }
+
+    #[test]
+    fn a_file_on_another_machine_isnt_opened_in_another_app() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        // The reader's answer for `project`: whether it is on another machine.
+        let read = |project: &Project| {
+            let request = Id::new();
+            *ui.reading.borrow_mut() = Some((request, project.id, "notes.md".into()));
+            let (path, display) = (PathBuf::from("/w/notes.md"), "notes.md".to_owned());
+            ui.handle(UiEvent::File { request, path, display, line: None, markdown: false, body: FileBody::Missing, rows: Vec::new() });
+            ui.session.borrow().reader_remote
+        };
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert!(read(&render));
+        assert!(!read(&local));
+        // Before Scratch is made, this computer isn't known: a machine in the settings is another.
+        ui.service_event(Event::Sidebar { projects: vec![render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert!(!read(&render));
+        ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc))] });
+        assert!(read(&render));
+        assert!(!read(&local));
     }
 
     #[test]
