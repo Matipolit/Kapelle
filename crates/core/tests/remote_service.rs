@@ -323,7 +323,7 @@ async fn read_output_past_the_end_gives_the_size() {
                 }
             }
         };
-        let output = |from: u64, bytes: &[u8], size: u64| Outcome::Done(Reply::Output { from, bytes: bytes.to_vec().into(), ended: true, size });
+        let output = |from: u64, bytes: &[u8], size: u64| Outcome::Done(Reply::Output { from, bytes: bytes.to_vec().into(), ended: true, size: Some(size) });
         // Once the job has ended.
         let deadline = Instant::now() + Duration::from_secs(5);
         while read(0, 100).await != output(0, b"abcdef", 6) {
