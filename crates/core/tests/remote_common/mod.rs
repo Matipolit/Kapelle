@@ -22,7 +22,7 @@ use kapelle_core::remote::frame::{read_frame, write_frame};
 use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
-use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, Request, ToLaptop, ToPc, decode, encode};
+use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, Reply, Request, ToLaptop, ToPc, decode, encode};
 use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
@@ -665,5 +665,59 @@ impl Dial for Flaky {
             return Box::pin(async { Err(io::Error::other(UNREACHABLE)) });
         }
         self.inner.dial()
+    }
+}
+
+/// Reaches the PC through `inner`, as a PC older than the size of a job's output answers: its
+/// answers to `ReadOutput` don't say it.
+pub struct Older {
+    inner: Arc<dyn Dial>,
+}
+
+impl Older {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Older> {
+        Arc::new(Older { inner })
+    }
+
+    pub fn dialer(self: &Arc<Older>) -> Dialer {
+        let older = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(older.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Older {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let dialing = self.inner.dial();
+        Box::pin(async move {
+            let (mut from_pc, mut to_pc) = dialing.await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut far_read, mut far_write) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut far_read, &mut to_pc).await;
+            });
+            tokio::spawn(async move {
+                while let Ok(Some(body)) = read_frame(&mut from_pc).await {
+                    // With no size, it is written as the older PC writes it.
+                    let body = match decode::<ToLaptop>(&body) {
+                        Ok(Decoded::Message(ToLaptop::Result { call, outcome: Outcome::Done(Reply::Output { from, bytes, ended, .. }) })) => {
+                            encode(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::Output { from, bytes, ended, size: None }) })
+                        }
+                        _ => body,
+                    };
+                    if write_frame(&mut far_write, &body).await.is_err() {
+                        return;
+                    }
+                }
+                // The PC's end is gone: so is the laptop's, as through a real connection.
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut far_write).await;
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
     }
 }

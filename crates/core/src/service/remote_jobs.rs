@@ -518,12 +518,22 @@ impl Service {
 
     /// How long `job`'s output is, asked by `call` to watch it: it is watched from its last
     /// `SHOWN_BYTES`. If it can't be said, it isn't, and the window is told why.
+    ///
+    /// A PC older than the question doesn't say: what it last listed the job as having written is
+    /// the least it is. Knowing nothing, the output isn't shown: all of it would cross.
     pub(super) fn output_sized(&mut self, job: JobId, call: CallId, outcome: Option<Outcome>) {
-        let Some(watch) = self.remote_jobs.watched.get_mut(&job).filter(|watch| watch.sizing == Some(call)) else { return };
+        let Some(watch) = self.remote_jobs.watched.get(&job).filter(|watch| watch.sizing == Some(call)) else { return };
         let machine = watch.machine.clone();
         match outcome {
             Some(Outcome::Done(Reply::Output { size, .. })) => {
-                watch.sizing = None;
+                let listed = self.remote_jobs.running.get(&job).map(|running| running.info.output_bytes).filter(|written| *written > 0);
+                let Some(size) = size.or(listed) else {
+                    self.remote_jobs.watched.remove(&job);
+                    return self.emit(Event::Problem { message: format!("Update Kapelle on {machine} to see a job's output.") });
+                };
+                if let Some(watch) = self.remote_jobs.watched.get_mut(&job) {
+                    watch.sizing = None;
+                }
                 match self.link_named(&machine) {
                     Ok(link) => link.watch(job, size.saturating_sub(SHOWN_BYTES)),
                     Err(message) => {
@@ -634,7 +644,12 @@ impl Service {
             let owed = !known && info.foreground && self.remote_jobs.owed_calls.get(&thread).is_some_and(|sent_at| info.started_at >= sent_at - CLOCKS_DIFFER);
             match info.status {
                 JobStatus::Running if !known && (!info.foreground || owed) => self.pc_job_running(thread, info),
-                JobStatus::Running => {}
+                // What it has written so far: the least its output is, for a PC that can't say.
+                JobStatus::Running => {
+                    if let Some(running) = self.remote_jobs.running.get_mut(&info.id) {
+                        running.info.output_bytes = running.info.output_bytes.max(info.output_bytes);
+                    }
+                }
                 // It ended while the machine was away.
                 _ if known => self.pc_job_ended(machine, info),
                 // It ended while Kapelle was closed.
@@ -663,6 +678,7 @@ impl Service {
         for job in listing.before.into_iter().filter(|job| !listing.seen.contains(job)) {
             if let Some(running) = self.remote_jobs.running.remove(&job) {
                 log::warn!("{machine} no longer knows job {job}");
+                self.unwatch(job);
                 self.count_jobs(running.thread);
             }
         }

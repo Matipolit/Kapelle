@@ -18,7 +18,7 @@ use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
 use kapelle_core::service::agent_note;
-use remote_common::{Gate, MACHINE, Pc};
+use remote_common::{Gate, MACHINE, Older, Pc};
 use serde_json::{Value, json};
 
 /// What the background jobs here run: they wait for `go` in the project's folder, then write 30 lines.
@@ -49,6 +49,14 @@ impl Setup {
         let pc = Pc::start(MACHINE);
         let gate = Gate::new(&pc);
         let h = Harness::with_config("pc_jobs", config(), gate.dialer());
+        (Setup::with(pc, h), gate)
+    }
+
+    /// Reached through `gate`, as a PC older than the size of a job's output answers.
+    fn older() -> (Setup, Arc<Gate>) {
+        let pc = Pc::start(MACHINE);
+        let gate = Gate::new(&pc);
+        let h = Harness::with_config("pc_jobs", config(), Older::new(gate.clone()).dialer());
         (Setup::with(pc, h), gate)
     }
 
@@ -863,4 +871,70 @@ fn a_watch_ends_when_another_thread_is_opened() {
         std::fs::write(s.folder.join(name), "").unwrap();
     }
     s.note();
+}
+
+#[test]
+fn an_older_pc_shows_the_end_of_what_it_last_listed() {
+    let (s, gate) = Setup::older();
+    let (thread, approval, mut client) = s.begin();
+    let big = "head -c 200000 /dev/zero | tr '\\0' a; printf '\\nthe last line\\n'; touch written; \
+        until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
+    let job = client.background(2, "big", big);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("written").exists());
+    // Listed again on connecting: with what it has written so far.
+    gate.cut.cut();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.settle(Duration::from_millis(500));
+    // The PC doesn't say how long the output is: it is shown from the end of what it listed.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    let mut output = vec![b'a'; 200_000];
+    output.extend_from_slice(b"\nthe last line\n");
+    let tail = String::from_utf8_lossy(&output[output.len() - 64 * 1024..]).into_owned();
+    assert_eq!(shown_until(&s.h, job, &tail), tail);
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), tail);
+    s.go();
+    s.note();
+}
+
+#[test]
+fn an_older_pc_that_says_nothing_of_the_output_shows_none() {
+    let (s, _gate) = Setup::older();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    // Nothing is known of its output: all of it would cross.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    s.h.wait(|e| matches!(e, Event::Problem { message } if message == "Update Kapelle on PC to see a job's output."));
+    s.go();
+    s.note();
+    assert_eq!(shown(&s.h, job), "");
+}
+
+#[test]
+fn a_watch_ends_when_the_pc_no_longer_knows_the_job() {
+    let (s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    // Its record goes while the laptop is away.
+    gate.close();
+    gate.cut.cut();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    JobStore::open(&s.pc.paths.remote_database()).unwrap().forget_job(job).unwrap();
+    gate.open();
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    // What it writes from then on isn't shown.
+    s.go();
+    eventually("the job writes more", || s.folder.join("two").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    for name in ["again", "end"] {
+        std::fs::write(s.folder.join(name), "").unwrap();
+    }
 }

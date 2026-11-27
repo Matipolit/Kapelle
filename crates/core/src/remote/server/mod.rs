@@ -540,7 +540,7 @@ impl Server {
                 });
             }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
-                Ok((bytes, ended, size)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended, size }),
+                Ok((bytes, ended, size)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended, size: Some(size) }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     Outcome::Failed { message: "The PC no longer has this job's output (finished jobs' output is kept 7 days, and 1 GB of it at most).".into() }
                 }
