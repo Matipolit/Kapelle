@@ -270,6 +270,10 @@ ColumnLayout {
                         onEditRequested: text => root.editRequested(text)
                     }
                 }
+                DelegateChoice {
+                    roleValue: "jobNote"
+                    Rows.JobNoteRow {}
+                }
                 // Errors and notices.
                 DelegateChoice {
                     Rows.NoteRow {}

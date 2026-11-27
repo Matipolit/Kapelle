@@ -190,6 +190,18 @@ ColumnLayout {
         }
     }
 
+    // What the agent runs on the machine the project is on, until it ends.
+    PcJobs {
+        Layout.fillWidth: true
+        jobs: root.session.pcJobs ?? []
+        outputs: root.session.jobOutputs ?? ({})
+        machine: root.session.threadMachine
+        away: root.session.threadMachineAway
+        since: root.session.threadMachineSince
+        onStopRequested: job => Backend.stopJob(job)
+        onWatchRequested: (job, watch) => Backend.watchJob(job, watch)
+    }
+
     // What the agent runs in the background, until it ends: one line each.
     ColumnLayout {
         id: running
