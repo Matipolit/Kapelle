@@ -703,3 +703,71 @@ fn folders_on_a_refused_machine_say_why() {
     let request = ask_folders(&h, "Lab", "");
     assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No machine is named Lab in Kapelle's settings.".into())));
 }
+
+#[test]
+fn test_dials_a_machine_waiting_to_try_again() {
+    let pc = Pc::start(MACHINE);
+    let flaky = Flaky::new(Cut::new(&pc.paths));
+    flaky.set_down(true);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), flaky.dialer());
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    machines(&h, |m| m[0].reason.as_deref() == Some(UNREACHABLE));
+    // Two more failures: the next try is seconds away.
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(100));
+        h.send(Command::ReconnectMachine { name: "PC".into() });
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    flaky.set_down(false);
+    let asked = std::time::Instant::now();
+    h.send(Command::TestMachine { name: "PC".into() });
+    let (check, problem) = tested(&h, "PC");
+    assert_eq!((check.map(|check| check.id), problem), (Some(MACHINE), None));
+    assert!(asked.elapsed() < Duration::from_secs(1), "answered after {:?}, at the end of the wait", asked.elapsed());
+}
+
+/// Reaches the PC by `pc` at once, and by `pc2` through `gate`.
+fn two_ways(pc: &Pc, gate: &Arc<Gate>) -> Dialer {
+    let (cut, gate) = (Cut::new(&pc.paths), gate.clone());
+    Arc::new(move |machine: &MachineConfig, _ssh_command: &str| match machine.ssh.as_str() {
+        "pc" => Ok(cut.clone() as Arc<dyn Dial>),
+        "pc2" => Ok(gate.clone() as Arc<dyn Dial>),
+        other => Err(format!("no way to {other}")),
+    })
+}
+
+#[test]
+fn a_new_destination_shows_as_not_connected_yet() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), two_ways(&pc, &gate));
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    let up = machines(&h, |m| connected(m, "PC"));
+    h.clock.advance(Duration::from_secs(60));
+    let edited = h.clock.now();
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
+    let moved = machines(&h, |m| m[0].ssh == "pc2");
+    assert_eq!((moved[0].connected, moved[0].refused, moved[0].reason.as_deref(), moved[0].linked), (false, false, None, true));
+    assert!(moved[0].since >= edited && moved[0].since > up[0].since, "{moved:?}");
+    gate.open();
+    machines(&h, |m| connected(m, "PC"));
+}
+
+#[test]
+fn a_refused_machine_given_a_new_destination_is_no_longer_shown_refused() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    gate.close();
+    let before = Id::new();
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc", "id": before }])), two_ways(&pc, &gate));
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    machines(&h, |m| m[0].refused);
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
+    let moved = machines(&h, |m| m[0].ssh == "pc2");
+    assert_eq!((moved[0].connected, moved[0].refused, moved[0].reason.as_deref()), (false, false, None));
+    // What the new way finds: here, the same other computer, refused again.
+    gate.open();
+    let again = machines(&h, |m| m[0].refused);
+    assert_eq!((again[0].reason.as_deref(), again[0].id), (Some(ANOTHER), Some(before)));
+}
