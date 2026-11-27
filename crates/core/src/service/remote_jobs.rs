@@ -10,7 +10,9 @@
 //!
 //! Each thread keeps its jobs, and those it is still to be told of, in its own row
 //! (`Thread::pc_jobs`), so that they outlive a restart: Kapelle tracks them again as it starts, and
-//! reaches their machines to learn which ended meanwhile.
+//! reaches their machines to learn which ended meanwhile. The commands whose answer it was waiting
+//! for when it quit are kept too (`Thread::pc_calls`): no call waits for them after a restart, so
+//! the machine's first list of jobs makes them the thread's jobs, told of when they end.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -19,7 +21,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
-use crate::model::{Id, PcJob, Ts};
+use crate::model::{Id, PcCall, PcJob, Ts};
 use crate::remote::wire::{CallId, JobId, JobInfo, JobStatus, Outcome, Reply, Request};
 
 /// Jobs that end this close to the first one share its note.
@@ -32,6 +34,9 @@ const TAIL_BYTES: u64 = 64 * 1024;
 const ENDED_KEPT: usize = 64;
 /// The `kapelle` tool whose calls are commands.
 const BASH: &str = "Bash";
+/// How much earlier than its call was sent, by this computer's clock, a command may have started
+/// by its machine's: the two clocks differ a little.
+const CLOCKS_DIFFER: Ts = 1_000;
 
 #[derive(Default)]
 pub(super) struct RemoteJobs {
@@ -45,6 +50,9 @@ pub(super) struct RemoteJobs {
     notes: HashMap<Id, Note>,
     /// Each machine's jobs, being listed since it connected.
     listings: HashMap<String, Listing>,
+    /// The threads that had commands waiting for their answer when Kapelle last quit, and when
+    /// the first was sent; until their machine's first list of jobs.
+    owed_calls: HashMap<Id, Ts>,
 }
 
 impl RemoteJobs {
@@ -67,13 +75,16 @@ struct Call {
     name: String,
     /// The user stopped the thread: how it ends isn't news.
     stopped: bool,
+    /// By this computer's clock.
+    sent_at: Ts,
 }
 
 struct Running {
     thread: Id,
     machine: String,
     info: JobInfo,
-    /// Kapelle was putting its note together when it last ended: its note is still owed.
+    /// It ended before Kapelle last quit, which was putting its note together: the note is still
+    /// owed, and it doesn't count as running.
     ended: bool,
 }
 
@@ -102,7 +113,7 @@ struct Listing {
 
 impl Service {
     pub(super) fn tool_call_started(&mut self, thread: Id, call: CallId, name: String) {
-        self.remote_jobs.calls.insert(call, Call { thread, name, stopped: false });
+        self.remote_jobs.calls.insert(call, Call { thread, name, stopped: false, sent_at: self.clock.now() });
         // Its machine was refused after the call was routed: it would wait for good.
         if let Some(machine) = self.machine_of(thread)
             && let Some(reason) = self.machine_refused(&machine).map(str::to_owned)
@@ -194,10 +205,9 @@ impl Service {
         }
         ended.push_back(info.id);
         let running = self.remote_jobs.running.remove(&info.id);
-        // A foreground command's end is its call's answer; but not if its note was owed before a
-        // restart.
-        let owed = running.as_ref().is_some_and(|running| running.ended);
-        if let Some(thread) = info.thread.filter(|_| !info.foreground || owed) {
+        // A foreground command's end is its call's answer; unless no call waits for it, since a
+        // restart: then it is tracked as a job.
+        if let Some(thread) = info.thread.filter(|_| !info.foreground || running.is_some()) {
             self.note_due(thread, machine, info);
         }
         if let Some(running) = running {
@@ -205,17 +215,28 @@ impl Service {
         }
     }
 
-    /// How many jobs each thread has running changed: the sidebar and the settings are told.
+    /// What `thread` has on other machines changed: it is written down, and the sidebar and the
+    /// settings are told.
     fn count_jobs(&mut self, thread: Id) {
-        let count = self.remote_jobs.running.values().filter(|running| running.thread == thread).count() as u32;
-        if count > 0 {
-            self.live.entry(thread).or_default().pc_jobs = count;
-        } else if let Some(live) = self.live.get_mut(&thread) {
-            live.pc_jobs = 0;
-        }
+        self.tally_jobs(thread);
         self.save_pc_jobs(thread);
         self.sidebar_dirty = true;
         self.emit_machines();
+    }
+
+    /// How many jobs `thread` has running, and whether it is owed a note: of jobs that ended and
+    /// are being put into one, or that ended before a restart and aren't listed yet. It is working
+    /// meanwhile.
+    fn tally_jobs(&mut self, thread: Id) {
+        let ours = self.remote_jobs.running.values().filter(|running| running.thread == thread);
+        let (count, ended) = ours.fold((0, false), |(count, ended), running| (count + u32::from(!running.ended), ended || running.ended));
+        let noting = ended || self.remote_jobs.notes.contains_key(&thread);
+        if count > 0 || noting {
+            let live = self.live.entry(thread).or_default();
+            (live.pc_jobs, live.noting) = (count, noting);
+        } else if let Some(live) = self.live.get_mut(&thread) {
+            (live.pc_jobs, live.noting) = (0, false);
+        }
     }
 
     /// Writes down `thread`'s jobs: those running, and those in the note being put together.
@@ -235,13 +256,18 @@ impl Service {
 
     /// Kapelle starts: the jobs its threads had on other machines when it last ended are tracked
     /// again, those whose note was being put together too, and each of their machines is reached
-    /// at once. Its list of jobs says which ended meanwhile, and they are told of as they would
-    /// have been.
+    /// at once, as are those of the commands it was waiting for. Its list of jobs says which ended
+    /// meanwhile, and they are told of as they would have been. A thread whose machine is gone
+    /// from the settings forgets what it had there.
     pub(super) fn restore_pc_jobs(&mut self) {
-        let mut restored = Vec::new();
-        for thread in self.threads.values().filter(|thread| !thread.pc_jobs.is_empty()) {
-            let Some(machine) = self.machine_of(thread.id) else { continue };
-            let Some(project) = self.projects.iter().find(|project| project.id == thread.project) else { continue };
+        let (mut restored, mut owed, mut lost, mut machines) = (Vec::new(), Vec::new(), Vec::new(), Vec::<String>::new());
+        for thread in self.threads.values().filter(|thread| !thread.pc_jobs.is_empty() || !thread.pc_calls.is_empty()) {
+            let project = self.projects.iter().find(|project| project.id == thread.project);
+            let machine = project.and_then(|project| self.config.machines.iter().find(|known| known.id == Some(project.machine)));
+            let (Some(project), Some(machine)) = (project, machine) else {
+                lost.push(thread.id);
+                continue;
+            };
             for job in &thread.pc_jobs {
                 let info = JobInfo {
                     id: job.id,
@@ -254,16 +280,29 @@ impl Service {
                     output_bytes: 0,
                     foreground: false,
                 };
-                restored.push(Running { thread: thread.id, machine: machine.clone(), info, ended: job.ended });
+                restored.push(Running { thread: thread.id, machine: machine.name.clone(), info, ended: job.ended });
+            }
+            if let Some(sent_at) = thread.pc_calls.iter().map(|call| call.sent_at).min() {
+                owed.push((thread.id, sent_at));
+            }
+            if !machines.contains(&machine.name) {
+                machines.push(machine.name.clone());
             }
         }
-        let mut machines: Vec<String> = Vec::new();
+        for thread in lost {
+            log::warn!("the machine of thread {thread} isn't in the settings any more, so its jobs there are forgotten");
+            self.change_thread(thread, |known| {
+                known.pc_jobs.clear();
+                known.pc_calls.clear();
+            });
+        }
+        self.remote_jobs.owed_calls.extend(owed);
+        let threads: HashSet<Id> = restored.iter().map(|running| running.thread).collect();
         for running in restored {
-            self.live.entry(running.thread).or_default().pc_jobs += 1;
-            if !machines.contains(&running.machine) {
-                machines.push(running.machine.clone());
-            }
             self.remote_jobs.running.insert(running.info.id, running);
+        }
+        for thread in threads {
+            self.tally_jobs(thread);
         }
         for machine in machines {
             if let Err(err) = self.link_named(&machine) {
@@ -272,14 +311,32 @@ impl Service {
         }
     }
 
+    /// Kapelle is quitting: the commands its threads are waiting for on other machines are written
+    /// down, to be told of when they end. Not those of a thread the user stopped: that isn't news.
+    pub(super) fn save_pc_calls(&mut self) {
+        let mut waiting: HashMap<Id, Vec<PcCall>> = HashMap::new();
+        for (id, call) in self.remote_jobs.calls.iter().filter(|(_, call)| call.name == BASH && !call.stopped) {
+            waiting.entry(call.thread).or_default().push(PcCall { call: *id, sent_at: call.sent_at });
+        }
+        for (thread, calls) in waiting {
+            // Those of before, not listed yet, stay.
+            let Some(known) = self.threads.get(&thread) else { continue };
+            let new: Vec<PcCall> = calls.into_iter().filter(|call| !known.pc_calls.contains(call)).collect();
+            if !new.is_empty() {
+                self.change_thread(thread, |known| known.pc_calls.extend(new));
+            }
+        }
+    }
+
     /// How many jobs the threads have running on the machine named `machine`.
     pub(super) fn jobs_running_on(&self, machine: &str) -> u32 {
-        self.remote_jobs.running.values().filter(|running| running.machine == machine).count() as u32
+        self.remote_jobs.running.values().filter(|running| running.machine == machine && !running.ended).count() as u32
     }
 
     /// `thread` is gone, and with it what is known of its jobs.
     pub(super) fn forget_jobs_of(&mut self, thread: Id) {
         self.remote_jobs.notes.remove(&thread);
+        self.remote_jobs.owed_calls.remove(&thread);
         let before = self.remote_jobs.running.len();
         self.remote_jobs.running.retain(|_, running| running.thread != thread);
         if self.remote_jobs.running.len() != before {
@@ -302,8 +359,7 @@ impl Service {
         let (job, from) = (info.id, info.output_bytes.saturating_sub(TAIL_BYTES));
         note.jobs.push(Ended { info, tail: None });
         let machine = note.machine.clone();
-        self.noting(thread, true);
-        self.save_pc_jobs(thread);
+        self.count_jobs(thread);
         match self.link_named(&machine) {
             Ok(link) => {
                 let (call, outcome) = link.call(Request::ReadOutput { job, from, max: TAIL_BYTES as u32 });
@@ -357,18 +413,8 @@ impl Service {
         }
         let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
         let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
-        self.save_pc_jobs(thread);
-        self.noting(thread, false);
+        self.count_jobs(thread);
         self.enqueue_note(thread, note_title(&jobs), note_text(&jobs));
-    }
-
-    /// Whether `thread` has a note being put together: it is working meanwhile.
-    fn noting(&mut self, thread: Id, noting: bool) {
-        let live = self.live.entry(thread).or_default();
-        if live.noting != noting {
-            live.noting = noting;
-            self.sidebar_dirty = true;
-        }
     }
 
     // ---- After connecting
@@ -378,14 +424,22 @@ impl Service {
     pub(super) fn list_jobs(&mut self, machine: &str) {
         let Ok(link) = self.link_named(machine) else { return };
         let ours: Vec<&Running> = self.remote_jobs.running.values().filter(|running| running.machine == machine).collect();
-        // Every job known here ended after it started, by the machine's own clock.
-        let since = ours.iter().map(|running| running.info.started_at).min().unwrap_or(Ts::MAX);
+        // Every job known here ended after it started, by the machine's own clock; a command
+        // waited for before a restart, after it was sent.
+        let owed = self.owed_calls_on(machine).into_iter().map(|(_, sent_at)| sent_at - CLOCKS_DIFFER);
+        let since = ours.iter().map(|running| running.info.started_at).chain(owed).min().unwrap_or(Ts::MAX);
         let before = ours.iter().map(|running| running.info.id).collect();
         let (call, outcome) = link.call(Request::ListJobs { ended_since: Some(since), page: Some(0) });
         self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
         if let Some(earlier) = self.remote_jobs.listings.insert(machine.to_owned(), Listing { call, since, page: 0, before, seen: HashSet::new() }) {
             link.cancel(earlier.call);
         }
+    }
+
+    /// The threads on the machine named `machine` that had commands waiting when Kapelle last
+    /// quit, and when the first was sent.
+    fn owed_calls_on(&self, machine: &str) -> Vec<(Id, Ts)> {
+        self.remote_jobs.owed_calls.iter().filter(|(thread, _)| self.machine_of(**thread).as_deref() == Some(machine)).map(|(thread, sent_at)| (*thread, *sent_at)).collect()
     }
 
     /// A page of the jobs on the machine named `machine`.
@@ -407,11 +461,18 @@ impl Service {
             }
             let Some(thread) = info.thread.filter(|thread| self.threads.contains_key(thread)) else { continue };
             let known = self.remote_jobs.running.contains_key(&info.id);
+            // A command Kapelle was waiting for when it quit: no call waits for it now.
+            let owed = !known && info.foreground && self.remote_jobs.owed_calls.get(&thread).is_some_and(|sent_at| info.started_at >= sent_at - CLOCKS_DIFFER);
             match info.status {
-                JobStatus::Running if !known && !info.foreground => self.pc_job_running(thread, info),
+                JobStatus::Running if !known && (!info.foreground || owed) => self.pc_job_running(thread, info),
                 JobStatus::Running => {}
                 // It ended while the machine was away.
                 _ if known => self.pc_job_ended(machine, info),
+                // It ended while Kapelle was closed.
+                _ if owed => {
+                    self.pc_job_running(thread, info.clone());
+                    self.pc_job_ended(machine, info);
+                }
                 _ => {}
             }
         }
@@ -424,6 +485,11 @@ impl Service {
             return self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
         }
         let Some(listing) = self.remote_jobs.listings.remove(machine) else { return };
+        // The commands waited for before a restart are its jobs now, or ended.
+        for (thread, _) in self.owed_calls_on(machine) {
+            self.remote_jobs.owed_calls.remove(&thread);
+            self.change_thread(thread, |known| known.pc_calls.clear());
+        }
         // Gone from the machine's records: nothing more will be heard of them.
         for job in listing.before.into_iter().filter(|job| !listing.seen.contains(job)) {
             if let Some(running) = self.remote_jobs.running.remove(&job) {

@@ -35,7 +35,7 @@ pub(super) struct Live {
     pub starting: Option<Starting>,
     /// Its jobs running on another machine.
     pub pc_jobs: u32,
-    /// A note that some of them ended is being put together.
+    /// A note that some of them ended is being put together, or is owed from before a restart.
     pub noting: bool,
 }
 
@@ -231,6 +231,7 @@ impl Service {
             fork_session: false,
             profile: if project.scratch { profile } else { None },
             pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
             held: false,
         });
         // A scratch chat works in a folder of its own, made with its first
