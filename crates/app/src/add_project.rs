@@ -1,6 +1,7 @@
 //! `kapelle --add-project <machine>:<path>`: a project on another machine, added from the command
-//! line until the window can (plan 3). A Kapelle running on the data is handed the request
-//! (`instance`); otherwise the service is started here, without a window, for as long as it takes.
+//! line, as on a computer reached over ssh with no window to add it in. A Kapelle running on the
+//! data is handed the request (`instance`); otherwise the service is started here, without a
+//! window, for as long as it takes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,10 +15,6 @@ use kapelle_core::protocol::{Command, Event};
 use kapelle_core::service::{Clock, ServiceConfig, SystemClock};
 
 use crate::instance;
-
-/// How long an add may take: a first ssh connection and the PC's service starting among it.
-/// The service itself waits as long as a machine neither answers nor refuses.
-const WAIT: Duration = Duration::from_secs(30);
 
 /// What `--add-project` was given: a machine's name in `config.json` and a folder's path there.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,9 +63,11 @@ pub fn profile_named(config_file: &Path, name: &str) -> Result<Id, String> {
     Err(format!("No profile named \"{name}\" in {file}; the profiles are: {}", names.join(", ")))
 }
 
-/// How long an add may take: 30 s, or `KAPELLE_ADD_PROJECT_SECS` (for tests).
-pub fn wait() -> Duration {
-    std::env::var("KAPELLE_ADD_PROJECT_SECS").ok().and_then(|secs| secs.parse().ok()).map_or(WAIT, Duration::from_secs)
+/// How long an add may take: as long as the service waits for the machine's answer (`ask_wait`),
+/// a first ssh connection and the PC's service starting among it; or `KAPELLE_ADD_PROJECT_SECS`
+/// (for tests).
+pub fn wait(ask_wait: Duration) -> Duration {
+    std::env::var("KAPELLE_ADD_PROJECT_SECS").ok().and_then(|secs| secs.parse().ok()).map_or(ask_wait, Duration::from_secs)
 }
 
 /// Tells from the service's events how the adds asked for went.
@@ -204,8 +203,9 @@ enum Input {
 }
 
 /// With no Kapelle running on the data: the service, started here while this holds the
-/// data's claim, asked to add the project (in `profile`, if given). Says what it added, or why not. Adds another
-/// Kapelle hands over meanwhile are done too, and logged; this ends when all are.
+/// data's claim, asked to add the project (in `profile`, if given). Says what it added, or why
+/// not. Adds another Kapelle hands over meanwhile are done too, and logged; this ends when all
+/// are.
 pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target, profile: Option<Id>) -> Result<String, String> {
     let (sent, inputs) = channel();
     let handed = sent.clone();
@@ -217,10 +217,10 @@ pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target
             log::warn!("another Kapelle was started on this data, but this one only adds a project and has no window; start it again once this one has ended");
         }
     });
+    let mut watch = Watch::new(wait(config.timings.ask_wait));
     let service = kapelle_core::service::spawn(config, Arc::new(move |event| {
         let _ = sent.send(Input::Event(event));
     }))?;
-    let mut watch = Watch::new(wait());
     // Noted before it is sent: what the service does after counts.
     let ask = |watch: &mut Watch, target: Target, profile: Option<Id>| {
         watch.asked(target.clone(), SystemClock.now());
@@ -289,6 +289,11 @@ mod tests {
         // More than a running Kapelle reads in a request.
         let err = parse(&format!("PC:/{}", "x".repeat(instance::LINE_MAX))).unwrap_err();
         assert!(err.contains("too long"), "{err}");
+    }
+
+    #[test]
+    fn an_add_waits_as_long_as_the_service_waits_for_the_machine() {
+        assert_eq!(wait(Duration::from_secs(35)), Duration::from_secs(35));
     }
 
     fn config_with_profiles(names: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Id>) {

@@ -665,10 +665,10 @@ async fn reconfigure_redials_and_keeps_calls() {
         let (_, result) = link.call(run_job(dir.path(), &format!("echo x >> {}; sleep 1; echo ok", count.display()), true));
         sleep(Duration::from_millis(100)).await;
         // Renamed alone: the connection stays.
-        link.reconfigure("Box".into(), None);
+        link.reconfigure("Box".into(), None, false);
         link.call(Request::Ping);
         // Reached another way: dialed at once, and the call goes on there.
-        link.reconfigure("Box".into(), Some(new.clone()));
+        link.reconfigure("Box".into(), Some(new.clone()), false);
         event_where(&mut events, connected).await;
         match timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome") {
             Outcome::Done(Reply::JobFinished { tail, .. }) => assert_eq!(tail.as_slice(), b"ok\n"),
@@ -696,8 +696,28 @@ async fn reconfigure_dials_a_refused_link_at_once() {
         let link = spawn_link(LinkConfig::new("PC", Id::new(), Some(MACHINE)), Cut::new(&other_paths), sender);
         assert!(matches!(event(&mut events).await, LinkEvent::Refused { .. }));
         let (_, result) = link.call(Request::Ping);
-        link.reconfigure("PC".into(), Some(Cut::new(&paths)));
+        link.reconfigure("PC".into(), Some(Cut::new(&paths)), false);
         assert_eq!(event(&mut events).await, LinkEvent::Connected { machine: MACHINE, kapelle: env!("CARGO_PKG_VERSION").into() });
+        assert_eq!(timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome"), Outcome::Done(Reply::Pong));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconfigure_forgetting_talks_to_the_computer_that_answers_next() {
+    local(async {
+        let (one, two) = (pc_dir(), pc_dir());
+        let (paths, _service) = start_service(one.path());
+        let mut other = config_in(two.path());
+        other.machine = Id::new();
+        let (other_id, other_paths) = (other.machine, other.paths.clone());
+        let _other = spawn_service(other);
+        let (sender, mut events) = unbounded_channel();
+        let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
+        assert!(matches!(event(&mut events).await, LinkEvent::Connected { machine: MACHINE, .. }));
+        let (_, result) = link.call(Request::Ping);
+        link.reconfigure("PC".into(), Some(Cut::new(&other_paths)), true);
+        assert!(matches!(event_where(&mut events, |e| !matches!(e, LinkEvent::Disconnected { .. })).await, LinkEvent::Connected { machine, .. } if machine == other_id));
         assert_eq!(timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome"), Outcome::Done(Reply::Pong));
     })
     .await;

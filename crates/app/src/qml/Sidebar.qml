@@ -511,7 +511,7 @@ ColumnLayout {
             Layout.fillWidth: true
             icon.name: "folder-new"
             text: "Add project"
-            onClicked: root.session.machines.length === 0 ? folderDialog.open() : addMenu.popup(addButton, 0, addButton.height)
+            onClicked: root.session.machines.length === 0 ? folderDialog.open() : addMenu.open()
         }
 
         QQC2.ToolButton {
@@ -533,8 +533,12 @@ ColumnLayout {
         onAccepted: Backend.addProject(selectedFolder.toString())
     }
 
+    // Above its button, which is at the bottom of the window.
     QQC2.Menu {
         id: addMenu
+
+        parent: addButton
+        y: -height
 
         QQC2.MenuItem {
             text: "On this computer…"

@@ -145,7 +145,7 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServeError> {
 
 async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let paths = config.paths.clone();
-    ensure_private_dir(&paths.runtime_dir)?;
+    ensure_private_dir(&paths.runtime_dir).map_err(|err| io::Error::new(err.kind(), format!("Couldn't make {}: {err}", paths.runtime_dir.display())))?;
     let _lock = lock(&paths.remote_lock())?;
     let store = Rc::new(JobStore::open(&paths.remote_database()).map_err(|err| ServeError::Store(err.to_string()))?);
     let (ended_sender, ended) = unbounded_channel();
@@ -198,11 +198,16 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
 
 /// Takes the profile's lock, which is held while the returned file is open.
 fn lock(path: &Path) -> Result<File, ServeError> {
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path);
+    let file = opened.map_err(|err| io::Error::new(err.kind(), format!("Couldn't open {}: {err}", path.display())))?;
     // SAFETY: flock on a descriptor this function owns.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let err = io::Error::last_os_error();
-        return Err(if err.raw_os_error() == Some(libc::EWOULDBLOCK) { ServeError::AlreadyRunning } else { ServeError::Io(err) });
+        return Err(if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            ServeError::AlreadyRunning
+        } else {
+            ServeError::Io(io::Error::new(err.kind(), format!("Couldn't lock {}: {err}", path.display())))
+        });
     }
     Ok(file)
 }

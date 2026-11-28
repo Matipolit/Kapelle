@@ -56,8 +56,9 @@ Options:
   --seed-pc <ssh command>
                      Put a made-up project on a machine \"PC\", with jobs
                      running there, into the data, and write PC and <ssh
-                     command> into its config.json; only into new data
-                     (--data <new name>), for pictures and tests
+                     command> into its config.json; only into new data,
+                     never the default (--data <new name>), for pictures
+                     and tests
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -152,7 +153,7 @@ fn parse_args() -> Result<Args, String> {
             // Main.qml opens the settings page, the machines over it, or the
             // import from T3 Code (for pictures).
             "--settings" | "--machines" | "--import-t3" => {}
-            // Main.qml opens adding a project on this machine (for pictures).
+            // Main.qml opens adding a project on the machine named (for pictures).
             "--add-on" => {
                 value("--add-on")?;
             }
@@ -318,7 +319,7 @@ fn main() {
 /// Kapelle started on the data can ask it to add a project (`--add-project`).
 fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     // The adds asked for, followed in the service's events: with no window, the log says how they went.
-    let wait = add_project::wait();
+    let wait = add_project::wait(config.timings.ask_wait);
     let watch = Arc::new(Mutex::new(add_project::Watch::new(wait)));
     let sink = {
         let watch = watch.clone();
@@ -407,9 +408,14 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
 
 /// `--seed-pc <ssh command>`: the machine "PC" in the config, reached with
 /// `ssh_command`, and a project there with jobs running, for pictures and
-/// `tools/qml-smoke.sh`. Only into new data (`data`): one with a database or
-/// a config already is someone's, and its machines are left alone.
+/// `tools/qml-smoke.sh`. Only into new data (`data`), never the default: one
+/// with a database or a config already is someone's, and its machines are
+/// left alone.
 fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
+    if data == "default" {
+        eprintln!("error: --seed-pc puts made-up data in, so never into the default data; give --data a new name.");
+        std::process::exit(2);
+    }
     if let Some(there) = [paths.database(), paths.config_file.clone()].into_iter().find(|file| file.exists()) {
         eprintln!("error: --seed-pc puts made-up data in, so only into new data; the data \"{data}\" has {} already. Give --data a new name.", there.display());
         std::process::exit(2);

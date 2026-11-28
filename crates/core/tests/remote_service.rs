@@ -610,6 +610,27 @@ async fn only_one_service_per_profile() {
     .await;
 }
 
+#[tokio::test]
+async fn a_service_that_cant_start_names_the_path() {
+    local(async {
+        let dir = pc_dir();
+        // Its runtime folder can't be made: a file is in the way.
+        let mut config = config_in(dir.path());
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        config.paths.runtime_dir = blocked.join("run");
+        let err = serve(config).await.unwrap_err().to_string();
+        assert!(err.contains(&blocked.join("run").display().to_string()), "{err}");
+        // Its lock can't be taken: a folder is in its place.
+        let config = config_in(dir.path());
+        std::fs::create_dir_all(config.paths.remote_lock()).unwrap();
+        let lock = config.paths.remote_lock();
+        let err = serve(config).await.unwrap_err().to_string();
+        assert!(err.contains(&lock.display().to_string()), "{err}");
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn idles_out_after_thirty_minutes() {
     local(async {

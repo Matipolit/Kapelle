@@ -43,16 +43,16 @@ $(HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_CONF
     # And a project on a PC that ssh never reaches, with jobs running
     # there: its marks in the sidebar, the thread's header, and the reader
     # on a file there (not to be opened in another app here).
-    # (It takes only new data: these folders are.)
-    XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" "$root/target/debug/kapelle" --seed-pc false || { rm -rf "$tmp"; exit 1; }
+    # (It takes only new data, not the default: these folders are new.)
+    XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" "$root/target/debug/kapelle" --data seeded --seed-pc false || { rm -rf "$tmp"; exit 1; }
     out="$out
 $(XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
-      timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
+      timeout 20 "$root/target/debug/kapelle" --data seeded --claude "$root/crates/core/tests/fake_claude.py" \
       --open-newest --shot "$tmp/shot.png" --shot-delay 3000 2>&1)
 $(XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
-      timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
+      timeout 20 "$root/target/debug/kapelle" --data seeded --claude "$root/crates/core/tests/fake_claude.py" \
       --open-file notes.md --shot "$tmp/shot.png" --shot-delay 3000 2>&1)"
     # And that PC reached through the fake ssh: its Kapelle there, on data of
     # its own, answers as another computer than the made-up one, so it is
