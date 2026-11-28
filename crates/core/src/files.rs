@@ -1,6 +1,6 @@
 //! Files an agent points at, for the reader: finding the file a link
-//! means, reading it, and quoting a passage of it back into a message.
-//! Nothing here writes.
+//! means, reading it (as text, or as an image), and quoting a passage of
+//! it back into a message. Nothing here writes.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -123,9 +123,26 @@ pub fn image_body(path: &Path, bytes: &[u8], size: u64) -> ImageBody {
         return ImageBody::TooLarge { bytes: size };
     }
     match image_type(path, bytes) {
-        Some(kind) => ImageBody::Image { url: format!("data:{kind};base64,{}", base64(bytes)) },
+        Some(kind) => ImageBody::Image { url: data_url(kind, bytes) },
         None => ImageBody::NotImage,
     }
+}
+
+fn data_url(kind: &str, bytes: &[u8]) -> String {
+    format!("data:{kind};base64,{}", base64(bytes))
+}
+
+/// The names the reader reads as images, whatever they hold.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// Whether `path` is named as an image is.
+pub fn is_image_name(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| IMAGE_EXTENSIONS.iter().any(|known| extension.eq_ignore_ascii_case(known)))
+}
+
+/// The most of `path` the reader reads: an image's limit for an image's name, else the text's.
+pub fn read_limit(path: &Path) -> u64 {
+    if is_image_name(path) { MAX_IMAGE_BYTES } else { MAX_FILE_BYTES }
 }
 
 /// Standard base64, padded.
@@ -194,7 +211,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// The file's text, or why it can't be shown.
+/// The file as the reader shows it: its text or image, or why it can't be shown.
 pub fn read(path: &Path) -> FileBody {
     let unreadable = |err: std::io::Error| match err.kind() {
         std::io::ErrorKind::NotFound => FileBody::Missing,
@@ -212,26 +229,35 @@ pub fn read(path: &Path) -> FileBody {
     if !about.is_file() {
         return FileBody::Unreadable { message: NOT_A_FILE.into() };
     }
-    if about.len() > MAX_FILE_BYTES {
-        return text_body(Vec::new(), about.len());
+    let limit = read_limit(path);
+    if about.len() > limit {
+        return file_body(path, Vec::new(), about.len());
     }
     // No more than the limit, whatever the file has grown to since it was asked.
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
+    let read = std::fs::File::open(path).and_then(|file| file.take(limit + 1).read_to_end(&mut bytes));
     match read {
         Err(err) => unreadable(err),
         Ok(_) => {
             let size = bytes.len() as u64;
-            text_body(bytes, size)
+            file_body(path, bytes, size)
         }
     }
 }
 
-/// A file's bytes, read here or on another machine, as `read` shows them; `size` is the file's size.
-pub fn text_body(bytes: Vec<u8>, size: u64) -> FileBody {
+/// A file's bytes, read here or on another machine, as `read` shows them; `size` is the file's
+/// size. A file named as an image is one, or isn't shown; any other is text, or an image if its
+/// bytes begin as one does.
+pub fn file_body(path: &Path, bytes: Vec<u8>, size: u64) -> FileBody {
     let size = size.max(bytes.len() as u64);
-    if size > MAX_FILE_BYTES {
+    if size > read_limit(path) {
         return FileBody::TooLarge { bytes: size };
+    }
+    if let Some(kind) = image_type(path, &bytes) {
+        return FileBody::Image { url: data_url(kind, &bytes) };
+    }
+    if is_image_name(path) {
+        return FileBody::NotImage;
     }
     if bytes.contains(&0) {
         return FileBody::NotText;
@@ -379,18 +405,59 @@ mod tests {
 
     #[test]
     fn bodies_from_bytes_read_elsewhere() {
-        assert_eq!(text_body(b"hi\n".to_vec(), 3), FileBody::Text { text: "hi\n".into() });
-        assert_eq!(text_body(Vec::new(), 0), FileBody::Text { text: String::new() });
-        assert_eq!(text_body(vec![0x66, 0x00], 2), FileBody::NotText);
-        assert_eq!(text_body(vec![0xff, 0xfe], 2), FileBody::NotText);
+        assert_eq!(file_body(Path::new("a"), b"hi\n".to_vec(), 3), FileBody::Text { text: "hi\n".into() });
+        assert_eq!(file_body(Path::new("a"), Vec::new(), 0), FileBody::Text { text: String::new() });
+        assert_eq!(file_body(Path::new("a"), vec![0x66, 0x00], 2), FileBody::NotText);
+        assert_eq!(file_body(Path::new("a"), vec![0xff, 0xfe], 2), FileBody::NotText);
         // Its size says it is too large, whatever bytes came.
-        assert_eq!(text_body(Vec::new(), MAX_FILE_BYTES + 1), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
-        assert_eq!(text_body(vec![b'a'; MAX_FILE_BYTES as usize + 1], 5), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+        assert_eq!(file_body(Path::new("a"), Vec::new(), MAX_FILE_BYTES + 1), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+        assert_eq!(file_body(Path::new("a"), vec![b'a'; MAX_FILE_BYTES as usize + 1], 5), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
         let png = b"\x89PNG\r\n\x1a\nrest";
         assert_eq!(image_body(Path::new("a.png"), png, png.len() as u64), ImageBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
         assert_eq!(image_body(Path::new("a.png"), b"not a picture", 13), ImageBody::NotImage);
         assert_eq!(image_body(Path::new("b.svg"), b"<svg/>", 6), ImageBody::Image { url: "data:image/svg+xml;base64,PHN2Zy8+".into() });
         assert_eq!(image_body(Path::new("a.png"), b"", MAX_IMAGE_BYTES + 1), ImageBody::TooLarge { bytes: MAX_IMAGE_BYTES + 1 });
+    }
+
+    #[test]
+    fn image_names() {
+        assert!(is_image_name(Path::new("render/a.PNG")) && is_image_name(Path::new("b.jpeg")) && is_image_name(Path::new("c.svg")));
+        assert!(!is_image_name(Path::new("a.rs")) && !is_image_name(Path::new("png")) && !is_image_name(Path::new("a.png.txt")));
+        assert_eq!(read_limit(Path::new("a.webp")), MAX_IMAGE_BYTES);
+        assert_eq!(read_limit(Path::new("a.md")), MAX_FILE_BYTES);
+    }
+
+    #[test]
+    fn file_body_by_name() {
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let url = "data:image/png;base64,iVBORw0KGgpyZXN0".to_owned();
+        assert_eq!(file_body(Path::new("a.png"), png.clone(), 12), FileBody::Image { url: url.clone() });
+        // Not named as one, but its bytes are an image's.
+        assert_eq!(file_body(Path::new("render"), png.clone(), 12), FileBody::Image { url });
+        assert_eq!(file_body(Path::new("a.png"), b"hello".to_vec(), 5), FileBody::NotImage);
+        // An image's name takes the image's limit, anything else the text's.
+        assert_eq!(file_body(Path::new("a.png"), Vec::new(), MAX_IMAGE_BYTES + 1), FileBody::TooLarge { bytes: MAX_IMAGE_BYTES + 1 });
+        let big = [png.clone(), vec![0; MAX_FILE_BYTES as usize]].concat();
+        let size = big.len() as u64;
+        assert!(matches!(file_body(Path::new("a.png"), big, size), FileBody::Image { .. }));
+        assert_eq!(file_body(Path::new("render"), Vec::new(), MAX_FILE_BYTES + 1), FileBody::TooLarge { bytes: MAX_FILE_BYTES + 1 });
+        assert_eq!(file_body(Path::new("a.txt"), b"hi\n".to_vec(), 3), FileBody::Text { text: "hi\n".into() });
+        assert_eq!(file_body(Path::new("a.bin"), vec![0x66, 0x00], 2), FileBody::NotText);
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
+        assert!(matches!(file_body(Path::new("a.svg"), svg.clone(), 41), FileBody::Image { url } if url.starts_with("data:image/svg+xml;base64,")));
+        // Without its name an SVG is text.
+        assert!(matches!(file_body(Path::new("a.xml"), svg, 41), FileBody::Text { .. }));
+    }
+
+    #[test]
+    fn read_for_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; MAX_FILE_BYTES as usize]].concat();
+        std::fs::write(dir.path().join("big.png"), &big).unwrap();
+        assert!(matches!(read(&dir.path().join("big.png")), FileBody::Image { .. }));
+        std::fs::create_dir(dir.path().join("shots.png")).unwrap();
+        assert_eq!(read(&dir.path().join("shots.png")), FileBody::Unreadable { message: IS_A_FOLDER.into() });
+        assert_eq!(read(&dir.path().join("gone.png")), FileBody::Missing);
     }
 
     #[test]
