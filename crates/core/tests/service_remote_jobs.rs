@@ -562,6 +562,27 @@ fn a_stopped_thread_stays_held_after_a_restart() {
 }
 
 #[test]
+fn a_thread_held_after_a_restart_lets_notes_through_once_the_user_sends() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.h.send(Command::Stop { thread });
+    s.h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1 && view.thread.held);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
+    s.h.send(Command::OpenThread { thread });
+    // The user writes again: what comes by itself goes to the agent from then on.
+    s.h.send(send(thread, s.project, "Go on."));
+    eventually("the message reaches the agent", || user_texts(&s.h.log()) == ["Work.", "Go on."]);
+    s.h.wait_thread(thread, |view| !view.thread.held);
+    s.go();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", "Go on.", agent_note(&text).as_str()]);
+    assert!(!s.h.history().iter().any(|e| queue_changed(e, |queue| queue.iter().any(|message| message.held))));
+}
+
+#[test]
 fn quitting_mid_turn_holds_the_thread() {
     let mut s = Setup::new();
     let (thread, _approval, mut client) = s.begin();
