@@ -410,12 +410,14 @@ pub struct Session {
     /// The line to open at; 0 for none.
     reader_line: i32,
     reader_markdown: bool,
-    /// `text`, `notText`, `tooLarge`, `missing`, `unreadable`; empty before
-    /// any file was opened.
+    /// `text`, `image`, `notText`, `notImage`, `tooLarge`, `missing`,
+    /// `unreadable`; empty before any file was opened.
     reader_state: String,
     /// Why it couldn't be read.
     reader_message: String,
     reader_text: String,
+    /// The image, as a `data:` URL, when the state is `image`.
+    reader_image: String,
     /// The file is on another machine: no app here can open it.
     reader_remote: bool,
     /// The chat's text size in points; 0 for the system's.
@@ -502,6 +504,7 @@ impl Session {
     qproperty!("readerState", Member = reader_state, Notify = reader_changed);
     qproperty!("readerMessage", Member = reader_message, Notify = reader_changed);
     qproperty!("readerText", Member = reader_text, Notify = reader_changed);
+    qproperty!("readerImage", Member = reader_image, Notify = reader_changed);
     qproperty!("readerRemote", Member = reader_remote, Notify = reader_changed);
     qproperty!("textSize", Member = text_size, Notify = settings_changed);
     qproperty!("contextUsed", Member = context_used, Notify = context_changed);
@@ -999,12 +1002,18 @@ impl Ui {
                 session.reader_remote = remote;
                 session.reader_message.clear();
                 session.reader_text.clear();
+                session.reader_image.clear();
                 session.reader_state = match body {
                     FileBody::Text { text } => {
                         session.reader_text = text;
                         "text"
                     }
-                    FileBody::NotText | FileBody::Image { .. } | FileBody::NotImage => "notText",
+                    FileBody::Image { url } => {
+                        session.reader_image = url;
+                        "image"
+                    }
+                    FileBody::NotText => "notText",
+                    FileBody::NotImage => "notImage",
                     FileBody::TooLarge { .. } => "tooLarge",
                     FileBody::Missing => "missing",
                     FileBody::Unreadable { message } => {
@@ -1265,28 +1274,6 @@ impl Ui {
         let open = self.open.get();
         let own = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.thread.folder.is_some());
         Some((project, open.filter(|_| own)))
-    }
-
-    /// The file an image's address means in the open thread, for opening
-    /// it elsewhere: none (yet) for a project on another machine, whose
-    /// paths are that machine's.
-    fn image_file(&self, target: &str) -> Option<PathBuf> {
-        let (project, _) = self.open_place()?;
-        if self.on_another_machine(project) {
-            return None;
-        }
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        Some(files::resolve_image(&self.open_folder()?, &home, target))
-    }
-
-    /// The folder the open thread works in, as the service finds it.
-    fn open_folder(&self) -> Option<PathBuf> {
-        let open = self.open.get();
-        let own = self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).and_then(|view| view.thread.folder.clone());
-        own.or_else(|| {
-            let project = self.open_project()?;
-            self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.path.clone())
-        })
     }
 
     /// The commands of the open thread's project, asked for the first time
@@ -2539,13 +2526,6 @@ impl Backend {
         }
     }
 
-    /// The file an image's address means, for opening it elsewhere; empty
-    /// when there is no project, or it is on another machine.
-    #[qslot]
-    fn image_path(&self, target: String) -> String {
-        self.ui.image_file(&target).map(|path| path.display().to_string()).unwrap_or_default()
-    }
-
     /// `choice`: the `ModelChoice` that writes titles, or null for none.
     #[qslot]
     fn set_title_model(&self, choice: Value) {
@@ -3174,15 +3154,20 @@ mod tests {
     }
 
     #[test]
-    fn an_image_on_another_machine_isnt_opened_here() {
+    fn an_image_reaches_the_reader() {
         let ui = bare_ui();
-        let (away, home) = here_and_on_a_pc(&ui);
-        ui.open.set(Some(away.thread.id));
-        assert_eq!(ui.image_file("shots/a.png"), None);
-        ui.open.set(Some(home.thread.id));
-        assert_eq!(ui.image_file("shots/a.png"), Some(PathBuf::from("/w/shots/a.png")));
-        ui.open.set(None);
-        assert_eq!(ui.image_file("shots/a.png"), None);
+        let project = project("render", None);
+        ui.service_event(Event::Sidebar { projects: vec![project.clone()], threads: Vec::new(), scratch: None });
+        let read = |body: FileBody| {
+            let request = Id::new();
+            *ui.reading.borrow_mut() = Some((request, project.id, "a.png".into()));
+            ui.handle(UiEvent::File { request, path: "/w/a.png".into(), display: "a.png".into(), line: None, markdown: false, body, rows: Vec::new() });
+            let session = ui.session.borrow();
+            (session.reader_state.clone(), session.reader_image.clone())
+        };
+        assert_eq!(read(FileBody::Image { url: "data:image/png;base64,AA==".into() }), ("image".into(), "data:image/png;base64,AA==".into()));
+        assert_eq!(read(FileBody::NotImage), ("notImage".into(), String::new()));
+        assert_eq!(read(FileBody::Text { text: "hi".into() }), ("text".into(), String::new()));
     }
 
     #[test]
