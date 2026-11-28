@@ -101,8 +101,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   skills Claude Code takes in that project, and runs them. `/model`,
   `/effort`, `/clear` (a new thread) and `/rename` are carried out by
   Kapelle itself.
-- **Images** on this computer that an agent puts in its Markdown are shown
-  in the thread (agents are told they can); images on the web stay links.
+- **Images** that an agent puts in its Markdown are shown in the thread
+  (agents are told they can), and a click opens one in the reader; images
+  on the web stay links.
 - **The sidebar** hides and comes back with the button at the left of the
   chat's title bar, or F9; in a window too narrow for it and a chat it
   hides by itself and opens over the chat. While it is away, the button
@@ -120,8 +121,11 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 - **Titles** are written by a model you choose (Settings), can be typed
   over, and regenerated.
 - **The reader:** a file an agent mentions opens over the whole window, a
-  Markdown file rendered, anything else as source with numbered lines. A
-  passage selected there is quoted into your message with Mention (Ctrl+M).
+  Markdown file rendered, an image as a picture, anything else as source
+  with numbered lines; on this computer or on a PC alike. A passage
+  selected there is quoted into your message with Mention (Ctrl+M). An
+  image fits the window until zoomed with Ctrl and the wheel or Ctrl+/−
+  (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
 Not there yet: Codex and other agents, attachments, a full-screen composer,
