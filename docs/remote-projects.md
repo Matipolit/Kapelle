@@ -179,8 +179,9 @@ A thread in a PC project looks and works like any other. The differences:
   answer within 35 seconds says so; while it is disconnected the reader
   says `PC is disconnected; its files can be read once it is back.`, and
   Reload tries again. "Open in another app" isn't offered, since the file
-  isn't on this computer. Images in the chat come from the PC too, up to
-  15 MiB, and clicking one opens nothing.
+  isn't on this computer. An image file (a render the agent read) is
+  shown as a picture, up to 15 MiB; so are images in the chat, and
+  clicking one opens it in the reader.
 
 ## Long commands and jobs
 

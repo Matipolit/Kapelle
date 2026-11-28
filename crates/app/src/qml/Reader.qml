@@ -7,8 +7,9 @@ import kapelle
 import "rows" as Rows
 
 // A file an agent pointed at, filling the window: a Markdown file rendered
-// as a reply is, any other text as source with its lines numbered. A
-// passage selected here can be quoted into the thread's message.
+// as a reply is, any other text as source with its lines numbered, an
+// image as a picture to zoom into. A passage selected here can be quoted
+// into the thread's message.
 Kirigami.Page {
     id: page
 
@@ -20,6 +21,9 @@ Kirigami.Page {
     signal mentioned(string quote)
 
     readonly property bool isText: session.readerState === "text"
+    readonly property bool isImage: session.readerState === "image"
+    // The image shown last: read again, it keeps its zoom.
+    property string imagePath: ""
     readonly property bool markdown: isText && session.readerMarkdown
     // A Markdown file is shown rendered until its source is asked for.
     property bool source: false
@@ -90,6 +94,16 @@ Kirigami.Page {
         return Math.round((line / Math.max(1, page.text.split("\n").length)) * blocks.count)
     }
 
+    // The image read: shown at the zoom it had if it is the same file again.
+    function showImage() {
+        if (!page.isImage) {
+            page.imagePath = ""
+            return
+        }
+        picture.show(page.session.readerImage, page.session.readerPath === page.imagePath)
+        page.imagePath = page.session.readerPath
+    }
+
     title: session.readerDisplay
     padding: 0
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -101,6 +115,13 @@ Kirigami.Page {
             text: page.source ? "Rendered" : "Source"
             icon.name: page.source ? "view-preview" : "code-context"
             onTriggered: page.source = !page.source
+        },
+        Kirigami.Action {
+            // Fitted at its own size, there is nothing to toggle.
+            visible: page.isImage && !picture.failed && !(picture.fitted && picture.zoom === 1)
+            text: picture.fitted ? "Actual size" : "Fit"
+            icon.name: picture.fitted ? "zoom-original" : "zoom-fit-best"
+            onTriggered: picture.fitted ? picture.actualSize() : picture.fit()
         },
         Kirigami.Action {
             text: "Reload"
@@ -116,6 +137,7 @@ Kirigami.Page {
             onTriggered: page.openElsewhere()
         },
         Kirigami.Action {
+            visible: !page.isImage
             text: page.quotes > 0 ? "Mention (" + page.quotes + " in the draft)" : "Mention"
             icon.name: "format-text-blockquote"
             enabled: page.selection !== ""
@@ -128,6 +150,21 @@ Kirigami.Page {
         sequences: [StandardKey.Cancel]
         onActivated: applicationWindow().pageStack.layers.pop()
     }
+    Shortcut {
+        enabled: page.isImage
+        sequences: [StandardKey.ZoomIn, "Ctrl+="]
+        onActivated: picture.zoomIn()
+    }
+    Shortcut {
+        enabled: page.isImage
+        sequences: [StandardKey.ZoomOut]
+        onActivated: picture.zoomOut()
+    }
+    Shortcut {
+        enabled: page.isImage
+        sequence: "Ctrl+0"
+        onActivated: picture.fit()
+    }
 
     Connections {
         target: page.session
@@ -135,11 +172,22 @@ Kirigami.Page {
         // Another file, or this one read again.
         function onReaderChanged() {
             page.selectedRow = null
+            page.showImage()
             Qt.callLater(page.showLine)
         }
     }
     onSourceChanged: Qt.callLater(showLine)
-    Component.onCompleted: Qt.callLater(showLine)
+    Component.onCompleted: {
+        showImage()
+        Qt.callLater(showLine)
+    }
+
+    ImageView {
+        id: picture
+
+        anchors.fill: parent
+        visible: page.isImage
+    }
 
     // Rendered Markdown, in a column of a width that reads well.
     ListView {
@@ -288,11 +336,12 @@ Kirigami.Page {
     Kirigami.PlaceholderMessage {
         anchors.centerIn: parent
         width: parent.width - Kirigami.Units.gridUnit * 4
-        visible: !page.isText && page.session.readerState !== ""
+        visible: !page.isText && (!page.isImage || picture.failed) && page.session.readerState !== ""
         icon.name: page.session.readerState === "missing" ? "document-close" : "document-preview"
-        text: ({
+        text: page.isImage ? "This isn't an image Kapelle can show" : ({
             "missing": "There is no such file",
             "notText": "This isn't a text file",
+            "notImage": "This isn't an image Kapelle can show",
             "tooLarge": "This file is too large to show here",
             "unreadable": "Couldn't read this file"
         })[page.session.readerState] ?? ""
