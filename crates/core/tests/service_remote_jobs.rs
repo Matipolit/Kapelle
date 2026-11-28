@@ -18,7 +18,7 @@ use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
 use kapelle_core::service::agent_note;
-use remote_common::{Gate, MACHINE, Older, Pc};
+use remote_common::{Flaky, Gate, MACHINE, Older, Pc, Swap};
 use serde_json::{Value, json};
 
 /// What the background jobs here run: they wait for `go` in the project's folder, then write 30 lines.
@@ -710,6 +710,29 @@ fn a_command_that_ended_while_kapelle_was_closed_is_noted() {
     let (queued, text) = held_note(&s.h);
     s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty() && view.thread.held);
     send_held_note(&s, thread, queued, &text, job);
+}
+
+#[test]
+fn commands_waited_for_on_the_computer_before_are_dropped_when_another_is_used() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let flaky = Flaky::new(swap.clone());
+    let h = Harness::with_config("pc_jobs", config(), flaky.dialer());
+    let mut s = Setup::with(pc, h);
+    let (thread, _job) = command_in_flight(&s);
+    // Quit while it waits; started again, another computer answers: refused before it could
+    // list its jobs, so the command is still owed.
+    s.h.stop();
+    swap.to(&other);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].refused && machines[0].other_id_answered));
+    s.h.wait_thread(thread, |view| !view.thread.pc_calls.is_empty());
+    // Taken as the computer that answers, which isn't reached after: the command lived on the
+    // one before, and is dropped.
+    flaky.set_down(true);
+    s.h.send(Command::AcceptMachine { name: "PC".into() });
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].refused));
+    s.h.wait_thread(thread, |view| view.thread.pc_calls.is_empty());
 }
 
 #[test]

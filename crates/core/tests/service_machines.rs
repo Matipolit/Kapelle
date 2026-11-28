@@ -809,6 +809,49 @@ fn a_machine_taken_as_the_computer_that_answers_now_keeps_its_projects() {
 }
 
 #[test]
+fn taking_a_machine_that_was_this_computer_as_another_leaves_the_local_projects_here() {
+    let pc = Pc::start(MACHINE);
+    let swap = Swap::new(&pc);
+    let mut h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), swap.dialer());
+    let here = projects(&h, 1)[0].machine;
+    // It first answered as this very computer (`ssh localhost`, say), and kept that id.
+    std::fs::write(h.config_file(), json!({ "machines": [{ "name": "PC", "ssh": "pc", "id": here }] }).to_string()).unwrap();
+    h.restart();
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    machines(&h, |m| m[0].refused && m[0].other_id_answered);
+    h.send(Command::AcceptMachine { name: "PC".into() });
+    machines(&h, |m| connected(m, "PC") && m[0].id == Some(MACHINE));
+    assert_eq!(saved(&h)["machines"][0]["id"], json!(MACHINE));
+    h.settle(Duration::from_millis(200));
+    let after = h.sidebar().0;
+    assert!(after.iter().all(|p| p.machine == here), "{after:?}");
+    h.restart();
+    let restarted = projects(&h, after.len());
+    assert!(restarted.iter().all(|p| p.machine == here), "{restarted:?}");
+}
+
+#[test]
+fn a_machine_gone_from_the_file_is_not_taken_as_another() {
+    let pc = Pc::start(MACHINE);
+    let other = Pc::start(Id::new());
+    let swap = Swap::new(&pc);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), swap.dialer());
+    let project = project_on(&h, &pc.folder("work"));
+    swap.to(&other);
+    machines(&h, |m| m[0].refused && m[0].other_id_answered);
+    // Someone took it out of config.json meanwhile: the new id can't be written, so nothing moves.
+    std::fs::write(h.config_file(), json!({ "machines": [] }).to_string()).unwrap();
+    h.send(Command::AcceptMachine { name: "PC".into() });
+    let message = problem(&h);
+    assert!(message.starts_with("Kapelle couldn't save its settings: "), "{message}");
+    h.settle(Duration::from_millis(200));
+    assert_eq!(h.sidebar().0.iter().find(|p| p.id == project).unwrap().machine, MACHINE);
+    let shown = machines_seen(&h, |m| !m.is_empty());
+    assert_eq!((shown[0].refused, shown[0].id), (true, Some(MACHINE)));
+    assert_eq!(saved(&h), json!({ "machines": [] }));
+}
+
+#[test]
 fn only_a_machine_refused_as_another_computer_is_taken_as_it() {
     let pc = Pc::start(MACHINE);
     let newer = Newer::new(Cut::new(&pc.paths));

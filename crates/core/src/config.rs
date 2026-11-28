@@ -178,7 +178,8 @@ impl Config {
     }
 
     /// As `save_machine_id`, the machine named `name` getting `id` also in place of the one it
-    /// has: it is taken as the computer that answers there now.
+    /// has: it is taken as the computer that answers there now. A file without that machine is
+    /// an error (`NotFound`): what follows the new id would go on without it.
     pub fn replace_machine_id(&self, path: &Path, name: &str, id: Id) -> io::Result<()> {
         self.write_machine_id(path, name, id, true)
     }
@@ -192,8 +193,10 @@ impl Config {
         let mut file: serde_json::Value = serde_json::from_str(&text)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't a config Kapelle can read ({err})", path.display())))?;
         let machines = file.get_mut("machines").and_then(serde_json::Value::as_array_mut);
-        let Some(machine) = machines.and_then(|machines| machines.iter_mut().find(|machine| machine["name"] == name)) else { return Ok(()) };
-        let Some(machine) = machine.as_object_mut() else { return Ok(()) };
+        let machine = machines.and_then(|machines| machines.iter_mut().find(|machine| machine["name"] == name)).and_then(serde_json::Value::as_object_mut);
+        let Some(machine) = machine else {
+            return if replacing { Err(io::Error::new(io::ErrorKind::NotFound, format!("{} has no machine named {name}", path.display()))) } else { Ok(()) };
+        };
         if !replacing && !machine.get("id").is_none_or(serde_json::Value::is_null) {
             return Ok(());
         }
@@ -389,7 +392,8 @@ mod tests {
         std::fs::write(&path, file.to_string()).unwrap();
         let config = Config::load(&path);
         config.replace_machine_id(&path, "PC", after).unwrap();
-        config.replace_machine_id(&path, "Gone", after).unwrap();
+        // One not in the file can't take it: the caller would think it written.
+        assert_eq!(config.replace_machine_id(&path, "Gone", after).unwrap_err().kind(), io::ErrorKind::NotFound);
         let mut expected = file.clone();
         expected["machines"][0]["id"] = serde_json::to_value(after).unwrap();
         let read: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
