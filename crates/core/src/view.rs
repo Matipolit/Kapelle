@@ -16,7 +16,7 @@ use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, ThreadState, ToolKind, ToolStatus,
 };
 use crate::profiles::{self, Profile};
-use crate::protocol::ThreadView;
+use crate::protocol::{MachineView, ThreadView};
 
 /// A tool's output is shown up to this many lines until asked for all.
 pub const OUTPUT_LINES: usize = 40;
@@ -37,6 +37,9 @@ pub enum RowKind {
     Approval,
     Error,
     Notice,
+    /// Kapelle's note that jobs on another machine ended, by its title;
+    /// opened, what the agent was told.
+    JobNote,
     /// A message waiting its turn.
     Queued,
     /// Where a turn begins: a line with its time.
@@ -81,12 +84,14 @@ pub struct ChatRow {
     pub depth: u32,
     /// Speaker: the name. Text: HTML. Code and Detail: plain text.
     /// Approval: what the tool wants to do. Error, Notice, Queued: the text.
+    /// JobNote: `Kapelle · ` and the note's title.
     /// Turn: when it began, in milliseconds since the epoch. Image: its
     /// address as written.
     pub text: String,
     /// Code: its language.
     pub lang: String,
-    /// Tool: its title. Detail: "Input" or "Output". Approval: the tool.
+    /// Tool: its title. Detail: "Input" or "Output", or under a JobNote
+    /// "What the agent was told". Approval: the tool.
     /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
@@ -97,7 +102,8 @@ pub struct ChatRow {
     /// Tool: lines added and removed; -1 when not known.
     pub added: i32,
     pub removed: i32,
-    /// Thinking and Tool: whether there is anything to open, and whether it is.
+    /// Thinking, Tool and JobNote: whether there is anything to open, and
+    /// whether it is.
     pub openable: bool,
     pub open: bool,
     /// Detail: how many lines were cut off; 0 when all are shown.
@@ -338,7 +344,7 @@ impl ChatView {
         ops
     }
 
-    /// Opens or closes a tool call or reasoning.
+    /// Opens or closes a tool call, reasoning or a job note.
     pub fn toggle(&mut self, item: Id) -> Vec<RowOp> {
         let Some(&at) = self.index.get(&item) else { return Vec::new() };
         if !self.openable(at) {
@@ -473,7 +479,7 @@ impl ChatView {
     fn openable(&self, at: usize) -> bool {
         let item = &self.items[at];
         match &item.body {
-            ItemBody::Reasoning { text, .. } => !text.is_empty(),
+            ItemBody::Reasoning { text, .. } | ItemBody::JobNote { text, .. } => !text.is_empty(),
             ItemBody::ToolCall { input, output, .. } => {
                 !input.is_empty() || !output.is_empty() || self.children.get(&item.id).is_some_and(|children| !children.is_empty())
             }
@@ -584,8 +590,12 @@ impl ChatView {
             }
             // Only the line its group begins with.
             ItemBody::TurnStart => {}
-            // Shown as a notice by its title until it has a row of its own.
-            ItemBody::JobNote { title, .. } => rows.push(ChatRow { text: format!("Kapelle · {title}"), ..row("t", RowKind::Notice) }),
+            ItemBody::JobNote { title, text } => {
+                rows.push(ChatRow { text: format!("Kapelle · {title}"), openable, open, ..row("t", RowKind::JobNote) });
+                if open {
+                    rows.push(ChatRow { title: "What the agent was told".into(), text: text.clone(), ..row("d", RowKind::Detail) });
+                }
+            }
         }
     }
 }
@@ -724,6 +734,14 @@ pub struct SideRow {
     pub project_title: String,
     /// Project: the one kept for scratch chats; a thread: a chat in it.
     pub scratch: bool,
+    /// Project and Working: the name of the machine the project is on;
+    /// empty for this computer.
+    pub machine: String,
+    /// Project and Working: that machine is disconnected (`machine_away`).
+    pub away: bool,
+    /// Working: what it does, when it isn't the agent: `running on {name}`
+    /// for a thread whose only work is its jobs on that machine.
+    pub detail: String,
 }
 
 /// What is folded in the sidebar. Projects are open and "Settled" groups
@@ -785,15 +803,49 @@ pub fn waiting_by_profile(projects: &[Project], threads: &[ThreadView], profiles
     waiting
 }
 
+/// Whether `machine` is shown as disconnected: Kapelle keeps a link to it
+/// that isn't connected and has failed (a link on its first try is
+/// connecting, as the Machines page says), or it was refused.
+pub fn machine_away(machine: &MachineView) -> bool {
+    machine.refused || (machine.linked && !machine.connected && machine.reason.as_deref().is_some_and(|reason| !reason.is_empty()))
+}
+
+/// What to ask before quitting; "" when nothing would be lost. Quitting
+/// stops the threads that work, but not one whose only work is its jobs on
+/// another machine; the commands running on other machines, jobs or calls
+/// waited for, run on, and are named by machine.
+pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
+    let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
+    let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view)).count();
+    let mut sentences = Vec::new();
+    match stopped {
+        0 => {}
+        1 => sentences.push("A thread is still working. Quitting stops it; you can continue it later.".to_owned()),
+        n => sentences.push(format!("{n} threads are still working. Quitting stops them; you can continue them later.")),
+    }
+    let running: Vec<(u32, &str)> =
+        machines.iter().map(|machine| (machine.jobs_running + machine.calls_running, machine.name.as_str())).filter(|(count, _)| *count > 0).collect();
+    if let [(count, name), rest @ ..] = running.as_slice() {
+        let keep = if *count == 1 { "command keeps" } else { "commands keep" };
+        let others: String = rest.iter().map(|(count, name)| format!(", {count} on {name}")).collect();
+        sentences.push(format!("{count} {keep} running on {name}{others}."));
+        sentences.push("Their threads are told when they end, once Kapelle runs again.".to_owned());
+    }
+    sentences.join(" ")
+}
+
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away. Scratch is left out while it has no
 /// chats.
 ///
+/// A project on one of `machines` (the others: this computer is none of
+/// them) and its working threads say which, and whether it is away.
+///
 /// With words in `filter`, only the threads whose title or project's title
 /// holds every one of them (in any case) are listed, every group with one
 /// open whatever is folded, and projects without one left out.
-pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filter: &str) -> Vec<SideRow> {
+pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let filtering = !words.is_empty();
     let kept: Vec<ThreadView>;
@@ -812,8 +864,14 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
     } else {
         threads
     };
+    // The machine a project is on, if it is another: this computer is none
+    // of `machines`.
+    let machine_of = |project: &Project| machines.iter().find(|machine| machine.id == Some(project.machine));
     let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| {
         let project = projects.iter().find(|project| project.id == view.thread.project).filter(|_| kind == SideKind::Working);
+        let machine = project.and_then(machine_of);
+        // Its jobs there are all that is going on.
+        let only_jobs = view.jobs_running > 0 && !view.turn_running && !view.needs_user;
         SideRow {
             id: format!("{prefix}:{}", view.thread.id),
             kind,
@@ -827,6 +885,9 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
             color: project.and_then(|project| project.color).map_or(-1, i32::from),
             project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
             scratch: projects.iter().any(|project| project.id == view.thread.project && project.scratch),
+            machine: machine.map(|machine| machine.name.clone()).unwrap_or_default(),
+            away: machine.is_some_and(machine_away),
+            detail: machine.filter(|_| only_jobs).map(|machine| format!("running on {}", machine.name)).unwrap_or_default(),
         }
     };
     let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
@@ -842,6 +903,9 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
         color: -1,
         project_title: String::new(),
         scratch: false,
+        machine: String::new(),
+        away: false,
+        detail: String::new(),
     };
     let newest_first = |list: &mut Vec<&ThreadView>| {
         list.sort_by_key(|view| (std::cmp::Reverse(view.thread.last_activity_at), view.thread.id));
@@ -870,9 +934,12 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], folds: &Folds, filt
         }
         let id = project.id.to_string();
         let open = filtering || !folds.closed_projects.contains(&project.id);
+        let machine = machine_of(project);
         rows.push(SideRow {
             color: project.color.map_or(-1, i32::from),
             scratch: project.scratch,
+            machine: machine.map(|machine| machine.name.clone()).unwrap_or_default(),
+            away: machine.is_some_and(machine_away),
             ..header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open)
         });
         if !open {
@@ -1192,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_note_is_a_notice_that_begins_a_turn() {
+    fn a_job_note_begins_a_turn() {
         let note = Item { created_at: 3_000, ..item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 h 12 min".into(), text: "Job `train` …".into() }) };
         let view = ChatView::open("Claude", vec![user("a"), assistant("started", false), note.clone(), assistant("it trained", false)], vec![]);
         let rows = view.rows();
@@ -1200,9 +1267,28 @@ mod tests {
         use RowKind::*;
         assert_eq!(
             shown[4..],
-            [(Turn, "3000"), (Notice, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
+            [(Turn, "3000"), (JobNote, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
         );
         assert_eq!(rows[4].item, note.id.to_string());
+    }
+
+    #[test]
+    fn a_job_note_opens_to_its_text() {
+        let text = "Job `train` (7) ended: exit 0, after 3 s. Command: make train\n\nRead the rest with the JobOutput tool.";
+        let note = item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 s".into(), text: text.into() });
+        let mut view = ChatView::open("Claude", vec![note.clone()], vec![]);
+        let mut rows = view.rows();
+        let shown = |rows: &[ChatRow]| rows.iter().map(|row| (row.kind, row.title.clone(), row.text.clone(), row.openable, row.open)).collect::<Vec<_>>();
+        let closed = (RowKind::JobNote, String::new(), "Kapelle · job `train` ended, exit 0, 3 s".to_owned(), true, false);
+        assert_eq!(shown(&rows), [closed.clone()]);
+        apply(&mut rows, view.toggle(note.id));
+        assert_eq!(rows, view.rows(), "after opening the note");
+        let opened = (RowKind::JobNote, String::new(), closed.2.clone(), true, true);
+        assert_eq!(shown(&rows), [opened, (RowKind::Detail, "What the agent was told".to_owned(), text.to_owned(), false, false)]);
+        assert_eq!(rows[1].item, note.id.to_string());
+        apply(&mut rows, view.toggle(note.id));
+        assert_eq!(rows, view.rows(), "after closing the note");
+        assert_eq!(shown(&rows), [closed]);
     }
 
     #[test]
@@ -1437,7 +1523,7 @@ mod tests {
         use SideKind::*;
         let shown = |profile| {
             let (projects, threads) = in_profile(&projects, &threads, &profiles, Some(profile));
-            sidebar(&projects, &threads, &Folds::default(), "").into_iter().map(|row| (row.kind, row.title)).collect::<Vec<_>>()
+            sidebar(&projects, &threads, &[], &Folds::default(), "").into_iter().map(|row| (row.kind, row.title)).collect::<Vec<_>>()
         };
         let owned = |rows: &[(SideKind, &str)]| rows.iter().map(|(kind, title)| (*kind, title.to_string())).collect::<Vec<_>>();
         assert_eq!(
@@ -1465,17 +1551,17 @@ mod tests {
         let folds = Folds { closed_projects: [a.id, b.id].into(), open_settled: Default::default() };
         use SideKind::*;
         assert_eq!(
-            shape(&sidebar(&projects, &threads, &folds, "MEMORY")),
+            shape(&sidebar(&projects, &threads, &[], &folds, "MEMORY")),
             [(WorkingHeader, "Working"), (Working, "Memory of the mixer"), (Project, "Canopy"), (Project, "Kapelle"), (Thread, "Chat memory layout")]
         );
         // Every word must be found, in the thread's or its project's title.
-        let rows = sidebar(&projects, &threads, &folds, "kapelle composer");
+        let rows = sidebar(&projects, &threads, &[], &folds, "kapelle composer");
         assert_eq!(shape(&rows), [(Project, "Kapelle"), (SettledHeader, "Settled"), (Settled, "Port the composer")]);
         assert_eq!((rows[1].count, rows[1].open), (1, true));
-        assert_eq!(shape(&sidebar(&projects, &threads, &folds, "ŻÓŁW")).last(), Some(&(Settled, "Żółw w ogrodzie")));
-        assert!(sidebar(&projects, &threads, &folds, "nothing like it").is_empty());
+        assert_eq!(shape(&sidebar(&projects, &threads, &[], &folds, "ŻÓŁW")).last(), Some(&(Settled, "Żółw w ogrodzie")));
+        assert!(sidebar(&projects, &threads, &[], &folds, "nothing like it").is_empty());
         // Spaces alone are no filter.
-        assert_eq!(sidebar(&projects, &threads, &folds, "  "), sidebar(&projects, &threads, &folds, ""));
+        assert_eq!(sidebar(&projects, &threads, &[], &folds, "  "), sidebar(&projects, &threads, &[], &folds, ""));
     }
 
     #[test]
@@ -1492,7 +1578,7 @@ mod tests {
         ];
         let projects = vec![a.clone(), b.clone()];
         use SideKind::*;
-        let rows = sidebar(&projects, &threads, &Folds::default(), "");
+        let rows = sidebar(&projects, &threads, &[], &Folds::default(), "");
         assert_eq!(
             shape(&rows),
             [
@@ -1514,12 +1600,12 @@ mod tests {
         assert_eq!(names.len(), rows.len());
 
         let folds = Folds { open_settled: [a.id].into(), ..Folds::default() };
-        let rows = sidebar(&projects, &threads, &folds, "");
+        let rows = sidebar(&projects, &threads, &[], &folds, "");
         assert_eq!(shape(&rows)[7..], [(SettledHeader, "Settled"), (Settled, "s3"), (Settled, "s2"), (Settled, "s1")]);
         assert!(rows[7].open);
 
         let folds = Folds { closed_projects: [a.id].into(), open_settled: [a.id].into() };
-        let rows = sidebar(&projects, &threads, &folds, "");
+        let rows = sidebar(&projects, &threads, &[], &folds, "");
         assert_eq!(shape(&rows)[3..], [(Project, "B"), (Project, "A")]);
         assert!(!rows[4].open);
     }
@@ -1527,19 +1613,136 @@ mod tests {
     #[test]
     fn no_working_section_when_nothing_works() {
         let a = project("A", 1);
-        let rows = sidebar(&[a.clone()], &[thread(&a, "t", 1, ThreadState::Active, false)], &Folds::default(), "");
+        let rows = sidebar(&[a.clone()], &[thread(&a, "t", 1, ThreadState::Active, false)], &[], &Folds::default(), "");
         assert_eq!(shape(&rows), [(SideKind::Project, "A"), (SideKind::Thread, "t")]);
-        assert!(sidebar(&[], &[], &Folds::default(), "").is_empty());
+        assert!(sidebar(&[], &[], &[], &Folds::default(), "").is_empty());
         // A thread whose project is gone isn't shown.
         let stray = thread(&project("gone", 1), "x", 1, ThreadState::Active, false);
-        assert_eq!(shape(&sidebar(&[a], &[stray], &Folds::default(), "")), [(SideKind::Project, "A")]);
+        assert_eq!(shape(&sidebar(&[a], &[stray], &[], &Folds::default(), "")), [(SideKind::Project, "A")]);
+    }
+
+    fn machine(name: &str, id: Id) -> MachineView {
+        MachineView {
+            name: name.into(),
+            id: Some(id),
+            connected: true,
+            since: 0,
+            reason: None,
+            jobs_running: 0,
+            ssh: "pc".into(),
+            data: None,
+            linked: true,
+            refused: false,
+            lingering: None,
+            calls_running: 0,
+            other_id_answered: false,
+        }
+    }
+
+    #[test]
+    fn the_sidebar_names_a_projects_machine() {
+        let pc = Id::new();
+        let here = project("Here", 1);
+        let render = Project { machine: pc, ..project("render", 2) };
+        let threads = [thread(&render, "train", 3, ThreadState::Working, false), thread(&here, "t", 1, ThreadState::Working, false)];
+        let rows = sidebar(&[here, render], &threads, &[machine("PC", pc), machine("Lab", Id::new())], &Folds::default(), "");
+        let named: Vec<(SideKind, &str, &str)> = rows.iter().map(|row| (row.kind, row.title.as_str(), row.machine.as_str())).collect();
+        let (header, working, project) = (SideKind::WorkingHeader, SideKind::Working, SideKind::Project);
+        assert_eq!(
+            named,
+            [(header, "Working", ""), (working, "train", "PC"), (working, "t", ""), (project, "render", "PC"), (project, "Here", "")]
+        );
+        assert!(rows.iter().all(|row| !row.away));
+    }
+
+    #[test]
+    fn a_disconnected_machines_projects_are_marked() {
+        let (pc, lab, idle, box_) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let on = |title: &str, machine: Id| Project { machine, ..project(title, 1) };
+        let projects = [on("render", pc), on("weights", lab), on("notes", idle), on("boxed", box_), on("dialing", Id::new())];
+        let away = |machine: MachineView| {
+            let rows = sidebar(&projects, &[], &[machine], &Folds::default(), "");
+            rows.iter().filter(|row| row.away).map(|row| row.title.clone()).collect::<Vec<_>>()
+        };
+        // Linked and not connected: a try failed.
+        let lost = MachineView { connected: false, reason: Some("PC closed the connection before saying hello.".into()), ..machine("PC", pc) };
+        assert_eq!(away(lost), ["render"]);
+        // Refused: nothing is tried until asked.
+        let refused = MachineView { connected: false, refused: true, reason: Some("Lab answers as another computer.".into()), ..machine("Lab", lab) };
+        assert_eq!(away(refused), ["weights"]);
+        // Not linked: Kapelle doesn't know, and says nothing.
+        let unlinked = MachineView { connected: false, linked: false, reason: Some("gone".into()), ..machine("Idle", idle) };
+        assert!(away(unlinked).is_empty());
+        // Connected.
+        assert!(away(machine("Box", box_)).is_empty());
+        // Linked, on its first try: connecting, not disconnected.
+        assert!(away(MachineView { connected: false, ..machine("PC", pc) }).is_empty());
+    }
+
+    #[test]
+    fn a_thread_with_only_pc_jobs_says_running_on_pc() {
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", 2) };
+        let here = project("Here", 1);
+        let working = |project: &Project, title: &str, jobs: u32, turn: bool, needs_user: bool| ThreadView {
+            jobs_running: jobs,
+            turn_running: turn,
+            ..thread(project, title, 1, ThreadState::Working, needs_user)
+        };
+        let threads = [
+            working(&render, "jobs only", 2, false, false),
+            working(&render, "jobs and a turn", 1, true, false),
+            working(&render, "jobs and a question", 1, false, true),
+            working(&render, "a turn", 0, true, false),
+            working(&here, "here", 0, true, false),
+        ];
+        let rows = sidebar(&[render, here], &threads, &[machine("PC", pc)], &Folds::default(), "");
+        let mut details: Vec<(&str, &str)> =
+            rows.iter().filter(|row| row.kind == SideKind::Working).map(|row| (row.title.as_str(), row.detail.as_str())).collect();
+        details.sort();
+        assert_eq!(
+            details,
+            [("a turn", ""), ("here", ""), ("jobs and a question", ""), ("jobs and a turn", ""), ("jobs only", "running on PC")]
+        );
+    }
+
+    #[test]
+    fn quit_question_names_pc_commands() {
+        let (pc, lab) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", 2) };
+        let working = |title: &str, jobs: u32, turn: bool, needs_user: bool| ThreadView {
+            jobs_running: jobs,
+            turn_running: turn,
+            ..thread(&render, title, 1, ThreadState::Working, needs_user)
+        };
+        let (jobs_only, turn, asking) = (working("jobs only", 3, false, false), working("a turn", 0, true, false), working("a question", 1, false, true));
+        let resting = thread(&render, "done", 1, ThreadState::Active, false);
+        // PC's three: two jobs, and a command a turn waits for.
+        let (on_pc, on_lab) = (MachineView { jobs_running: 2, calls_running: 1, ..machine("PC", pc) }, MachineView { jobs_running: 1, ..machine("Lab", lab) });
+        let machines = [on_pc.clone(), machine("Idle", Id::new()), on_lab.clone()];
+        let after = " Their threads are told when they end, once Kapelle runs again.";
+        assert_eq!(
+            quit_question(&[jobs_only.clone(), turn.clone(), resting.clone()], &machines),
+            format!("A thread is still working. Quitting stops it; you can continue it later. 3 commands keep running on PC, 1 on Lab.{after}")
+        );
+        // Only jobs on a PC: nothing is stopped.
+        assert_eq!(quit_question(&[jobs_only.clone(), resting.clone()], &machines[..2]), format!("3 commands keep running on PC.{after}"));
+        assert_eq!(quit_question(std::slice::from_ref(&jobs_only), &[on_lab.clone(), on_pc]), format!("1 command keeps running on Lab, 3 on PC.{after}"));
+        // A thread asking the user, jobs or not, is stopped; as are several.
+        assert_eq!(
+            quit_question(&[asking, turn, jobs_only.clone()], &[machine("PC", pc)]),
+            "2 threads are still working. Quitting stops them; you can continue them later."
+        );
+        // Nothing to lose: no question.
+        assert_eq!(quit_question(&[resting], &[machine("PC", pc)]), "");
+        assert_eq!(quit_question(&[], &[]), "");
     }
 
     #[test]
     fn an_empty_scratch_project_is_not_shown() {
         let a = project("A", 1);
         let scratch = Project { scratch: true, ..project("Scratch", 5) };
-        let rows = sidebar(&[a.clone(), scratch], &[thread(&a, "t", 1, ThreadState::Active, false)], &Folds::default(), "");
+        let rows = sidebar(&[a.clone(), scratch], &[thread(&a, "t", 1, ThreadState::Active, false)], &[], &Folds::default(), "");
         assert_eq!(shape(&rows), [(SideKind::Project, "A"), (SideKind::Thread, "t")]);
     }
 
@@ -1548,7 +1751,7 @@ mod tests {
         let a = project("A", 1);
         let scratch = Project { scratch: true, ..project("Scratch", 5) };
         let threads = [thread(&scratch, "tv", 5, ThreadState::Active, false), thread(&a, "t", 1, ThreadState::Active, false)];
-        let rows = sidebar(&[a, scratch], &threads, &Folds::default(), "");
+        let rows = sidebar(&[a, scratch], &threads, &[], &Folds::default(), "");
         let flags: Vec<(&str, bool)> = rows.iter().map(|row| (row.title.as_str(), row.scratch)).collect();
         // A scratch chat says so too (its menu moves it between profiles).
         assert_eq!(flags, [("Scratch", true), ("tv", true), ("A", false), ("t", false)]);

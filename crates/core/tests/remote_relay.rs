@@ -56,7 +56,7 @@ impl Starter for NeverStarts {
 #[tokio::test]
 async fn relays_to_a_running_service() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, service) = start_service(dir.path());
         connect(&paths).await;
         let (near, far) = tokio::io::duplex(64 * 1024);
@@ -76,7 +76,7 @@ async fn relays_to_a_running_service() {
 #[tokio::test]
 async fn starts_the_service_when_absent() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let config = config_in(dir.path());
         let paths = config.paths.clone();
         let calls = Rc::new(Cell::new(0));
@@ -108,7 +108,7 @@ async fn starts_the_service_when_absent() {
 
 #[tokio::test(start_paused = true)]
 async fn gives_up_after_five_seconds() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = pc_dir();
     let paths = paths_in(dir.path());
     let (near, _far) = tokio::io::duplex(1024);
     let (input, output) = split(near);
@@ -122,7 +122,7 @@ async fn gives_up_after_five_seconds() {
 #[tokio::test]
 async fn ends_with_its_connection() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, service) = start_service(dir.path());
         connect(&paths).await;
         let (near, far) = tokio::io::duplex(64 * 1024);

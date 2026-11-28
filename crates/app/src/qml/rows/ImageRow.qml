@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import kapelle
 
-// An image on this computer's disk that the agent showed with Markdown.
+// An image that the agent showed with Markdown, on its project's machine.
 // The service reads it; until then, and when it can't be shown, a line
 // says so.
 ChatRow {
@@ -11,6 +11,8 @@ ChatRow {
 
     property string url: ""
     property string problem: ""
+    // The file to open in another app; "" when it can't be, as on another machine.
+    property string path: ""
     // Never taller than about this, never larger than it is.
     readonly property real maxHeight: Kirigami.Units.gridUnit * 24
 
@@ -18,6 +20,7 @@ ChatRow {
         const known = Backend.image(row.text)
         row.url = known.url ?? ""
         row.problem = known.problem ?? ""
+        row.path = Backend.imagePath(row.text)
     }
 
     Component.onCompleted: load()
@@ -48,15 +51,12 @@ ChatRow {
 
         HoverHandler {
             id: hover
-            cursorShape: Qt.PointingHandCursor
+            cursorShape: row.path !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
         }
 
         TapHandler {
-            onTapped: {
-                const path = Backend.imagePath(row.text)
-                if (path !== "")
-                    Qt.openUrlExternally("file://" + encodeURI(path))
-            }
+            enabled: row.path !== ""
+            onTapped: Qt.openUrlExternally("file://" + encodeURI(row.path))
         }
 
         QQC2.ToolTip.text: row.title !== "" ? row.title : row.text

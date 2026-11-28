@@ -17,11 +17,13 @@ use kapelle_core::model::{Id, ItemBody, QueuedMessage, ThreadState};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{JobInfo, JobStatus};
-use remote_common::{Gate, MACHINE, Pc};
+use kapelle_core::service::agent_note;
+use remote_common::{Flaky, Gate, MACHINE, Older, Pc, Swap};
 use serde_json::{Value, json};
 
 /// What the background jobs here run: they wait for `go` in the project's folder, then write 30 lines.
-const WAIT_FOR_GO: &str = "until [ -e go ]; do sleep 0.02; done; seq 1 30";
+/// Each loop waiting for a file also ends once the folder is gone, so a test that fails leaves none.
+const WAIT_FOR_GO: &str = "until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 1 30";
 
 fn config() -> Value {
     json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })
@@ -47,6 +49,14 @@ impl Setup {
         let pc = Pc::start(MACHINE);
         let gate = Gate::new(&pc);
         let h = Harness::with_config("pc_jobs", config(), gate.dialer());
+        (Setup::with(pc, h), gate)
+    }
+
+    /// Reached through `gate`, as a PC older than the size of a job's output answers.
+    fn older() -> (Setup, Arc<Gate>) {
+        let pc = Pc::start(MACHINE);
+        let gate = Gate::new(&pc);
+        let h = Harness::with_config("pc_jobs", config(), Older::new(gate.clone()).dialer());
         (Setup::with(pc, h), gate)
     }
 
@@ -217,7 +227,7 @@ fn background_job_end_queues_note_when_idle() {
     let (title, text) = s.note();
     assert_eq!(text, one_job_note(&title, "wait", job));
     // The agent gets the text, in a process carrying the conversation on.
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     let argvs = session_argvs(&s.h.log());
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
@@ -243,7 +253,7 @@ fn note_waits_for_running_turn() {
     s.h.send(Command::AnswerApproval { thread, item: approval, allow: true });
     let (noted, text) = s.note();
     assert_eq!(noted, title);
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     assert_eq!(session_argvs(&s.h.log()).len(), 1);
 }
 
@@ -267,7 +277,7 @@ fn note_held_after_stop() {
     s.h.send(Command::SendQueuedNow { thread, queued: queue[0].id });
     let (_, text) = s.note();
     assert_eq!(text, queue[0].text);
-    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", text.as_str()]);
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
 }
 
 #[test]
@@ -479,4 +489,496 @@ fn a_job_whose_thread_is_deleted_is_forgotten() {
     assert!(!s.noted());
     assert_eq!(user_texts(&s.h.log()), ["Work."]);
     assert!(!s.h.history().iter().any(|e| matches!(e, Event::Problem { .. })));
+}
+
+/// How many notes the open thread was given so far.
+fn notes(h: &Harness) -> usize {
+    h.history().iter().filter(|e| added(e, |body| matches!(body, ItemBody::JobNote { .. }))).count()
+}
+
+#[test]
+fn jobs_survive_a_restart() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.restart();
+    // Known from the start.
+    let first = s.h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let Event::Sidebar { threads, .. } = first else { unreachable!() };
+    let restored = threads.into_iter().find(|view| view.thread.id == thread).expect("the thread is in the sidebar");
+    assert_eq!((restored.state, restored.jobs_running), (ThreadState::Working, 1));
+    assert_eq!(restored.thread.pc_jobs.len(), 1);
+    assert_eq!((restored.thread.pc_jobs[0].id, restored.thread.pc_jobs[0].ended), (job, false));
+    // The PC is reached for them, with nothing asked of it.
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
+    let done = s.h.wait_thread(thread, |view| view.jobs_running == 0 && !view.turn_running);
+    assert!(done.thread.pc_jobs.is_empty());
+}
+
+#[test]
+fn a_job_that_ended_while_kapelle_was_closed_is_noted() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.stop();
+    s.go();
+    eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    // Once.
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn a_stopped_thread_stays_held_after_a_restart() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.h.send(Command::Stop { thread });
+    s.h.wait(|e| added(e, |body| matches!(body, ItemBody::Notice { text, .. } if text == "Stopped.")));
+    s.h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1 && view.thread.held);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert!(queue[0].held && queue[0].note.is_some(), "{queue:?}");
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn a_thread_held_after_a_restart_lets_notes_through_once_the_user_sends() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.h.send(Command::Stop { thread });
+    s.h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1 && view.thread.held);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
+    s.h.send(Command::OpenThread { thread });
+    // The user writes again: what comes by itself goes to the agent from then on.
+    s.h.send(send(thread, s.project, "Go on."));
+    eventually("the message reaches the agent", || user_texts(&s.h.log()) == ["Work.", "Go on."]);
+    s.h.wait_thread(thread, |view| !view.thread.held);
+    s.go();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", "Go on.", agent_note(&text).as_str()]);
+    assert!(!s.h.history().iter().any(|e| queue_changed(e, |queue| queue.iter().any(|message| message.held))));
+}
+
+#[test]
+fn quitting_mid_turn_holds_the_thread() {
+    let mut s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.h.wait_thread(thread, |view| view.turn_running && view.jobs_running == 1);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert!(queue[0].held && queue[0].note.is_some(), "{queue:?}");
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn restart_with_the_pc_away_notes_once_after_reconnect() {
+    let (mut s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    gate.close();
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    // It ends while the PC can't be reached.
+    s.go();
+    eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.h.settle(Duration::from_millis(300));
+    assert!(!s.noted());
+    assert_eq!(view(&s.h, thread).jobs_running, 1);
+    gate.open();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn a_note_being_put_together_survives_a_restart() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    client.start_bash(5, json!({ "command": WAIT_FOR_GO, "description": "wait" }));
+    eventually("the command runs on the PC", || s.pc_jobs().iter().any(|job| job.status == JobStatus::Running));
+    client.cancel(5);
+    client.ping(6);
+    s.approve(thread, approval);
+    s.go();
+    // Quit while its note gathers jobs: the note is still owed.
+    let noting = s.h.wait_thread(thread, |view| view.thread.pc_jobs.iter().any(|job| job.ended));
+    let job = noting.thread.pc_jobs[0].id;
+    assert!(s.pc_job(job).foreground);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty());
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+/// The one note queued for the open thread, held, once it comes: its text.
+fn held_note(h: &Harness) -> (Id, String) {
+    let event = h.wait(|e| queue_changed(e, |queue| !queue.is_empty()));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert_eq!(queue.len(), 1, "{queue:?}");
+    assert!(queue[0].held && queue[0].note.is_some(), "{queue:?}");
+    (queue[0].id, queue[0].text.clone())
+}
+
+/// A foreground command waiting on the PC for `go`, its call in flight as Kapelle quits mid-turn.
+fn command_in_flight(s: &Setup) -> (Id, Id) {
+    let (thread, _approval, mut client) = s.begin();
+    client.start_bash(5, json!({ "command": WAIT_FOR_GO, "description": "wait", "timeout": 600000 }));
+    eventually("the command runs on the PC", || s.pc_jobs().iter().any(|job| job.status == JobStatus::Running));
+    let job = s.pc_jobs()[0].id;
+    assert!(s.pc_job(job).foreground);
+    (thread, job)
+}
+
+/// Once held after a restart, the note is sent by hand: it is the job's, and the only one.
+fn send_held_note(s: &Setup, thread: Id, queued: Id, text: &str, job: Id) {
+    s.h.settle(Duration::from_millis(2500));
+    assert!(!s.noted());
+    assert!(!s.h.history().iter().any(|e| queue_changed(e, |queue| queue.len() > 1)));
+    s.h.send(Command::SendQueuedNow { thread, queued });
+    let (title, noted) = s.note();
+    assert_eq!(noted, text);
+    assert_eq!(noted, one_job_note(&title, "wait", job));
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn a_command_running_as_kapelle_quit_is_noted_when_it_ends() {
+    let mut s = Setup::new();
+    let (thread, job) = command_in_flight(&s);
+    // The settings count it, for the quit question: a command waited for, not a job.
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (1, 0)));
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
+    s.h.send(Command::OpenThread { thread });
+    // No call waits for it any more: it is the thread's job now.
+    let running = s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (0, 1)));
+    assert_eq!(running.thread.pc_jobs.iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>(), [(job, false)]);
+    s.go();
+    let (queued, text) = held_note(&s.h);
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty() && view.thread.held);
+    send_held_note(&s, thread, queued, &text, job);
+}
+
+#[test]
+fn a_command_that_ended_while_kapelle_was_closed_is_noted() {
+    let mut s = Setup::new();
+    let (thread, job) = command_in_flight(&s);
+    s.h.stop();
+    s.go();
+    eventually("the command ends on the PC", || s.pc_job(job).status != JobStatus::Running);
+    s.h.restart();
+    s.h.send(Command::OpenThread { thread });
+    let (queued, text) = held_note(&s.h);
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty() && view.thread.held);
+    send_held_note(&s, thread, queued, &text, job);
+}
+
+#[test]
+fn commands_waited_for_on_the_computer_before_are_dropped_when_another_is_used() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let flaky = Flaky::new(swap.clone());
+    let h = Harness::with_config("pc_jobs", config(), flaky.dialer());
+    let mut s = Setup::with(pc, h);
+    let (thread, _job) = command_in_flight(&s);
+    // Quit while it waits; started again, another computer answers: refused before it could
+    // list its jobs, so the command is still owed.
+    s.h.stop();
+    swap.to(&other);
+    s.h.restart();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].refused && machines[0].other_id_answered));
+    s.h.wait_thread(thread, |view| !view.thread.pc_calls.is_empty());
+    // Taken as the computer that answers, which isn't reached after: the command lived on the
+    // one before, and is dropped.
+    flaky.set_down(true);
+    s.h.send(Command::AcceptMachine { name: "PC".into() });
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].refused));
+    s.h.wait_thread(thread, |view| view.thread.pc_calls.is_empty());
+}
+
+#[test]
+fn a_note_owed_from_before_a_restart_is_no_job_running() {
+    let (mut s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.go();
+    // Quit while its note gathers jobs, the PC out of reach after.
+    s.h.wait_thread(thread, |view| view.thread.pc_jobs.iter().any(|job| job.ended));
+    gate.close();
+    s.h.restart();
+    let first = s.h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let Event::Sidebar { threads, .. } = first else { unreachable!() };
+    let restored = threads.into_iter().find(|view| view.thread.id == thread).expect("the thread is in the sidebar");
+    // Still to be told of it, so working; but nothing runs there.
+    assert_eq!((restored.state, restored.jobs_running), (ThreadState::Working, 0));
+    assert_eq!(restored.thread.pc_jobs.iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>(), [(job, true)]);
+    s.machine_jobs(0);
+    assert!(!s.h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines[0].jobs_running > 0)));
+    s.h.send(Command::OpenThread { thread });
+    gate.open();
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    s.h.settle(Duration::from_millis(2500));
+    assert_eq!(notes(&s.h), 1);
+}
+
+#[test]
+fn jobs_on_a_machine_gone_from_the_settings_are_dropped() {
+    let mut s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.wait_thread(thread, |view| view.jobs_running == 1);
+    s.h.stop();
+    std::fs::write(s.h.config_file(), r#"{ "machines": [] }"#).unwrap();
+    s.h.restart();
+    let first = s.h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let Event::Sidebar { threads, .. } = first else { unreachable!() };
+    let restored = threads.into_iter().find(|view| view.thread.id == thread).expect("the thread is in the sidebar");
+    assert!(restored.thread.pc_jobs.is_empty(), "{:?}", restored.thread.pc_jobs);
+    assert_eq!((restored.state, restored.jobs_running), (ThreadState::Active, 0));
+    // And written down so.
+    s.h.restart();
+    let first = s.h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let Event::Sidebar { threads, .. } = first else { unreachable!() };
+    assert!(threads.iter().find(|view| view.thread.id == thread).unwrap().thread.pc_jobs.is_empty());
+}
+
+/// The output of the open thread's job `job` shown so far, joined.
+fn shown(h: &Harness, job: Id) -> String {
+    let texts = h.history().into_iter().filter_map(|e| match e {
+        Event::JobOutput { job: of, text, .. } if of == job => Some(text),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The output of `job` shown once it is as long as `want`, or more.
+fn shown_until(h: &Harness, job: Id, want: &str) -> String {
+    loop {
+        let shown = shown(h, job);
+        if shown.len() >= want.len() {
+            return shown;
+        }
+        h.wait(|e| matches!(e, Event::JobOutput { job: of, .. } if *of == job));
+    }
+}
+
+#[test]
+fn stopping_a_job_from_its_row() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    s.h.send(Command::StopJob { thread, job });
+    eventually("the job is stopped", || matches!(s.pc_job(job).status, JobStatus::Killed { signal: 15, .. }));
+    // Its end is told as any job's.
+    let (title, text) = s.note();
+    assert!(title.starts_with("job `wait` killed by signal 15, "), "{title}");
+    assert!(text.starts_with(&format!("Job `wait` ({job}) ended: killed by signal 15, after ")), "{text}");
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+}
+
+#[test]
+fn stopping_another_threads_job_does_nothing() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    // Another thread of the same project, and one there isn't.
+    let (other, _, _other_client) = s.begin();
+    s.h.send(Command::StopJob { thread: other, job });
+    s.h.send(Command::StopJob { thread: Id::new(), job });
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(s.pc_job(job).status, JobStatus::Running);
+    assert_eq!(view(&s.h, thread).jobs_running, 1);
+    s.go();
+    eventually("the job ends by itself", || matches!(s.pc_job(job).status, JobStatus::Exited { code: 0, .. }));
+}
+
+/// Writes in three steps, each after a file in its folder says so, and waits for `end` (or for the
+/// folder to go).
+const IN_STEPS: &str = "seq 1 3; touch one; until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 4 6; touch two; \
+    until [ -e again ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 7 9; touch three; until [ -e end ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
+
+#[test]
+fn watching_a_job_streams_its_output() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    // What it wrote so far, then what it writes next.
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    s.go();
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n4\n5\n6\n"), "1\n2\n3\n4\n5\n6\n");
+    assert!(s.h.history().iter().all(|e| !matches!(e, Event::JobOutput { thread: of, .. } if *of != thread)));
+    // Not watched any more: nothing more comes.
+    s.h.send(Command::WatchJob { thread, job, watch: false });
+    s.h.settle(Duration::from_millis(100));
+    std::fs::write(s.folder.join("again"), "").unwrap();
+    eventually("the job writes more", || s.folder.join("three").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n4\n5\n6\n");
+    std::fs::write(s.folder.join("end"), "").unwrap();
+    s.note();
+}
+
+#[test]
+fn watching_a_big_job_sends_only_its_tail() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let big = "head -c 200000 /dev/zero | tr '\\0' a; printf '\\n\\xff\\xfe not text\\nthe last line\\n'; touch written; \
+        until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
+    let job = client.background(2, "big", big);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("written").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    let mut output = vec![b'a'; 200_000];
+    output.extend_from_slice(b"\n\xff\xfe not text\nthe last line\n");
+    let tail = String::from_utf8_lossy(&output[output.len() - 64 * 1024..]).into_owned();
+    let first = shown_until(&s.h, job, &tail);
+    // No more than its last 64 KiB crossed, decoded lossily.
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), first);
+    assert!(first.chars().count() <= 64 * 1024, "{} characters", first.chars().count());
+    assert!(first.ends_with("\u{fffd}\u{fffd} not text\nthe last line\n"), "{:?}", &first[first.len() - 40..]);
+    assert_eq!(first, tail);
+    s.go();
+    s.note();
+}
+
+#[test]
+fn a_watch_ends_when_another_thread_is_opened() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    s.h.send(Command::OpenThread { thread: Id::new() });
+    s.h.settle(Duration::from_millis(100));
+    s.go();
+    eventually("the job writes more", || s.folder.join("two").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    // Watched again, it starts over from the end of its output; not for a thread that isn't open.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    s.h.send(Command::OpenThread { thread });
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n1\n2\n3\n4\n5\n6\n"), "1\n2\n3\n1\n2\n3\n4\n5\n6\n");
+    for name in ["again", "end"] {
+        std::fs::write(s.folder.join(name), "").unwrap();
+    }
+    s.note();
+}
+
+#[test]
+fn an_older_pc_shows_the_end_of_what_it_last_listed() {
+    let (s, gate) = Setup::older();
+    let (thread, approval, mut client) = s.begin();
+    let big = "head -c 200000 /dev/zero | tr '\\0' a; printf '\\nthe last line\\n'; touch written; \
+        until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done";
+    let job = client.background(2, "big", big);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("written").exists());
+    // Listed again on connecting: with what it has written so far.
+    gate.cut.cut();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.settle(Duration::from_millis(500));
+    // The PC doesn't say how long the output is: it is shown from the end of what it listed.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    let mut output = vec![b'a'; 200_000];
+    output.extend_from_slice(b"\nthe last line\n");
+    let tail = String::from_utf8_lossy(&output[output.len() - 64 * 1024..]).into_owned();
+    assert_eq!(shown_until(&s.h, job, &tail), tail);
+    s.h.settle(Duration::from_millis(300));
+    assert_eq!(shown(&s.h, job), tail);
+    s.go();
+    s.note();
+}
+
+#[test]
+fn an_older_pc_that_says_nothing_of_the_output_shows_none() {
+    let (s, _gate) = Setup::older();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    // Nothing is known of its output: all of it would cross.
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    s.h.wait(|e| matches!(e, Event::Problem { message } if message == "Update Kapelle on PC to see a job's output."));
+    s.go();
+    s.note();
+    assert_eq!(shown(&s.h, job), "");
+}
+
+#[test]
+fn a_watch_ends_when_the_pc_no_longer_knows_the_job() {
+    let (s, gate) = Setup::gated();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "steps", IN_STEPS);
+    s.approve(thread, approval);
+    eventually("the job writes", || s.folder.join("one").exists());
+    s.h.send(Command::WatchJob { thread, job, watch: true });
+    assert_eq!(shown_until(&s.h, job, "1\n2\n3\n"), "1\n2\n3\n");
+    // Its record goes while the laptop is away.
+    gate.close();
+    gate.cut.cut();
+    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    JobStore::open(&s.pc.paths.remote_database()).unwrap().forget_job(job).unwrap();
+    gate.open();
+    s.h.wait_thread(thread, |view| view.jobs_running == 0);
+    // What it writes from then on isn't shown.
+    s.go();
+    eventually("the job writes more", || s.folder.join("two").exists());
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(shown(&s.h, job), "1\n2\n3\n");
+    for name in ["again", "end"] {
+        std::fs::write(s.folder.join(name), "").unwrap();
+    }
 }

@@ -165,6 +165,42 @@ pub struct Thread {
     /// with their project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Id>,
+    /// Its jobs on another machine that it is still to be told of, kept so that they outlive a
+    /// restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pc_jobs: Vec<PcJob>,
+    /// Its commands on another machine whose answer Kapelle was waiting for when it quit: told of
+    /// when they end, as jobs are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pc_calls: Vec<PcCall>,
+    /// It was stopped, or failed: what comes for its agent by itself waits for the user, until
+    /// the next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+}
+
+/// A thread's job on another machine.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcJob {
+    pub id: Id,
+    pub label: String,
+    pub command: String,
+    /// By the other machine's clock.
+    pub started_at: Ts,
+    /// It ended, and the thread hasn't been given its note yet.
+    #[serde(default)]
+    pub ended: bool,
+}
+
+/// A thread's command on another machine, sent and not answered when Kapelle quit. Its machine is
+/// the thread's project's; which job it started isn't known here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PcCall {
+    pub call: Id,
+    /// When it was sent, by this computer's clock.
+    pub sent_at: Ts,
 }
 
 /// The conversation an imported thread came from.
@@ -459,6 +495,9 @@ pub(crate) mod tests {
             imported: None,
             fork_session: false,
             profile: None,
+            pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
+            held: false,
         }
     }
 

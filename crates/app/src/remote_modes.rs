@@ -9,6 +9,7 @@ use std::time::Duration;
 use kapelle_core::config::{Config, Paths};
 use kapelle_core::mcp;
 use kapelle_core::remote::decode::decode_stream;
+use kapelle_core::remote::on_path;
 use kapelle_core::remote::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
 use kapelle_core::remote::relay::{DirectStarter, Starter, SystemdStarter, relay};
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
@@ -123,7 +124,7 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
                     }
                     event = receiver.recv() => match event {
                         Some(LinkEvent::Connected { machine, .. }) if asked.is_none() => asked = Some((machine, link.call(Request::Status).1)),
-                        Some(LinkEvent::Refused { message }) => return Some(Err(message)),
+                        Some(LinkEvent::Refused { message, .. }) => return Some(Err(message)),
                         Some(LinkEvent::Disconnected { reason: why }) => reason = why,
                         Some(_) => {}
                         None => return None,
@@ -137,7 +138,14 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
                 println!("Kapelle {} on {destination}", status.kapelle);
                 println!("machine {id}");
                 println!("{}, {} CPUs", status.os, status.cpus);
+                println!("GPUs: {}", if status.gpus.is_empty() { "none found".to_owned() } else { status.gpus.join(", ") });
                 println!("lingering: {} — without it, work stops when you log out of {destination}", if status.lingering { "on" } else { "off" });
+                let there = match status.waypipe {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "unknown",
+                };
+                println!("waypipe: here {}, on {destination} {there}", if on_path("waypipe") { "yes" } else { "no" });
                 Ok(())
             }
             Ok(Some(Err(message))) => Err(message),

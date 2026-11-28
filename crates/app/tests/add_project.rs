@@ -24,6 +24,15 @@ impl Env {
         env
     }
 
+    /// Adds the profiles `Work` and `Personal` to the config, and gives back their ids.
+    fn with_profiles(self) -> (Env, [String; 2]) {
+        let ids = ["5b2f4e0a-6c1d-4f43-9a55-0d6f0a1b2c3d".to_owned(), "9c7e1a22-3b8f-4d0e-8f66-1e2d3c4b5a69".to_owned()];
+        let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(self.config_file()).unwrap()).unwrap();
+        config["profiles"] = serde_json::json!([{ "id": ids[0], "name": "Work" }, { "id": ids[1], "name": "Personal" }]);
+        std::fs::write(self.config_file(), config.to_string()).unwrap();
+        (self, ids)
+    }
+
     fn new() -> Env {
         Env::with_ssh(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh"))
     }
@@ -229,4 +238,46 @@ fn an_add_handed_to_one_without_a_window_is_done_too() {
     let mut added: Vec<PathBuf> = env.remote_projects().into_iter().map(|project| project.path).collect();
     added.sort();
     assert_eq!(added, [one, two]);
+}
+
+#[test]
+fn adds_a_project_into_a_profile() {
+    let (env, ids) = Env::new().with_profiles();
+    let folder = env.folder("work");
+    let output = env.kapelle(&["--data", "t", "--add-project", &format!("PC:{}", folder.display()), "--in", "Personal"]).output().unwrap();
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    let projects = env.remote_projects();
+    assert_eq!(projects.iter().map(|project| (project.path.clone(), project.profile.map(|id| id.to_string()))).collect::<Vec<_>>(), [(folder, Some(ids[1].clone()))]);
+}
+
+#[test]
+fn in_without_add_project_is_a_usage_error() {
+    let (env, _) = Env::new().with_profiles();
+    let output = env.kapelle(&["--data", "t", "--in", "Work"]).output().unwrap();
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(stderr.starts_with("error: --in goes with --add-project"), "{stderr}");
+}
+
+#[test]
+fn an_unknown_profile_is_refused_before_anything_starts() {
+    let (env, _) = Env::new().with_profiles();
+    // An "ssh" that leaves a mark if it is ever run.
+    let dialed = env.dir.path().join("dialed");
+    let ssh = env.dir.path().join("ssh");
+    std::fs::write(&ssh, format!("#!/bin/sh\ntouch '{}'\nexec sleep 60\n", dialed.display())).unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(env.config_file()).unwrap()).unwrap();
+    config["sshCommand"] = ssh.to_str().unwrap().into();
+    std::fs::write(env.config_file(), config.to_string()).unwrap();
+    let output = env.kapelle(&["--data", "t", "--add-project", "PC:/home/me/proj", "--in", "Lab"]).output().unwrap();
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(stderr.contains(&format!("No profile named \"Lab\" in {}; the profiles are: Work, Personal", env.config_file().display())), "{stderr}");
+    assert!(!dialed.exists(), "ssh was run");
+    // Nor was the data claimed.
+    // SAFETY: getuid can't fail.
+    let sockets = env.dir.path().join(format!("kapelle-{}", unsafe { libc::getuid() }));
+    assert!(!sockets.read_dir().is_ok_and(|mut entries| entries.next().is_some()), "an instance socket was left");
 }

@@ -67,6 +67,10 @@ fn check_machine_reports_the_other_side() {
     assert_eq!(text.lines().next(), Some(concat!("Kapelle ", env!("CARGO_PKG_VERSION"), " on fake-pc")), "{text}");
     assert!(text.lines().any(|line| line.starts_with("machine ")), "{text}");
     assert!(text.lines().any(|line| line.starts_with("lingering: ")), "{text}");
+    assert!(text.lines().any(|line| line.starts_with("GPUs: ")), "{text}");
+    // Both ends are this computer, with the PATH `kapelle` gives them.
+    let waypipe = if ["/usr/bin/waypipe", "/bin/waypipe"].iter().any(|path| Path::new(path).exists()) { "yes" } else { "no" };
+    assert!(text.lines().any(|line| line == format!("waypipe: here {waypipe}, on fake-pc {waypipe}")), "{text}");
 }
 
 #[test]

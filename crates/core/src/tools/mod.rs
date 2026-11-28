@@ -46,7 +46,12 @@ pub fn run_file_tool(name: &str, input: &Value, ctx: &ToolContext) -> Option<Too
 /// `given` as a path on this machine: `~` and `~/…` in the home folder, a relative path in `dir`,
 /// `.` and `..` folded without looking at the disk (symlinks are left alone).
 pub fn resolve(dir: &Path, given: &str) -> PathBuf {
-    let home = || dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    resolve_with_home(dir, given, None)
+}
+
+/// As `resolve`, with `home` as the home folder; `None`: this process's.
+pub fn resolve_with_home(dir: &Path, given: &str, home: Option<&Path>) -> PathBuf {
+    let home = || home.map(Path::to_path_buf).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     let joined = if given == "~" {
         home()
     } else if let Some(rest) = given.strip_prefix("~/") {

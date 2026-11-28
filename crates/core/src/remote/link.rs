@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, Sleep, sleep, sleep_until};
+use tokio::time::{Instant, Sleep, sleep, sleep_until, timeout};
 
 use crate::model::{Id, Ts};
 use crate::remote::{CALL_ID_DAYS, MAX_FRAME, PROTOCOL_VERSION};
@@ -81,7 +81,7 @@ impl SshDial {
 
     /// ssh's arguments. Nothing else ever goes on its command line: what the PC runs travels inside the protocol.
     pub fn args(&self) -> Vec<String> {
-        let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
+        let mut args: Vec<String> = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
         args.extend([self.destination.clone(), "kapelle".into(), "--serve".into(), "--profile".into(), self.profile.clone()]);
         args
     }
@@ -176,10 +176,15 @@ pub struct LinkConfig {
     pub keep_days: u32,
     /// Where each connection's frames are written, for `kapelle --decode`.
     pub capture: Option<PathBuf>,
+    /// How long a dial has to reach the PC and hear its hello before it is given up.
+    pub hello_wait: Duration,
+    /// How long a connection must have lasted for the waits before a reconnect to start over.
+    pub healthy: Duration,
 }
 
 impl LinkConfig {
-    /// This Kapelle's version, the system's clock, 7 days, and captures in `KAPELLE_REMOTE_CAPTURE` if it is set.
+    /// This Kapelle's version, the system's clock, 7 days, captures in `KAPELLE_REMOTE_CAPTURE` if
+    /// it is set, 30 s for a hello and a minute to be healthy.
     pub fn new(name: &str, local_machine: Id, expected: Option<Id>) -> LinkConfig {
         LinkConfig {
             name: name.to_owned(),
@@ -189,6 +194,8 @@ impl LinkConfig {
             clock: Arc::new(SystemClock),
             keep_days: 7,
             capture: std::env::var_os("KAPELLE_REMOTE_CAPTURE").filter(|dir| !dir.is_empty()).map(PathBuf::from),
+            hello_wait: Duration::from_secs(30),
+            healthy: Duration::from_secs(60),
         }
     }
 }
@@ -198,8 +205,9 @@ pub enum LinkEvent {
     Connected { machine: Id, kapelle: String },
     /// A connection was lost or couldn't be made; another is tried after a wait.
     Disconnected { reason: String },
-    /// The PC can't be talked to; nothing is tried again until `reconnect_now`.
-    Refused { message: String },
+    /// The PC can't be talked to; nothing is tried again until `reconnect_now`. `answered`: the
+    /// id of the computer that answered, when it was refused for being another than before.
+    Refused { message: String, answered: Option<Id> },
     /// A watched job's output from offset `from`; each byte comes once, in order.
     Output { job: JobId, from: u64, bytes: Vec<u8> },
     JobEnded { job: JobInfo },
@@ -213,6 +221,7 @@ enum Order {
     Watch { job: JobId, from: u64 },
     Unwatch(JobId),
     ReconnectNow,
+    Reconfigure { name: String, dial: Option<Arc<dyn Dial>>, forget: bool },
 }
 
 /// Talks to a running link. The link ends when every handle is dropped.
@@ -254,6 +263,14 @@ impl LinkHandle {
     /// Dials at once if there is no connection, also after a refusal.
     pub fn reconnect_now(&self) {
         let _ = self.orders.send(Order::ReconnectNow);
+    }
+
+    /// The machine is called `name` from now on. With `dial`, it is reached that way: the
+    /// connection there is is dropped and the new way dialed at once, also after a refusal; calls
+    /// wait across, as for a lost connection. The PC it answered as before is still the only one
+    /// it talks to, unless `forget`: then it is whichever answers next.
+    pub fn reconfigure(&self, name: String, dial: Option<Arc<dyn Dial>>, forget: bool) {
+        let _ = self.orders.send(Order::Reconfigure { name, dial, forget });
     }
 }
 
@@ -301,6 +318,8 @@ type Opening = Pin<Box<dyn Future<Output = Result<Opened, String>> + Send>>;
 
 /// The connection in use.
 struct Connection {
+    /// When it said hello.
+    since: Instant,
     /// `None` once a write failed; the reader's end then says why.
     writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
     /// Frames from the PC, then why the stream ended.
@@ -324,7 +343,7 @@ struct Link {
     connection: Option<Connection>,
     /// When to dial again; with no connection and none being made, `None` means after a refusal.
     retry_at: Option<Instant>,
-    /// Failures since the last connection that said hello.
+    /// Failures since the last connection that lasted `healthy`.
     failures: usize,
     /// When the last connection that said hello ended, until the next hello.
     disconnected_at: Option<Ts>,
@@ -359,13 +378,18 @@ impl Link {
 
     fn dial_now(&mut self) {
         self.retry_at = None;
-        self.opening = Some(Box::pin(open(self.dial.clone(), self.hello.clone(), self.config.name.clone())));
+        self.opening = Some(Box::pin(open(self.dial.clone(), self.hello.clone(), self.config.name.clone(), self.config.hello_wait)));
     }
 
-    /// A connection was lost or couldn't be made: another is tried after a wait that grows with each failure.
+    /// A connection was lost or couldn't be made: another is tried after a wait that grows with each
+    /// failure. The waits start over only after a connection that lasted: a PC that says hello and
+    /// then breaks at once would otherwise be dialed every second.
     fn lost(&mut self, reason: String) {
-        if self.connection.take().is_some() {
+        if let Some(connection) = self.connection.take() {
             self.disconnected_at = Some(self.config.clock.now());
+            if connection.since.elapsed() >= self.config.healthy {
+                self.failures = 0;
+            }
         }
         let wait = WAITS.get(self.failures).copied().unwrap_or(LAST_WAIT);
         self.failures = self.failures.saturating_add(1);
@@ -375,11 +399,11 @@ impl Link {
     }
 
     /// The PC can't be talked to: nothing is tried again until asked.
-    fn refuse(&mut self, message: String) {
+    fn refuse(&mut self, message: String, answered: Option<Id>) {
         log::warn!("remote: {message}");
         self.connection = None;
         self.retry_at = None;
-        let _ = self.events.send(LinkEvent::Refused { message });
+        let _ = self.events.send(LinkEvent::Refused { message, answered });
     }
 
     async fn connected(&mut self, opened: Opened) {
@@ -388,18 +412,17 @@ impl Link {
         log::debug!("remote: from {name}: {}", describe(&theirs));
         let capture = self.config.capture.as_deref().and_then(|dir| Capture::start(dir, &name, self.config.clock.now(), &wire::encode(&self.hello), &body));
         if theirs.protocol != PROTOCOL_VERSION {
-            return self.refuse(format!("The Kapelle on {name} is {}, this one is {}; update the older one.", theirs.kapelle, self.config.kapelle));
+            return self.refuse(format!("The Kapelle on {name} is {}, this one is {}; update the older one.", theirs.kapelle, self.config.kapelle), None);
         }
         if self.config.expected.is_some_and(|expected| expected != theirs.machine) {
-            return self.refuse(format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again."));
+            return self.refuse(another_computer(&name), Some(theirs.machine));
         }
         // From now on this link talks to this computer alone.
         self.config.expected.get_or_insert(theirs.machine);
-        self.failures = 0;
         let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
         let reading = AbortOnDrop(tokio::spawn(read_frames(reader, frames_sender, name)));
-        self.connection = Some(Connection { writer: Some(writer), frames, _reading: reading, capture });
+        self.connection = Some(Connection { since: Instant::now(), writer: Some(writer), frames, _reading: reading, capture });
         let _ = self.events.send(LinkEvent::Connected { machine: theirs.machine, kapelle: theirs.kapelle });
         self.catch_up(away_since).await;
     }
@@ -492,6 +515,21 @@ impl Link {
                 if self.connection.is_none() && self.opening.is_none() {
                     self.dial_now();
                 }
+            }
+            Order::Reconfigure { name, dial, forget } => {
+                self.config.name = name;
+                if forget {
+                    self.config.expected = None;
+                }
+                let Some(dial) = dial else { return };
+                log::info!("remote: {} is reached another way now", self.config.name);
+                self.dial = dial;
+                if self.connection.take().is_some() {
+                    self.disconnected_at = Some(self.config.clock.now());
+                }
+                // A new way starts with the shortest wait.
+                self.failures = 0;
+                self.dial_now();
             }
         }
     }
@@ -598,8 +636,22 @@ impl Link {
     }
 }
 
+/// What is said of the machine named `name` when another computer than before answers there.
+pub fn another_computer(name: &str) -> String {
+    format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.")
+}
+
+/// `say_hello` within `wait`: a PC that hangs (asleep, no route, ssh waiting on a connect) is
+/// given up, and dialed again after the usual wait.
+async fn open(dial: Arc<dyn Dial>, ours: Hello, name: String, wait: Duration) -> Result<Opened, String> {
+    match timeout(wait, say_hello(dial, ours, &name)).await {
+        Ok(opened) => opened,
+        Err(_) => Err(format!("{name} didn't say hello in time.")),
+    }
+}
+
 /// Dials, sends our hello and reads theirs.
-async fn open(dial: Arc<dyn Dial>, ours: Hello, name: String) -> Result<Opened, String> {
+async fn say_hello(dial: Arc<dyn Dial>, ours: Hello, name: &str) -> Result<Opened, String> {
     let (mut reader, mut writer) = dial.dial().await.map_err(|err| err.to_string())?;
     log::debug!("remote: to {name}: {}", describe(&ours));
     if let Err(err) = write_frame(&mut writer, &wire::encode(&ours)).await {

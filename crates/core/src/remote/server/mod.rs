@@ -4,9 +4,10 @@
 //!
 //! All its state lives on one task. Each connection has a task that writes to it and one that reads
 //! from it, and they talk to the state's task by channel. Nothing wakes the service but a message, a
-//! job's end, SIGTERM, the idle deadline, the sweep's, or a tool call's (a Bash timeout, a JobOutput
-//! wait). What touches the file system for a tool (the file tools, reading a job's log for its
-//! answer, a project's instructions) runs on tokio's blocking threads and comes back as an event.
+//! job's end, SIGTERM, the idle deadline, the sweep's, the end of a pause in taking connections, or
+//! a tool call's (a Bash timeout, a JobOutput wait). What touches the file system for a tool (the
+//! file tools, reading a job's log for its answer, a project's instructions) runs on tokio's
+//! blocking threads and comes back as an event.
 
 pub mod jobs;
 pub mod store;
@@ -18,7 +19,7 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -31,11 +32,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinHandle, LocalSet, spawn_local};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::config::{Paths, ensure_private_dir};
 use crate::model::{Id, Ts};
-use crate::remote::{MAX_FRAME, PROTOCOL_VERSION};
+use crate::remote::{MAX_FRAME, PROTOCOL_VERSION, on_path};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
@@ -58,6 +59,9 @@ const HOUR_MS: Ts = 3_600_000;
 const TAIL: u64 = 64 * 1024;
 /// The most a Unix socket's path may hold: `sun_path` is 108 bytes with a closing NUL.
 const MAX_SOCKET_PATH: usize = 107;
+/// How long no connection is taken after one couldn't be: what failed it (no descriptors left)
+/// lasts until something closes, and trying again at once would spin.
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 
 pub struct ServerConfig {
     pub paths: Paths,
@@ -77,10 +81,17 @@ pub struct ServerConfig {
     pub background_limit: Duration,
     /// Finds the GPUs' names; run once as the service starts, on a thread of its own.
     pub find_gpus: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Whether waypipe is installed here; asked once as the service starts.
+    pub has_waypipe: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// How long a connection has to say hello before it is closed.
+    pub hello_wait: Duration,
+    /// The home folder that folders are listed from (`ListDir`'s `""` and `~`), and `ReadFile`'s
+    /// `~/…` read from; `None`: this process's.
+    pub home: Option<PathBuf>,
 }
 
 impl ServerConfig {
-    /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs.
+    /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs; waits 30 s for a hello.
     pub fn new(paths: Paths, machine: Id) -> ServerConfig {
         ServerConfig {
             paths,
@@ -92,6 +103,9 @@ impl ServerConfig {
             max_log_bytes: 1 << 30,
             background_limit: Duration::from_secs(30 * 60),
             find_gpus: Arc::new(find_gpu_names),
+            has_waypipe: Arc::new(|| on_path("waypipe")),
+            hello_wait: Duration::from_secs(30),
+            home: None,
         }
     }
 }
@@ -131,12 +145,13 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServeError> {
 
 async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let paths = config.paths.clone();
-    ensure_private_dir(&paths.runtime_dir)?;
+    ensure_private_dir(&paths.runtime_dir).map_err(|err| io::Error::new(err.kind(), format!("Couldn't make {}: {err}", paths.runtime_dir.display())))?;
     let _lock = lock(&paths.remote_lock())?;
     let store = Rc::new(JobStore::open(&paths.remote_database()).map_err(|err| ServeError::Store(err.to_string()))?);
     let (ended_sender, ended) = unbounded_channel();
     let mut jobs = Jobs::new(store.clone(), paths.job_logs(), config.clock.clone(), ended_sender);
     let gpus = find_gpus(config.find_gpus.clone());
+    let waypipe = (config.has_waypipe)();
     jobs.adopt_on_start();
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -167,8 +182,10 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         moved: HashMap::new(),
         read_to: HashMap::new(),
         gpus,
+        waypipe,
         idle_since: None,
         sweep_at: None,
+        accept_paused_until: None,
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
@@ -181,11 +198,16 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
 
 /// Takes the profile's lock, which is held while the returned file is open.
 fn lock(path: &Path) -> Result<File, ServeError> {
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path);
+    let file = opened.map_err(|err| io::Error::new(err.kind(), format!("Couldn't open {}: {err}", path.display())))?;
     // SAFETY: flock on a descriptor this function owns.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let err = io::Error::last_os_error();
-        return Err(if err.raw_os_error() == Some(libc::EWOULDBLOCK) { ServeError::AlreadyRunning } else { ServeError::Io(err) });
+        return Err(if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            ServeError::AlreadyRunning
+        } else {
+            ServeError::Io(io::Error::new(err.kind(), format!("Couldn't lock {}: {err}", path.display())))
+        });
     }
     Ok(file)
 }
@@ -297,11 +319,15 @@ struct Server {
     read_to: HashMap<(Id, JobId), u64>,
     /// The GPUs' names, once they are found.
     gpus: Arc<OnceLock<Vec<String>>>,
+    /// Whether waypipe is installed here.
+    waypipe: bool,
     /// Since when there has been no connection and no running job.
     idle_since: Option<Instant>,
     /// When to let go of old jobs and results next, by the clock: the whole hour after the first
     /// job end since the last sweep.
     sweep_at: Option<Ts>,
+    /// No connection is taken until then, after one couldn't be.
+    accept_paused_until: Option<Instant>,
 }
 
 impl Server {
@@ -310,11 +336,16 @@ impl Server {
             let deadline = self.idle_since.map(|since| since + self.config.idle_quit);
             // Computed again on each wake-up, so a clock that moved is followed.
             let sweep_in = self.sweep_at.map(|at| Duration::from_millis(u64::try_from(at - self.config.clock.now()).unwrap_or(0)));
+            let accept_paused_until = self.accept_paused_until;
             tokio::select! {
-                accepted = listener.accept() => match accepted {
+                accepted = listener.accept(), if accept_paused_until.is_none() => match accepted {
                     Ok((stream, _)) => self.accept(stream),
-                    Err(err) => log::warn!("remote: couldn't take a connection: {err}"),
+                    Err(err) => {
+                        log::warn!("remote: couldn't take a connection: {err}; trying again in {} s", ACCEPT_PAUSE.as_secs());
+                        self.accept_paused_until = Some(Instant::now() + ACCEPT_PAUSE);
+                    }
                 },
+                () = sleep_until(accept_paused_until.unwrap_or_else(Instant::now)), if accept_paused_until.is_some() => self.accept_paused_until = None,
                 Some(event) = events.recv() => self.event(event),
                 Some(info) = ended.recv() => self.job_ended(info),
                 _ = terminate.recv() => {
@@ -342,7 +373,7 @@ impl Server {
     fn accept(&mut self, stream: UnixStream) {
         let key = self.next_key;
         self.next_key += 1;
-        let task = spawn_local(connection(key, stream, self.hello.clone(), self.events.clone()));
+        let task = spawn_local(connection(key, stream, self.hello.clone(), self.config.hello_wait, self.events.clone()));
         self.connections.insert(key, task.abort_handle());
     }
 
@@ -468,7 +499,7 @@ impl Server {
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
             // At once, with the GPUs found so far.
-            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default()))),
+            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default(), self.waypipe))),
             Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
@@ -491,22 +522,30 @@ impl Server {
             }
             Request::Tool { session, dir, name, input } => return self.tool(call, session, dir, &name, &input),
             Request::ProjectContext { dir } => {
-                let (kapelle, gpus) = (self.config.kapelle.clone(), self.gpus.clone());
+                let (kapelle, gpus, waypipe) = (self.config.kapelle.clone(), self.gpus.clone(), self.waypipe);
                 return self.off_task(call, move || {
                     let files = context::instructions(Path::new(&dir));
                     // The agent's prompt says which GPUs there are: it waits for them to be found
                     // (seconds at most, once per service), on this thread, not the service's task.
-                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait()) }), None)
+                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait(), waypipe) }), None)
                 });
             }
             Request::ListDir { path } => {
-                return self.off_task(call, move || match context::list_dir(&path) {
+                let home = self.config.home.clone();
+                return self.off_task(call, move || match context::list_dir(&path, home.as_deref()) {
                     Ok((path, folders)) => (Outcome::Done(Reply::Dir { path, folders }), None),
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::ReadFile { path, max } => {
+                let home = self.config.home.clone();
+                return self.off_task(call, move || match context::read_file(&path, max, home.as_deref()) {
+                    Ok((path, kind, size, bytes)) => (Outcome::Done(Reply::File { path, kind, size, bytes: bytes.into() }), None),
+                    Err(message) => (Outcome::Failed { message }, None),
+                });
+            }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
-                Ok((bytes, ended)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended }),
+                Ok((bytes, ended, size)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended, size: Some(size) }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     Outcome::Failed { message: "The PC no longer has this job's output (finished jobs' output is kept 7 days, and 1 GB of it at most).".into() }
                 }
@@ -842,7 +881,7 @@ impl Server {
     /// A foreground call's result: how its job ended, and the end of its output.
     fn finished(&self, job: JobInfo) -> Outcome {
         let tail = match self.jobs.read(job.id, job.output_bytes.saturating_sub(TAIL), TAIL as u32) {
-            Ok((bytes, _)) => bytes,
+            Ok((bytes, ..)) => bytes,
             Err(err) => {
                 log::warn!("remote: no output of job {} to send with its end: {err}", job.id);
                 Vec::new()
@@ -873,10 +912,15 @@ impl Client {
     }
 }
 
-/// A connection: hello both ways, then a task reading while this one writes.
-async fn connection(key: u64, stream: UnixStream, ours: Hello, events: UnboundedSender<Event>) {
+/// A connection: hello both ways, within `hello_wait`, then a task reading while this one writes.
+/// One that says nothing is closed, or it would keep the service from ever quitting.
+async fn connection(key: u64, stream: UnixStream, ours: Hello, hello_wait: Duration, events: UnboundedSender<Event>) {
     let (mut reader, mut writer) = stream.into_split();
-    if let Some(laptop) = handshake(&mut reader, &mut writer, &ours).await {
+    let laptop = timeout(hello_wait, handshake(&mut reader, &mut writer, &ours)).await.unwrap_or_else(|_| {
+        log::info!("remote: a connection said no hello in time, so it is closed");
+        None
+    });
+    if let Some(laptop) = laptop {
         let (out, outgoing) = unbounded_channel();
         let _ = events.send(Event::Hello { key, laptop, out });
         let _reading = AbortOnDrop(spawn_local(read_messages(key, laptop, reader, events.clone())));
@@ -1024,11 +1068,11 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn machine_status(kapelle: &str, gpus: &[String]) -> MachineStatus {
+fn machine_status(kapelle: &str, gpus: &[String], waypipe: bool) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec() }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec(), waypipe: Some(waypipe) }
 }
 
 /// Runs `find` on a thread of its own; what it finds goes into the cell returned, empty if it can't run.

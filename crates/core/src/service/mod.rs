@@ -38,13 +38,14 @@ mod import;
 mod lifetime;
 mod machines;
 mod queue;
+mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
 pub mod titles;
 mod turns;
 
 pub use machines::{Dialer, ssh_dialer};
-use machines::reading_later;
+pub use remote_jobs::agent_note;
 use turns::Live;
 
 /// What time it is, so that tests can say.
@@ -72,11 +73,25 @@ pub struct Timings {
     /// How long a new session of a project on another machine waits for the
     /// project's instructions before it starts without them.
     pub context_wait: Duration,
+    /// How long the window waits for another machine's answer (adding a
+    /// project there, Test) before it is given up. Longer than a link
+    /// waits for a hello, so a dial that hangs says so first.
+    pub ask_wait: Duration,
+    /// How long a link to another machine is kept once nothing of that
+    /// machine is left, so that what comes back to it soon finds it open.
+    pub link_grace: Duration,
 }
 
 impl Default for Timings {
     fn default() -> Timings {
-        Timings { flush: Duration::from_millis(50), persist: Duration::from_secs(2), idle_close: None, context_wait: Duration::from_secs(15) }
+        Timings {
+            flush: Duration::from_millis(50),
+            persist: Duration::from_secs(2),
+            idle_close: None,
+            context_wait: Duration::from_secs(15),
+            ask_wait: Duration::from_secs(35),
+            link_grace: Duration::from_secs(5 * 60),
+        }
     }
 }
 
@@ -180,8 +195,8 @@ pub(crate) enum Internal {
     /// T3 Code's chat `id`, read and made into items for the thread chosen
     /// for it, or why it couldn't be.
     T3Read { id: String, result: Result<Box<import::Read>, String> },
-    /// From the link to the machine named `machine`.
-    Link { machine: String, event: LinkEvent },
+    /// From the link with the key `link`, whatever its machine is named now.
+    Link { link: u64, event: LinkEvent },
     /// A machine answered a call; `None`: the call was given up.
     Answered { call: CallId, outcome: Option<Outcome> },
     /// A bridge's connection showed `token`: whether it is a session's.
@@ -240,6 +255,8 @@ pub(crate) struct Service {
     /// Jobs and tool calls of threads on other machines.
     remote_jobs: remote_jobs::RemoteJobs,
     bridge_program: PathBuf,
+    /// Whether waypipe is installed on this computer, for Test.
+    waypipe_here: bool,
 }
 
 impl Service {
@@ -306,11 +323,13 @@ impl Service {
             mcp_tokens: HashMap::new(),
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
+            waypipe_here: crate::remote::on_path("waypipe"),
         })
     }
 
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut internal = self.internal_events.take().expect("run is called once");
+        self.restore_pc_jobs();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();
@@ -318,6 +337,8 @@ impl Service {
         self.describe_providers();
         self.listen_for_tools();
         loop {
+            // After each thing handled, as before the first.
+            self.follow_links();
             let deadline = self.next_deadline();
             tokio::select! {
                 command = commands.recv() => match command {
@@ -379,6 +400,14 @@ impl Service {
             Command::ListT3Chats => self.list_t3_chats(),
             Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
             Command::ReconnectMachine { name } => self.reconnect_machine(name),
+            Command::AddMachine { name, ssh, data } => self.add_machine(name, ssh, data),
+            Command::EditMachine { name, new_name, ssh, data } => self.edit_machine(&name, new_name, ssh, data),
+            Command::RemoveMachine { name } => self.remove_machine(&name),
+            Command::AcceptMachine { name } => self.accept_machine(&name),
+            Command::TestMachine { name } => self.test_machine(name),
+            Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
+            Command::StopJob { thread, job } => self.stop_job(thread, job),
+            Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -401,7 +430,7 @@ impl Service {
             },
             Internal::T3Listed { result } => self.t3_listed(result),
             Internal::T3Read { id, result } => self.t3_read(id, result),
-            Internal::Link { machine, event } => self.link_event(machine, event),
+            Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
             Internal::McpHello { token, reply } => {
                 let _ = reply.send(self.mcp_tokens.contains_key(&token));
@@ -422,7 +451,17 @@ impl Service {
 
     /// The earliest moment something is due.
     fn next_deadline(&self) -> Option<Instant> {
-        [self.flush_at, self.persist_at, self.idle_deadline(), self.expectation_deadline(), self.settle_deadline(), self.context_deadline(), self.note_deadline()]
+        [
+            self.flush_at,
+            self.persist_at,
+            self.idle_deadline(),
+            self.expectation_deadline(),
+            self.settle_deadline(),
+            self.context_deadline(),
+            self.note_deadline(),
+            self.ask_deadline(),
+            self.link_deadline(),
+        ]
             .into_iter()
             .flatten()
             .min()
@@ -439,7 +478,9 @@ impl Service {
         self.drop_expectations(now);
         self.start_without_context(now);
         self.gather_notes(now);
+        self.give_up_asks(now);
         self.close_idle(now);
+        self.close_unused_links(now);
         self.show_newly_settled();
     }
 
@@ -603,17 +644,7 @@ impl Service {
         }
     }
 
-    fn read_file(&self, request: Id, project: Id, thread: Option<Id>, target: &str) {
-        if let Some(machine) = self.remote_machine_of(project) {
-            return self.emit(Event::FileOpened {
-                request,
-                path: target.into(),
-                display: target.into(),
-                line: None,
-                markdown: false,
-                body: FileBody::Unreadable { message: reading_later(&machine) },
-            });
-        }
+    fn read_file(&mut self, request: Id, project: Id, thread: Option<Id>, target: &str) {
         let Some(folder) = self.folder(project, thread) else {
             return self.emit(Event::FileOpened {
                 request,
@@ -624,6 +655,9 @@ impl Service {
                 body: FileBody::Missing,
             });
         };
+        if let Some(machine) = self.remote_machine_of(project) {
+            return self.read_remote_file(request, machine, folder, target);
+        }
         let home = dirs::home_dir().unwrap_or_default();
         let found = files::resolve_target(&folder, &home, target);
         self.emit(Event::FileOpened {
@@ -637,14 +671,14 @@ impl Service {
     }
 
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
-    fn read_image(&self, project: Id, thread: Option<Id>, target: String) {
+    fn read_image(&mut self, project: Id, thread: Option<Id>, target: String) {
         let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
-            (Some(machine), _) => ImageBody::Unreadable { message: reading_later(&machine) },
+            (Some(machine), Some(folder)) => return self.read_remote_image(project, thread, target, machine, folder),
             (None, Some(folder)) => {
                 let home = dirs::home_dir().unwrap_or_default();
                 files::read_image(&files::resolve_image(&folder, &home, &target))
             }
-            (None, None) => ImageBody::Missing,
+            (_, None) => ImageBody::Missing,
         };
         self.emit(Event::ImageRead { project, thread, target, body });
     }
@@ -655,17 +689,19 @@ impl Service {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
         }
-        // Its folder isn't on this computer, and the commands there aren't
-        // listed yet: nothing is answered.
-        if self.remote_machine_of(project).is_some() {
-            return;
-        }
-        let Some(folder) = self.folder(project, None) else {
-            return;
+        // A project on another machine has those its sessions take, in its
+        // stand-in folder here: its own `.claude` there isn't loaded.
+        let (folder, made) = match self.remote_machine_of(project) {
+            Some(_) => (self.paths.stand_in(project), true),
+            None => match self.folder(project, None) {
+                Some(folder) => {
+                    let scratch = folder == self.paths.scratch_dir();
+                    (folder, scratch)
+                }
+                None => return,
+            },
         };
-        if folder == self.paths.scratch_dir()
-            && let Err(err) = std::fs::create_dir_all(&folder)
-        {
+        if made && let Err(err) = std::fs::create_dir_all(&folder) {
             return self.emit(Event::Problem { message: format!("Kapelle couldn't make {}: {err}", folder.display()) });
         }
         let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {

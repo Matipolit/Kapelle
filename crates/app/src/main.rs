@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
-use kapelle_core::config::{Config, Paths};
+use kapelle_core::config::{Config, MachineConfig, Paths};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
 use kapelle_core::store::Store;
@@ -49,8 +49,16 @@ Options:
                      named in config.json, with no : in its name) as a
                      project: through the Kapelle running on this data, or
                      without a window
+  --in <profile>     With --add-project: put the project in the profile named
+                     <profile> (in config.json) instead of the one shown
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
+  --seed-pc <ssh command>
+                     Put a made-up project on a machine \"PC\", with jobs
+                     running there, into the data, and write PC and <ssh
+                     command> into its config.json; only into new data,
+                     never the default (--data <new name>), for pictures
+                     and tests
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -63,6 +71,9 @@ struct Args {
     seed_demo: Option<usize>,
     /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
     seed_t3: Option<PathBuf>,
+    /// `--seed-pc <ssh command>`: put a made-up project on a machine into
+    /// the data, and that machine into its config, and exit.
+    seed_pc: Option<String>,
     /// `--shot <file>`: Main.qml takes the picture; here it only means the
     /// newest thread is opened for it.
     shot: bool,
@@ -78,12 +89,14 @@ struct Args {
     decode: Option<PathBuf>,
     check_machine: Option<String>,
     add_project: Option<add_project::Target>,
+    /// `--in <profile>`: the name of the profile `--add-project` puts the project in.
+    add_project_in: Option<String>,
     /// `--mcp-bridge <socket> <token>`.
     mcp_bridge: Option<(PathBuf, String)>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -103,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
                 args.seed_demo = Some(count.unwrap_or(40));
             }
             "--seed-t3" => args.seed_t3 = Some(value("--seed-t3")?.into()),
+            "--seed-pc" => args.seed_pc = Some(value("--seed-pc")?),
             "--shot" => {
                 value("--shot")?;
                 args.shot = true;
@@ -128,6 +142,7 @@ fn parse_args() -> Result<Args, String> {
             "--decode" => args.decode = Some(value("--decode")?.into()),
             "--check-machine" => args.check_machine = Some(value("--check-machine")?),
             "--add-project" => args.add_project = Some(add_project::parse(&value("--add-project")?)?),
+            "--in" => args.add_project_in = Some(value("--in")?),
             // Internal: what Claude Code starts for the `kapelle` tools of a project on another machine.
             "--mcp-bridge" => {
                 let socket = value(&arg)?;
@@ -135,15 +150,22 @@ fn parse_args() -> Result<Args, String> {
             }
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
-            // Main.qml opens the settings page, or the import from T3 Code
-            // (for pictures).
-            "--settings" | "--import-t3" => {}
+            // Main.qml opens the settings page, the machines over it, or the
+            // import from T3 Code (for pictures).
+            "--settings" | "--machines" | "--import-t3" => {}
+            // Main.qml opens adding a project on the machine named (for pictures).
+            "--add-on" => {
+                value("--add-on")?;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown option {other}")),
         }
+    }
+    if args.add_project_in.is_some() && args.add_project.is_none() {
+        return Err("--in goes with --add-project".into());
     }
     Ok(args)
 }
@@ -198,13 +220,26 @@ fn main() {
     if let Some(items) = args.seed_demo {
         seed_demo(&paths, items);
     }
+    if let Some(ssh_command) = &args.seed_pc {
+        seed_pc(&paths, &args.data, ssh_command);
+    }
+    let mut profile = None;
     let request = match &args.add_project {
         Some(target) => {
             if let Err(message) = add_project::check_machine(&paths.config_file, target) {
                 eprintln!("{message}");
                 std::process::exit(1);
             }
-            instance::Request::add_project(&target.machine, &target.path)
+            if let Some(name) = &args.add_project_in {
+                match add_project::profile_named(&paths.config_file, name) {
+                    Ok(id) => profile = Some(id),
+                    Err(message) => {
+                        eprintln!("{message}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            instance::Request::add_project(&target.machine, &target.path, profile)
         }
         None => instance::Request::show(),
     };
@@ -239,7 +274,7 @@ fn main() {
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
         let service = ServiceConfig { adapters: Vec::new(), ..service };
-        match add_project::alone(service, listener, target) {
+        match add_project::alone(service, listener, target, profile) {
             Ok(added) => {
                 println!("{added}");
                 std::process::exit(0);
@@ -284,7 +319,7 @@ fn main() {
 /// Kapelle started on the data can ask it to add a project (`--add-project`).
 fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     // The adds asked for, followed in the service's events: with no window, the log says how they went.
-    let wait = add_project::wait();
+    let wait = add_project::wait(config.timings.ask_wait);
     let watch = Arc::new(Mutex::new(add_project::Watch::new(wait)));
     let sink = {
         let watch = watch.clone();
@@ -304,11 +339,11 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     instance.serve(move |request| match request {
         // There is no window to show to a Kapelle started again; it still learns that this one runs.
         instance::Request::Show { .. } => log::info!("another Kapelle was started on this data; this one has no window to show"),
-        instance::Request::AddProject { machine, path, .. } => {
+        instance::Request::AddProject { machine, path, profile, .. } => {
             log::info!("another Kapelle asks to add {machine}:{path}");
             watch.lock().unwrap().asked(add_project::Target { machine: machine.clone(), path: path.clone() }, SystemClock.now());
             if let Some(service) = &*asked.lock().unwrap() {
-                service.send(Command::AddProject { path: path.into(), profile: None, machine: Some(machine) });
+                service.send(Command::AddProject { path: path.into(), profile, machine: Some(machine) });
             }
             // One that isn't done in time is given up, not kept for as long as this runs.
             let watch = watch.clone();
@@ -362,6 +397,40 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
     let folder = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let seeded = Store::open(&paths.database())
         .and_then(|store| kapelle_core::demo::seed(&store, SystemClock.now(), items, &folder));
+    match seeded {
+        Ok(_) => std::process::exit(0),
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--seed-pc <ssh command>`: the machine "PC" in the config, reached with
+/// `ssh_command`, and a project there with jobs running, for pictures and
+/// `tools/qml-smoke.sh`. Only into new data (`data`), never the default: one
+/// with a database or a config already is someone's, and its machines are
+/// left alone.
+fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
+    if data == "default" {
+        eprintln!("error: --seed-pc puts made-up data in, so never into the default data; give --data a new name.");
+        std::process::exit(2);
+    }
+    if let Some(there) = [paths.database(), paths.config_file.clone()].into_iter().find(|file| file.exists()) {
+        eprintln!("error: --seed-pc puts made-up data in, so only into new data; the data \"{data}\" has {} already. Give --data a new name.", there.display());
+        std::process::exit(2);
+    }
+    let machine = kapelle_core::model::Id::new();
+    let config = Config {
+        ssh_command: ssh_command.into(),
+        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) }],
+        ..Config::default()
+    };
+    let seeded = config
+        .save(&paths.config_file)
+        .map_err(|err| err.to_string())
+        .and_then(|()| Store::open(&paths.database()).map_err(|err| err.to_string()))
+        .and_then(|store| kapelle_core::demo::seed_pc(&store, SystemClock.now(), machine).map_err(|err| err.to_string()));
     match seeded {
         Ok(_) => std::process::exit(0),
         Err(err) => {

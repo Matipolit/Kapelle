@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe, UiState};
@@ -71,6 +71,13 @@ pub struct SideItem {
     project_title: String,
     /// Project rows: the one kept for scratch chats.
     scratch: bool,
+    /// Project and working rows: the other machine the project is on; empty
+    /// for this computer.
+    machine: String,
+    /// That machine is disconnected (`view::machine_away`).
+    away: bool,
+    /// Working rows: `running on {name}` when its jobs there are all it does.
+    detail: String,
 }
 
 impl From<SideRow> for SideItem {
@@ -96,6 +103,9 @@ impl From<SideRow> for SideItem {
             color: row.color,
             project_title: row.project_title,
             scratch: row.scratch,
+            machine: row.machine,
+            away: row.away,
+            detail: row.detail,
         }
     }
 }
@@ -106,7 +116,8 @@ pub struct ChatItem {
     row_id: String,
     item: String,
     /// `speaker`, `text`, `code`, `rule`, `thinking`, `tool`, `detail`,
-    /// `question`, `approval`, `error`, `notice`, `queued`.
+    /// `question`, `approval`, `error`, `notice`, `jobNote`, `queued`,
+    /// `turn`, `image`.
     kind: String,
     depth: i32,
     text: String,
@@ -142,6 +153,7 @@ impl From<ChatRow> for ChatItem {
                 RowKind::Approval => "approval",
                 RowKind::Error => "error",
                 RowKind::Notice => "notice",
+                RowKind::JobNote => "jobNote",
                 RowKind::Queued => "queued",
                 RowKind::Turn => "turn",
                 RowKind::Image => "image",
@@ -369,6 +381,9 @@ pub struct Session {
     title_model: Value,
     /// How many threads are working now.
     working_count: i32,
+    /// What to ask before quitting (`view::quit_question`); empty when
+    /// nothing would be lost.
+    quit_question: String,
     /// How many threads wait for the user: a question or a permission prompt.
     waiting_count: i32,
     /// The sidebar put away by the user.
@@ -401,6 +416,8 @@ pub struct Session {
     /// Why it couldn't be read.
     reader_message: String,
     reader_text: String,
+    /// The file is on another machine: no app here can open it.
+    reader_remote: bool,
     /// The chat's text size in points; 0 for the system's.
     text_size: i32,
     /// How much of its model's context the open thread fills, in tokens;
@@ -426,6 +443,32 @@ pub struct Session {
     /// How the last import went: how many came in, then a line for each
     /// chat that didn't.
     t3_done: String,
+    /// The other machines, for the settings' Machines page: see
+    /// `machines_shown`.
+    machines: Value,
+    /// A folder on another machine, for adding a project there: `{request,
+    /// machine, path, folders, problem, waiting}` for the last folder asked
+    /// for (`listFolders`). `path` is the folder shown, as the machine
+    /// answered it; `""` while waiting and when it couldn't be listed.
+    folders: Value,
+    /// The other machine the open thread's project is on; empty for this
+    /// computer.
+    thread_machine: String,
+    /// That machine is disconnected (`view::machine_away`): since
+    /// `thread_machine_since` (ms since the epoch), or refused with
+    /// `thread_machine_problem`.
+    thread_machine_away: bool,
+    thread_machine_since: f64,
+    thread_machine_problem: String,
+    /// How many of the open thread's jobs run on that machine.
+    thread_jobs: i32,
+    /// The open thread's jobs on that machine that haven't ended:
+    /// `[{id, label, command, startedAt}]`, `startedAt` in ms since the
+    /// epoch by that machine's clock.
+    pc_jobs: Value,
+    /// The output of those of them shown (`watchJob`), by job id: the last
+    /// `SHOWN_OUTPUT` bytes of each, `""` until some comes.
+    job_outputs: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -442,6 +485,7 @@ impl Session {
     qproperty!("permissionMode", Member = permission_mode, Notify = options_changed);
     qproperty!("titleModel", Member = title_model, Notify = settings_changed);
     qproperty!("workingCount", Member = working_count, Notify = counts_changed);
+    qproperty!("quitQuestion", Member = quit_question, Notify = counts_changed);
     qproperty!("waitingCount", Member = waiting_count, Notify = counts_changed);
     qproperty!("sidebarHidden", Member = sidebar_hidden, Notify = layout_changed);
     qproperty!("sidebarWidth", Member = sidebar_width, Notify = layout_changed);
@@ -458,6 +502,7 @@ impl Session {
     qproperty!("readerState", Member = reader_state, Notify = reader_changed);
     qproperty!("readerMessage", Member = reader_message, Notify = reader_changed);
     qproperty!("readerText", Member = reader_text, Notify = reader_changed);
+    qproperty!("readerRemote", Member = reader_remote, Notify = reader_changed);
     qproperty!("textSize", Member = text_size, Notify = settings_changed);
     qproperty!("contextUsed", Member = context_used, Notify = context_changed);
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
@@ -470,6 +515,15 @@ impl Session {
     qproperty!("t3Importing", Member = t3_importing, Notify = t3_changed);
     qproperty!("t3Progress", Member = t3_progress, Notify = t3_changed);
     qproperty!("t3Done", Member = t3_done, Notify = t3_changed);
+    qproperty!("machines", Member = machines, Notify = machines_changed);
+    qproperty!("folders", Member = folders, Notify = folders_changed);
+    qproperty!("threadMachine", Member = thread_machine, Notify = thread_machine_changed);
+    qproperty!("threadMachineAway", Member = thread_machine_away, Notify = thread_machine_changed);
+    qproperty!("threadMachineSince", Member = thread_machine_since, Notify = thread_machine_changed);
+    qproperty!("threadMachineProblem", Member = thread_machine_problem, Notify = thread_machine_changed);
+    qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
+    qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
+    qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -506,6 +560,21 @@ impl Session {
 
     #[qsignal]
     fn t3_changed(&mut self);
+
+    #[qsignal]
+    fn machines_changed(&mut self);
+
+    #[qsignal]
+    fn folders_changed(&mut self);
+
+    #[qsignal]
+    fn thread_machine_changed(&mut self);
+
+    #[qsignal]
+    fn pc_jobs_changed(&mut self);
+
+    #[qsignal]
+    fn job_outputs_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -604,6 +673,16 @@ struct Ui {
     images: RefCell<Images>,
     /// T3 Code's chats as last listed, for naming those an import failed.
     t3_chats: RefCell<Vec<ChatInfo>>,
+    /// The other machines, as the service last said.
+    machines: RefCell<Vec<MachineView>>,
+    /// Each machine's last Test, by its name: `None` while it runs.
+    tests: RefCell<HashMap<String, Option<Tested>>>,
+    /// The folders last asked for, by request: an answer to an earlier
+    /// asking is dropped.
+    folders_asked: Cell<Option<Id>>,
+    /// The output of the open thread's jobs shown, by job: see the
+    /// session's `job_outputs`.
+    job_outputs: RefCell<HashMap<Id, String>>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -624,6 +703,18 @@ struct Images {
 
 /// How much image data is kept, as `data:` URLs.
 const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
+
+/// How much of a job's output the window keeps, in bytes: what the service
+/// sends first when it is asked for.
+const SHOWN_OUTPUT: usize = 64 * 1024;
+
+/// Cuts `text` to its last `max` bytes or a few fewer, between characters.
+fn keep_tail(text: &mut String, max: usize) {
+    if text.len() > max {
+        let cut = text.ceil_char_boundary(text.len() - max);
+        text.drain(..cut);
+    }
+}
 
 impl Images {
     fn keep(&mut self, key: (Place, String), result: Result<String, String>) {
@@ -695,6 +786,94 @@ fn import_done(imported: usize, failed: &[ImportFailure], listed: &[ChatInfo]) -
     text
 }
 
+/// What a machine's Test found, as the Machines page shows it.
+#[derive(Clone, Debug, PartialEq)]
+struct Tested {
+    lines: Vec<String>,
+    /// Why it couldn't be asked; empty when it was.
+    problem: String,
+}
+
+/// What a Test of the machine named `name` found, a line each.
+fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
+    let gpus = if check.gpus.is_empty() { "no GPU found".to_owned() } else { check.gpus.join(", ") };
+    let lingering = if check.lingering { "Lingering: on" } else { "Lingering: off — work there stops when you log out of it" };
+    let waypipe = match (check.waypipe_here, check.waypipe_there) {
+        (_, None) => format!("waypipe on {name}: unknown (its Kapelle is older)"),
+        (true, Some(true)) => "waypipe: on both".to_owned(),
+        (true, Some(false)) => "waypipe: only on this computer".to_owned(),
+        (false, Some(true)) => format!("waypipe: only on {name}"),
+        (false, Some(false)) => "waypipe: on neither".to_owned(),
+    };
+    vec![
+        format!("Kapelle {}", check.kapelle),
+        format!("{}, {} CPUs, {gpus}", check.os, check.cpus),
+        format!("Machine id {}", check.id),
+        lingering.to_owned(),
+        waypipe,
+    ]
+}
+
+/// The session's `machines`: `[{name, ssh, data, connected, linked, refused,
+/// since, reason, lingering, jobsRunning, projects, testing, test,
+/// otherIdAnswered}]`, each
+/// with the titles of its projects and its last Test (`{lines, problem}`,
+/// or null). `here`: this computer's id, if known; a machine that is this
+/// computer has none of its projects (as the service says when removing).
+fn machines_shown(machines: &[MachineView], projects: &[Project], here: Option<Id>, tests: &HashMap<String, Option<Tested>>) -> Value {
+    let shown = machines.iter().map(|machine| {
+        let titles: Vec<&str> = match machine.id {
+            Some(id) if Some(id) != here => projects.iter().filter(|project| project.machine == id).map(|project| project.title.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        let test = tests.get(&machine.name);
+        json!({
+            "name": machine.name,
+            "ssh": machine.ssh,
+            "data": machine.data.as_deref().unwrap_or_default(),
+            "connected": machine.connected,
+            "linked": machine.linked,
+            "refused": machine.refused,
+            "since": machine.since,
+            "reason": machine.reason.as_deref().unwrap_or_default(),
+            "lingering": machine.lingering,
+            "jobsRunning": machine.jobs_running,
+            "projects": titles,
+            "testing": matches!(test, Some(None)),
+            "test": test.and_then(Option::as_ref).map(|tested| json!({ "lines": tested.lines, "problem": tested.problem })),
+            "otherIdAnswered": machine.other_id_answered,
+        })
+    });
+    Value::Array(shown.collect())
+}
+
+/// The session's `folders`.
+fn folders_shown(request: Option<Id>, machine: &str, path: &str, folders: &[String], problem: &str, waiting: bool) -> Value {
+    json!({
+        "request": request.map(|request| request.to_string()).unwrap_or_default(),
+        "machine": machine,
+        "path": path,
+        "folders": folders,
+        "problem": problem,
+        "waiting": waiting,
+    })
+}
+
+/// The folder `path` is in, on any machine: `/a/b` is in `/a`, `/a` and
+/// `/` in `/`. A path with nowhere to go up to (`~`) is its own.
+fn parent_folder(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(at) => match trimmed[..at].trim_end_matches('/') {
+            "" => "/".to_owned(),
+            parent => parent.to_owned(),
+        },
+        // `/` itself.
+        None if path.starts_with('/') => "/".to_owned(),
+        None => trimmed.to_owned(),
+    }
+}
+
 /// A command Kapelle carries out itself, so that what it shows stays true.
 #[derive(Debug, PartialEq)]
 enum Local {
@@ -736,6 +915,10 @@ impl Ui {
             session.profiles = json!([]);
             session.activities = json!([]);
             session.profile_settings = json!([]);
+            session.machines = json!([]);
+            session.folders = folders_shown(None, "", "", &[], "", false);
+            session.pc_jobs = json!([]);
+            session.job_outputs = json!({});
         }
         Ui {
             session,
@@ -770,6 +953,10 @@ impl Ui {
             background: RefCell::default(),
             images: RefCell::default(),
             t3_chats: RefCell::default(),
+            machines: RefCell::default(),
+            tests: RefCell::default(),
+            folders_asked: Cell::new(None),
+            job_outputs: RefCell::default(),
         }
     }
 
@@ -795,9 +982,10 @@ impl Ui {
                 }
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
-                if self.reading.borrow().as_ref().is_none_or(|(asked, ..)| *asked != request) {
+                let Some(project) = self.reading.borrow().as_ref().filter(|(asked, ..)| *asked == request).map(|(_, project, _)| *project) else {
                     return;
-                }
+                };
+                let remote = self.on_another_machine(project);
                 {
                     let mut reader = self.reader.borrow_mut();
                     reader.stage(rows.into_iter().enumerate().map(|(index, row)| ReaderItem::new(index, row)).collect());
@@ -808,6 +996,7 @@ impl Ui {
                 session.reader_path = path.display().to_string();
                 session.reader_line = line.map_or(0, |line| line as i32);
                 session.reader_markdown = markdown;
+                session.reader_remote = remote;
                 session.reader_message.clear();
                 session.reader_text.clear();
                 session.reader_state = match body {
@@ -830,10 +1019,11 @@ impl Ui {
             UiEvent::Instance(request) => {
                 let activation_token = match request {
                     instance::Request::Show { activation_token } => activation_token,
-                    // `--add-project`: added to the profile shown, as from the window. The window
-                    // comes up to show the project, or what went wrong.
-                    instance::Request::AddProject { machine, path, activation_token } => {
-                        self.send(Command::AddProject { path: path.into(), profile: self.shown_profile(), machine: Some(machine) });
+                    // `--add-project`: added to the profile asked for (`--in`), else
+                    // the one shown, as from the window. The window comes up to
+                    // show the project, or what went wrong.
+                    instance::Request::AddProject { machine, path, profile, activation_token } => {
+                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine) });
                         activation_token
                     }
                 };
@@ -856,6 +1046,8 @@ impl Ui {
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
                 self.sidebar_known.set(true);
+                // A machine's projects are named on the Machines page.
+                self.refresh_machines();
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 if self.open_newest.take() {
@@ -947,7 +1139,14 @@ impl Ui {
                     Ok(url) => (url.clone(), String::new()),
                     Err(problem) => (String::new(), problem.clone()),
                 };
-                self.images.borrow_mut().keep(((project, thread), target.clone()), result);
+                let key = ((project, thread), target.clone());
+                // Another machine's image may be read once it is back: a
+                // failure isn't kept, and it is asked again when next shown.
+                if result.is_err() && self.on_another_machine(project) {
+                    self.images.borrow_mut().asked.remove(&key);
+                } else {
+                    self.images.borrow_mut().keep(key, result);
+                }
                 if self.open_place() == Some((project, thread)) {
                     self.session.borrow_mut().image_ready(target, url, problem);
                 }
@@ -1000,8 +1199,43 @@ impl Ui {
                 // The list again, with the chats just imported marked.
                 self.send(Command::ListT3Chats);
             }
-            // The window doesn't show other machines yet.
-            Event::Machines { .. } => {}
+            Event::Machines { machines } => {
+                self.follow_tests(&machines);
+                *self.machines.borrow_mut() = machines;
+                self.refresh_machines();
+                // Their projects and the open thread say which are away.
+                self.refresh_sidebar();
+                self.refresh_thread_machine();
+            }
+            Event::MachineTested { name, check, problem } => {
+                let tested = match check {
+                    Some(check) => Tested { lines: test_lines(&name, &check), problem: String::new() },
+                    None => Tested { lines: Vec::new(), problem: problem.unwrap_or_default() },
+                };
+                self.tests.borrow_mut().insert(name, Some(tested));
+                self.refresh_machines();
+            }
+            Event::Folders { request, machine, path, folders, problem } => {
+                if self.folders_asked.get() == Some(request) {
+                    self.show_folders(folders_shown(Some(request), &machine, &path, &folders, problem.as_deref().unwrap_or_default(), false));
+                }
+            }
+            Event::JobOutput { thread, job, text } if Some(thread) == open => {
+                // Only while it is shown: what was sent before it was
+                // hidden may still come.
+                let kept = match self.job_outputs.borrow_mut().get_mut(&job) {
+                    Some(shown) => {
+                        shown.push_str(&text);
+                        keep_tail(shown, SHOWN_OUTPUT);
+                        true
+                    }
+                    None => false,
+                };
+                if kept {
+                    self.refresh_job_outputs();
+                }
+            }
+            Event::JobOutput { .. } => {}
         }
     }
 
@@ -1031,6 +1265,18 @@ impl Ui {
         let open = self.open.get();
         let own = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.thread.folder.is_some());
         Some((project, open.filter(|_| own)))
+    }
+
+    /// The file an image's address means in the open thread, for opening
+    /// it elsewhere: none (yet) for a project on another machine, whose
+    /// paths are that machine's.
+    fn image_file(&self, target: &str) -> Option<PathBuf> {
+        let (project, _) = self.open_place()?;
+        if self.on_another_machine(project) {
+            return None;
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Some(files::resolve_image(&self.open_folder()?, &home, target))
     }
 
     /// The folder the open thread works in, as the service finds it.
@@ -1077,13 +1323,125 @@ impl Ui {
         session.problem_changed();
     }
 
+    /// The session's `machines` from what the service last said.
+    fn refresh_machines(&self) {
+        let here = self.here();
+        let projects = self.projects.borrow();
+        let shown = machines_shown(&self.machines.borrow(), &projects, here, &self.tests.borrow());
+        drop(projects);
+        let mut session = self.session.borrow_mut();
+        if session.machines != shown {
+            session.machines = shown;
+            session.machines_changed();
+        }
+    }
+
+    /// This computer's id, as its projects have it: the scratch chats'
+    /// project is on it.
+    fn here(&self) -> Option<Id> {
+        let scratch = self.scratch.get()?;
+        self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
+    }
+
+    /// Whether `project` is on another machine than this computer: unless
+    /// this computer is known, one with a machine in the settings.
+    fn on_another_machine(&self, project: Id) -> bool {
+        let Some(machine) = self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.machine) else { return false };
+        match self.here() {
+            Some(here) => machine != here,
+            None => self.machines.borrow().iter().any(|known| known.id == Some(machine)),
+        }
+    }
+
+    /// The machines other than this computer that Kapelle knows the id of:
+    /// those a project can be on.
+    fn other_machines(&self) -> Vec<MachineView> {
+        let here = self.here();
+        self.machines.borrow().iter().filter(|machine| machine.id.is_some() && machine.id != here).cloned().collect()
+    }
+
+    /// What the session says of the machine the open thread's project is
+    /// on, if it is another.
+    fn refresh_thread_machine(&self) {
+        let open = self.open.get();
+        let known = open.and_then(|id| self.threads.borrow().iter().find(|view| view.thread.id == id).map(|view| (view.thread.project, view.jobs_running)));
+        // A thread not sent to yet is in the project it was started in.
+        let place = known.or_else(|| open.and(self.new_in.get()).map(|project| (project, 0)));
+        let machines = self.other_machines();
+        let machine = place
+            .and_then(|(project, _)| self.projects.borrow().iter().find(|known| known.id == project).map(|project| project.machine))
+            .and_then(|id| machines.iter().find(|machine| machine.id == Some(id)));
+        let jobs = place.map_or(0, |(_, jobs)| jobs.min(i32::MAX as u32) as i32);
+        let shown = match machine {
+            Some(machine) => (
+                machine.name.clone(),
+                view::machine_away(machine),
+                machine.since as f64,
+                if machine.refused { machine.reason.clone().unwrap_or_default() } else { String::new() },
+                jobs,
+            ),
+            None => (String::new(), false, 0.0, String::new(), jobs),
+        };
+        let mut session = self.session.borrow_mut();
+        let now = (
+            session.thread_machine.clone(),
+            session.thread_machine_away,
+            session.thread_machine_since,
+            session.thread_machine_problem.clone(),
+            session.thread_jobs,
+        );
+        if now != shown {
+            (session.thread_machine, session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem, session.thread_jobs) = shown;
+            session.thread_machine_changed();
+        }
+    }
+
+    /// The Tests kept by machine name, after the machines are `now`: a
+    /// machine renamed (the same id) takes its Test along, one removed lets
+    /// go of it.
+    fn follow_tests(&self, now: &[MachineView]) {
+        let before = self.machines.borrow();
+        let mut tests = self.tests.borrow_mut();
+        for (name, test) in std::mem::take(&mut *tests) {
+            let id = before.iter().find(|machine| machine.name == name).and_then(|machine| machine.id);
+            let found = now.iter().find(|machine| machine.name == name).or_else(|| now.iter().find(|machine| id.is_some() && machine.id == id));
+            if let Some(machine) = found {
+                tests.insert(machine.name.clone(), test);
+            }
+        }
+    }
+
+    /// Tests the machine named `name`: `testing` until it says.
+    fn test_machine(&self, name: String) {
+        self.tests.borrow_mut().insert(name.clone(), None);
+        self.refresh_machines();
+        self.send(Command::TestMachine { name });
+    }
+
+    /// Asks the machine named `machine` for the folders in `path` (`""`:
+    /// its home): `waiting` until it says.
+    fn list_folders(&self, machine: String, path: String) {
+        let request = Id::new();
+        self.folders_asked.set(Some(request));
+        self.show_folders(folders_shown(Some(request), &machine, "", &[], "", true));
+        self.send(Command::ListFolders { request, machine, path });
+    }
+
+    fn show_folders(&self, shown: Value) {
+        let mut session = self.session.borrow_mut();
+        if session.folders != shown {
+            session.folders = shown;
+            session.folders_changed();
+        }
+    }
+
     /// The sidebar's rows from what the service last said and what is folded.
     fn refresh_sidebar(&self) {
         let profiles = self.profiles();
         let shown = self.shown_profile();
         let rows = {
             let (projects, threads) = view::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            view::sidebar(&projects, &threads, &self.state.borrow().folds, &self.filter.borrow())
+            view::sidebar(&projects, &threads, &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
         };
         let waiting = view::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
         let listed: Vec<Value> = profiles
@@ -1106,11 +1464,13 @@ impl Ui {
         }
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
         let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
+        let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
-        if session.working_count != working || session.waiting_count != waiting {
+        if session.working_count != working || session.waiting_count != waiting || session.quit_question != question {
             session.working_count = working;
             session.waiting_count = waiting;
+            session.quit_question = question;
             session.counts_changed();
         }
     }
@@ -1166,6 +1526,8 @@ impl Ui {
         }
         self.refresh_commands();
         self.refresh_read_only();
+        self.refresh_thread_machine();
+        self.refresh_pc_jobs();
         let mut session = self.session.borrow_mut();
         let now = (
             session.thread_id.clone(),
@@ -1208,7 +1570,11 @@ impl Ui {
 
     /// Shows a thread: its rows come when the service has read it.
     fn open_thread(&self, thread: Id) {
-        self.open.set(Some(thread));
+        // The service stops showing the other thread's jobs' output.
+        if self.open.replace(Some(thread)) != Some(thread) {
+            self.job_outputs.borrow_mut().clear();
+            self.refresh_job_outputs();
+        }
         self.opening.set(Some(std::time::Instant::now()));
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
@@ -1222,11 +1588,65 @@ impl Ui {
     /// Shows no thread.
     fn close_thread(&self) {
         self.open.set(None);
+        self.job_outputs.borrow_mut().clear();
+        self.refresh_job_outputs();
         self.new_in.set(None);
         *self.view.borrow_mut() = ChatView::new(SPEAKER);
         self.reset_chat();
         self.refresh_thread();
         self.send(Command::CloseThread);
+    }
+
+    /// Shows the output of the open thread's job `job`, or stops showing
+    /// it. Shown again, it starts over from the tail the service sends.
+    fn watch_job(&self, job: Id, watch: bool) {
+        let Some(thread) = self.open.get() else { return };
+        if watch {
+            self.job_outputs.borrow_mut().insert(job, String::new());
+        } else {
+            self.job_outputs.borrow_mut().remove(&job);
+        }
+        self.refresh_job_outputs();
+        self.send(Command::WatchJob { thread, job, watch });
+    }
+
+    /// The open thread's jobs on another machine that haven't ended; the
+    /// output shown of those that have is let go of.
+    fn refresh_pc_jobs(&self) {
+        let open = self.open.get();
+        let jobs: Vec<_> = self
+            .threads
+            .borrow()
+            .iter()
+            .find(|view| Some(view.thread.id) == open)
+            .map(|view| view.thread.pc_jobs.iter().filter(|job| !job.ended).cloned().collect())
+            .unwrap_or_default();
+        let before = self.job_outputs.borrow().len();
+        self.job_outputs.borrow_mut().retain(|id, _| jobs.iter().any(|job| job.id == *id));
+        if self.job_outputs.borrow().len() != before {
+            self.refresh_job_outputs();
+        }
+        let listed = Value::Array(
+            jobs.iter()
+                .map(|job| json!({ "id": job.id.to_string(), "label": job.label, "command": job.command, "startedAt": job.started_at }))
+                .collect(),
+        );
+        let mut session = self.session.borrow_mut();
+        if session.pc_jobs != listed {
+            session.pc_jobs = listed;
+            session.pc_jobs_changed();
+        }
+    }
+
+    fn refresh_job_outputs(&self) {
+        let shown: serde_json::Map<String, Value> =
+            self.job_outputs.borrow().iter().map(|(job, text)| (job.to_string(), Value::String(text.clone()))).collect();
+        let shown = Value::Object(shown);
+        let mut session = self.session.borrow_mut();
+        if session.job_outputs != shown {
+            session.job_outputs = shown;
+            session.job_outputs_changed();
+        }
     }
 
     /// The profiles as the settings last said.
@@ -1680,6 +2100,65 @@ impl Backend {
         }
     }
 
+    // -- Other machines: each change is the service's, which says what is
+    // wrong with it (`problem`) or tells the machines again.
+
+    /// `data`: the data used there; empty for `default`.
+    #[qslot]
+    fn add_machine(&self, name: String, ssh: String, data: String) {
+        self.ui.send(Command::AddMachine { name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
+    }
+
+    /// The machine named `name` named `new_name`, reached by `ssh`, using
+    /// `data` there (empty: `default`).
+    #[qslot]
+    fn edit_machine(&self, name: String, new_name: String, ssh: String, data: String) {
+        self.ui.send(Command::EditMachine { name, new_name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
+    }
+
+    #[qslot]
+    fn remove_machine(&self, name: String) {
+        self.ui.send(Command::RemoveMachine { name });
+    }
+
+    /// What it is, asked through its link: its `test` in `machines`.
+    #[qslot]
+    fn test_machine(&self, name: String) {
+        self.ui.test_machine(name);
+    }
+
+    #[qslot]
+    fn reconnect_machine(&self, name: String) {
+        self.ui.send(Command::ReconnectMachine { name });
+    }
+
+    /// The machine named `name`, refused because another computer answered
+    /// there, is that computer from now on, with its projects.
+    #[qslot]
+    fn accept_machine(&self, name: String) {
+        self.ui.send(Command::AcceptMachine { name });
+    }
+
+    /// The folders in `path` on the machine named `machine` (`""`: its
+    /// home): the session's `folders`.
+    #[qslot]
+    fn list_folders(&self, machine: String, path: String) {
+        self.ui.list_folders(machine, path);
+    }
+
+    /// The folder `path` on the machine named `machine` as a project, in
+    /// the profile shown.
+    #[qslot]
+    fn add_project_on(&self, machine: String, path: String) {
+        self.ui.send(Command::AddProject { path: path.into(), profile: self.ui.shown_profile(), machine: Some(machine) });
+    }
+
+    /// The folder `path` is in: `/a/b` → `/a`.
+    #[qslot]
+    fn parent_folder(&self, path: String) -> String {
+        parent_folder(&path)
+    }
+
     /// Asks Plasma for its activities, for tying profiles to: the session's
     /// `activities`, empty without its activity manager.
     #[qslot]
@@ -1797,6 +2276,24 @@ impl Backend {
     fn stop(&self) {
         if let Some(thread) = self.ui.open.get() {
             self.ui.send(Command::Stop { thread });
+        }
+    }
+
+    /// Stops the open thread's job `job` on its machine; the agent is told
+    /// in the job's note.
+    #[qslot]
+    fn stop_job(&self, job: String) {
+        if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
+            self.ui.send(Command::StopJob { thread, job });
+        }
+    }
+
+    /// Shows the output of the open thread's job `job` in the session's
+    /// `jobOutputs`, or stops showing it.
+    #[qslot]
+    fn watch_job(&self, job: String, watch: bool) {
+        if let Some(job) = id(&job) {
+            self.ui.watch_job(job, watch);
         }
     }
 
@@ -2043,11 +2540,10 @@ impl Backend {
     }
 
     /// The file an image's address means, for opening it elsewhere; empty
-    /// when there is no project.
+    /// when there is no project, or it is on another machine.
     #[qslot]
     fn image_path(&self, target: String) -> String {
-        let Some(folder) = self.ui.open_folder() else { return String::new() };
-        files::resolve_image(&folder, &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), &target).display().to_string()
+        self.ui.image_file(&target).map(|path| path.display().to_string()).unwrap_or_default()
     }
 
     /// `choice`: the `ModelChoice` that writes titles, or null for none.
@@ -2139,7 +2635,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use kapelle_core::model::{Thread, TitleSource};
+    use kapelle_core::model::{PcJob, Thread, TitleSource};
 
     use super::*;
 
@@ -2340,6 +2836,9 @@ mod tests {
                 imported: None,
                 fork_session: false,
                 profile: None,
+                pc_jobs: Vec::new(),
+                pc_calls: Vec::new(),
+                held: false,
             },
             state: ThreadState::Active,
             needs_user,
@@ -2464,6 +2963,9 @@ mod tests {
                 imported: None,
                 fork_session: false,
                 profile: None,
+                pc_jobs: Vec::new(),
+                pc_calls: Vec::new(),
+                held: false,
             },
             state: ThreadState::Active,
             needs_user: false,
@@ -2511,6 +3013,7 @@ mod tests {
         let item = ChatItem::from(ChatRow { kind: RowKind::Question, data: json!({"questions": []}), ..ChatRow::default() });
         assert_eq!(item.extra, json!({"questions": [], "stripe": "", "panel": ""}));
         assert_eq!(ChatItem::from(ChatRow { kind: RowKind::Turn, ..ChatRow::default() }).kind, "turn");
+        assert_eq!(ChatItem::from(ChatRow { kind: RowKind::JobNote, ..ChatRow::default() }).kind, "jobNote");
         let side = SideItem::from(SideRow {
             id: "settled:x".into(),
             kind: SideKind::SettledHeader,
@@ -2524,6 +3027,9 @@ mod tests {
             color: -1,
             project_title: String::new(),
             scratch: false,
+            machine: String::new(),
+            away: false,
+            detail: String::new(),
         });
         assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
         let scratch = SideItem::from(SideRow {
@@ -2539,8 +3045,435 @@ mod tests {
             color: 3,
             project_title: String::new(),
             scratch: true,
+            machine: "PC".into(),
+            away: true,
+            detail: String::new(),
         });
         assert!(scratch.scratch);
+        assert_eq!((scratch.machine.as_str(), scratch.away), ("PC", true));
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
+    }
+
+    fn machine(name: &str, id: Option<Id>) -> MachineView {
+        MachineView {
+            name: name.into(),
+            id,
+            connected: false,
+            since: 5,
+            reason: None,
+            jobs_running: 0,
+            ssh: name.to_lowercase(),
+            data: None,
+            linked: false,
+            refused: false,
+            lingering: None,
+            calls_running: 0,
+            other_id_answered: false,
+        }
+    }
+
+    fn check(gpus: &[&str], lingering: bool, waypipe_there: Option<bool>, waypipe_here: bool) -> MachineCheck {
+        MachineCheck {
+            kapelle: "0.5.1".into(),
+            id: "6f1c0f3e-0000-4000-8000-000000000001".parse().unwrap(),
+            os: "Fedora Linux 43".into(),
+            cpus: 16,
+            gpus: gpus.iter().map(|gpu| gpu.to_string()).collect(),
+            lingering,
+            waypipe_there,
+            waypipe_here,
+        }
+    }
+
+    #[test]
+    fn machines_reach_the_session_with_their_projects() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let notes = Project { machine: pc, ..project("notes", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let away = MachineView {
+            connected: false,
+            linked: true,
+            reason: Some("ssh: connect to host pc port 22: No route to host".into()),
+            jobs_running: 2,
+            data: Some("dev".into()),
+            lingering: Some(false),
+            ..machine("PC", Some(pc))
+        };
+        // A machine set up as this very computer has none of its projects.
+        let machines = vec![away, machine("Lab", None), machine("Self", Some(here))];
+        ui.service_event(Event::Machines { machines: machines.clone() });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local, notes], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert_eq!(*ui.machines.borrow(), machines);
+        let shown = ui.session.borrow().machines.clone();
+        assert_eq!(
+            shown[0],
+            json!({
+                "name": "PC", "ssh": "pc", "data": "dev", "connected": false, "linked": true, "refused": false, "since": 5,
+                "reason": "ssh: connect to host pc port 22: No route to host", "lingering": false, "jobsRunning": 2,
+                "projects": ["render", "notes"], "testing": false, "test": null, "otherIdAnswered": false,
+            })
+        );
+        assert_eq!(shown[1]["projects"], json!([]));
+        assert_eq!(shown[1]["data"], "");
+        assert_eq!(shown[1]["reason"], "");
+        assert_eq!(shown[1]["lingering"], Value::Null);
+        assert_eq!(shown[2]["projects"], json!([]));
+        assert_eq!(shown.as_array().unwrap().len(), 3);
+        // Refused for another computer answering: the page offers to take it as that one.
+        let refused = MachineView { refused: true, other_id_answered: true, reason: Some("PC answered as a different computer.".into()), ..machine("PC", Some(pc)) };
+        ui.service_event(Event::Machines { machines: vec![refused] });
+        assert_eq!(ui.session.borrow().machines[0]["otherIdAnswered"], true);
+    }
+
+    #[test]
+    fn the_quit_question_follows_the_threads_and_the_machines() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let jobs = ThreadView { state: ThreadState::Working, jobs_running: 2, ..profile_thread(&render, "train", false) };
+        let turn = ThreadView { state: ThreadState::Working, turn_running: true, ..profile_thread(&render, "fix", false) };
+        ui.service_event(sidebar_with(&[&render], &[&jobs]));
+        assert_eq!(ui.session.borrow().quit_question, "");
+        ui.service_event(Event::Machines { machines: vec![MachineView { jobs_running: 2, ..machine("PC", Some(pc)) }] });
+        assert_eq!(ui.session.borrow().quit_question, "2 commands keep running on PC. Their threads are told when they end, once Kapelle runs again.");
+        ui.service_event(sidebar_with(&[&render], &[&jobs, &turn]));
+        assert!(ui.session.borrow().quit_question.starts_with("A thread is still working. Quitting stops it; you can continue it later. 2 commands"));
+    }
+
+    /// A sidebar with this computer's Scratch, a project on it and one on a PC, a thread in each.
+    fn here_and_on_a_pc(ui: &Ui) -> (ThreadView, ThreadView) {
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let (away, home) = (profile_thread(&render, "train", false), profile_thread(&local, "fix", false));
+        let threads = vec![away.clone(), home.clone()];
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local], threads, scratch: Some(scratch.id) });
+        (away, home)
+    }
+
+    #[test]
+    fn an_image_on_another_machine_that_failed_is_asked_again() {
+        let ui = bare_ui();
+        let (away, home) = here_and_on_a_pc(&ui);
+        let failed = |view: &ThreadView| {
+            let key = ((view.thread.project, None), "a.png".to_owned());
+            ui.images.borrow_mut().asked.insert(key.clone());
+            let body = ImageBody::Unreadable { message: "is disconnected".into() };
+            ui.service_event(Event::ImageRead { project: view.thread.project, thread: None, target: "a.png".into(), body });
+            let images = ui.images.borrow();
+            (images.read.contains_key(&key), images.asked.contains(&key))
+        };
+        // A PC's failure may pass: nothing is kept, and it is asked again the next time it is shown.
+        assert_eq!(failed(&away), (false, false));
+        // One here is kept, as it was.
+        assert_eq!(failed(&home), (true, false));
+    }
+
+    #[test]
+    fn an_image_on_another_machine_isnt_opened_here() {
+        let ui = bare_ui();
+        let (away, home) = here_and_on_a_pc(&ui);
+        ui.open.set(Some(away.thread.id));
+        assert_eq!(ui.image_file("shots/a.png"), None);
+        ui.open.set(Some(home.thread.id));
+        assert_eq!(ui.image_file("shots/a.png"), Some(PathBuf::from("/w/shots/a.png")));
+        ui.open.set(None);
+        assert_eq!(ui.image_file("shots/a.png"), None);
+    }
+
+    #[test]
+    fn a_file_on_another_machine_isnt_opened_in_another_app() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        let render = Project { machine: pc, ..project("render", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        // The reader's answer for `project`: whether it is on another machine.
+        let read = |project: &Project| {
+            let request = Id::new();
+            *ui.reading.borrow_mut() = Some((request, project.id, "notes.md".into()));
+            let (path, display) = (PathBuf::from("/w/notes.md"), "notes.md".to_owned());
+            ui.handle(UiEvent::File { request, path, display, line: None, markdown: false, body: FileBody::Missing, rows: Vec::new() });
+            ui.session.borrow().reader_remote
+        };
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert!(read(&render));
+        assert!(!read(&local));
+        // Before Scratch is made, this computer isn't known: a machine in the settings is another.
+        ui.service_event(Event::Sidebar { projects: vec![render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        assert!(!read(&render));
+        ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc))] });
+        assert!(read(&render));
+        assert!(!read(&local));
+    }
+
+    #[test]
+    fn the_open_threads_machine_reaches_the_session_and_the_sidebar() {
+        let ui = bare_ui();
+        let (pc, here) = (Id::new(), Id::new());
+        // Used last, it is listed first.
+        let render = Project { machine: pc, last_used_at: 2, ..project("render", None) };
+        let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let train = ThreadView { state: ThreadState::Working, jobs_running: 2, ..profile_thread(&render, "Train", false) };
+        let invoice = profile_thread(&local, "Invoice", false);
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local], threads: vec![train.clone(), invoice.clone()], scratch: Some(scratch.id) });
+        let shown = |ui: &Ui| {
+            let session = ui.session.borrow();
+            (session.thread_machine.clone(), session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem.clone(), session.thread_jobs)
+        };
+        let marks = |ui: &Ui| {
+            ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), item.away, item.detail.clone())).collect::<Vec<_>>()
+        };
+        // A machine set up as this very computer is no other machine.
+        let connected = MachineView { connected: true, linked: true, ..machine("PC", Some(pc)) };
+        ui.service_event(Event::Machines { machines: vec![connected.clone(), machine("Self", Some(here))] });
+        ui.open_thread(train.thread.id);
+        assert_eq!(shown(&ui), ("PC".into(), false, 5.0, String::new(), 2));
+        let s = String::new;
+        assert_eq!(
+            marks(&ui),
+            [
+                ("Working".into(), s(), false, s()),
+                ("Train".into(), "PC".into(), false, "running on PC".into()),
+                ("render".into(), "PC".into(), false, s()),
+                ("Billing".into(), s(), false, s()),
+                ("Invoice".into(), s(), false, s()),
+            ]
+        );
+
+        // It goes away: the sidebar and the header say so.
+        let lost = MachineView { connected: false, since: 1_000, reason: Some("PC closed the connection before saying hello.".into()), ..connected.clone() };
+        ui.service_event(Event::Machines { machines: vec![lost] });
+        assert_eq!(shown(&ui), ("PC".into(), true, 1_000.0, String::new(), 2));
+        assert!(marks(&ui)[1].2 && marks(&ui)[2].2);
+        // Refused: its message.
+        let refused = MachineView { connected: false, refused: true, reason: Some("PC answers as another computer.".into()), ..connected.clone() };
+        ui.service_event(Event::Machines { machines: vec![refused] });
+        assert_eq!(shown(&ui), ("PC".into(), true, 5.0, "PC answers as another computer.".into(), 2));
+        // A thread here has no machine.
+        ui.open_thread(invoice.thread.id);
+        assert_eq!(shown(&ui), (String::new(), false, 0.0, String::new(), 0));
+    }
+
+    #[test]
+    fn a_machines_test_is_shown_until_the_next() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc)), machine("Lab", None)] });
+        let shown = |ui: &Ui, at: usize| {
+            let machines = ui.session.borrow().machines.clone();
+            (machines[at]["testing"].clone(), machines[at]["test"].clone())
+        };
+        ui.test_machine("PC".into());
+        assert_eq!(shown(&ui, 0), (json!(true), Value::Null));
+        assert_eq!(shown(&ui, 1), (json!(false), Value::Null));
+        ui.service_event(Event::MachineTested { name: "PC".into(), check: Some(check(&[], true, Some(true), true)), problem: None });
+        let lines = test_lines("PC", &check(&[], true, Some(true), true));
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": lines, "problem": "" })));
+
+        // Renamed, it keeps what its Test found; another Test starts afresh.
+        ui.service_event(Event::Machines { machines: vec![machine("Box", Some(pc)), machine("Lab", None)] });
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": lines, "problem": "" })));
+        ui.test_machine("Box".into());
+        assert_eq!(shown(&ui, 0), (json!(true), Value::Null));
+        ui.service_event(Event::MachineTested { name: "Box".into(), check: None, problem: Some("Box didn't answer in time.".into()) });
+        assert_eq!(shown(&ui, 0), (json!(false), json!({ "lines": [], "problem": "Box didn't answer in time." })));
+
+        // Removed, and added again under its name: nothing tested yet.
+        ui.service_event(Event::Machines { machines: vec![machine("Lab", None)] });
+        ui.service_event(Event::Machines { machines: vec![machine("Lab", None), machine("Box", None)] });
+        assert_eq!(shown(&ui, 1), (json!(false), Value::Null));
+    }
+
+    #[test]
+    fn parent_folder_goes_up_one() {
+        assert_eq!(parent_folder("/a/b"), "/a");
+        assert_eq!(parent_folder("/a"), "/");
+        assert_eq!(parent_folder("/"), "/");
+        assert_eq!(parent_folder("/a/b/"), "/a");
+        assert_eq!(parent_folder("/a//b"), "/a");
+        assert_eq!(parent_folder("/home/me/my project"), "/home/me");
+        assert_eq!(parent_folder("~/x"), "~");
+        assert_eq!(parent_folder("~"), "~");
+        assert_eq!(parent_folder(""), "");
+    }
+
+    #[test]
+    fn a_machines_folders_follow_the_last_ask() {
+        let ui = bare_ui();
+        let folders = |ui: &Ui| ui.session.borrow().folders.clone();
+        let request = |ui: &Ui| id(folders(ui)["request"].as_str().unwrap()).unwrap();
+        assert_eq!(folders(&ui)["waiting"], false);
+
+        ui.list_folders("PC".into(), String::new());
+        let home = request(&ui);
+        assert_eq!(folders(&ui), json!({ "request": home.to_string(), "machine": "PC", "path": "", "folders": [], "problem": "", "waiting": true }));
+        // Asked again before it said: only the last answer counts.
+        ui.list_folders("PC".into(), "/srv".into());
+        let srv = request(&ui);
+        assert_ne!(srv, home);
+        let answer = |request: Id, path: &str, names: &[&str], problem: Option<&str>| Event::Folders {
+            request,
+            machine: "PC".into(),
+            path: path.into(),
+            folders: names.iter().map(|name| name.to_string()).collect(),
+            problem: problem.map(Into::into),
+        };
+        ui.service_event(answer(home, "/home/me", &["code"], None));
+        assert_eq!(folders(&ui)["waiting"], true);
+        assert_eq!(folders(&ui)["request"], srv.to_string());
+        ui.service_event(answer(srv, "/srv", &["a b", "new\nline", ".dot"], None));
+        assert_eq!(
+            folders(&ui),
+            json!({ "request": srv.to_string(), "machine": "PC", "path": "/srv", "folders": ["a b", "new\nline", ".dot"], "problem": "", "waiting": false })
+        );
+
+        // One that can't be listed says why, and shows nothing.
+        ui.list_folders("PC".into(), "/srv/notes.txt".into());
+        let file = request(&ui);
+        ui.service_event(answer(file, "", &[], Some("/srv/notes.txt isn't a folder on pc.")));
+        assert_eq!(
+            folders(&ui),
+            json!({ "request": file.to_string(), "machine": "PC", "path": "", "folders": [], "problem": "/srv/notes.txt isn't a folder on pc.", "waiting": false })
+        );
+        // A late answer to an earlier asking changes nothing.
+        ui.service_event(answer(srv, "/srv", &["a b"], None));
+        assert_eq!(folders(&ui)["problem"], "/srv/notes.txt isn't a folder on pc.");
+    }
+
+    #[test]
+    fn what_a_test_found_in_words() {
+        assert_eq!(
+            test_lines("PC", &check(&["NVIDIA GeForce RTX 4090", "Intel Arc A380"], true, Some(true), true)),
+            [
+                "Kapelle 0.5.1",
+                "Fedora Linux 43, 16 CPUs, NVIDIA GeForce RTX 4090, Intel Arc A380",
+                "Machine id 6f1c0f3e-0000-4000-8000-000000000001",
+                "Lingering: on",
+                "waypipe: on both",
+            ]
+        );
+        let lines = test_lines("PC", &check(&[], false, Some(false), true));
+        assert_eq!(lines[1], "Fedora Linux 43, 16 CPUs, no GPU found");
+        assert_eq!(lines[3], "Lingering: off — work there stops when you log out of it");
+        assert_eq!(lines[4], "waypipe: only on this computer");
+        assert_eq!(test_lines("PC", &check(&[], true, Some(true), false))[4], "waypipe: only on PC");
+        assert_eq!(test_lines("PC", &check(&[], true, Some(false), false))[4], "waypipe: on neither");
+        assert_eq!(test_lines("PC", &check(&[], true, None, true))[4], "waypipe on PC: unknown (its Kapelle is older)");
+    }
+
+    fn pc_job(label: &str, started_at: i64, ended: bool) -> PcJob {
+        PcJob { id: Id::new(), label: label.into(), command: format!("python {label}.py"), started_at, ended }
+    }
+
+    #[test]
+    fn the_open_threads_pc_jobs_reach_the_session() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let (train, eval, export) = (pc_job("train", 1_000, false), pc_job("eval", 2_000, false), pc_job("export", 500, true));
+        let mut denoiser = profile_thread(&render, "Train the denoiser", false);
+        denoiser.thread.pc_jobs = vec![export.clone(), train.clone(), eval.clone()];
+        let other = profile_thread(&render, "Other", false);
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+
+        // Those that haven't ended, as they are listed.
+        ui.open_thread(denoiser.thread.id);
+        assert_eq!(
+            ui.session.borrow().pc_jobs,
+            json!([
+                { "id": train.id.to_string(), "label": "train", "command": "python train.py", "startedAt": 1_000 },
+                { "id": eval.id.to_string(), "label": "eval", "command": "python eval.py", "startedAt": 2_000 },
+            ])
+        );
+        // One ends.
+        denoiser.thread.pc_jobs = vec![train.clone(), PcJob { ended: true, ..eval.clone() }];
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(ui.session.borrow().pc_jobs.as_array().unwrap().len(), 1);
+        assert_eq!(ui.session.borrow().pc_jobs[0]["label"], "train");
+        // Another thread has none; nor does no thread.
+        ui.open_thread(other.thread.id);
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+        ui.open_thread(denoiser.thread.id);
+        ui.close_thread();
+        assert_eq!(ui.session.borrow().pc_jobs, json!([]));
+    }
+
+    #[test]
+    fn a_jobs_output_is_shown_from_its_tail_and_kept_to_64_kib() {
+        let ui = bare_ui();
+        let pc = Id::new();
+        let render = Project { machine: pc, ..project("render", None) };
+        let (train, eval) = (pc_job("train", 1_000, false), pc_job("eval", 2_000, false));
+        let mut denoiser = profile_thread(&render, "Train the denoiser", false);
+        denoiser.thread.pc_jobs = vec![train.clone(), eval.clone()];
+        let other = profile_thread(&render, "Other", false);
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        ui.open_thread(denoiser.thread.id);
+        let outputs = |ui: &Ui| ui.session.borrow().job_outputs.clone();
+        let output = |thread: Id, job: Id, text: &str| Event::JobOutput { thread, job, text: text.into() };
+        let (thread, train_id) = (denoiser.thread.id, train.id.to_string());
+        assert_eq!(outputs(&ui), json!({}));
+
+        // Output not asked for is dropped.
+        ui.service_event(output(thread, train.id, "epoch 1\n"));
+        assert_eq!(outputs(&ui), json!({}));
+        // Asked for: it shows as it comes; another thread's doesn't.
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        ui.service_event(output(thread, train.id, "epoch 2\n"));
+        ui.service_event(output(other.thread.id, train.id, "not this\n"));
+        ui.service_event(output(thread, train.id, "epoch 3\n"));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "epoch 2\nepoch 3\n" }));
+
+        // A job that wrote a lot: only its last 64 KiB are kept, cut
+        // between characters.
+        let mut all = String::from("epoch 2\nepoch 3\n");
+        for n in 0..40 {
+            let piece = format!("{n}{}\n", "é".repeat(1_000));
+            all.push_str(&piece);
+            ui.service_event(output(thread, train.id, &piece));
+        }
+        let kept = outputs(&ui)[&train_id].as_str().unwrap().to_owned();
+        assert!(all.len() > SHOWN_OUTPUT + 10_000);
+        assert!(kept.len() <= SHOWN_OUTPUT && kept.len() > SHOWN_OUTPUT - 4, "{}", kept.len());
+        assert!(all.ends_with(&kept));
+        assert!(kept.ends_with(&format!("39{}\n", "é".repeat(1_000))));
+
+        // Asked for again, it starts over: the service sends the tail again.
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        ui.service_event(output(thread, train.id, "epoch 4\n"));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "epoch 4\n" }));
+        // Hidden: let go of, and what still comes is dropped.
+        ui.watch_job(train.id, false);
+        ui.service_event(output(thread, train.id, "epoch 5\n"));
+        assert_eq!(outputs(&ui), json!({}));
+
+        // A job that ends takes its output along.
+        ui.watch_job(train.id, true);
+        ui.watch_job(eval.id, true);
+        ui.service_event(output(thread, eval.id, "loss 0.1\n"));
+        denoiser.thread.pc_jobs = vec![train.clone(), PcJob { ended: true, ..eval.clone() }];
+        ui.service_event(sidebar_with(&[&render], &[&denoiser, &other]));
+        assert_eq!(outputs(&ui), json!({ train_id.clone(): "" }));
+        // So does another thread opened: the service stops the watch then.
+        ui.open_thread(other.thread.id);
+        assert_eq!(outputs(&ui), json!({}));
+        ui.open_thread(denoiser.thread.id);
+        ui.service_event(output(thread, train.id, "epoch 6\n"));
+        assert_eq!(outputs(&ui), json!({}));
+        // And no thread open.
+        ui.watch_job(train.id, true);
+        ui.close_thread();
+        assert_eq!(outputs(&ui), json!({}));
+        ui.watch_job(train.id, true);
+        assert_eq!(outputs(&ui), json!({}));
     }
 }

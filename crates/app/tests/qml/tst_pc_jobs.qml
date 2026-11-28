@@ -1,0 +1,146 @@
+// Run with tools/qml-tests.sh.
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtTest
+import "../../src/qml"
+
+Item {
+    width: 700
+    height: 400
+
+    PcJobs {
+        id: strip
+
+        width: parent.width
+        machine: "PC"
+    }
+
+    SignalSpy {
+        id: watched
+
+        target: strip
+        signalName: "watchRequested"
+    }
+
+    SignalSpy {
+        id: stopped
+
+        target: strip
+        signalName: "stopRequested"
+    }
+
+    TestCase {
+        name: "PcJobs"
+        when: windowShown
+
+        readonly property real started: Date.now() - (2 * 60 + 3) * 60000 - 30000
+
+        function init() {
+            strip.away = false
+            strip.since = 0
+            strip.outputs = {}
+            strip.jobs = [
+                { id: "j-train", label: "train", command: "python train.py --epochs 40", startedAt: started },
+                { id: "j-eval", label: "eval", command: "python eval.py", startedAt: Date.now() - 14 * 60000 - 30000 },
+            ]
+            watched.clear()
+            stopped.clear()
+        }
+
+        function test_a_line_each() {
+            verify(strip.visible)
+            compare(strip.rows.count, 2)
+            compare(strip.rows.itemAt(0).ran, "2 h 3 min")
+            compare(strip.rows.itemAt(1).ran, "14 min")
+            strip.jobs = []
+            verify(!strip.visible)
+        }
+
+        function test_show_and_hide_output() {
+            const train = strip.rows.itemAt(0)
+            compare(train.showButton.text, "Show output")
+            verify(!train.outputView.visible)
+            train.showButton.clicked()
+            compare(watched.count, 1)
+            compare(Array.from(watched.signalArguments[0]), ["j-train", true])
+            strip.outputs = { "j-train": "epoch 1\nepoch 2\n" }
+            compare(train.showButton.text, "Hide output")
+            verify(train.outputView.visible)
+            compare(train.outputText.text, "epoch 1\nepoch 2")
+            compare(strip.rows.itemAt(1).showButton.text, "Show output")
+            train.showButton.clicked()
+            compare(Array.from(watched.signalArguments[1]), ["j-train", false])
+        }
+
+        function test_the_last_40_lines() {
+            const lines = []
+            for (let n = 1; n <= 50; n++)
+                lines.push("line " + n)
+            const shown = strip.lastLines(lines.join("\n") + "\n", 40)
+            compare(shown.split("\n").length, 40)
+            verify(shown.startsWith("line 11\n"))
+            verify(shown.endsWith("line 50"))
+            // A progress bar redrawn with carriage returns: its last state.
+            compare(strip.lastLines("a\r\nepoch 1 10%\repoch 1 50%\repoch 1 90%\nb", 40), "a\nepoch 1 90%\nb")
+        }
+
+        function test_stop_asks_first() {
+            const train = strip.rows.itemAt(0)
+            train.stopButton.clicked()
+            compare(strip.stopping.title, "Stop job `train` on PC?")
+            compare(strip.stopping.subtitle, "It is stopped there, and the agent is told.")
+            const actions = strip.stopping.customFooterActions
+            compare(actions[0].text, "Stop job")
+            compare(actions[1].text, "Keep it running")
+            actions[1].trigger()
+            compare(stopped.count, 0)
+            train.stopButton.clicked()
+            actions[0].trigger()
+            compare(stopped.count, 1)
+            compare(stopped.signalArguments[0][0], "j-train")
+        }
+
+        // A job that ends takes its question along.
+        function test_the_question_goes_with_its_job() {
+            strip.rows.itemAt(0).stopButton.clicked()
+            tryCompare(strip.stopping, "opened", true)
+            strip.jobs = [strip.jobs[1]]
+            tryCompare(strip.stopping, "visible", false)
+            // Another job's end leaves it open.
+            strip.rows.itemAt(0).stopButton.clicked()
+            tryCompare(strip.stopping, "opened", true)
+            compare(strip.stopping.job.label, "eval")
+            strip.jobs = [{ id: "j-eval", label: "eval", command: "python eval.py", startedAt: Date.now() }]
+            verify(strip.stopping.opened)
+            strip.jobs = []
+            tryCompare(strip.stopping, "visible", false)
+        }
+
+        // A long name is cut; the command, the time and the buttons stay.
+        function test_a_long_label_is_cut() {
+            strip.jobs = [{ id: "j-long", label: "a-very-long-label-".repeat(12), command: "python train.py", startedAt: Date.now() - 42000 }]
+            const row = strip.rows.itemAt(0)
+            waitForRendering(row)
+            verify(row.label.truncated)
+            verify(row.label.width <= strip.width / 4)
+            const stop = row.stopButton
+            verify(stop.mapToItem(strip, stop.width, 0).x <= strip.width)
+        }
+
+        // Disconnected: how long they had run then, and nothing to do.
+        function test_while_the_machine_is_away() {
+            // 25 s ago.
+            strip.since = started + (2 * 60 + 3) * 60000 + 5000
+            strip.away = true
+            const train = strip.rows.itemAt(0)
+            compare(train.ran, "2 h 3 min when PC disconnected")
+            compare(strip.rows.itemAt(1).ran, "14 min when PC disconnected")
+            verify(!train.showButton.enabled)
+            verify(!train.stopButton.enabled)
+            compare(train.showButton.parent.QQC2.ToolTip.text, "PC is disconnected")
+            strip.away = false
+            verify(train.showButton.enabled)
+            compare(train.ran, "2 h 3 min")
+        }
+    }
+}

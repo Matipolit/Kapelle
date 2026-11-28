@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
+use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
@@ -35,11 +36,8 @@ pub(super) struct Live {
     pub starting: Option<Starting>,
     /// Its jobs running on another machine.
     pub pc_jobs: u32,
-    /// A note that some of them ended is being put together.
+    /// A note that some of them ended is being put together, or is owed from before a restart.
     pub noting: bool,
-    /// It was stopped, or failed: what comes for its agent by itself waits for the user, until
-    /// the next message.
-    pub held: bool,
 }
 
 impl Live {
@@ -233,6 +231,9 @@ impl Service {
             imported: None,
             fork_session: false,
             profile: if project.scratch { profile } else { None },
+            pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
+            held: false,
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -347,6 +348,8 @@ impl Service {
             known.unsettled_at = Some(now);
         }
         known.last_activity_at = now;
+        // What comes by itself goes to the agent again; held again if this fails.
+        let held = std::mem::take(&mut known.held);
         let project = known.project;
         let picked = (known.model.clone(), known.permission_mode);
         let item = Item {
@@ -363,6 +366,9 @@ impl Service {
         // The thread first: its items hang on it.
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
         if self.check(stored).is_none() {
+            if let Some(known) = self.threads.get_mut(&thread) {
+                known.held = held;
+            }
             return Err("The message couldn't be saved.".into());
         }
         // A process started with another model or mode is ended: the next one
@@ -380,12 +386,20 @@ impl Service {
             // What the process being replaced still had going ends with it.
             self.settle_items(thread, false);
         }
-        let started = if fresh { self.begin_session(thread, Then::Deliver(text.to_string())) } else { Ok(true) };
+        // The agent is told a note is Kapelle's, not the user's.
+        let outgoing = match note {
+            Some(_) => agent_note(text),
+            None => text.to_string(),
+        };
+        let started = if fresh { self.begin_session(thread, Then::Deliver(outgoing.clone())) } else { Ok(true) };
         let started = match started {
             Ok(started) => started,
             Err(err) => {
                 let undone = self.store.delete_item(item.id);
                 self.check(undone);
+                if held {
+                    self.change_thread(thread, |known| known.held = true);
+                }
                 return Err(start_failed(&err));
             }
         };
@@ -395,11 +409,10 @@ impl Service {
         let live = self.live.entry(thread).or_default();
         live.turn_running = true;
         live.failed = false;
-        live.held = false;
         live.stopping = false;
         // A session that waits to start is handed the message when it does.
         if started {
-            self.hand_over(thread, text, fresh);
+            self.hand_over(thread, &outgoing, fresh);
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
@@ -427,24 +440,27 @@ impl Service {
     }
 
     /// Starts the agent's process for a thread, carrying on its
-    /// conversation if it has one. For a project on another machine,
-    /// `prompt` says where it works and how; the plain one if `None`.
-    pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>) -> Result<(), AgentError> {
+    /// conversation if it has one, with the model, its options and the
+    /// permission mode `picked`; the thread's if `None`. For a project on
+    /// another machine, `prompt` says where it works and how; the plain one
+    /// if `None`.
+    pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
             .ok_or_else(|| AgentError(format!("Kapelle has no agent called `{}`", known.provider)))?;
+        let (model, permission_mode) = picked.unwrap_or_else(|| (known.model.clone(), known.permission_mode));
         let mut spec = SessionSpec {
             cwd: self.folder(known.project, Some(thread)).ok_or_else(|| AgentError("the thread's project is gone".into()))?,
-            model: known.model.model.clone(),
-            options: known.model.options.clone(),
-            permission_mode: known.permission_mode,
+            model: model.model.clone(),
+            options: model.options.clone(),
+            permission_mode,
             resume: known.session.clone(),
             fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
             remote: None,
         };
-        let started_with = (known.model.clone(), known.permission_mode);
+        let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // Its folder isn't here: it works in a stand-in, and its tools are
         // the `kapelle` ones, reached by a bridge that shows its token.
@@ -778,6 +794,7 @@ impl Service {
     /// The window shows this thread now: here is all of it.
     pub(super) fn open_thread(&mut self, thread: Id) {
         self.open = Some(thread);
+        self.thread_shown(self.open);
         let mut items = self.check(self.store.items(thread)).unwrap_or_default();
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
             // What is still changing is newer in memory.
@@ -827,6 +844,7 @@ impl Service {
     }
 
     pub(super) fn close_thread(&mut self) {
+        self.thread_shown(None);
         if let Some(session) = self.open.take().and_then(|thread| self.live.get_mut(&thread)).and_then(|live| live.session.as_mut()) {
             session.pending.clear();
         }
