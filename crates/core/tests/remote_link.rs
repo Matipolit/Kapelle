@@ -353,7 +353,7 @@ async fn another_protocol_is_refused_with_the_copy() {
     let link = spawn_link(config, pc, sender);
     let newer = Hello { machine: MACHINE, kapelle: "9.9.9".into(), protocol: 2 };
     let (_r, _w) = answer(&mut ends, newer.clone()).await;
-    let refused = LinkEvent::Refused { message: "The Kapelle on PC is 9.9.9, this one is 0.1.0; update the older one.".into() };
+    let refused = LinkEvent::Refused { message: "The Kapelle on PC is 9.9.9, this one is 0.1.0; update the older one.".into(), answered: None };
     assert_eq!(event(&mut events).await, refused);
     sleep(Duration::from_secs(600)).await;
     assert!(ends.try_recv().is_err(), "no retry by itself");
@@ -371,8 +371,9 @@ async fn another_machine_is_refused_and_told_nothing() {
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), Some(Id::new())), cut.clone(), sender);
         let (call, _result) = link.call(Request::Ping);
-        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
-        assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into() });
+        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+        // With the id of the computer that answered.
+        assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(MACHINE) });
         sleep(Duration::from_millis(200)).await;
         let store = JobStore::open(&paths.remote_database()).unwrap();
         assert!(store.call(call).is_none(), "the call never reached the PC");
@@ -395,9 +396,9 @@ async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
     let (_call, _result) = link.call(Request::Ping);
     link.reconnect_now();
     let other = Hello { machine: Id::new(), ..pc_hello() };
-    let (mut r, _w) = answer(&mut ends, other).await;
-    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
-    assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into() });
+    let (mut r, _w) = answer(&mut ends, other.clone()).await;
+    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+    assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(other.machine) });
     assert_eq!(r.laptop_says().await, None, "nothing sent; the connection is closed");
 }
 

@@ -815,7 +815,8 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
 }
 
 /// The session's `machines`: `[{name, ssh, data, connected, linked, refused,
-/// since, reason, lingering, jobsRunning, projects, testing, test}]`, each
+/// since, reason, lingering, jobsRunning, projects, testing, test,
+/// otherIdAnswered}]`, each
 /// with the titles of its projects and its last Test (`{lines, problem}`,
 /// or null). `here`: this computer's id, if known; a machine that is this
 /// computer has none of its projects (as the service says when removing).
@@ -840,6 +841,7 @@ fn machines_shown(machines: &[MachineView], projects: &[Project], here: Option<I
             "projects": titles,
             "testing": matches!(test, Some(None)),
             "test": test.and_then(Option::as_ref).map(|tested| json!({ "lines": tested.lines, "problem": tested.problem })),
+            "otherIdAnswered": machine.other_id_answered,
         })
     });
     Value::Array(shown.collect())
@@ -2129,6 +2131,13 @@ impl Backend {
         self.ui.send(Command::ReconnectMachine { name });
     }
 
+    /// The machine named `name`, refused because another computer answered
+    /// there, is that computer from now on, with its projects.
+    #[qslot]
+    fn accept_machine(&self, name: String) {
+        self.ui.send(Command::AcceptMachine { name });
+    }
+
     /// The folders in `path` on the machine named `machine` (`""`: its
     /// home): the session's `folders`.
     #[qslot]
@@ -3058,6 +3067,7 @@ mod tests {
             refused: false,
             lingering: None,
             calls_running: 0,
+            other_id_answered: false,
         }
     }
 
@@ -3102,7 +3112,7 @@ mod tests {
             json!({
                 "name": "PC", "ssh": "pc", "data": "dev", "connected": false, "linked": true, "refused": false, "since": 5,
                 "reason": "ssh: connect to host pc port 22: No route to host", "lingering": false, "jobsRunning": 2,
-                "projects": ["render", "notes"], "testing": false, "test": null,
+                "projects": ["render", "notes"], "testing": false, "test": null, "otherIdAnswered": false,
             })
         );
         assert_eq!(shown[1]["projects"], json!([]));
@@ -3111,6 +3121,10 @@ mod tests {
         assert_eq!(shown[1]["lingering"], Value::Null);
         assert_eq!(shown[2]["projects"], json!([]));
         assert_eq!(shown.as_array().unwrap().len(), 3);
+        // Refused for another computer answering: the page offers to take it as that one.
+        let refused = MachineView { refused: true, other_id_answered: true, reason: Some("PC answered as a different computer.".into()), ..machine("PC", Some(pc)) };
+        ui.service_event(Event::Machines { machines: vec![refused] });
+        assert_eq!(ui.session.borrow().machines[0]["otherIdAnswered"], true);
     }
 
     #[test]

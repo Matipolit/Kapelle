@@ -174,6 +174,16 @@ impl Config {
     /// `name` gets it if it has none. With no file, the whole config is
     /// written; one that can't be read as JSON is left as it is.
     pub fn save_machine_id(&self, path: &Path, name: &str, id: Id) -> io::Result<()> {
+        self.write_machine_id(path, name, id, false)
+    }
+
+    /// As `save_machine_id`, the machine named `name` getting `id` also in place of the one it
+    /// has: it is taken as the computer that answers there now.
+    pub fn replace_machine_id(&self, path: &Path, name: &str, id: Id) -> io::Result<()> {
+        self.write_machine_id(path, name, id, true)
+    }
+
+    fn write_machine_id(&self, path: &Path, name: &str, id: Id, replacing: bool) -> io::Result<()> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return self.save(path),
@@ -184,7 +194,7 @@ impl Config {
         let machines = file.get_mut("machines").and_then(serde_json::Value::as_array_mut);
         let Some(machine) = machines.and_then(|machines| machines.iter_mut().find(|machine| machine["name"] == name)) else { return Ok(()) };
         let Some(machine) = machine.as_object_mut() else { return Ok(()) };
-        if !machine.get("id").is_none_or(serde_json::Value::is_null) {
+        if !replacing && !machine.get("id").is_none_or(serde_json::Value::is_null) {
             return Ok(());
         }
         machine.insert("id".into(), serde_json::to_value(id).map_err(io::Error::other)?);
@@ -368,6 +378,22 @@ mod tests {
         config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id) });
         config.save_machine_id(&fresh, "PC", id).unwrap();
         assert_eq!(Config::load(&fresh), config);
+    }
+
+    #[test]
+    fn a_machine_id_is_replaced_beside_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let (before, after) = (Id::new(), Id::new());
+        let file = serde_json::json!({ "later": true, "machines": [{"name": "PC", "ssh": "rtx", "id": before, "extra": 1}, {"name": "Lab", "ssh": "lab"}] });
+        std::fs::write(&path, file.to_string()).unwrap();
+        let config = Config::load(&path);
+        config.replace_machine_id(&path, "PC", after).unwrap();
+        config.replace_machine_id(&path, "Gone", after).unwrap();
+        let mut expected = file.clone();
+        expected["machines"][0]["id"] = serde_json::to_value(after).unwrap();
+        let read: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(read, expected);
     }
 
     #[test]

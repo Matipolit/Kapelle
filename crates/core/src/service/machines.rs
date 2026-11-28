@@ -50,6 +50,9 @@ pub(crate) struct MachineState {
     pub status: Option<MachineStatus>,
     /// Nothing is tried again until asked.
     pub refused: bool,
+    /// The id of the computer that answered, when it was refused for being another than before:
+    /// `AcceptMachine` takes the machine to be that one.
+    pub answered: Option<Id>,
 }
 
 /// What a call to a machine was made for.
@@ -130,7 +133,7 @@ impl Machines {
         match self.states.iter().position(|state| state.name == name) {
             Some(at) => &mut self.states[at],
             None => {
-                let state = MachineState { name: name.to_owned(), connected: false, since: self.started_at, reason: None, status: None, refused: false };
+                let state = MachineState { name: name.to_owned(), connected: false, since: self.started_at, reason: None, status: None, refused: false, answered: None };
                 self.states.push(state);
                 self.states.last_mut().expect("just pushed")
             }
@@ -433,7 +436,7 @@ impl Service {
                 log::info!("remote: connected to {machine}, Kapelle {kapelle}");
                 self.learned_id(&machine, id);
                 let state = self.machines.state_mut(&machine);
-                *state = MachineState { since: now, connected: true, reason: None, refused: false, status: state.status.take(), name: machine.clone() };
+                *state = MachineState { since: now, connected: true, reason: None, refused: false, answered: None, status: state.status.take(), name: machine.clone() };
                 if let Some(link) = self.machines.link(&machine).cloned() {
                     let (call, outcome) = link.call(Request::Status);
                     self.ask(call, Asked::Status { machine: machine.clone() }, outcome);
@@ -449,16 +452,16 @@ impl Service {
                     state.since = now;
                 }
                 if state.connected || state.refused || state.reason.as_ref() != Some(&reason) {
-                    (state.connected, state.reason, state.refused) = (false, Some(reason), false);
+                    (state.connected, state.reason, state.refused, state.answered) = (false, Some(reason), false, None);
                     self.emit_machines();
                 }
             }
-            LinkEvent::Refused { message } => {
+            LinkEvent::Refused { message, answered } => {
                 let state = self.machines.state_mut(&machine);
                 if state.connected {
                     state.since = now;
                 }
-                (state.connected, state.reason, state.refused) = (false, Some(message.clone()), true);
+                (state.connected, state.reason, state.refused, state.answered) = (false, Some(message.clone()), true, answered);
                 self.emit_machines();
                 self.fail_waiting(&machine, &message);
                 self.give_up_folders(&machine, message);
@@ -579,6 +582,7 @@ impl Service {
                     refused: state.is_some_and(|state| state.refused),
                     lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
                     calls_running: self.calls_running_on(&machine.name),
+                    other_id_answered: state.is_some_and(|state| state.refused && state.answered.is_some()),
                 }
             })
             .collect();
@@ -623,7 +627,7 @@ impl Service {
         // neither refused nor failed yet.
         let now = self.clock.now();
         if moved && let Some(state) = self.machines.states.iter_mut().find(|state| state.name == machine.name) {
-            (state.connected, state.since, state.reason, state.refused) = (false, now, None, false);
+            (state.connected, state.since, state.reason, state.refused, state.answered) = (false, now, None, false, None);
         }
         if let Some(link) = self.machines.link(&machine.name).cloned() {
             let dial = match moved.then(|| (self.dialer)(&machine, &self.config.ssh_command)) {
@@ -698,6 +702,57 @@ impl Service {
                 _ => {}
             }
         }
+    }
+
+    /// The machine named `name`, refused because another computer than before answered there, is
+    /// that computer from now on: its id is the new one in the settings, its projects move to it,
+    /// and it is dialed again. What its threads had going on the one before (jobs, notes, output
+    /// watched, commands) is dropped: it lived on another computer.
+    pub(super) fn accept_machine(&mut self, name: &str) {
+        let Some(at) = self.config.machines.iter().position(|known| known.name == name) else {
+            return self.emit(Event::Problem { message: no_machine(name) });
+        };
+        let Some(answered) = self.machines.state(name).filter(|state| state.refused).and_then(|state| state.answered) else {
+            return self.emit(Event::Problem { message: format!("{name} wasn't refused for answering as a different computer, so there is nothing to change.") });
+        };
+        if answered == self.store.machine() {
+            return self.emit(Event::Problem { message: format!("{name} answers as this computer itself, so its projects can't be moved to it.") });
+        }
+        if let Some(other) = self.config.machines.iter().find(|known| known.id == Some(answered)) {
+            return self.emit(Event::Problem { message: format!("The computer answering as {name} is {} in Kapelle's settings already.", other.name) });
+        }
+        let before = self.config.machines[at].id;
+        self.config.machines[at].id = Some(answered);
+        if let Err(err) = self.config.replace_machine_id(&self.paths.config_file, name, answered) {
+            self.config.machines[at].id = before;
+            return self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
+        }
+        log::info!("remote: {name} is the computer {answered} from now on, no longer {before:?}");
+        if let Some(link) = self.machines.link(name).cloned() {
+            let message = format!("{name} is another computer now, so what was asked of the one before was dropped.");
+            for call in self.pc_tool_calls(name) {
+                link.fail(call, message.clone());
+            }
+        }
+        self.forget_jobs_on(name);
+        if let Some(before) = before {
+            let moved: Vec<usize> = (0..self.projects.len()).filter(|at| self.projects[*at].machine == before).collect();
+            for at in moved {
+                self.projects[at].machine = answered;
+                let stored = self.store.put_project(&self.projects[at]);
+                self.check(stored);
+            }
+            self.sidebar_dirty = true;
+        }
+        // The link knew the computer before as the only one to talk to: a new one dials the new.
+        self.machines.links.retain(|linked| linked.name != name);
+        let now = self.clock.now();
+        let state = self.machines.state_mut(name);
+        (state.connected, state.since, state.reason, state.refused, state.answered) = (false, now, None, false, None);
+        if let Err(message) = self.link_named(name) {
+            self.emit(Event::Problem { message });
+        }
+        self.emit_machines();
     }
 
     /// The settings of a machine to be named `name`, or why they can't be: `current` is the

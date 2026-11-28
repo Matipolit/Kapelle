@@ -403,6 +403,7 @@ impl Service {
             Command::AddMachine { name, ssh, data } => self.add_machine(name, ssh, data),
             Command::EditMachine { name, new_name, ssh, data } => self.edit_machine(&name, new_name, ssh, data),
             Command::RemoveMachine { name } => self.remove_machine(&name),
+            Command::AcceptMachine { name } => self.accept_machine(&name),
             Command::TestMachine { name } => self.test_machine(name),
             Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
             Command::StopJob { thread, job } => self.stop_job(thread, job),

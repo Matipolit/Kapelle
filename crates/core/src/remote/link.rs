@@ -205,8 +205,9 @@ pub enum LinkEvent {
     Connected { machine: Id, kapelle: String },
     /// A connection was lost or couldn't be made; another is tried after a wait.
     Disconnected { reason: String },
-    /// The PC can't be talked to; nothing is tried again until `reconnect_now`.
-    Refused { message: String },
+    /// The PC can't be talked to; nothing is tried again until `reconnect_now`. `answered`: the
+    /// id of the computer that answered, when it was refused for being another than before.
+    Refused { message: String, answered: Option<Id> },
     /// A watched job's output from offset `from`; each byte comes once, in order.
     Output { job: JobId, from: u64, bytes: Vec<u8> },
     JobEnded { job: JobInfo },
@@ -398,11 +399,11 @@ impl Link {
     }
 
     /// The PC can't be talked to: nothing is tried again until asked.
-    fn refuse(&mut self, message: String) {
+    fn refuse(&mut self, message: String, answered: Option<Id>) {
         log::warn!("remote: {message}");
         self.connection = None;
         self.retry_at = None;
-        let _ = self.events.send(LinkEvent::Refused { message });
+        let _ = self.events.send(LinkEvent::Refused { message, answered });
     }
 
     async fn connected(&mut self, opened: Opened) {
@@ -411,10 +412,10 @@ impl Link {
         log::debug!("remote: from {name}: {}", describe(&theirs));
         let capture = self.config.capture.as_deref().and_then(|dir| Capture::start(dir, &name, self.config.clock.now(), &wire::encode(&self.hello), &body));
         if theirs.protocol != PROTOCOL_VERSION {
-            return self.refuse(format!("The Kapelle on {name} is {}, this one is {}; update the older one.", theirs.kapelle, self.config.kapelle));
+            return self.refuse(format!("The Kapelle on {name} is {}, this one is {}; update the older one.", theirs.kapelle, self.config.kapelle), None);
         }
         if self.config.expected.is_some_and(|expected| expected != theirs.machine) {
-            return self.refuse(format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again."));
+            return self.refuse(another_computer(&name), Some(theirs.machine));
         }
         // From now on this link talks to this computer alone.
         self.config.expected.get_or_insert(theirs.machine);
@@ -630,6 +631,11 @@ impl Link {
         *next = end;
         let _ = self.events.send(LinkEvent::Output { job, from, bytes });
     }
+}
+
+/// What is said of the machine named `name` when another computer than before answers there.
+pub fn another_computer(name: &str) -> String {
+    format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.")
 }
 
 /// `say_hello` within `wait`: a PC that hangs (asleep, no route, ssh waiting on a connect) is

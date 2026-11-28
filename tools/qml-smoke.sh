@@ -54,6 +54,16 @@ $(XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" QT_QPA_PLATFORM=off
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
       --open-file notes.md --shot "$tmp/shot.png" --shot-delay 3000 2>&1)"
+    # And that PC reached through the fake ssh: its Kapelle there, on data of
+    # its own, answers as another computer than the made-up one, so it is
+    # refused, and the Machines page offers to use the computer that answers.
+    XDG_DATA_HOME="$tmp/other-data" XDG_CONFIG_HOME="$tmp/other" "$root/target/debug/kapelle" --data seeded --seed-pc "$root/crates/app/tests/fake_ssh.sh" || { rm -rf "$tmp"; exit 1; }
+    out="$out
+$(HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/other-data" XDG_CONFIG_HOME="$tmp/other" QT_QPA_PLATFORM=offscreen \
+      KAPELLE_BIN="$root/target/debug/kapelle" KAPELLE_REMOTE_START=direct KAPELLE_REMOTE_IDLE_SECS=1 \
+      FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
+      timeout 20 "$root/target/debug/kapelle" --data seeded --claude "$root/crates/core/tests/fake_claude.py" \
+      --machines --shot "$tmp/shot.png" --shot-delay 3000 2>&1)"
     # And the import from T3 Code, on a made-up T3 home and on none.
     "$root/target/debug/kapelle" --seed-t3 "$tmp/t3"
     for home in "$tmp/t3" "$tmp/no-t3"; do

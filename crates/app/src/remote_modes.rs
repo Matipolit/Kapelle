@@ -124,7 +124,7 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
                     }
                     event = receiver.recv() => match event {
                         Some(LinkEvent::Connected { machine, .. }) if asked.is_none() => asked = Some((machine, link.call(Request::Status).1)),
-                        Some(LinkEvent::Refused { message }) => return Some(Err(message)),
+                        Some(LinkEvent::Refused { message, .. }) => return Some(Err(message)),
                         Some(LinkEvent::Disconnected { reason: why }) => reason = why,
                         Some(_) => {}
                         None => return None,

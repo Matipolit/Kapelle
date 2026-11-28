@@ -19,7 +19,7 @@ use kapelle_core::model::{Id, ItemBody, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView};
 use kapelle_core::remote::link::Dial;
 use kapelle_core::service::{Clock, Dialer};
-use remote_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Pc, Swap, UNREACHABLE};
+use remote_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Newer, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
@@ -389,7 +389,7 @@ fn the_reader_asks_to_update_a_pc_that_doesnt_know_it() {
 }
 
 /// What Kapelle says of a PC that answers as another computer.
-const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
 
 /// A thread's agent, calling the `kapelle` tools through the MCP socket.
 struct Agent {
@@ -741,6 +741,71 @@ fn linked_and_since_follow_the_link() {
     gate.open();
     let up = machines(&h, |m| connected(m, "PC"));
     assert!(up[0].linked && up[0].since >= linked[0].since);
+}
+
+// ---- A machine that answers as another computer
+
+#[test]
+fn a_machine_taken_as_the_computer_that_answers_now_keeps_its_projects() {
+    const OTHER: Id = Id(uuid::Uuid::from_bytes([0x07; 16]));
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(OTHER));
+    let swap = Swap::new(&pc);
+    let mut h = Harness::with_config("pc_jobs", json!({ "textSize": 13, "machines": [{ "name": "PC", "ssh": "pc" }] }), swap.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    let (thread, mut agent) = working(&h, &folder);
+    let project = projects(&h, 2).into_iter().find(|p| p.id != h.project()).unwrap().id;
+    // In `pc_jobs`, the first turn waits for an approval.
+    let asked = h.seen_or_wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Approval { .. })));
+    let Event::ItemAdded { item: approval } = asked else { unreachable!() };
+    agent.background(2, "wait", WAIT_FOR_GO);
+    h.send(Command::AnswerApproval { thread, item: approval.id, allow: true });
+    h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1);
+    // The PC's Kapelle is set up again: another computer answers there.
+    swap.to(&other);
+    let refused = machines(&h, |m| m[0].refused);
+    assert_eq!((refused[0].other_id_answered, refused[0].reason.as_deref()), (true, Some(ANOTHER)));
+    h.send(Command::AcceptMachine { name: "PC".into() });
+    let accepted = machines(&h, |m| !m[0].refused);
+    assert_eq!((accepted[0].id, accepted[0].other_id_answered, accepted[0].reason.as_deref(), accepted[0].jobs_running), (Some(OTHER), false, None, 0));
+    machines_seen(&h, |m| connected(m, "PC") && m[0].id == Some(OTHER));
+    // Its id is the new one in the settings, beside the rest; its project is on it.
+    let file = saved(&h);
+    assert_eq!((file["machines"][0]["id"].clone(), file["textSize"].clone()), (json!(OTHER), json!(13)));
+    let moved = projects(&h, 2).into_iter().find(|p| p.id == project).unwrap();
+    assert_eq!(moved.machine, OTHER);
+    // The job lived on the computer before: dropped.
+    let view = h.wait_thread(thread, |view| view.jobs_running == 0);
+    assert!(view.thread.pc_jobs.is_empty(), "{view:?}");
+    // And it works there, also after a restart.
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
+    h.restart();
+    let after = projects(&h, 2).into_iter().find(|p| p.id == project).unwrap();
+    assert_eq!(after.machine, OTHER);
+    assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines[0].refused)));
+}
+
+#[test]
+fn only_a_machine_refused_as_another_computer_is_taken_as_it() {
+    let pc = Pc::start(MACHINE);
+    let newer = Newer::new(Cut::new(&pc.paths));
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), newer.dialer());
+    h.send(Command::AcceptMachine { name: "Lab".into() });
+    assert_eq!(problem(&h), "No machine is named Lab in Kapelle's settings.");
+    let nothing = "PC wasn't refused for answering as a different computer, so there is nothing to change.";
+    h.send(Command::AcceptMachine { name: "PC".into() });
+    assert_eq!(problem(&h), nothing);
+    // Refused for its Kapelle's version: there is no other computer to take it as.
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    let refused = machines(&h, |m| m[0].refused);
+    assert!(refused[0].reason.as_deref().is_some_and(|reason| reason.ends_with("update the older one.")), "{refused:?}");
+    assert!(!refused[0].other_id_answered);
+    let before = std::fs::read_to_string(h.config_file()).unwrap();
+    h.send(Command::AcceptMachine { name: "PC".into() });
+    assert_eq!(problem(&h), nothing);
+    assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
+    machines_seen(&h, |m| m[0].refused);
 }
 
 // ---- Folders on a machine
