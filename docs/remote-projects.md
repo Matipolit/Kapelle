@@ -63,7 +63,9 @@ On the PC:
 
 The first time the PC answers, Kapelle keeps its id. From then on, a
 different computer answering under that name is refused, even after you
-change the ssh destination.
+change the ssh destination, once a project is on it. A machine with no
+projects yet is whatever answers at its new destination, so a mistyped
+first destination can be corrected.
 
 **Without the window**, the same goes in `~/.config/kapelle/config.json`,
 with Kapelle quit:
@@ -124,12 +126,12 @@ refused at once (`No machine named "Lab" in …`).
   prints that it did, and ends. The window shows the new project, or says
   what went wrong, as when you add it there. A Kapelle started with
   `--headless` writes the outcome to its log instead. A Kapelle older than
-  0.5.1 ignores the request, and one older than this step ignores `--in`;
-  restart it and add the project again.
+  0.5.1 ignores the request, and a 0.5.1 one ignores `--in`; restart it
+  and add the project again.
 - **With Kapelle not open**, the command does it without a window. It
   prints `Added PC:/home/me/proj` and exits 0, or prints what went wrong
   and exits 1: the folder isn't there, say. Without `--in` the project goes
-  in the first profile; its menu moves it to another. The PC gets 30
+  in the first profile; its menu moves it to another. The PC gets 35
   seconds to answer, the first connection and starting its service
   included. If it doesn't answer in time, nothing is added, and the
   command says so, with ssh's last error if there was one;
@@ -270,10 +272,14 @@ the connection go; the next thing that needs the PC connects again.
 - **The PC says to update it.** Its Kapelle is older than the laptop's.
   Build and install the same version there.
 - **The PC is refused.** Another computer answered under that name, or
-  the PC's Kapelle data was made anew. If that is expected, quit Kapelle
-  on the laptop, delete the machine's `"id"` from `config.json`, and start
-  it again. While a PC is refused, the agent's tool calls fail at once
-  with the reason, and new sessions start without the PC's instructions.
+  the PC's Kapelle data was made anew. If it is the same PC set up again,
+  choose **Use this computer** on its card in Settings → Machines: Kapelle
+  takes the computer that answers now to be the PC, and its projects are
+  run there. The jobs Kapelle followed on the computer before are no longer
+  followed. If another computer answers by mistake, correct the ssh
+  destination instead. While a PC is refused, the agent's tool calls fail
+  at once with the reason, and new sessions start without the PC's
+  instructions.
 - **Work stops when you log out of the PC.** Lingering is off; Test says
   `Lingering: off`, and the machine's card says so too. Run
   `loginctl enable-linger` on the PC.
