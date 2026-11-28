@@ -997,6 +997,41 @@ fn a_link_stays_while_a_job_runs() {
 }
 
 #[test]
+fn a_link_closed_after_failing_starts_again_without_its_old_reason() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let flaky = Flaky::new(gate.clone());
+    let h = Harness::with_link_grace("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), flaky.dialer(), LINK_GRACE);
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    let project = project_on(&h, &folder);
+    machines(&h, |m| !m[0].linked);
+    // Its dial fails, and nothing of it being left, the link closes: not connected, for no reason
+    // known any more.
+    flaky.set_down(true);
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    machines(&h, |m| m[0].reason.as_deref() == Some(UNREACHABLE));
+    let closed = machines(&h, |m| !m[0].linked);
+    assert_eq!((closed[0].connected, closed[0].refused, closed[0].reason.as_deref()), (false, false, None));
+    // The reader opens it again: on its first dial, it is connecting, and every read waits for it.
+    flaky.set_down(false);
+    gate.close();
+    let (first, second) = (Id::new(), Id::new());
+    h.send(Command::ReadFile { request: first, project, thread: None, target: "notes.md".into() });
+    let opening = machines(&h, |m| m[0].linked);
+    assert_eq!((opening[0].connected, opening[0].reason.as_deref()), (false, None));
+    h.send(Command::ReadFile { request: second, project, thread: None, target: "notes.md".into() });
+    h.settle(Duration::from_millis(300));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::FileOpened { .. })), "answered before the PC was reached");
+    gate.open();
+    for request in [first, second] {
+        let event = h.seen_or_wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
+        let Event::FileOpened { body, .. } = event else { unreachable!() };
+        assert_eq!(body, FileBody::Text { text: "# Notes\n".into() });
+    }
+}
+
+#[test]
 fn a_new_message_opens_it_again() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);

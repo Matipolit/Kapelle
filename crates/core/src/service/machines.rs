@@ -185,11 +185,15 @@ impl Service {
         });
         let link = spawn_link(config, dial, events);
         self.machines.links.push(Linked { key, name: name.to_owned(), handle: link.clone(), unused_since: None });
-        // Not connected since the link opened, until it is.
+        // Not connected since the link opened, until it is; on its first try, with no reason yet
+        // why not (a refusal stays: nothing is sent to it until it is reached again).
         let now = self.clock.now();
         let state = self.machines.state_mut(name);
         if !state.connected {
             state.since = now;
+        }
+        if !state.refused {
+            state.reason = None;
         }
         self.emit_machines();
         Ok(link)
@@ -231,7 +235,8 @@ impl Service {
     }
 
     /// Closes the links nothing has been left of for `link_grace` until `now`: not connected from
-    /// then on, and not tried again until something of their machine is wanted.
+    /// then on, and not tried again until something of their machine is wanted. Why a try failed
+    /// is forgotten with the link; a refusal is kept.
     pub(super) fn close_unused_links(&mut self, now: Instant) {
         let grace = self.timings.link_grace;
         let (closed, kept): (Vec<Linked>, Vec<Linked>) =
@@ -246,6 +251,9 @@ impl Service {
             // Dropping its handle ends the link, and its connection.
             let state = self.machines.state_mut(&linked.name);
             (state.connected, state.since) = (false, at);
+            if !state.refused {
+                state.reason = None;
+            }
         }
         self.emit_machines();
     }
