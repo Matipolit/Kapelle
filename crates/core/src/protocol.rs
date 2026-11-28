@@ -157,7 +157,11 @@ pub enum Command {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FileBody {
     Text { text: String },
+    /// An image, as `ImageBody::Image`: `data:<type>;base64,…`.
+    Image { url: String },
     NotText,
+    /// Named as an image, but not one that can be shown.
+    NotImage,
     TooLarge { bytes: u64 },
     Missing,
     Unreadable { message: String },
@@ -620,6 +624,8 @@ mod tests {
         assert_eq!(names.len(), 22);
         events.iter().for_each(round_trip);
         for body in [
+            FileBody::Image { url: "data:image/png;base64,AA==".into() },
+            FileBody::NotImage,
             FileBody::NotText,
             FileBody::TooLarge { bytes: 3 },
             FileBody::Missing,

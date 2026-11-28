@@ -291,6 +291,29 @@ fn images_on_the_pc_are_shown() {
 }
 
 #[test]
+fn big_renders_on_the_pc_are_shown() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    std::fs::create_dir(folder.join("render")).unwrap();
+    let png = b"\x89PNG\r\n\x1a\n".as_slice();
+    // Over the text limit, as a render often is.
+    std::fs::write(folder.join("render/kz10.png"), [png, &vec![0; MAX_FILE_BYTES as usize]].concat()).unwrap();
+    // Over what a PC is asked for, under what is shown here: its size alone comes.
+    std::fs::write(folder.join("render/huge.png"), [png, &vec![0; 16 << 20]].concat()).unwrap();
+    std::fs::write(folder.join("render/fake.png"), "not a picture").unwrap();
+    std::fs::write(folder.join("render/noname"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    std::fs::create_dir(folder.join("render/frames.png")).unwrap();
+    let project = project_on(&h, &folder);
+    assert!(matches!(opened(&h, project, "render/kz10.png").4, FileBody::Image { url } if url.starts_with("data:image/png;base64,")));
+    assert!(matches!(opened(&h, project, "render/huge.png").4, FileBody::TooLarge { bytes } if bytes > MAX_FILE_BYTES));
+    assert_eq!(opened(&h, project, "render/fake.png").4, FileBody::NotImage);
+    assert_eq!(opened(&h, project, "render/noname").4, FileBody::Image { url: "data:image/png;base64,iVBORw0KGgpyZXN0".into() });
+    assert_eq!(opened(&h, project, "render/frames.png").4, FileBody::Unreadable { message: "It is a folder.".into() });
+}
+
+#[test]
 fn the_reader_says_when_the_pc_is_disconnected() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);

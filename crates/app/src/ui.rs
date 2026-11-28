@@ -1004,7 +1004,7 @@ impl Ui {
                         session.reader_text = text;
                         "text"
                     }
-                    FileBody::NotText => "notText",
+                    FileBody::NotText | FileBody::Image { .. } | FileBody::NotImage => "notText",
                     FileBody::TooLarge { .. } => "tooLarge",
                     FileBody::Missing => "missing",
                     FileBody::Unreadable { message } => {

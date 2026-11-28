@@ -21,6 +21,12 @@ const MAX_IMAGE_ASKED: u64 = {
     if fits < files::MAX_IMAGE_BYTES { fits } else { files::MAX_IMAGE_BYTES }
 };
 
+/// The most of `path` the reader asks of another machine: as much as is shown here, up to what
+/// a frame holds.
+fn reader_asks(path: &Path) -> u64 {
+    files::read_limit(path).min(MAX_IMAGE_ASKED)
+}
+
 impl Service {
     /// Reads `target`, as a chat wrote it, for the reader's `request`: in `folder` on the machine
     /// named `machine`, `~/` being its home there.
@@ -30,7 +36,7 @@ impl Service {
             Ok(link) => link,
             Err(message) => return self.file_opened(request, &folder, found.path, found.line, FileBody::Unreadable { message }),
         };
-        let (call, outcome) = link.call(Request::ReadFile { path: found.path.to_string_lossy().into_owned(), max: files::MAX_FILE_BYTES });
+        let (call, outcome) = link.call(Request::ReadFile { path: found.path.to_string_lossy().into_owned(), max: reader_asks(&found.path) });
         let asked = Asked::File { request, machine, folder, path: found.path, line: found.line };
         self.ask_until(call, asked, outcome, self.timings.ask_wait);
     }
@@ -65,7 +71,9 @@ impl Service {
         let (path, body) = match outcome {
             Some(Outcome::Done(Reply::File { path, kind, size, bytes })) => {
                 let body = match kind {
-                    FileKind::File => files::text_body(bytes.into(), size),
+                    // Its size alone came.
+                    FileKind::File if size > reader_asks(Path::new(&path)) => FileBody::TooLarge { bytes: size },
+                    FileKind::File => files::file_body(Path::new(&path), bytes.into(), size),
                     FileKind::Missing => FileBody::Missing,
                     FileKind::Folder => FileBody::Unreadable { message: files::IS_A_FOLDER.into() },
                     FileKind::Other => FileBody::Unreadable { message: files::NOT_A_FILE.into() },
