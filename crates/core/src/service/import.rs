@@ -178,6 +178,9 @@ impl Service {
             folder,
             imported: Some(Imported { from: FROM.into(), id: chat.info.id }),
             profile: if project.scratch { profile } else { None },
+            pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
+            held: false,
         };
         let unsaved = |err: crate::store::StoreError| format!("Kapelle couldn't save it: {err}");
         if new {

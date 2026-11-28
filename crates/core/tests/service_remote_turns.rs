@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Harness, has_pair, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
+use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
@@ -128,6 +128,24 @@ fn pc_session_works_in_a_stand_in_folder() {
 }
 
 #[test]
+fn pc_project_commands_come_from_its_stand_in() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", config(), pc.dialer());
+    let folder = pc.folder("work");
+    let project = project_on_pc(&h, &folder);
+    let stand_in = h.stand_in(project);
+    assert!(!stand_in.exists());
+    h.send(Command::ListCommands { project });
+    let Event::Commands { commands, .. } = h.wait(|e| matches!(e, Event::Commands { project: p, .. } if *p == project)) else { unreachable!() };
+    assert!(!commands.is_empty());
+    // Asked in the stand-in, made for it: the project's own `.claude` on the PC isn't loaded.
+    let cwds: Vec<Value> = read_log(&h.log()).into_iter().filter_map(|entry| entry.get("cwd").cloned()).collect();
+    assert!(cwds.contains(&json!(stand_in.to_str().unwrap())), "{cwds:?}");
+    assert!(!cwds.contains(&json!(folder.to_str().unwrap())), "{cwds:?}");
+    assert!(session_argvs(&h.log()).is_empty());
+}
+
+#[test]
 fn pc_session_context_timeout_uses_fallback_prompt() {
     let (pc, _gate, h, project) = behind_closed_gate("turn", Duration::from_millis(300));
     let folder = pc.folder("work");
@@ -229,6 +247,28 @@ fn a_message_sent_while_fetching_context_waits_its_turn() {
 }
 
 #[test]
+fn a_message_queued_while_starting_keeps_its_own_mode() {
+    let (_pc, gate, h, project) = behind_closed_gate("turn", Duration::from_secs(15));
+    let thread = Id::new();
+    let message = |text: &str, permission_mode| {
+        Command::Send { thread, project, text: text.into(), images: Vec::new(), model: common::default_model(), permission_mode, profile: None }
+    };
+    h.send(Command::OpenThread { thread });
+    h.send(message("One.", PermissionMode::Ask));
+    h.wait_thread(thread, |view| view.turn_running);
+    h.send(message("Two.", PermissionMode::FullAccess));
+    h.wait(|e| matches!(e, Event::QueueChanged { queue, .. } if queue.len() == 1 && queue[0].text == "Two."));
+    gate.open();
+    eventually("both messages reach the agent, in turn", || user_texts(&h.log()) == ["One.", "Two."]);
+    // The first in the mode it was sent in; the second in its own, in a process of its own.
+    let argvs = session_argvs(&h.log());
+    assert_eq!(argvs.len(), 2);
+    assert_eq!(value_of(&argvs[0], "--permission-mode"), "manual");
+    assert_eq!(value_of(&argvs[1], "--permission-mode"), "bypassPermissions");
+    assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
+}
+
+#[test]
 fn ask_mode_allows_reads_on_pc() {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config("pc_approvals", config(), pc.dialer());
@@ -284,7 +324,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     let folder = pc.folder("work");
     let project = project_on_pc(&h, &folder);
     swap.to(&other);
-    let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+    let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
     h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(another)));
     let thread = Id::new();
     h.send(send(thread, project, "Build it."));
@@ -309,5 +349,5 @@ fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let prompt = value_of(&session_argvs(&h.log())[0], "--append-system-prompt").to_owned();
     assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
-If that is expected, remove the machine and add it again. Read them with the Read tool before starting."), "{prompt}");
+If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the Read tool before starting."), "{prompt}");
 }

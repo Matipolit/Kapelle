@@ -17,6 +17,8 @@ ColumnLayout {
     signal settingsRequested
     // "Import from T3 Code…" on an empty list.
     signal importRequested
+    // "Add project" on the machine named `machine`.
+    signal addOnRequested(string machine)
 
     // The row whose title is being typed over: a project's or a thread's.
     property string renaming: ""
@@ -230,6 +232,8 @@ ColumnLayout {
                         required property bool open
                         required property int color
                         required property bool scratch
+                        required property string machine
+                        required property bool away
 
                         width: ListView.view.width
                         onClicked: Backend.toggleFold(row_id)
@@ -251,6 +255,8 @@ ColumnLayout {
                             QQC2.Label {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
+                                // With a machine's name, that name follows it.
+                                Layout.maximumWidth: projectRow.machine !== "" ? implicitWidth : Number.POSITIVE_INFINITY
                                 visible: root.renaming !== projectRow.row_id
                                 text: projectRow.title
                                 font.bold: true
@@ -263,6 +269,41 @@ ColumnLayout {
                                 was: projectRow.title
                                 onDone: title => root.rename(projectRow.row_id, "project", projectRow.project, title)
                                 onCancelled: root.renaming = ""
+                            }
+
+                            // The other machine it is on; marked while that
+                            // is disconnected. A long title gives way to it,
+                            // and a long name of its own is cut.
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: implicitWidth
+                                visible: projectRow.machine !== "" && root.renaming !== projectRow.row_id
+                                spacing: Kirigami.Units.smallSpacing
+
+                                QQC2.ToolTip.text: projectRow.machine + " is disconnected"
+                                QQC2.ToolTip.visible: projectRow.away && machineHover.hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                                HoverHandler {
+                                    id: machineHover
+                                }
+
+                                Kirigami.Icon {
+                                    visible: projectRow.away
+                                    source: "network-disconnect"
+                                    color: Kirigami.Theme.negativeTextColor
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                }
+
+                                QQC2.Label {
+                                    textFormat: Text.PlainText
+                                    Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6)
+                                    Layout.minimumWidth: Layout.preferredWidth
+                                    text: projectRow.machine
+                                    color: projectRow.away ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             QQC2.ToolButton {
@@ -332,6 +373,9 @@ ColumnLayout {
                         required property int color
                         required property string project_title
                         required property bool scratch
+                        required property string machine
+                        required property bool away
+                        required property string detail
 
                         readonly property bool working: kind === "working"
 
@@ -372,7 +416,8 @@ ColumnLayout {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     visible: threadRow.working && threadRow.project_title !== ""
-                                    text: threadRow.project_title
+                                    // `{project} · running on {name}`: its jobs there are all it does.
+                                    text: threadRow.detail !== "" ? threadRow.project_title + " · " + threadRow.detail : threadRow.project_title
                                     elide: Text.ElideRight
                                     color: Kirigami.Theme.disabledTextColor
                                     font: Kirigami.Theme.smallFont
@@ -401,6 +446,23 @@ ColumnLayout {
                                 source: "dialog-warning"
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: Kirigami.Units.iconSizes.small
+                            }
+
+                            // Its project's machine is disconnected.
+                            Kirigami.Icon {
+                                visible: threadRow.working && threadRow.away
+                                source: "network-disconnect"
+                                color: Kirigami.Theme.negativeTextColor
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: Kirigami.Units.iconSizes.small
+
+                                QQC2.ToolTip.text: threadRow.machine + " is disconnected"
+                                QQC2.ToolTip.visible: awayHover.hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                                HoverHandler {
+                                    id: awayHover
+                                }
                             }
 
                             QQC2.BusyIndicator {
@@ -442,11 +504,14 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
 
+        // With other machines, it asks on which first.
         QQC2.ToolButton {
+            id: addButton
+
             Layout.fillWidth: true
             icon.name: "folder-new"
             text: "Add project"
-            onClicked: folderDialog.open()
+            onClicked: root.session.machines.length === 0 ? folderDialog.open() : addMenu.open()
         }
 
         QQC2.ToolButton {
@@ -466,6 +531,32 @@ ColumnLayout {
 
         title: "Add a project"
         onAccepted: Backend.addProject(selectedFolder.toString())
+    }
+
+    // Above its button, which is at the bottom of the window.
+    QQC2.Menu {
+        id: addMenu
+
+        parent: addButton
+        y: -height
+
+        QQC2.MenuItem {
+            text: "On this computer…"
+            icon.name: "computer"
+            onTriggered: folderDialog.open()
+        }
+
+        Repeater {
+            model: root.session.machines
+
+            QQC2.MenuItem {
+                required property var modelData
+
+                text: "On " + modelData.name + "…"
+                icon.name: "network-server"
+                onTriggered: root.addOnRequested(modelData.name)
+            }
+        }
     }
 
     QQC2.Menu {

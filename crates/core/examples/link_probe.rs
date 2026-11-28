@@ -54,7 +54,7 @@ fn probe(destination: &str, mode: Mode) -> Result<(), String> {
                 match event {
                     LinkEvent::Connected { kapelle, .. } => eprintln!("{} connected (Kapelle {kapelle})", stamp(start)),
                     LinkEvent::Disconnected { reason } => eprintln!("{} disconnected: {reason}", stamp(start)),
-                    LinkEvent::Refused { message } => eprintln!("{} refused: {message}", stamp(start)),
+                    LinkEvent::Refused { message, .. } => eprintln!("{} refused: {message}", stamp(start)),
                     _ => {}
                 }
             }

@@ -108,6 +108,8 @@ Kirigami.Page {
             onTriggered: Backend.reloadFile()
         },
         Kirigami.Action {
+            // A file on another machine: its path here is another file, or none.
+            visible: !page.session.readerRemote
             text: "Open in another app"
             icon.name: "document-open-symbolic"
             enabled: page.session.readerState !== "missing"
@@ -296,7 +298,7 @@ Kirigami.Page {
         })[page.session.readerState] ?? ""
         explanation: page.session.readerState === "unreadable" ? page.session.readerMessage : page.session.readerPath
         helpfulAction: Kirigami.Action {
-            enabled: page.session.readerState !== "missing"
+            enabled: page.session.readerState !== "missing" && !page.session.readerRemote
             visible: enabled
             text: "Open in another app"
             icon.name: "document-open-symbolic"

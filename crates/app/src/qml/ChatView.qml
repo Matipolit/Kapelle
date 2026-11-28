@@ -156,6 +156,18 @@ ColumnLayout {
         }
     }
 
+    // The machine the thread's project is on is disconnected, or refused.
+    MachineAway {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.smallSpacing
+        shown: root.session.threadId !== "" && root.session.threadMachineAway
+        machine: root.session.threadMachine
+        since: root.session.threadMachineSince
+        problem: root.session.threadMachineProblem
+        jobs: root.session.threadJobs
+        onReconnectRequested: Backend.reconnectMachine(root.session.threadMachine)
+    }
+
     Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -257,6 +269,10 @@ ColumnLayout {
                     Rows.QueuedRow {
                         onEditRequested: text => root.editRequested(text)
                     }
+                }
+                DelegateChoice {
+                    roleValue: "jobNote"
+                    Rows.JobNoteRow {}
                 }
                 // Errors and notices.
                 DelegateChoice {

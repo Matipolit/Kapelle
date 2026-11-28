@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
@@ -7,7 +6,7 @@ import kapelle
 
 // The settings that have a screen so far: the chat's text size, who
 // writes a thread's title, and the profiles. Every change applies at once.
-// And the way to import T3 Code's chats.
+// And the ways to the other machines and to importing T3 Code's chats.
 FormCard.FormCardPage {
     id: page
 
@@ -69,8 +68,8 @@ FormCard.FormCardPage {
         }
     }
 
-    // Only while this page is the top layer: with the import opened over
-    // it, Esc is the import's.
+    // Only while this page is the top layer: with the machines or the
+    // import opened over it, Esc is theirs.
     Shortcut {
         sequences: [StandardKey.Cancel]
         enabled: applicationWindow()?.pageStack.layers.currentItem === page
@@ -275,38 +274,16 @@ FormCard.FormCardPage {
         ]
     }
 
-    // A label over a text field: FormCard's own needs KDE's translations,
-    // which Kapelle doesn't load.
-    component NameField: FormCard.AbstractFormDelegate {
-        id: nameField
+    FormCard.FormHeader {
+        title: "Machines"
+    }
 
-        property string label
-        property alias value: field.text
-        property alias placeholderText: field.placeholderText
-
-        signal editingFinished
-        signal accepted
-
-        background: null
-        focusPolicy: Qt.NoFocus
-
-        contentItem: ColumnLayout {
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.Label {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: nameField.label
-                elide: Text.ElideRight
-            }
-
-            QQC2.TextField {
-                id: field
-
-                Layout.fillWidth: true
-                onEditingFinished: nameField.editingFinished()
-                onAccepted: nameField.accepted()
-            }
+    FormCard.FormCard {
+        FormCard.FormButtonDelegate {
+            icon.name: "computer"
+            text: "Other machines…"
+            description: "Computers this one reaches over ssh, where a project can live."
+            onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: page.session })
         }
     }
 

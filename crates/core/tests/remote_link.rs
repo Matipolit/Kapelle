@@ -113,7 +113,7 @@ fn pc_hello() -> Hello {
 #[test]
 fn ssh_args_are_exactly_these() {
     let dial = SshDial::new("ssh", "rtx", "default").unwrap();
-    let want = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "rtx", "kapelle", "--serve", "--profile", "default"];
+    let want = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "rtx", "kapelle", "--serve", "--profile", "default"];
     assert_eq!(dial.args(), want);
 }
 
@@ -153,7 +153,7 @@ async fn ssh_says_why_it_could_not_connect() {
 #[tokio::test]
 async fn a_call_gets_its_result() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
@@ -168,7 +168,7 @@ async fn a_call_gets_its_result() {
 #[tokio::test]
 async fn a_call_waits_across_a_cut() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -198,7 +198,7 @@ async fn a_call_waits_across_a_cut() {
 #[tokio::test]
 async fn a_call_cut_off_as_it_is_sent_runs_once() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -223,7 +223,7 @@ async fn a_call_cut_off_as_it_is_sent_runs_once() {
 #[tokio::test]
 async fn a_call_made_while_disconnected_is_sent_on_reconnect() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -244,7 +244,7 @@ async fn a_call_made_while_disconnected_is_sent_on_reconnect() {
 #[tokio::test]
 async fn output_resumes_from_where_it_was() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
@@ -307,17 +307,41 @@ async fn backoff_is_capped_at_a_minute() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn backoff_starts_over_after_a_hello() {
-    let (pc, mut ends) = FakePc::failing(2);
+async fn backoff_starts_over_after_a_healthy_minute() {
+    let (pc, mut ends) = FakePc::new();
     let (sender, mut events) = unbounded_channel();
     let start = Instant::now();
     let _link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc.clone(), sender);
+    // A hello alone isn't enough: connections that break at once still back off.
+    for _ in 0..3 {
+        let (r, w) = answer(&mut ends, pc_hello()).await;
+        event_where(&mut events, connected).await;
+        drop((r, w));
+        event_where(&mut events, disconnected).await;
+    }
     let (r, w) = answer(&mut ends, pc_hello()).await;
     event_where(&mut events, connected).await;
+    sleep(Duration::from_secs(60)).await;
     drop((r, w));
     event_where(&mut events, disconnected).await;
     let _pc_end = answer(&mut ends, pc_hello()).await;
-    assert_eq!(pc.dialed(start), [0, 1, 3, 4]);
+    assert_eq!(pc.dialed(start), [0, 1, 3, 7, 68]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_never_says_hello_is_given_up() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let mut config = LinkConfig::new("PC", Id::new(), None);
+    config.hello_wait = Duration::from_millis(200);
+    let _link = spawn_link(config, pc.clone(), sender);
+    // The PC takes the connection and says nothing.
+    let _silent = timeout(Duration::from_secs(5), ends.recv()).await.expect("a dial in time").expect("the link dials");
+    assert_eq!(event(&mut events).await, LinkEvent::Disconnected { reason: "PC didn't say hello in time.".into() });
+    let _pc_end = answer(&mut ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let start = pc.dials.lock().unwrap()[0];
+    assert_eq!(pc.dials.lock().unwrap().iter().map(|at| (*at - start).as_millis()).collect::<Vec<_>>(), [0, 1200]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -329,7 +353,7 @@ async fn another_protocol_is_refused_with_the_copy() {
     let link = spawn_link(config, pc, sender);
     let newer = Hello { machine: MACHINE, kapelle: "9.9.9".into(), protocol: 2 };
     let (_r, _w) = answer(&mut ends, newer.clone()).await;
-    let refused = LinkEvent::Refused { message: "The Kapelle on PC is 9.9.9, this one is 0.1.0; update the older one.".into() };
+    let refused = LinkEvent::Refused { message: "The Kapelle on PC is 9.9.9, this one is 0.1.0; update the older one.".into(), answered: None };
     assert_eq!(event(&mut events).await, refused);
     sleep(Duration::from_secs(600)).await;
     assert!(ends.try_recv().is_err(), "no retry by itself");
@@ -341,14 +365,15 @@ async fn another_protocol_is_refused_with_the_copy() {
 #[tokio::test]
 async fn another_machine_is_refused_and_told_nothing() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let cut = Cut::new(&paths);
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), Some(Id::new())), cut.clone(), sender);
         let (call, _result) = link.call(Request::Ping);
-        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
-        assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into() });
+        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+        // With the id of the computer that answered.
+        assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(MACHINE) });
         sleep(Duration::from_millis(200)).await;
         let store = JobStore::open(&paths.remote_database()).unwrap();
         assert!(store.call(call).is_none(), "the call never reached the PC");
@@ -371,9 +396,9 @@ async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
     let (_call, _result) = link.call(Request::Ping);
     link.reconnect_now();
     let other = Hello { machine: Id::new(), ..pc_hello() };
-    let (mut r, _w) = answer(&mut ends, other).await;
-    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
-    assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into() });
+    let (mut r, _w) = answer(&mut ends, other.clone()).await;
+    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+    assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(other.machine) });
     assert_eq!(r.laptop_says().await, None, "nothing sent; the connection is closed");
 }
 
@@ -579,7 +604,7 @@ async fn a_call_waiting_long_while_connected_is_sent_again_after_a_short_drop() 
 #[tokio::test]
 async fn cancel_stops_a_foreground_call() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
@@ -598,8 +623,8 @@ async fn cancel_stops_a_foreground_call() {
 #[tokio::test]
 async fn traffic_is_captured_for_decode() {
     local(async {
-        let dir = tempfile::tempdir().unwrap();
-        let captures = tempfile::tempdir().unwrap();
+        let dir = pc_dir();
+        let captures = pc_dir();
         let (paths, _service) = start_service(dir.path());
         let mut config = LinkConfig::new("PC", Id::new(), None);
         config.capture = Some(captures.path().to_owned());
@@ -623,6 +648,77 @@ async fn traffic_is_captured_for_decode() {
         let out = lines(&names[1]);
         assert!(out[0].starts_with("Hello"), "{out:?}");
         assert!(out[1].contains("Ping"), "{out:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconfigure_redials_and_keeps_calls() {
+    local(async {
+        let dir = pc_dir();
+        let (paths, _service) = start_service(dir.path());
+        let (old, new) = (Cut::new(&paths), Cut::new(&paths));
+        let (sender, mut events) = unbounded_channel();
+        let link = spawn_link(LinkConfig::new("PC", Id::new(), None), old.clone(), sender);
+        event_where(&mut events, connected).await;
+        let count = dir.path().join("count");
+        let (_, result) = link.call(run_job(dir.path(), &format!("echo x >> {}; sleep 1; echo ok", count.display()), true));
+        sleep(Duration::from_millis(100)).await;
+        // Renamed alone: the connection stays.
+        link.reconfigure("Box".into(), None, false);
+        link.call(Request::Ping);
+        // Reached another way: dialed at once, and the call goes on there.
+        link.reconfigure("Box".into(), Some(new.clone()), false);
+        event_where(&mut events, connected).await;
+        match timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome") {
+            Outcome::Done(Reply::JobFinished { tail, .. }) => assert_eq!(tail.as_slice(), b"ok\n"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!((old.dials(), new.dials()), (1, 1));
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "x\n", "the job ran once");
+        // By its new name.
+        new.cut();
+        assert_eq!(event_where(&mut events, disconnected).await, LinkEvent::Disconnected { reason: "The connection to Box ended.".into() });
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconfigure_dials_a_refused_link_at_once() {
+    local(async {
+        let (one, two) = (pc_dir(), pc_dir());
+        let (paths, _service) = start_service(one.path());
+        let mut other = config_in(two.path());
+        other.machine = Id::new();
+        let other_paths = other.paths.clone();
+        let _other = spawn_service(other);
+        let (sender, mut events) = unbounded_channel();
+        let link = spawn_link(LinkConfig::new("PC", Id::new(), Some(MACHINE)), Cut::new(&other_paths), sender);
+        assert!(matches!(event(&mut events).await, LinkEvent::Refused { .. }));
+        let (_, result) = link.call(Request::Ping);
+        link.reconfigure("PC".into(), Some(Cut::new(&paths)), false);
+        assert_eq!(event(&mut events).await, LinkEvent::Connected { machine: MACHINE, kapelle: env!("CARGO_PKG_VERSION").into() });
+        assert_eq!(timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome"), Outcome::Done(Reply::Pong));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconfigure_forgetting_talks_to_the_computer_that_answers_next() {
+    local(async {
+        let (one, two) = (pc_dir(), pc_dir());
+        let (paths, _service) = start_service(one.path());
+        let mut other = config_in(two.path());
+        other.machine = Id::new();
+        let (other_id, other_paths) = (other.machine, other.paths.clone());
+        let _other = spawn_service(other);
+        let (sender, mut events) = unbounded_channel();
+        let link = spawn_link(LinkConfig::new("PC", Id::new(), None), Cut::new(&paths), sender);
+        assert!(matches!(event(&mut events).await, LinkEvent::Connected { machine: MACHINE, .. }));
+        let (_, result) = link.call(Request::Ping);
+        link.reconfigure("PC".into(), Some(Cut::new(&other_paths)), true);
+        assert!(matches!(event_where(&mut events, |e| !matches!(e, LinkEvent::Disconnected { .. })).await, LinkEvent::Connected { machine, .. } if machine == other_id));
+        assert_eq!(timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome"), Outcome::Done(Reply::Pong));
     })
     .await;
 }

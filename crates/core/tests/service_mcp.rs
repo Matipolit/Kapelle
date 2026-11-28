@@ -136,6 +136,10 @@ fn mcp_initialize_and_list() {
         assert!(tool["description"].as_str().is_some_and(|text| !text.is_empty()), "{tool}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
     }
+    // Those that change nothing say so; the others say nothing.
+    let annotated: Vec<(&str, &Value)> = tools.iter().filter(|tool| tool.get("annotations").is_some()).map(|tool| (tool["name"].as_str().unwrap(), &tool["annotations"])).collect();
+    let read_only = json!({ "readOnlyHint": true });
+    assert_eq!(annotated, [("Read", &read_only), ("Glob", &read_only), ("Grep", &read_only), ("JobOutput", &read_only), ("Jobs", &read_only)]);
     // The same token, made once for the thread.
     assert_eq!(h.mcp_token(thread), h.mcp_token(thread));
 }
@@ -283,7 +287,7 @@ fn mcp_image_result_is_base64() {
 }
 
 /// What Kapelle says of a PC that answers as another computer.
-const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
 
 /// A service with a project on `pc`, and a thread in it with its session started; reached
 /// through `swap`, so the test can make the PC answer as another computer.

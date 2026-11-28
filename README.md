@@ -23,8 +23,7 @@ cargo run -p kapelle -- --help        # all options
 - `--claude <path>` runs that Claude Code for this start.
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Of what a second Kapelle on the same data asks, it takes
-  only a project to add (`--add-project`, under "Projects on another
-  machine").
+  only a project to add (`--add-project`, under "Another machine").
 
 ### Debian package
 
@@ -163,11 +162,23 @@ The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
 ## Another machine
 
-`kapelle --check-machine <ssh destination>` connects to a Kapelle on another
-machine (say `kapelle --check-machine rtx`), starts its service there if it
-isn't running, and prints what answered: Kapelle's version, the machine's id,
-its system and CPU count, and whether lingering is on. It uses no window and
-needs no display on either side. What the other machine needs:
+A project can live on another machine. Claude Code still runs here, but
+its file and shell tools are Kapelle's `kapelle` tools, which read, edit,
+search and run commands on that machine. A command that runs long goes on
+there as a job, with its own row in the thread (its output, a Stop), and
+when it ends the agent is told and carries on, even if Kapelle was closed
+meanwhile.
+
+Settings → Machines adds the machine: a name, its ssh destination (a host
+from `~/.ssh/config`, or `user@host`), and which data to use there. Test
+connects and says what answered: Kapelle's version, the machine's system
+and id, and whether lingering is on. Then Add project, in the sidebar,
+offers "On {name}…", which lists that machine's folders to pick from;
+`kapelle --add-project PC:/home/me/proj [--in <profile>]` does the same from
+a terminal. The window says when a machine is disconnected, in the sidebar
+and the thread, and the reader opens files from there.
+
+What the other machine needs:
 
 - **Kapelle installed**, from the same version: `tools/build-arch.py` or
   `tools/build-deb.py` on that machine builds a package. Kapelle never
@@ -176,33 +187,24 @@ needs no display on either side. What the other machine needs:
   never asks for a password.
 - **Lingering** (`loginctl enable-linger`) to keep working while nobody is
   logged in. Without it the service and its jobs end when the last session
-  does; `--check-machine` says `lingering: off` in that case.
+  does; Test says `Lingering: off` in that case.
 
-### Projects on another machine
-
-A project can live on another machine. Claude Code still runs here, but
-its file and shell tools are Kapelle's `kapelle` tools, which read, edit,
-search and run commands on that machine. A command that runs long goes on
-there as a job, and when it ends the agent is told and carries on. The
-machine goes in `config.json`:
+Machines are kept in `config.json` too, which can be written by hand:
 
 ```json
 {
-  "machines": [{ "name": "PC", "ssh": "rtx" }],
+  "machines": [{ "name": "PC", "ssh": "rtx", "profile": "<data there>" }],
   "sshCommand": "ssh"
 }
 ```
 
-`ssh` is what ssh is given (a host from `~/.ssh/config`, or `user@host`);
-`"profile": "<name>"` uses that machine's data `<name>` instead of its
-default. Kapelle fills in the machine's `id` once it has answered.
+`profile` is optional; `sshCommand` (only in the file) runs another program
+in place of `ssh`. Kapelle fills in the machine's `id` once it has answered.
+`kapelle --check-machine <ssh destination>` tests a machine from a terminal,
+with no window or display on either side.
 
 `docs/remote-projects.md` is the guide to setting up a PC and working on
-it. There is no window for adding such a project yet: the window gets it in
-plan 3. Until then `kapelle --add-project PC:/home/me/proj` adds one from a
-terminal: the PC is asked whether the folder is there, and the project goes
-to the Kapelle running on this data, or is added without a window if none
-runs.
+it.
 
 ## What it needs
 
@@ -222,6 +224,7 @@ Linux only for now.
 cargo test --workspace          # no test runs the real claude
 tools/qml-smoke.sh              # the window, the settings and the reader load without QML complaints
 tools/shot.sh out.png           # a picture of the window with made-up threads
+SHOT_PC=away tools/shot.sh out.png --open-newest   # a thread on a PC that is away, with jobs running there
 tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
 ```
 

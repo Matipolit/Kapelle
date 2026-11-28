@@ -1,29 +1,27 @@
 //! A made-up project and threads, for looking at the window and measuring
-//! it without an agent: `kapelle --seed-demo`. And a made-up T3 Code home
-//! to import from: `kapelle --seed-t3`.
+//! it without an agent: `kapelle --seed-demo`. A made-up project on another
+//! machine, with jobs running there: `kapelle --seed-pc`. And a made-up T3
+//! Code home to import from: `kapelle --seed-t3`.
 
 use std::path::Path;
 
 use serde_json::json;
 
 use crate::model::{
-    ApprovalState, ContextUse, Id, Item, ItemBody, ModelChoice, PermissionMode, Project, Question, QuestionOption,
+    ApprovalState, ContextUse, Id, Item, ItemBody, ModelChoice, PcJob, PermissionMode, Project, Question, QuestionOption,
     RequestState, Thread, TitleSource, ToolKind, ToolStatus, Ts,
 };
 use crate::store::{Store, StoreResult};
 
 const DAY: Ts = 86_400_000;
+const HOUR: Ts = 3_600_000;
+const MINUTE: Ts = 60_000;
 
-/// Puts a project "demo" at `folder` into the store, with a thread of
-/// `items` items that has every kind of item in it, and two older threads,
-/// one of them settled. Returns the project's and the long thread's ids.
-pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
-    let project =
-        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None };
-    store.put_project(&project)?;
-    let thread = |title: &str, at: Ts, settled: bool| Thread {
+/// A thread in `project`, last active `at`, with Claude and nothing else.
+fn made_up_thread(project: Id, title: &str, at: Ts) -> Thread {
+    Thread {
         id: Id::new(),
-        project: project.id,
+        project,
         title: title.into(),
         title_source: TitleSource::Generated,
         provider: "claude".into(),
@@ -32,15 +30,31 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         permission_mode: PermissionMode::FullAccess,
         created_at: at,
         last_activity_at: at,
-        settled_at: settled.then_some(at),
+        settled_at: None,
         unsettled_at: None,
         context: None,
         folder: None,
         imported: None,
         fork_session: false,
         profile: None,
-    };
-    let item = |thread: Id, parent: Option<Id>, at: Ts, body: ItemBody| Item { id: Id::new(), thread, parent, created_at: at, updated_at: at, body };
+        pc_jobs: Vec::new(),
+        pc_calls: Vec::new(),
+        held: false,
+    }
+}
+
+fn item(thread: Id, parent: Option<Id>, at: Ts, body: ItemBody) -> Item {
+    Item { id: Id::new(), thread, parent, created_at: at, updated_at: at, body }
+}
+
+/// Puts a project "demo" at `folder` into the store, with a thread of
+/// `items` items that has every kind of item in it, and two older threads,
+/// one of them settled. Returns the project's and the long thread's ids.
+pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
+    let project =
+        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None };
+    store.put_project(&project)?;
+    let thread = |title: &str, at: Ts, settled: bool| Thread { settled_at: settled.then_some(at), ..made_up_thread(project.id, title, at) };
 
     for (title, age, settled) in [("Voice echo on calls", 2 * DAY, false), ("Fuel model units", 9 * DAY, true)] {
         let small = thread(title, now - age, settled);
@@ -102,6 +116,49 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         store.append_item(&item)?;
     }
     Ok((project.id, long.id))
+}
+
+/// Puts a project "render" on `machine` into the store, with a thread
+/// "Train the denoiser", newest of all, that has two jobs running there.
+/// Returns the thread's id.
+pub fn seed_pc(store: &Store, now: Ts, machine: Id) -> StoreResult<Id> {
+    let project =
+        Project { id: Id::new(), machine, title: "render".into(), path: "/home/me/render".into(), created_at: now, last_used_at: now, color: Some(3), scratch: false, profile: None };
+    store.put_project(&project)?;
+    let job = |label: &str, command: &str, started_at: Ts| PcJob { id: Id::new(), label: label.into(), command: command.into(), started_at, ended: false };
+    let train = job("train", "python train.py --epochs 40", now - 2 * HOUR);
+    let eval = job("eval", "python eval.py --checkpoint latest", now - 14 * MINUTE);
+    let thread = Thread { pc_jobs: vec![train.clone(), eval], ..made_up_thread(project.id, "Train the denoiser", now) };
+    store.put_thread(&thread)?;
+    let started = now - 2 * HOUR;
+    let input = json!({ "command": train.command, "description": "Train the denoiser", "run_in_background": true });
+    let items = [
+        (started - MINUTE, ItemBody::UserMessage { text: "Train the denoiser on the new clips for 40 epochs, and check it as it goes.".into() }),
+        (
+            started,
+            ItemBody::ToolCall {
+                tool: ToolKind::Command,
+                title: train.command.clone(),
+                input: serde_json::to_string_pretty(&input).unwrap_or_default(),
+                output: format!("Command running in background with ID: {}. You will be notified when it completes. To check interim output, use JobOutput with that ID.", train.id),
+                status: ToolStatus::Done,
+                added: None,
+                removed: None,
+            },
+        ),
+        (started, ItemBody::AssistantMessage { text: "Training runs on PC as job `train`. I'll evaluate the checkpoints as they are written.".into(), streaming: false }),
+        (
+            now - 15 * MINUTE,
+            ItemBody::JobNote {
+                title: "job `export` ended, exit 0, 2 min".into(),
+                text: "Job `export` ended: exit 0, after 2 min. Command: python export.py --epoch 20\nLast 2 lines of output:\n```\nexported epoch 20: loss 0.0412\nwrote checkpoints/epoch-20.pt\n```\n\nRead the rest with the JobOutput tool.".into(),
+            },
+        ),
+    ];
+    for (at, body) in items {
+        store.append_item(&item(thread.id, None, at, body))?;
+    }
+    Ok(thread.id)
 }
 
 /// Makes a T3 Code home at `dir` (`T3CODE_HOME`) with made-up chats in
@@ -266,6 +323,39 @@ mod tests {
         // Seeding twice makes a second project's worth, not a broken store.
         seed(&store, 1_000_000_000_000, 10, dir.path()).unwrap();
         assert_eq!(store.threads().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_thread_with_jobs_on_a_pc() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("k.sqlite")).unwrap();
+        let now = 1_000_000_000_000;
+        seed(&store, now - 1000, 10, dir.path()).unwrap();
+        let pc = Id::new();
+        let thread = seed_pc(&store, now, pc).unwrap();
+        let project = store.projects().unwrap().into_iter().find(|project| project.title == "render").unwrap();
+        assert_eq!((project.machine, project.path.as_path()), (pc, Path::new("/home/me/render")));
+        let threads = store.threads().unwrap();
+        let newest = threads.iter().max_by_key(|thread| thread.last_activity_at).unwrap();
+        assert_eq!((newest.id, newest.title.as_str(), newest.project), (thread, "Train the denoiser", project.id));
+        let jobs: Vec<(&str, &str, Ts, bool)> =
+            newest.pc_jobs.iter().map(|job| (job.label.as_str(), job.command.as_str(), now - job.started_at, job.ended)).collect();
+        assert_eq!(jobs[0], ("train", "python train.py --epochs 40", 2 * 3_600_000, false));
+        assert_eq!((jobs[1].0, jobs[1].2, jobs[1].3), ("eval", 14 * 60_000, false));
+        assert_eq!(jobs.len(), 2);
+        let kinds: Vec<&str> = store
+            .items(thread)
+            .unwrap()
+            .iter()
+            .map(|item| match &item.body {
+                ItemBody::UserMessage { .. } => "message",
+                ItemBody::ToolCall { tool: ToolKind::Command, status: ToolStatus::Done, .. } => "Bash",
+                ItemBody::AssistantMessage { streaming: false, .. } => "answer",
+                ItemBody::JobNote { .. } => "note",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["message", "Bash", "answer", "note"]);
     }
 
     #[test]

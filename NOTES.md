@@ -842,81 +842,266 @@ minutes; stop it sooner with `systemctl --user stop 'kapelle-remote-dev-*'`.
 - **A tool call adds 0.7 ms over the link's ping against rtx**, 0.2 ms
   locally; the numbers are in `PERF_LEDGER.md`.
 
-## Projects on another machine: left for plans 2–4
+## Projects on another machine: plans 1 and 2 left for later
 
-Found while building plan 1 (the link) and its reviews, not fixed there.
+Found while building plans 1 (the link) and 2 (the tools) and in their
+reviews, and still open after plan 3. What plan 3 itself left is at the end
+of its section, below.
 
-- **Plan 2 (tools on PC projects):**
-  - Calls a laptop gave up on after 7 days away: the PC keeps a result 7 days
-    from when it *finished*, so the link's own give-up (counted from the
-    disconnect) can be wrong. Keep call ids longer than results on the PC and
-    answer `Outcome::Expired`; the link then always re-sends.
-  - Sweeping runs on every job end; with every Bash call a job, sweep at a
-    deadline or keep a running total of log bytes.
-  - A reply over `MAX_FRAME` (a huge `ListJobs`) ends the connection again
-    after every hello: page `ListJobs`, answer oversize replies with `Failed`.
-  - `Cancel` re-sent after a reconnect can briefly start the command: the
-    service should remember cancelled call ids; a background `RunJob` ignores
-    `Cancel` today.
+- **The link and the PC's service:**
+  - The service's systemd unit is named with the relay's pid
+    (`kapelle-remote-<profile>-<pid>`), which can collide with a unit a
+    leftover job keeps.
   - A `JobEnded` carrying a `JobStatus` this build doesn't know is skipped
     whole on the laptop (only results are recovered).
-  - Jobs: tell a reboot from pid reuse with the boot id; cancel the SIGKILL
-    deadline when the whole group has already gone; one shared inotify
-    instance (the per-user limit is 128); call rows never finished are never
-    swept; record a call before starting its job.
-  - The Task 1 spike ran with `--setting-sources ""`: re-check the tool list
-    and permission modes with the user's real settings, and try `plan` mode;
-    decide about kept tools that act on the laptop (`Skill`, `CronCreate`,
-    `ScheduleWakeup`, `RemoteTrigger`). Done in plan 2's Task 1: see "Claude
-    Code's file and shell tools (2.1.332)" (EnterPlanMode and ExitPlanMode
-    left the list; the four named here stay).
-- **Plan 3 (the window):** a hello deadline and an ssh `ConnectTimeout`;
-  `reconnect_now` while connecting; reset the backoff only after a
-  connection proves healthy (a malformed frame loops once a second);
-  a never-hello connection blocks the service's idle quit; a persistent
-  `accept` error spins; OS errors without the path; the service's unit name
-  uses the relay's pid and can collide with a unit a leftover job keeps.
-- **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
-  start; no window listing was found; stopping the invisible screen must
-  kill its whole private session (a `knighttimed` it started outlived the
-  spike by two hours).
-
-
-## Projects on another machine: plan 2 left for plans 3–4
-
-Found while building plan 2 (the tools) and in its final review, not fixed
-there.
-
-- **Plan 3, first: PC jobs are known only in the laptop's memory.** Which
-  jobs a thread has running, the notes waiting to be put together, and the
-  "held after Stop" mark are lost when Kapelle quits. After a restart, jobs
-  that ended while it was closed get no note, and a stopped thread can wake.
-  Persist them: a thread field with a serde default, no `SCHEMA_VERSION`
-  bump.
-- **Plan 3 (the window):**
-  - AddProject on a machine that can't be reached (not refused) never
-    answers. The window needs a deadline.
-  - A note waiting for the end of its job's output keeps the thread Working
-    while the PC is away.
-  - A message queued during the 15 s wait for the instructions gives its
-    permission mode to the first message too. Keep the mode in `Starting`.
-- **The PC service never idles out.** Its read records, JobOutput offsets
-  (`read_to`) and `<session>.cwd` files grow until it does. The laptop never
-  closes its link to a machine, though the spec keeps it only while a
-  session or job lives. Close the link when no session, starting session or
-  tracked job of that machine remains.
-- **Jobs:**
+- **Jobs on the PC** (left out of plan 3 on purpose):
   - Jobs started with `run_in_background` have no log cap and no time
     limit, as in Claude Code. Only jobs moved there by their timeout stop
     after 30 minutes.
   - A restart of the PC service forgets which jobs were moved to the
     background, so those have no 30-minute stop.
-- **The tools:**
-  - The MCP `accept` loop spins on a persistent error, like the PC side's.
-  - The tool schemas have no `readOnlyHint`. Check whether 2.1.332 runs
-    read-only MCP tools in parallel, and add it if so.
-  - `tools/check-claude.sh` doesn't check that the `--tools` names still
-    exist; the spec asks for it.
-  - A job's note reaches the agent as a plain user message. Consider
-    marking it as Kapelle's, the way Claude Code marks its own
-    notifications.
+  - The service's read records, JobOutput offsets (`read_to`) and
+    `<session>.cwd` files grow for as long as it runs. Since plan 3 the
+    laptop lets its link go when unused, so the service idles out and they
+    are dropped then; a laptop that keeps a PC busy for weeks keeps them
+    growing.
+- **A note waiting for the end of its job's output keeps the thread
+  Working while the PC is away.** It can't be tested without a race, so
+  plan 3 left it.
+- **`tools/check-claude.sh` doesn't check that the `--tools` names still
+  exist**; the spec asks for it. It needs a billed turn.
+- **`readOnlyHint`** is on Read, Glob, Grep, JobOutput and Jobs since plan
+  3, but whether Claude Code 2.1.332 then runs them in parallel isn't
+  checked (a billed turn). JobOutput moves the session's read offset on the
+  PC, which two calls at once could trip on.
+- **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
+  start; no window listing was found; stopping the invisible screen must
+  kill its whole private session (a `knighttimed` it started outlived the
+  spike by two hours).
+- **Plan 4, Test:** the spec has "Test" report whether waypipe *and the
+  invisible screen* are there on both ends. Plan 3's Test (Settings →
+  Machines, and `--check-machine`) reports waypipe only (the PC's status
+  says, as `MachineStatus.waypipe`; this end looks on `PATH`). The
+  invisible screen's check comes with the invisible screen, in plan 4.
+
+## The window for projects on another machine (plan 3, 2026-11-27)
+
+`docs/remote-projects.md` says what the window does; this is what was
+decided on the way, and what was left.
+
+### Decided while building it
+
+- **A link closes 5 minutes after nothing of its machine is left**
+  (`Timings::link_grace`): no session or session starting, job tracked,
+  note, question waiting, tool call or output watched. The spec keeps the
+  connection only "while any thread has a live session or a running job";
+  the grace goes beyond its words, so that Reconnect, Test, the reader and
+  back-to-back sessions don't open and close ssh each time. A closed link
+  shows as not linked, since the moment it closed; the next thing that
+  needs the machine dials again. Why its last try failed goes with it (a
+  refusal stays), so the next link's first dial shows as connecting, and
+  the reader waits for it rather than saying the PC is disconnected.
+- **A running job's time is the PC's `started_at` against this computer's
+  clock** (the job rows, and "{duration} when {name} disconnected"). Clock
+  skew between the two is accepted: both keep time by NTP, and a skewed PC
+  shows a duration off by the skew. A note's durations are the PC's alone.
+- **Every question to a PC has a deadline**, `Timings::ask_wait`, 35 s:
+  adding a project, listing folders, Test, the reader. It is the hello's
+  30 s (`LinkConfig::hello_wait`, on both ends) plus 5, so that a dial that
+  hangs is given up by its own hello deadline first, and the answer can
+  name the last try's reason (` The last try: …`). A late ask is failed on
+  its link (`fail`, not `cancel`, which would re-send it after every
+  reconnect). `--add-project` without a window, and a `--headless`
+  Kapelle following an add handed to it, wait as long (`ask_wait`).
+- **A refused machine has a way out: Use this computer.** When the
+  computer answering is another than before, the link says which
+  (`LinkEvent::Refused.answered`), the machine's view says so
+  (`MachineView.other_id_answered`), and the Machines page offers Use this
+  computer (`Command::AcceptMachine`). It patches the machine's `id` in
+  `config.json` the way the learned id is written (the rest of the file
+  stays), moves every project of the old id to the new one, drops what
+  the threads had going on the computer before (jobs, notes being put
+  together, output watched, commands waited for since a restart; each
+  logged: they lived on another computer), and dials again. Refused for
+  a protocol, there is nothing to accept, and the command says so. The
+  refusal's words point there; deleting the `id` by hand would have left
+  every project on the old id with no machine.
+- **A machine with no projects is whatever answers at its destination.**
+  Editing its ssh destination or data forgets the id it learned (also in
+  `config.json`), and the link talks to the computer that answers next
+  (`LinkHandle::reconfigure(…, forget)`), so a mistyped first destination
+  isn't refused once corrected. With a project on it, the id stays and
+  another computer is refused, as before.
+- **The link's loose ends** from plan 1: ssh gets `ConnectTimeout=15`; the
+  backoff starts over only after a connection that stayed up 60 s (a PC
+  that says hello and then breaks would otherwise be dialed every second);
+  an accept error pauses accepting for a second, on the PC and in the MCP
+  server; a failed try ends a refusal, so a refused machine is tried again
+  after the next failure, and refused again if the same other computer
+  answers.
+- **Test goes through the machine's own link**, never a second connection:
+  the PC drops a laptop's earlier connection when that laptop says hello
+  again, so a second link would cut the working one. Test dials at once,
+  also a link waiting for its next try. `--check-machine` keeps its own
+  link, since it runs without the window's. **Test reports waypipe only;**
+  the spec's "and the invisible screen" comes with the screen, in plan 4.
+- **A machine is named in projects by its id**, so renaming it from the
+  Machines page moves nothing; an ask in flight follows the rename. A new
+  ssh destination shows as not connected until it answers, and is refused
+  if it answers as another computer. **Removing a machine that still has
+  projects is refused**, naming them: it would leave them with no way to
+  their folders.
+- **Disconnected is said only while Kapelle keeps a link** to the machine
+  (`MachineView.linked`), and not during a first dial:
+  `view::machine_away` is "refused, or linked, not connected and with a
+  reason". Every failed try and every loss sets a reason and connecting
+  clears it, so "linked, not connected, no reason" is a first try, which
+  the Machines page calls `Connecting…`. The sidebar, the thread's header
+  and the reader share the rule; with no link Kapelle doesn't know, and
+  says nothing.
+- **The header counts the thread's own jobs** (`ThreadView.jobs_running`);
+  the Machines page counts the machine's.
+- **What outlives a restart is stored in the thread's JSON body**, with
+  serde defaults, and `SCHEMA_VERSION` stays 1: `pc_jobs` (running jobs and
+  the ones whose note is being put together), `held`, and `pc_calls` (Bash
+  calls in flight at quit). An older Kapelle reads the row and drops them
+  when it rewrites it. On start the jobs are put back as running, the
+  machines with jobs or calls are dialed, and the first listing gives the
+  notes owed.
+- **Quitting holds only the threads whose turn it interrupts** (a turn, a
+  question, an approval, Claude Code's background tasks). A thread with
+  only PC jobs isn't held: its notes still wake it after the restart, so a
+  job the user forgot can wake it too.
+- **A foreground command still running at quit gets a note.** The call
+  ids aren't known on the PC's side of the job, so the laptop stores each
+  call's sending time, and after the restart takes as owed the thread's
+  foreground jobs that started from then on (less 1 s, `CLOCKS_DIFFER`,
+  for the order of events and small skew).
+- **Show output follows the link's existing `watch`**, from 64 KiB before
+  the end. `Reply::Output.size` is an `Option<u64>`, not a `u64` with a
+  default: an older PC sends none, and has to be told from a job that
+  wrote nothing. For an older PC the watch starts 64 KiB before what it
+  last listed, or is refused with `Update Kapelle on {name} to see a job's
+  output.` when nothing was. The window keeps the last 64 KiB
+  (`SHOWN_OUTPUT`, cut on a character boundary) and shows the last 40
+  lines, each from its last `\r`, as a terminal would.
+- **The job note is marked as Kapelle's** the way Claude Code marks its own:
+  the preamble 2.1.332 puts before `<task-notification>` (from the corpus),
+  then the note in `<kapelle-job-notification>`. The row and
+  `ItemBody::JobNote.text` keep the note alone; it is its own row kind,
+  `jobNote`, opened to `What the agent was told`.
+- **The reader on a PC** asks with `Request::ReadFile` (9), answered
+  `Reply::File` (10), both additive. The PC refuses a path that doesn't
+  start with `/` or `~`, and on the laptop `..` can't pop a leading `~`.
+  **An image of 15 to 20 MiB on a PC shows as too large**, where the same
+  image here shows: a result must fit one 16 MiB frame, so a PC image is
+  asked for at most 15 MiB (`MAX_FRAME` less 1 MiB). "Open in another app"
+  is hidden for a PC file and clicking a PC image opens nothing: either
+  would open the laptop's file at the PC's path. A PC image that failed is
+  asked for again when its row is made again; a local one is kept.
+- **Slash commands of a PC project** are the ones Claude Code finds in the
+  project's stand-in folder: its own and `~/.claude`'s. The project's
+  `.claude/commands` and skills on the PC aren't listed, since Claude Code
+  doesn't load them from there.
+- **The quit question counts commands, not threads, on each machine**:
+  jobs plus Bash calls in flight (`MachineView.calls_running`, additive),
+  since both outlive the quit. A thread with only PC jobs isn't counted
+  among those quitting stops.
+- **A session starting while the PC's instructions are asked** keeps the
+  model and mode it was started for (`Starting.picked`); a message queued
+  meanwhile with another mode makes a new process, as elsewhere.
+- **Relative times** ("14 min ago", a job's "2 h 3 min") use `Elapsed.qml`,
+  a single-shot timer armed for the moment the text next changes and only
+  while it shows (`showsAgo` waits for the minute). No periodic timer was
+  added.
+- **Tests never touch the real home or leave processes.** The in-process
+  PC took the test process's `$HOME`; `ServerConfig.home` now overrides it
+  for listing folders and reading files. Tests that hold a job open
+  (`until [ -e go ]` loops) left dozens of them running when they failed;
+  a test PC's folder now stops every job started in it when it is dropped.
+- **Pictures:** `tools/shot.sh` takes `SHOT_PC=away` (`--seed-pc false`: a
+  PC thread with jobs, on a PC that never answers) and `SHOT_PC=here` (the
+  PC is this computer through `fake_ssh.sh`, with its own data `pc` and a
+  made-up home). `--seed-pc` writes the PC's id itself, so with the fake
+  ssh the computer answering would be another and refused; `here` writes
+  its own config instead. `--seed-pc` takes only new data (no database and
+  no `config.json` yet), and never the default data, since it rewrites the
+  machines; the smoke run and the pictures give it `--data seeded`. The
+  smoke run also has that PC reached through the fake ssh: it answers as
+  another computer than the seeded one, so the Machines page shows the
+  refusal and Use this computer.
+- **Learned about pictures:** `--shot` grabs the page stack, which leaves
+  out popups: menus and dialogs, the quit question among them. The add menu was
+  checked by grabbing the menu's own item and laying it over the page
+  (throwaway). Offscreen, Kirigami's `smallFont` is 12 pt against a 9 pt
+  default, so small monospace text looks too big in offscreen pictures
+  only. `Qt.quit()` at the end of `--shot` closes the window first, which
+  with a thread working asks whether to quit, and nothing answers:
+  `--shot` uses `Qt.exit(0)`.
+
+### Left for later
+
+From the reviews of plan 3, small and not fixed there:
+
+- **The window:**
+  - A project whose machine is gone from the settings, or has no id,
+    looks like one on this computer (sidebar, reader).
+  - `{project} · running on {name}` is cut with a long project title; a
+    very narrow sidebar row's minimum width may exceed what there is.
+  - "disconnected {ago}" counts from when the link was opened for a PC
+    that never connected, not from the last try.
+  - Job rows: streaming output loses the selection and the scroll state
+    (the Repeater is rebuilt); output pieces aren't coalesced; a failed
+    size question leaves `Hide output` over nothing, and a refusal is shown
+    twice; Stop gives no feedback while it waits in the link, and a refusal
+    doesn't fail it; the tail can start with U+FFFD (leading continuation
+    bytes); `JobNoteRow` has no accessible name (like `ToolRow`).
+  - Machines page: a refused add can let a later `Machines` event wipe the
+    user's correction; a refused field edit loses the typed text;
+    `1 CPUs`.
+  - Folder page: renamed from outside while it is on top, it shows an empty
+    list with no message; an answer with the same path leaves typed text.
+    Folder names that aren't UTF-8 are listed lossily and can't be opened;
+    a permission error is shown raw.
+  - The header and banner `InlineMessage`s use the default text format.
+  - The quit question's count of threads quitting stops follows
+    `ThreadView`, which can't tell a thread `stop_for_quitting` holds
+    (Claude Code background tasks plus PC jobs) from one it doesn't (a
+    note being put together); it needs a `stops_on_quit` flag.
+  - `--in` handed to a Kapelle older than plan 3 is ignored silently; the
+    hand-over message could say so.
+- **The service:**
+  - `send_note`'s two writes aren't one transaction: a crash between them
+    loses a note.
+  - Quit-time calls are matched to jobs by time, so a parallel call
+    answered just before quit, or a call in the first second after the
+    restart, can get a needless note. Re-sending the stored call ids
+    (`server::call_again`) would make it exact; it needs a `LinkHandle`
+    call with a given `CallId`. `pc_calls` are written only on a clean
+    quit.
+  - Removing a machine drops an add in flight silently; an unexpected
+    answer to Test leaves `Testing…` (not reachable today); a late
+    `Context` or `Tail` ask whose thread is gone isn't failed on its link;
+    `give_up_folders` cancels rather than fails on a refused link.
+  - A `Status` ask has no deadline, so a PC that says hello and never
+    answers it keeps the link in use.
+  - `close_unused_links` trusts the stamp; `follow_links` scans every link
+    at every turn of the loop.
+  - `Connecting…` relies on a failure's reason never being `""`.
+  - The rule "projects on a machine" is written twice (ui.rs and
+    machines.rs).
+- **Tests:**
+  - Not tested: reads pending when a refusal comes or the machine is
+    removed; the link kept by a call in flight, an ask, a watch or a
+    starting session; `calls_running` going back to 0; that the restart
+    asks the PC no command; a profile handed to a running instance
+    reaching AddProject; the smoke run's folders arriving; the PC's accept
+    pause (by ruling); that Use this computer shows only on a machine
+    refused for another computer (the page needs `Backend`, so it has no
+    QML test: the field is tested in `ui.rs`, the page in the smoke run).
+  - `restart_with_the_pc_away` relies on a margin in the backoff's timing;
+    `--check-machine`'s test guesses where waypipe is (use `on_path`).
+  - The MCP test client is copied three times (`service_machines`,
+    `service_mcp`, `service_remote_jobs`): move it to `tests/common`.
+    `FakePc::failing`'s `dials` is unused. The seed's note lacks the job id
+    real notes carry.

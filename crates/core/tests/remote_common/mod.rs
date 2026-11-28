@@ -1,12 +1,17 @@
 //! What the tests of the remote service share: a service in a temp folder, a client that talks
 //! frames to its socket directly, and a way to reach it whose connection can be cut on cue.
+//!
+//! A PC's jobs outlive its service, as they are meant to; in a test, the folder they work in goes
+//! when the test ends, and a job waiting for a file there would run for good. So a PC's folder
+//! (`pc_dir`, and `Pc`'s) stops the jobs started there when it goes.
 #![allow(dead_code)]
 
 use std::future::Future;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,7 +22,7 @@ use kapelle_core::remote::frame::{read_frame, write_frame};
 use kapelle_core::remote::link::{Dial, Streams};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
-use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, ToLaptop, ToPc, decode, encode};
+use kapelle_core::remote::wire::{CallId, Decoded, Hello, Outcome, Reply, Request, ToLaptop, ToPc, decode, encode};
 use kapelle_core::service::{Clock, Dialer};
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional, duplex, split};
 use tokio::net::UnixStream;
@@ -28,6 +33,116 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// The machine id every test service has.
 pub const MACHINE: Id = Id(uuid::Uuid::from_bytes([0x5e; 16]));
+
+/// A temp folder for a PC's service to keep its data in, or for its jobs to run in. When it goes,
+/// the jobs its service started go too, and whatever else runs in it: see `stop_jobs`.
+pub struct PcDir(tempfile::TempDir);
+
+/// A new `PcDir`.
+pub fn pc_dir() -> PcDir {
+    PcDir(tempfile::tempdir().unwrap())
+}
+
+impl Deref for PcDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &tempfile::TempDir {
+        &self.0
+    }
+}
+
+impl Drop for PcDir {
+    fn drop(&mut self) {
+        stop_jobs(self.0.path());
+    }
+}
+
+/// Stops the jobs a PC's service with its places in `dir` started, and whatever runs in `dir`
+/// (jobs, and what they left behind): SIGTERM to each one's process group, then SIGKILL to what is
+/// left after a second. Never this test's own group.
+pub fn stop_jobs(dir: &Path) {
+    // SAFETY: getpgrp only reads this process's group.
+    let own = unsafe { libc::getpgrp() };
+    let groups = || {
+        let mut groups: Vec<i32> = job_processes(dir).into_iter().filter_map(group_of).filter(|group| *group > 1 && *group != own).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        groups
+    };
+    let first = groups();
+    if first.is_empty() {
+        return;
+    }
+    for group in first {
+        // SAFETY: a signal to a test job's own process group.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+    let left = gone_within(Duration::from_secs(1), groups);
+    for group in left {
+        // SAFETY: as above; the group still has a live process, so its id is still its own.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let left = gone_within(Duration::from_secs(5), groups);
+    // A test failing already would abort on a second panic.
+    if !left.is_empty() && !std::thread::panicking() {
+        panic!("test jobs left running in {}: groups {left:?}", dir.display());
+    }
+}
+
+/// Waits up to `wait` for `groups` to have none; those it still has.
+fn gone_within(wait: Duration, groups: impl Fn() -> Vec<i32>) -> Vec<i32> {
+    let deadline = std::time::Instant::now() + wait;
+    let mut left = groups();
+    while !left.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        left = groups();
+    }
+    left
+}
+
+/// The processes of the jobs the store in `dir` has running, if they are still those, and those
+/// working in `dir`.
+fn job_processes(dir: &Path) -> Vec<i32> {
+    let mut pids = Vec::new();
+    for database in [paths_in(dir).remote_database(), dir.join("remote.sqlite")] {
+        let Some(store) = database.exists().then(|| JobStore::open(&database).ok()).flatten() else { continue };
+        let processes = store.running().into_iter().filter_map(|(_, process)| process);
+        pids.extend(processes.filter(|process| stat(process.pid).is_some_and(|stat| stat.start == process.start)).map(|process| process.pid));
+    }
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else { continue };
+        if std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&dir)) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// What `/proc/<pid>/stat` says of a process.
+struct Stat {
+    zombie: bool,
+    group: i32,
+    /// In clock ticks since boot, as the store keeps it.
+    start: u64,
+}
+
+fn stat(pid: i32) -> Option<Stat> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields from the third on, after the command name in parentheses.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some(Stat { zombie: *fields.first()? == "Z", group: fields.get(2)?.parse().ok()?, start: fields.get(19)?.parse().ok()? })
+}
+
+/// The process group of a process that is still running: not gone, nor a zombie.
+fn group_of(pid: i32) -> Option<i32> {
+    stat(pid).filter(|stat| !stat.zombie).map(|stat| stat.group)
+}
+
+/// Whether the process is still running: not gone, nor a zombie waiting to be reaped.
+pub fn alive(pid: i32) -> bool {
+    group_of(pid).is_some()
+}
 
 /// A profile's places inside `dir`.
 pub fn paths_in(dir: &Path) -> Paths {
@@ -221,11 +336,14 @@ pub struct Cut {
     /// The PC's ends of the connections cut, kept open.
     lingering: Arc<Mutex<Vec<UnixStream>>>,
     dials: AtomicUsize,
+    /// The connections the PC still has open, not cut.
+    open: Arc<AtomicUsize>,
 }
 
 impl Cut {
     pub fn new(paths: &Paths) -> Arc<Cut> {
-        Arc::new(Cut { socket: paths.remote_socket(), current: Mutex::new(None), lingering: Arc::default(), dials: AtomicUsize::new(0) })
+        let open = Arc::new(AtomicUsize::new(0));
+        Arc::new(Cut { socket: paths.remote_socket(), current: Mutex::new(None), lingering: Arc::default(), dials: AtomicUsize::new(0), open })
     }
 
     /// Severs the current connection.
@@ -239,6 +357,12 @@ impl Cut {
     pub fn dials(&self) -> usize {
         self.dials.load(Ordering::SeqCst)
     }
+
+    /// How many of its connections the PC has open: one ends there once the laptop let go of it
+    /// and the PC closed it too. Those cut aren't counted.
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
 }
 
 impl Dial for Cut {
@@ -248,14 +372,17 @@ impl Dial for Cut {
         *self.current.lock().unwrap() = Some(cut);
         let socket = self.socket.clone();
         let lingering = self.lingering.clone();
+        let open = self.open.clone();
         Box::pin(async move {
             let mut stream = connect_to(&socket).await?;
             let (laptop, mut far) = duplex(64 * 1024);
+            open.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 tokio::select! {
                     _ = copy_bidirectional(&mut far, &mut stream) => {}
                     Ok(()) = on_cut => lingering.lock().unwrap().push(stream),
                 }
+                open.fetch_sub(1, Ordering::SeqCst);
             });
             let (read, write) = split(laptop);
             Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
@@ -304,8 +431,11 @@ pub fn kill_group(pgid: i32) {
 /// A PC's service on a thread of its own, in a folder of its own, until dropped: the laptop's
 /// service tests reach it in-process.
 pub struct Pc {
-    pub dir: tempfile::TempDir,
+    /// Dropped after the service has stopped: its jobs are stopped then.
+    pub dir: PcDir,
     pub paths: Paths,
+    /// Its home folder, empty at first, by its real path: what `""` and `~` list there.
+    pub home: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -313,8 +443,12 @@ pub struct Pc {
 impl Pc {
     /// A PC whose machine id is `machine`.
     pub fn start(machine: Id) -> Pc {
-        let dir = tempfile::tempdir().unwrap();
-        let config = ServerConfig::new(paths_in(dir.path()), machine);
+        let dir = pc_dir();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let home = std::fs::canonicalize(home).unwrap();
+        let mut config = ServerConfig::new(paths_in(dir.path()), machine);
+        config.home = Some(home.clone());
         let paths = config.paths.clone();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -325,7 +459,7 @@ impl Pc {
                 service.abort();
             });
         });
-        Pc { dir, paths, stop: Some(stop), thread: Some(thread) }
+        Pc { dir, paths, home, stop: Some(stop), thread: Some(thread) }
     }
 
     /// A folder on the PC, made, by its real path.
@@ -428,5 +562,214 @@ impl Dial for Swap {
     fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
         let cut = self.0.lock().unwrap().clone();
         cut.dial()
+    }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, as a PC whose Kapelle is older than
+/// `ReadFile`: such a call reaches it as a request it doesn't know.
+pub struct BeforeReadFile {
+    socket: PathBuf,
+}
+
+impl BeforeReadFile {
+    pub fn new(pc: &Pc) -> Arc<BeforeReadFile> {
+        Arc::new(BeforeReadFile { socket: pc.paths.remote_socket() })
+    }
+
+    pub fn dialer(self: &Arc<BeforeReadFile>) -> Dialer {
+        let older = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(older.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+/// The frame `body` from the laptop, with a `ReadFile` call in it made a call of request 99.
+fn before_read_file(body: Vec<u8>) -> Vec<u8> {
+    match decode::<ToPc>(&body) {
+        Ok(Decoded::Message(ToPc::Call { call, request: Request::ReadFile { .. } })) => {
+            // ToPc::Call { call, request: <a variant numbered 99, with no fields> }.
+            let mut unknown = vec![0x82, 0x00, 0x82, 0x50];
+            unknown.extend_from_slice(call.0.as_bytes());
+            unknown.extend_from_slice(&[0x82, 0x18, 99, 0x80]);
+            unknown
+        }
+        _ => body,
+    }
+}
+
+impl Dial for BeforeReadFile {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let socket = self.socket.clone();
+        Box::pin(async move {
+            let stream = connect_to(&socket).await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut from_pc, mut to_pc) = stream.into_split();
+            let (mut from_laptop, mut to_laptop) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut from_pc, &mut to_laptop).await;
+            });
+            tokio::spawn(async move {
+                // The hello first, as it is.
+                let mut hello = true;
+                while let Ok(Some(body)) = read_frame(&mut from_laptop).await {
+                    let body = if hello { body } else { before_read_file(body) };
+                    hello = false;
+                    if write_frame(&mut to_pc, &body).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
+}
+
+/// Reaches the PC through `inner` as the machine whose ssh destination is `pc`, but while down a
+/// dial fails at once, as ssh does when the PC can't be reached.
+pub struct Flaky {
+    inner: Arc<dyn Dial>,
+    down: AtomicBool,
+}
+
+/// What a dial says while `Flaky` is down.
+pub const UNREACHABLE: &str = "ssh: connect to host pc port 22: No route to host";
+
+impl Flaky {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Flaky> {
+        Arc::new(Flaky { inner, down: AtomicBool::new(false) })
+    }
+
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+    }
+
+    pub fn dialer(self: &Arc<Flaky>) -> Dialer {
+        let flaky = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(flaky.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Flaky {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        if self.down.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(io::Error::other(UNREACHABLE)) });
+        }
+        self.inner.dial()
+    }
+}
+
+/// Reaches the PC through `inner`, as a PC older than the size of a job's output answers: its
+/// answers to `ReadOutput` don't say it.
+pub struct Older {
+    inner: Arc<dyn Dial>,
+}
+
+impl Older {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Older> {
+        Arc::new(Older { inner })
+    }
+
+    pub fn dialer(self: &Arc<Older>) -> Dialer {
+        let older = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(older.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Older {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let dialing = self.inner.dial();
+        Box::pin(async move {
+            let (mut from_pc, mut to_pc) = dialing.await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut far_read, mut far_write) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut far_read, &mut to_pc).await;
+            });
+            tokio::spawn(async move {
+                while let Ok(Some(body)) = read_frame(&mut from_pc).await {
+                    // With no size, it is written as the older PC writes it.
+                    let body = match decode::<ToLaptop>(&body) {
+                        Ok(Decoded::Message(ToLaptop::Result { call, outcome: Outcome::Done(Reply::Output { from, bytes, ended, .. }) })) => {
+                            encode(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::Output { from, bytes, ended, size: None }) })
+                        }
+                        _ => body,
+                    };
+                    if write_frame(&mut far_write, &body).await.is_err() {
+                        return;
+                    }
+                }
+                // The PC's end is gone: so is the laptop's, as through a real connection.
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut far_write).await;
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
+}
+
+/// Reaches the PC through `inner` as the machine whose ssh destination is `pc`, as a PC whose
+/// Kapelle speaks another protocol: its hello says the next one.
+pub struct Newer {
+    inner: Arc<dyn Dial>,
+}
+
+impl Newer {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Newer> {
+        Arc::new(Newer { inner })
+    }
+
+    pub fn dialer(self: &Arc<Newer>) -> Dialer {
+        let newer = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(newer.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Newer {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let dialing = self.inner.dial();
+        Box::pin(async move {
+            let (mut from_pc, mut to_pc) = dialing.await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut far_read, mut far_write) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut far_read, &mut to_pc).await;
+            });
+            tokio::spawn(async move {
+                let mut hello = true;
+                while let Ok(Some(body)) = read_frame(&mut from_pc).await {
+                    let body = match decode::<Hello>(&body) {
+                        Ok(Decoded::Message(theirs)) if hello => encode(&Hello { protocol: PROTOCOL_VERSION + 1, ..theirs }),
+                        _ => body,
+                    };
+                    hello = false;
+                    if write_frame(&mut far_write, &body).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut far_write).await;
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
     }
 }

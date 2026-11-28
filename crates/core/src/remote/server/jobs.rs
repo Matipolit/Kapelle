@@ -191,17 +191,19 @@ impl Jobs {
         self.notifier.clone()
     }
 
-    /// At most `min(max, MAX_READ)` bytes of the job's output from `from`, and whether the job has
-    /// ended and this reaches the end of its output.
-    pub fn read(&self, job: JobId, from: u64, max: u32) -> io::Result<(Vec<u8>, bool)> {
+    /// At most `min(max, MAX_READ)` bytes of the job's output from `from`, whether the job has
+    /// ended and this reaches the end of its output, and how long the output is. From past the
+    /// end (`u64::MAX` asks for the size alone), no bytes.
+    pub fn read(&self, job: JobId, from: u64, max: u32) -> io::Result<(Vec<u8>, bool, u64)> {
         let ended = !self.live.get(&job).is_some_and(|live| !*live.done.borrow());
         let file = File::open(log_path(&self.logs, job))?;
         let left = file.metadata()?.len().saturating_sub(from);
         let mut bytes = vec![0; (max as usize).min(MAX_READ).min(usize::try_from(left).unwrap_or(usize::MAX))];
         let n = read_at(&file, &mut bytes, from)?;
         bytes.truncate(n);
-        let at_end = ended && from + n as u64 >= file.metadata()?.len();
-        Ok((bytes, at_end))
+        let size = file.metadata()?.len();
+        let at_end = ended && from.saturating_add(n as u64) >= size;
+        Ok((bytes, at_end, size))
     }
 
     /// How many jobs' processes are still guarded: a guard outlives its job while a stop's SIGKILL is

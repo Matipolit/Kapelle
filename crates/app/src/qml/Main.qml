@@ -160,6 +160,10 @@ Kirigami.ApplicationWindow {
             drawer.close()
             window.openImport()
         }
+        onAddOnRequested: machine => {
+            drawer.close()
+            window.openRemoteFolder(machine)
+        }
     }
 
     function openSettings() {
@@ -168,9 +172,18 @@ Kirigami.ApplicationWindow {
     function openImport() {
         pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: window.session })
     }
+    // Over the settings, as from there.
+    function openMachines() {
+        openSettings()
+        pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: window.session })
+    }
+    // A project on the machine named `machine`, from the folders it lists.
+    function openRemoteFolder(machine) {
+        pageStack.layers.push(Qt.resolvedUrl("RemoteFolderPage.qml"), { session: window.session, machine: machine })
+    }
 
     onClosing: close => {
-        if (window.session.workingCount > 0) {
+        if (window.session.quitQuestion !== "") {
             close.accepted = false
             quitPrompt.open()
         }
@@ -192,10 +205,9 @@ Kirigami.ApplicationWindow {
     Kirigami.PromptDialog {
         id: quitPrompt
 
-        readonly property int working: window.session.workingCount
-
         title: "Quit Kapelle?"
-        subtitle: (working === 1 ? "A thread is" : working + " threads are") + " still working. Quitting stops " + (working === 1 ? "it" : "them") + "; you can continue " + (working === 1 ? "it" : "them") + " later."
+        // What quitting stops, and what it leaves running on other machines.
+        subtitle: window.session.quitQuestion
         standardButtons: Kirigami.Dialog.NoButton
         customFooterActions: [
             Kirigami.Action {
@@ -244,7 +256,8 @@ Kirigami.ApplicationWindow {
         return at >= 0 && at + 1 < args.length ? args[at + 1] : ""
     }
     // `--settings`: the settings page is open from the start (for pictures);
-    // `--import-t3`: the import from T3 Code.
+    // `--machines`: the other machines, over it; `--import-t3`: the import
+    // from T3 Code; `--add-on <name>`: adding a project on that machine.
     Component.onCompleted: {
         // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
         // a window of another size, the sidebar opened over the chat (for
@@ -259,8 +272,12 @@ Kirigami.ApplicationWindow {
             Qt.callLater(drawer.open)
         if (Qt.application.arguments.includes("--settings"))
             openSettings()
+        if (Qt.application.arguments.includes("--machines"))
+            openMachines()
         if (Qt.application.arguments.includes("--import-t3"))
             openImport()
+        if (argument("--add-on") !== "")
+            openRemoteFolder(argument("--add-on"))
     }
     Timer {
         running: window.shotPath !== ""
@@ -286,7 +303,9 @@ Kirigami.ApplicationWindow {
         window.pageStack.grabToImage(function (result) {
             if (!result.saveToFile(window.shotPath))
                 console.warn("couldn't save the picture to", window.shotPath)
-            Qt.quit()
+            // Not Qt.quit(): that closes the window first, which with a
+            // thread working asks whether to quit, and no one answers.
+            Qt.exit(0)
         })
     }
 
