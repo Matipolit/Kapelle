@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.3 — 2026-11-28
+
+- The reader shows image files as pictures, on this computer and on a PC
+  (renders up to 15 MB from there): fitted to the window, zoomed with Ctrl
+  and the wheel or Ctrl+/−, Ctrl+0 to fit again; Reload keeps the zoom.
+  A click on an image in the chat opens it there.
+
 ## 0.5.2 — 2026-11-28
 
 - Projects on another machine, plan 3: the window for them. Settings →
