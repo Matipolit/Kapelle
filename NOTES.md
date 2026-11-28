@@ -849,7 +849,6 @@ reviews, and still open after plan 3. What plan 3 itself left is at the end
 of its section, below.
 
 - **The link and the PC's service:**
-  - OS errors are reported without the path they concern.
   - The service's systemd unit is named with the relay's pid
     (`kapelle-remote-<profile>-<pid>`), which can collide with a unit a
     leftover job keeps.
@@ -899,7 +898,9 @@ decided on the way, and what was left.
   the grace goes beyond its words, so that Reconnect, Test, the reader and
   back-to-back sessions don't open and close ssh each time. A closed link
   shows as not linked, since the moment it closed; the next thing that
-  needs the machine dials again.
+  needs the machine dials again. Why its last try failed goes with it (a
+  refusal stays), so the next link's first dial shows as connecting, and
+  the reader waits for it rather than saying the PC is disconnected.
 - **A running job's time is the PC's `started_at` against this computer's
   clock** (the job rows, and "{duration} when {name} disconnected"). Clock
   skew between the two is accepted: both keep time by NTP, and a skewed PC
@@ -910,7 +911,27 @@ decided on the way, and what was left.
   hangs is given up by its own hello deadline first, and the answer can
   name the last try's reason (` The last try: …`). A late ask is failed on
   its link (`fail`, not `cancel`, which would re-send it after every
-  reconnect). `--add-project` without a window keeps its own 30 s.
+  reconnect). `--add-project` without a window, and a `--headless`
+  Kapelle following an add handed to it, wait as long (`ask_wait`).
+- **A refused machine has a way out: Use this computer.** When the
+  computer answering is another than before, the link says which
+  (`LinkEvent::Refused.answered`), the machine's view says so
+  (`MachineView.other_id_answered`), and the Machines page offers Use this
+  computer (`Command::AcceptMachine`). It patches the machine's `id` in
+  `config.json` the way the learned id is written (the rest of the file
+  stays), moves every project of the old id to the new one, drops what
+  the threads had going on the computer before (jobs, notes being put
+  together, output watched, commands waited for since a restart; each
+  logged: they lived on another computer), and dials again. Refused for
+  a protocol, there is nothing to accept, and the command says so. The
+  refusal's words point there; deleting the `id` by hand would have left
+  every project on the old id with no machine.
+- **A machine with no projects is whatever answers at its destination.**
+  Editing its ssh destination or data forgets the id it learned (also in
+  `config.json`), and the link talks to the computer that answers next
+  (`LinkHandle::reconfigure(…, forget)`), so a mistyped first destination
+  isn't refused once corrected. With a project on it, the id stays and
+  another computer is refused, as before.
 - **The link's loose ends** from plan 1: ssh gets `ConnectTimeout=15`; the
   backoff starts over only after a connection that stayed up 60 s (a PC
   that says hello and then breaks would otherwise be dialed every second);
@@ -1004,7 +1025,11 @@ decided on the way, and what was left.
   made-up home). `--seed-pc` writes the PC's id itself, so with the fake
   ssh the computer answering would be another and refused; `here` writes
   its own config instead. `--seed-pc` takes only new data (no database and
-  no `config.json` yet), since it rewrites the machines.
+  no `config.json` yet), and never the default data, since it rewrites the
+  machines; the smoke run and the pictures give it `--data seeded`. The
+  smoke run also has that PC reached through the fake ssh: it answers as
+  another computer than the seeded one, so the Machines page shows the
+  refusal and Use this computer.
 - **Learned about pictures:** `--shot` grabs the page stack, which leaves
   out popups: menus and dialogs, the quit question among them. The add menu was
   checked by grabbing the menu's own item and laying it over the page
@@ -1019,15 +1044,6 @@ decided on the way, and what was left.
 From the reviews of plan 3, small and not fixed there:
 
 - **The window:**
-  - The add menu ("On this computer…", "On PC…") opens over its own
-    button: `popup(addButton, 0, addButton.height)` puts it below the
-    button at the window's bottom edge, and Qt pushes it up to fit. Giving
-    the menu `parent: addButton; y: -height` and calling `open()` puts it
-    above the button (checked in a throwaway picture).
-  - The refusal says "remove the machine and add it again", but the
-    Machines page refuses to remove a machine with projects. The way out is
-    deleting its `id` from `config.json` (the guide says so); the window
-    needs one of its own, or other words.
   - A project whose machine is gone from the settings, or has no id,
     looks like one on this computer (sidebar, reader).
   - `{project} · running on {name}` is cut with a long project title; a
@@ -1074,17 +1090,15 @@ From the reviews of plan 3, small and not fixed there:
   - `Connecting…` relies on a failure's reason never being `""`.
   - The rule "projects on a machine" is written twice (ui.rs and
     machines.rs).
-  - `add_project.rs`'s module comment still says the window can't add a
-    project, and that the service waits as long as a machine neither
-    answers nor refuses.
 - **Tests:**
   - Not tested: reads pending when a refusal comes or the machine is
     removed; the link kept by a call in flight, an ask, a watch or a
-    starting session; `calls_running` going back to 0; a held thread
-    letting notes through once the user sends after a restart; that the
-    restart asks the PC no command; a profile handed to a running instance
-    reaching AddProject; the seed's guard with the default data; the
-    smoke run's folders arriving; the PC's accept pause (by ruling).
+    starting session; `calls_running` going back to 0; that the restart
+    asks the PC no command; a profile handed to a running instance
+    reaching AddProject; the smoke run's folders arriving; the PC's accept
+    pause (by ruling); that Use this computer shows only on a machine
+    refused for another computer (the page needs `Backend`, so it has no
+    QML test: the field is tested in `ui.rs`, the page in the smoke run).
   - `restart_with_the_pc_away` relies on a margin in the backoff's timing;
     `--check-machine`'s test guesses where waypipe is (use `on_path`).
   - The MCP test client is copied three times (`service_machines`,
