@@ -606,7 +606,8 @@ impl Service {
 
     /// The machine named `name` is named `new_name`, reached by `ssh` with the data `data`. Its
     /// work goes on under the new name; a new way to it is dialed at once, and the computer that
-    /// answers there must be the one it was.
+    /// answers there must be the one it was, if a project is on it. With none, it is whichever
+    /// answers: a mistaken first destination is corrected so, and its id is learned again.
     pub(super) fn edit_machine(&mut self, name: &str, new_name: String, ssh: String, data: Option<String>) {
         let Some(at) = self.config.machines.iter().position(|known| known.name == name) else {
             return self.emit(Event::Problem { message: no_machine(name) });
@@ -615,14 +616,19 @@ impl Service {
             Ok(machine) => machine,
             Err(message) => return self.emit(Event::Problem { message }),
         };
-        machine.id = self.config.machines[at].id;
+        let current = &self.config.machines[at];
+        let moved = machine.ssh != current.ssh || machine.profile != current.profile;
+        let here = self.store.machine();
+        let used = current.id.is_some_and(|id| id != here && self.projects.iter().any(|project| project.machine == id));
+        // Reached another way with nothing on it, it is what that way finds.
+        let forget = moved && !used && current.id.is_some();
+        machine.id = if forget { None } else { current.id };
         let before = std::mem::replace(&mut self.config.machines[at], machine.clone());
         self.save_config();
         let renamed = machine.name != before.name;
         if renamed {
             self.rename_machine(&before.name, &machine.name);
         }
-        let moved = machine.ssh != before.ssh || machine.profile != before.profile;
         // Reached another way, it is what that way finds: not connected until it says hello, and
         // neither refused nor failed yet.
         let now = self.clock.now();
@@ -639,7 +645,7 @@ impl Service {
                 None => None,
             };
             if renamed || dial.is_some() {
-                link.reconfigure(machine.name.clone(), dial);
+                link.reconfigure(machine.name.clone(), dial, forget);
             }
         }
         self.emit_machines();

@@ -30,7 +30,8 @@ cd "$root"
 cargo build -q -p kapelle
 case "$SHOT_PC" in
     "") target/debug/kapelle --seed-demo "$items" ;;
-    away) target/debug/kapelle --seed-pc false ;;
+    # Never into the default data, even a throwaway one.
+    away) target/debug/kapelle --data seeded --seed-pc false; SHOT_ARGS="--data seeded $SHOT_ARGS" ;;
     here)
         # Not --seed-pc: the made-up PC's id would be another computer's
         # than the one answering, which would be refused. The PC's data is

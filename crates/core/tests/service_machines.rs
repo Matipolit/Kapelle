@@ -496,11 +496,16 @@ fn machines_are_added_edited_and_removed() {
     let lab = named(&shown, "Lab 2");
     assert_eq!((lab.ssh.as_str(), lab.data.as_deref()), ("lab2", None));
     assert_eq!(saved(&h)["machines"][1], json!({ "name": "Lab 2", "ssh": "lab2", "profile": null, "id": null }));
-    // A machine keeps the id it answered with.
-    h.send(Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: Some("work".into()) });
+    // Renamed, a machine keeps the id it answered with.
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "pc".into(), data: None });
     let shown = machines(&h, |m| m.iter().any(|m| m.name == "Box"));
-    assert_eq!((named(&shown, "Box").id, named(&shown, "Box").ssh.as_str()), (Some(known), "box"));
-    assert_eq!(saved(&h)["machines"][0], json!({ "name": "Box", "ssh": "box", "profile": "work", "id": known }));
+    assert_eq!((named(&shown, "Box").id, named(&shown, "Box").ssh.as_str()), (Some(known), "pc"));
+    assert_eq!(saved(&h)["machines"][0], json!({ "name": "Box", "ssh": "pc", "profile": null, "id": known }));
+    // Reached another way with no project on it, it is what that way finds: its id is learned again.
+    h.send(Command::EditMachine { name: "Box".into(), new_name: "Box".into(), ssh: "box".into(), data: Some("work".into()) });
+    let shown = machines(&h, |m| m.iter().any(|m| m.name == "Box" && m.ssh == "box"));
+    assert_eq!(named(&shown, "Box").id, None);
+    assert_eq!(saved(&h)["machines"][0], json!({ "name": "Box", "ssh": "box", "profile": "work", "id": null }));
     h.send(Command::RemoveMachine { name: "Lab 2".into() });
     let shown = machines(&h, |m| m.len() == 1);
     assert_eq!(shown[0].name, "Box");
@@ -629,6 +634,23 @@ fn a_new_ssh_destination_is_dialed_and_calls_wait_across() {
     assert!(answer["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("done")), "{answer}");
     assert_eq!((ways.cut("pc").dials(), ways.cut("pc2").dials(), ways.asked("pc2")), (1, 1, 1));
     assert_eq!(saved(&h)["machines"][0]["ssh"], "pc2");
+}
+
+#[test]
+fn a_corrected_destination_with_no_projects_is_not_refused() {
+    const OTHER: Id = Id(uuid::Uuid::from_bytes([0x07; 16]));
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(OTHER));
+    let ways = Ways::new(&[("pc", &pc), ("other", &other)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "other" }])), ways.dialer());
+    // The first destination was a mistake: another computer answered there, and was learned.
+    h.send(Command::TestMachine { name: "PC".into() });
+    assert_eq!(tested(&h, "PC").0.map(|check| check.id), Some(OTHER));
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc".into(), data: None });
+    let moved = machines(&h, |m| m[0].ssh == "pc");
+    assert_eq!(moved[0].id, None);
+    let up = machines(&h, |m| connected(m, "PC"));
+    assert_eq!((up[0].id, up[0].refused), (Some(MACHINE), false));
+    assert_eq!(saved(&h)["machines"][0]["id"], json!(MACHINE));
 }
 
 #[test]
@@ -982,17 +1004,43 @@ fn a_refused_machine_given_a_new_destination_is_no_longer_shown_refused() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);
     gate.close();
-    let before = Id::new();
-    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc", "id": before }])), two_ways(&pc, &gate));
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc", "id": Id::new() }])), two_ways(&pc, &gate));
     h.send(Command::ReconnectMachine { name: "PC".into() });
     machines(&h, |m| m[0].refused);
     h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
     let moved = machines(&h, |m| m[0].ssh == "pc2");
-    assert_eq!((moved[0].connected, moved[0].refused, moved[0].reason.as_deref()), (false, false, None));
+    assert_eq!((moved[0].connected, moved[0].refused, moved[0].reason.as_deref(), moved[0].id), (false, false, None, None));
+    // With no project on it, it is what the new way finds.
+    gate.open();
+    let up = machines(&h, |m| connected(m, "PC"));
+    assert_eq!((up[0].refused, up[0].id), (false, Some(MACHINE)));
+}
+
+#[test]
+fn a_machine_with_projects_given_a_new_destination_is_refused_again() {
+    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
+    let swap = Swap::new(&pc);
+    let gate = Gate::new(&other);
+    let dialer: Dialer = {
+        let (swap, gate) = (swap.clone(), gate.clone());
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| match machine.ssh.as_str() {
+            "pc" => Ok(swap.clone() as Arc<dyn Dial>),
+            "pc2" => Ok(gate.clone() as Arc<dyn Dial>),
+            other => Err(format!("no way to {other}")),
+        })
+    };
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), dialer);
+    project_on(&h, &pc.folder("work"));
+    swap.to(&other);
+    machines(&h, |m| m[0].refused);
+    gate.close();
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
+    let moved = machines(&h, |m| m[0].ssh == "pc2");
+    assert_eq!((moved[0].connected, moved[0].refused, moved[0].reason.as_deref(), moved[0].id), (false, false, None, Some(MACHINE)));
     // What the new way finds: here, the same other computer, refused again.
     gate.open();
     let again = machines(&h, |m| m[0].refused);
-    assert_eq!((again[0].reason.as_deref(), again[0].id), (Some(ANOTHER), Some(before)));
+    assert_eq!((again[0].reason.as_deref(), again[0].id), (Some(ANOTHER), Some(MACHINE)));
 }
 
 // ---- A link while its machine is used
