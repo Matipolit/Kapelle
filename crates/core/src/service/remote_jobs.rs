@@ -397,12 +397,16 @@ impl Service {
         }
     }
 
+    /// The threads on the machine named `machine` owed the commands they waited for when Kapelle
+    /// last quit.
+    pub(super) fn owed_threads_on(&self, machine: &str) -> Vec<Id> {
+        self.owed_calls_on(machine).into_iter().map(|(thread, _)| thread).collect()
+    }
+
     /// Another computer answers as the machine named `machine` now: the jobs there, the notes of
-    /// them, their output watched and the commands waited for from before a restart lived on the
-    /// one before, and nothing more will be heard of them.
-    pub(super) fn forget_jobs_on(&mut self, machine: &str) {
-        let there = |thread: &Id| self.machine_of(*thread).as_deref() == Some(machine);
-        let owed: Vec<Id> = self.remote_jobs.owed_calls.keys().copied().filter(there).collect();
+    /// them, their output watched and the commands the threads `owed` waited for from before a
+    /// restart lived on the one before, and nothing more will be heard of them.
+    pub(super) fn forget_jobs_on(&mut self, machine: &str, owed: Vec<Id>) {
         let jobs = &mut self.remote_jobs;
         let mut threads: HashSet<Id> = HashSet::new();
         jobs.running.retain(|job, running| {

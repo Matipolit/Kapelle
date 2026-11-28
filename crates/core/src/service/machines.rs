@@ -728,6 +728,9 @@ impl Service {
             return self.emit(Event::Problem { message: format!("The computer answering as {name} is {} in Kapelle's settings already.", other.name) });
         }
         let before = self.config.machines[at].id;
+        // Found through the projects' machine, which is the id before: while it is configured.
+        let calls = self.pc_tool_calls(name);
+        let owed = self.owed_threads_on(name);
         self.config.machines[at].id = Some(answered);
         if let Err(err) = self.config.replace_machine_id(&self.paths.config_file, name, answered) {
             self.config.machines[at].id = before;
@@ -736,12 +739,14 @@ impl Service {
         log::info!("remote: {name} is the computer {answered} from now on, no longer {before:?}");
         if let Some(link) = self.machines.link(name).cloned() {
             let message = format!("{name} is another computer now, so what was asked of the one before was dropped.");
-            for call in self.pc_tool_calls(name) {
+            for call in calls {
                 link.fail(call, message.clone());
             }
         }
-        self.forget_jobs_on(name);
-        if let Some(before) = before {
+        self.forget_jobs_on(name, owed);
+        // A machine that first answered as this computer has none of its projects: those are
+        // this computer's.
+        if let Some(before) = before.filter(|before| *before != self.store.machine()) {
             let moved: Vec<usize> = (0..self.projects.len()).filter(|at| self.projects[*at].machine == before).collect();
             for at in moved {
                 self.projects[at].machine = answered;
