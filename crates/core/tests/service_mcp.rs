@@ -287,7 +287,7 @@ fn mcp_image_result_is_base64() {
 }
 
 /// What Kapelle says of a PC that answers as another computer.
-const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If that is expected, remove the machine and add it again.";
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
 
 /// A service with a project on `pc`, and a thread in it with its session started; reached
 /// through `swap`, so the test can make the PC answer as another computer.

@@ -334,7 +334,7 @@ mod tests {
     }
 
     fn machines(name: &str, id: Option<Id>, reason: Option<&str>) -> Event {
-        let view = MachineView { name: name.into(), id, connected: reason.is_none(), since: 0, reason: reason.map(str::to_owned), jobs_running: 0, ssh: String::new(), data: None, linked: true, refused: false, lingering: None, calls_running: 0 };
+        let view = MachineView { name: name.into(), id, connected: reason.is_none(), since: 0, reason: reason.map(str::to_owned), jobs_running: 0, ssh: String::new(), data: None, linked: true, refused: false, lingering: None, calls_running: 0, other_id_answered: false };
         Event::Machines { machines: vec![view] }
     }
 

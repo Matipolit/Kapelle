@@ -16,7 +16,7 @@ FormCard.FormCardPage {
 
     readonly property var machines: session.machines ?? []
     // A machine with nothing known, for a card while the list shrinks.
-    readonly property var nobody: ({ name: "", ssh: "", data: "", connected: false, linked: false, refused: false, since: 0, reason: "", lingering: null, jobsRunning: 0, projects: [], testing: false, test: null })
+    readonly property var nobody: ({ name: "", ssh: "", data: "", connected: false, linked: false, refused: false, since: 0, reason: "", lingering: null, jobsRunning: 0, projects: [], testing: false, test: null, otherIdAnswered: false })
     // What went wrong since the page last changed something (the window's
     // own message is under the page).
     property string problem: ""
@@ -53,7 +53,7 @@ FormCard.FormCardPage {
     // Only while this page is the top layer and asks nothing.
     Shortcut {
         sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !removeMachine.visible
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !removeMachine.visible && !acceptMachine.visible
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 
@@ -185,6 +185,20 @@ FormCard.FormCardPage {
                 }
             }
 
+            // Refused because another computer answers there: it can be
+            // taken as that one, its projects with it.
+            FormCard.FormDelegateSeparator {
+                visible: card.machine.otherIdAnswered
+            }
+
+            FormCard.FormButtonDelegate {
+                visible: card.machine.otherIdAnswered
+                icon.name: "computer"
+                text: "Use this computer"
+                description: "If it is the same PC with its Kapelle set up again: its projects are run on the computer that answers now."
+                onClicked: acceptMachine.ask(card.name)
+            }
+
             FormCard.FormDelegateSeparator {}
 
             FormCard.FormButtonDelegate {
@@ -257,6 +271,37 @@ FormCard.FormCardPage {
             enabled: newName.value.trim() !== "" && newSsh.value.trim() !== ""
             onClicked: page.addMachine()
         }
+    }
+
+    Kirigami.PromptDialog {
+        id: acceptMachine
+
+        property string name: ""
+
+        function ask(name) {
+            acceptMachine.name = name
+            open()
+        }
+
+        title: "Use the computer that answers as “" + name + "” now?"
+        subtitle: "Its projects are run on that computer from now on. The jobs Kapelle followed on the computer before are no longer followed."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Use this computer"
+                icon.name: "computer"
+                onTriggered: {
+                    acceptMachine.close()
+                    page.problem = ""
+                    Backend.acceptMachine(acceptMachine.name)
+                }
+            },
+            Kirigami.Action {
+                text: "Cancel"
+                icon.name: "dialog-cancel"
+                onTriggered: acceptMachine.close()
+            }
+        ]
     }
 
     Kirigami.PromptDialog {

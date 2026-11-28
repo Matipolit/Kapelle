@@ -721,3 +721,55 @@ impl Dial for Older {
         })
     }
 }
+
+/// Reaches the PC through `inner` as the machine whose ssh destination is `pc`, as a PC whose
+/// Kapelle speaks another protocol: its hello says the next one.
+pub struct Newer {
+    inner: Arc<dyn Dial>,
+}
+
+impl Newer {
+    pub fn new(inner: Arc<dyn Dial>) -> Arc<Newer> {
+        Arc::new(Newer { inner })
+    }
+
+    pub fn dialer(self: &Arc<Newer>) -> Dialer {
+        let newer = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(newer.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for Newer {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let dialing = self.inner.dial();
+        Box::pin(async move {
+            let (mut from_pc, mut to_pc) = dialing.await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut far_read, mut far_write) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut far_read, &mut to_pc).await;
+            });
+            tokio::spawn(async move {
+                let mut hello = true;
+                while let Ok(Some(body)) = read_frame(&mut from_pc).await {
+                    let body = match decode::<Hello>(&body) {
+                        Ok(Decoded::Message(theirs)) if hello => encode(&Hello { protocol: PROTOCOL_VERSION + 1, ..theirs }),
+                        _ => body,
+                    };
+                    hello = false;
+                    if write_frame(&mut far_write, &body).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut far_write).await;
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
+}

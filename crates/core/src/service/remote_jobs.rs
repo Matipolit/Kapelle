@@ -397,6 +397,42 @@ impl Service {
         }
     }
 
+    /// Another computer answers as the machine named `machine` now: the jobs there, the notes of
+    /// them, their output watched and the commands waited for from before a restart lived on the
+    /// one before, and nothing more will be heard of them.
+    pub(super) fn forget_jobs_on(&mut self, machine: &str) {
+        let there = |thread: &Id| self.machine_of(*thread).as_deref() == Some(machine);
+        let owed: Vec<Id> = self.remote_jobs.owed_calls.keys().copied().filter(there).collect();
+        let jobs = &mut self.remote_jobs;
+        let mut threads: HashSet<Id> = HashSet::new();
+        jobs.running.retain(|job, running| {
+            let gone = running.machine == machine;
+            if gone {
+                log::info!("remote: job {job} of thread {} was on the computer {machine} was before, so it is dropped", running.thread);
+                threads.insert(running.thread);
+            }
+            !gone
+        });
+        jobs.notes.retain(|thread, note| {
+            let gone = note.machine == machine;
+            if gone {
+                log::info!("remote: the note of thread {thread} was of jobs on the computer {machine} was before, so it is dropped");
+                threads.insert(*thread);
+            }
+            !gone
+        });
+        jobs.watched.retain(|_, watch| watch.machine != machine);
+        jobs.listings.remove(machine);
+        for thread in owed {
+            log::info!("remote: the commands thread {thread} waited for were on the computer {machine} was before, so they are dropped");
+            self.remote_jobs.owed_calls.remove(&thread);
+            self.change_thread(thread, |known| known.pc_calls.clear());
+        }
+        for thread in threads {
+            self.count_jobs(thread);
+        }
+    }
+
     // ---- Notes
 
     /// `thread` is to be told that `info` ended on the machine named `machine`: in a note with the

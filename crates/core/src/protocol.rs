@@ -121,6 +121,11 @@ pub enum Command {
     },
     /// Refused while it has projects.
     RemoveMachine { name: String },
+    /// The machine named `name`, refused because another computer than
+    /// before answered there (`MachineView::other_id_answered`), is that
+    /// computer from now on: its projects move to it, and it is dialed
+    /// again. Refused otherwise.
+    AcceptMachine { name: String },
     /// Asks the machine named `name` what it is, through its link:
     /// `Event::MachineTested`.
     TestMachine { name: String },
@@ -312,6 +317,10 @@ pub struct MachineView {
     /// jobs): they run on there if Kapelle quits.
     #[serde(default)]
     pub calls_running: u32,
+    /// It is refused because another computer than before answered there,
+    /// which `AcceptMachine` takes it to be.
+    #[serde(default)]
+    pub other_id_answered: bool,
 }
 
 /// What a machine said of itself when it was tested.
@@ -410,6 +419,7 @@ mod tests {
             Command::AddMachine { name: "PC".into(), ssh: "me@pc.lan".into(), data: Some("dev".into()) },
             Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: None },
             Command::RemoveMachine { name: "PC".into() },
+            Command::AcceptMachine { name: "PC".into() },
             Command::TestMachine { name: "PC".into() },
             Command::ListFolders { request: id(), machine: "PC".into(), path: String::new() },
             Command::StopJob { thread: id(), job: id() },
@@ -421,7 +431,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 41);
+        assert_eq!(names.len(), 42);
         commands.iter().for_each(round_trip);
     }
 
@@ -567,6 +577,7 @@ mod tests {
                         refused: false,
                         lingering: Some(false),
                         calls_running: 1,
+                        other_id_answered: false,
                     },
                     MachineView {
                         name: "Lab".into(),
@@ -581,6 +592,7 @@ mod tests {
                         refused: true,
                         lingering: None,
                         calls_running: 0,
+                        other_id_answered: true,
                     },
                 ],
             },
@@ -645,7 +657,7 @@ mod tests {
             {"name": "PC", "id": null, "connected": false, "since": 5, "reason": null, "jobsRunning": 0}
         ]}))
         .unwrap();
-        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0 };
+        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0, other_id_answered: false };
         assert_eq!(machines, Event::Machines { machines: vec![shown] });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addMachine", "name": "PC", "ssh": "pc"})).unwrap();
         assert_eq!(add, Command::AddMachine { name: "PC".into(), ssh: "pc".into(), data: None });

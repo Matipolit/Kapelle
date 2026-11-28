@@ -1635,6 +1635,7 @@ mod tests {
             refused: false,
             lingering: None,
             calls_running: 0,
+            other_id_answered: false,
         }
     }
 
