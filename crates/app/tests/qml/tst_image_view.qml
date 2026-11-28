@@ -70,6 +70,14 @@ Item {
             compare(view.fitted, true)
         }
 
+        // A picture that can't be decoded (cut short as it is written) says so.
+        function test_a_broken_picture_fails() {
+            view.show(Qt.resolvedUrl("data/broken.png"), true)
+            tryVerify(() => view.failed)
+            view.show(wide, false)
+            tryVerify(() => !view.failed)
+        }
+
         function test_ctrl_wheel_zooms_at_the_pointer() {
             view.actualSize()
             const was = view.zoom

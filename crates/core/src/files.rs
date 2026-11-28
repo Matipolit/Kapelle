@@ -246,23 +246,21 @@ pub fn read(path: &Path) -> FileBody {
 }
 
 /// A file's bytes, read here or on another machine, as `read` shows them; `size` is the file's
-/// size. A file named as an image is one, or isn't shown; any other is text, or an image if its
-/// bytes begin as one does.
+/// size. A file named as an image is one, or isn't shown; any other is text, or else an image if
+/// its bytes begin as one does (text may begin so too: `BMI,age`).
 pub fn file_body(path: &Path, bytes: Vec<u8>, size: u64) -> FileBody {
     let size = size.max(bytes.len() as u64);
     if size > read_limit(path) {
         return FileBody::TooLarge { bytes: size };
     }
-    if let Some(kind) = image_type(path, &bytes) {
-        return FileBody::Image { url: data_url(kind, &bytes) };
-    }
+    let image = |bytes: &[u8]| image_type(path, bytes).map(|kind| FileBody::Image { url: data_url(kind, bytes) });
     if is_image_name(path) {
-        return FileBody::NotImage;
+        return image(&bytes).unwrap_or(FileBody::NotImage);
     }
-    if bytes.contains(&0) {
-        return FileBody::NotText;
+    if !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok() {
+        return String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text });
     }
-    String::from_utf8(bytes).map_or(FileBody::NotText, |text| FileBody::Text { text })
+    image(&bytes).unwrap_or(FileBody::NotText)
 }
 
 /// The path as it is shown and quoted: within the project where it is in it.
@@ -447,6 +445,13 @@ mod tests {
         assert!(matches!(file_body(Path::new("a.svg"), svg.clone(), 41), FileBody::Image { url } if url.starts_with("data:image/svg+xml;base64,")));
         // Without its name an SVG is text.
         assert!(matches!(file_body(Path::new("a.xml"), svg, 41), FileBody::Text { .. }));
+    }
+
+    #[test]
+    fn text_that_begins_as_an_image_does_is_text() {
+        // `BM` begins a bitmap, and many a line.
+        assert_eq!(file_body(Path::new("notes.txt"), b"BMW\n".to_vec(), 4), FileBody::Text { text: "BMW\n".into() });
+        assert_eq!(file_body(Path::new("bmi.csv"), b"BMI,age\n".to_vec(), 8), FileBody::Text { text: "BMI,age\n".into() });
     }
 
     #[test]

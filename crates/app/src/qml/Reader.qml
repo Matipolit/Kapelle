@@ -118,7 +118,7 @@ Kirigami.Page {
         },
         Kirigami.Action {
             // Fitted at its own size, there is nothing to toggle.
-            visible: page.isImage && !(picture.fitted && picture.zoom === 1)
+            visible: page.isImage && !picture.failed && !(picture.fitted && picture.zoom === 1)
             text: picture.fitted ? "Actual size" : "Fit"
             icon.name: picture.fitted ? "zoom-original" : "zoom-fit-best"
             onTriggered: picture.fitted ? picture.actualSize() : picture.fit()
@@ -336,9 +336,9 @@ Kirigami.Page {
     Kirigami.PlaceholderMessage {
         anchors.centerIn: parent
         width: parent.width - Kirigami.Units.gridUnit * 4
-        visible: !page.isText && !page.isImage && page.session.readerState !== ""
+        visible: !page.isText && (!page.isImage || picture.failed) && page.session.readerState !== ""
         icon.name: page.session.readerState === "missing" ? "document-close" : "document-preview"
-        text: ({
+        text: page.isImage ? "This isn't an image Kapelle can show" : ({
             "missing": "There is no such file",
             "notText": "This isn't a text file",
             "notImage": "This isn't an image Kapelle can show",

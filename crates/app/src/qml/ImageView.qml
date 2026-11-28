@@ -21,6 +21,9 @@ Item {
     readonly property real fitZoom: imageSize.width > 0 && imageSize.height > 0 ? Math.min(1, width / imageSize.width, height / imageSize.height) : 1
     // The picture's scale: 1 is its own size.
     readonly property real zoom: fitted ? fitZoom : chosen
+    // The picture couldn't be decoded: cut short as it is written, or a
+    // kind Qt can't read.
+    readonly property bool failed: picture.status === Image.Error
 
     // Where the view was, for a picture shown again to come back to.
     property bool keeping: false
@@ -94,6 +97,7 @@ Item {
         Image {
             id: picture
 
+            visible: !view.failed
             // Centred while smaller than the view.
             x: Math.max(0, (flick.width - width) / 2)
             y: Math.max(0, (flick.height - height) / 2)
