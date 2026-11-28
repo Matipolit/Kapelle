@@ -17,6 +17,12 @@ import org.kde.kirigami as Kirigami
 Kirigami.WheelHandler {
     id: handler
 
+    // With it, Ctrl and the wheel zoom instead of scrolling by pages: `zoomed`
+    // says by how many notches (up is in) and where, in the view.
+    property bool zooms: false
+
+    signal zoomed(real notches, point at)
+
     // Wheel events come to `onWheel` and are scrolled here, not by Kirigami.
     scrollFlickableTarget: false
 
@@ -71,6 +77,13 @@ Kirigami.WheelHandler {
         wheel.accepted = true
         if (!target)
             return
+        if (zooms && (wheel.modifiers & Qt.ControlModifier)) {
+            // A touchpad has no notches: about a notch to every 120 pixels.
+            const notches = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y / 120 : wheel.pixelDelta.y / 120
+            if (notches !== 0)
+                zoomed(notches, Qt.point(wheel.x, wheel.y))
+            return
+        }
         let angle = wheel.angleDelta
         let pixels = wheel.pixelDelta
         if (wheel.modifiers & Qt.AltModifier) {

@@ -5,14 +5,12 @@ import kapelle
 
 // An image that the agent showed with Markdown, on its project's machine.
 // The service reads it; until then, and when it can't be shown, a line
-// says so.
+// says so. A click opens it in the reader.
 ChatRow {
     id: row
 
     property string url: ""
     property string problem: ""
-    // The file to open in another app; "" when it can't be, as on another machine.
-    property string path: ""
     // Never taller than about this, never larger than it is.
     readonly property real maxHeight: Kirigami.Units.gridUnit * 24
 
@@ -20,7 +18,6 @@ ChatRow {
         const known = Backend.image(row.text)
         row.url = known.url ?? ""
         row.problem = known.problem ?? ""
-        row.path = Backend.imagePath(row.text)
     }
 
     Component.onCompleted: load()
@@ -51,12 +48,11 @@ ChatRow {
 
         HoverHandler {
             id: hover
-            cursorShape: row.path !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+            cursorShape: Qt.PointingHandCursor
         }
 
         TapHandler {
-            enabled: row.path !== ""
-            onTapped: Qt.openUrlExternally("file://" + encodeURI(row.path))
+            onTapped: Backend.openFile(row.text)
         }
 
         QQC2.ToolTip.text: row.title !== "" ? row.title : row.text
