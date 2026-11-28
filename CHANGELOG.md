@@ -3,6 +3,18 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.2 — 2026-11-28
+
+- Projects on another machine, plan 3: the window for them. Settings →
+  Machines adds, tests and reconnects a PC; Add project → On PC… picks a
+  folder from a list the PC serves; a PC that is away is marked in the
+  sidebar and the thread, with Reconnect; a thread's jobs on the PC have
+  rows with their output and Stop; the reader opens files on the PC.
+- A thread's PC jobs and notes outlive a restart of Kapelle, links close
+  when nothing uses them, and quitting says what keeps running on a PC.
+- A PC refused because another computer answered can be taken as that
+  one ("Use this computer"); `--add-project … --in <profile>`.
+
 ## 0.5.1 — 2026-11-27
 
 - `kapelle --add-project PC:/home/me/proj` adds a project on another
