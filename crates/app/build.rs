@@ -14,6 +14,12 @@ fn main() {
         println!("cargo::rerun-if-changed=src/activities.{ext}");
     }
     println!("cargo::rerun-if-changed=src/app_icon.h");
+    // The packages name the Qt Declarative they are built against here, so
+    // that a new Qt compiles the QML and the C++ again. Watching Qt's files
+    // wouldn't: an update keeps the dates they were packaged on, older than
+    // the last build. A plain `cargo build` after a Qt update needs
+    // `touch crates/app/build.rs`.
+    println!("cargo::rerun-if-env-changed=KAPELLE_QT_VERSION");
     let qt = QtInstallation::default();
     // The activity watcher is a QObject for its slot (a D-Bus signal is
     // delivered to one): moc makes its meta-object.
