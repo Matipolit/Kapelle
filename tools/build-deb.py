@@ -42,7 +42,9 @@ def main():
     arch = output(["dpkg", "--print-architecture"])
     qt_qml_version = output(["pkg-config", "--modversion", "Qt6Qml"])
     target = Path(metadata["target_directory"])
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, check=True)
+    # Named to build.rs, so that a new Qt compiles the QML again.
+    cargo_environment = dict(os.environ, KAPELLE_QT_VERSION=qt_qml_version)
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, env=cargo_environment, check=True)
 
     os.umask(0o022)
     destination = target / "debian" / f"kapelle_{version}_{arch}.deb"
