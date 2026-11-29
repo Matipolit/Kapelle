@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.4 — 2026-11-29
+
+- The packages are built anew against a new Qt: after a Qt update,
+  `tools/build-arch.py` and `tools/build-deb.py` compile the QML and the
+  C++ again instead of packing what the old Qt made.
+
 ## 0.5.3 — 2026-11-28
 
 - The reader shows image files as pictures, on this computer and on a PC
