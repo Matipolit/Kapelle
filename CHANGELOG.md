@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.5 — 2026-11-30
+
+- Kapelle tells Claude Code it runs in Kapelle (`CLAUDE_CODE_ENTRYPOINT`):
+  named `sdk-cli`, its runs counted about twice as much against the
+  5-hour limit as the same work in Claude Code's own terminal.
+
 ## 0.5.4 — 2026-11-29
 
 - The packages are built anew against a new Qt: after a Qt update,
