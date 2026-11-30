@@ -296,8 +296,12 @@ ColumnLayout {
                                     implicitHeight: Kirigami.Units.iconSizes.small
                                 }
 
+                                // It takes the row's spare width: with nothing
+                                // else to grow, the layout would spread it
+                                // between every item instead.
                                 QQC2.Label {
                                     textFormat: Text.PlainText
+                                    Layout.fillWidth: true
                                     Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6)
                                     Layout.minimumWidth: Layout.preferredWidth
                                     text: projectRow.machine
