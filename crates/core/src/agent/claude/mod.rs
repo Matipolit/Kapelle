@@ -65,10 +65,14 @@ impl ClaudeAdapter {
         self
     }
 
-    /// The program with its three pipes, not started yet.
+    /// The program with its three pipes, not started yet. It's told it runs
+    /// in Kapelle: Claude Code otherwise names a `-p` run `sdk-cli`, and
+    /// those count twice as much against the 5-hour limit as the same work
+    /// in its own terminal (measured 2026-11-30, Claude Code 2.1.332).
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command
+            .env("CLAUDE_CODE_ENTRYPOINT", "kapelle")
             .envs(self.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
