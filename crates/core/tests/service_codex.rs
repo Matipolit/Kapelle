@@ -126,7 +126,94 @@ fn imported_codex_chat_carries_on() {
     h.wait_thread(thread.id, |v| v.state == ThreadState::Working);
     h.wait_thread(thread.id, |v| v.state == ThreadState::Active);
     let forked = sent(&h.codex_log(), "thread/fork");
+    assert_eq!(forked.len(), 1, "{forked:?}");
     assert_eq!(forked[0]["params"]["threadId"], "thr-7");
     let stored = h.thread(thread.id);
     assert_eq!((stored.session.as_deref(), stored.fork_session), (Some("thr-1"), false));
+}
+
+/// Waits for a turn on Claude.
+fn claude_turn(h: &Harness, thread: Id, text: &str) {
+    h.send(send(thread, h.project(), text));
+    h.wait_thread(thread, |v| v.state == ThreadState::Working);
+    h.wait_thread(thread, |v| v.state == ThreadState::Active);
+}
+
+fn notices(h: &Harness, thread: Id) -> Vec<String> {
+    items(h, thread)
+        .into_iter()
+        .filter_map(|item| match item.body {
+            ItemBody::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn switching_to_codex_hands_the_history() {
+    let h = Harness::with_codex("turn", "service");
+    let t = Id::new();
+    claude_turn(&h, t, "hello");
+    h.send(Command::SetThreadOptions { thread: t, model: codex_model(), permission_mode: PermissionMode::FullAccess });
+    turn(&h, t, "more");
+    let text = sent(&h.codex_log(), "turn/start")[0]["params"]["input"][0]["text"].as_str().unwrap().to_string();
+    assert!(text.starts_with("<thread-history>") && text.contains("User: hello\n\nClaude: one") && text.ends_with("more"), "{text}");
+    // A new Codex thread, not a resumed one.
+    assert!(sent(&h.codex_log(), "thread/resume").is_empty());
+    assert!(notices(&h, t).contains(&"Codex took over from Claude and was given the thread's history.".to_string()), "{:?}", notices(&h, t));
+    let stored = h.thread(t);
+    assert_eq!((stored.provider.as_str(), stored.session.as_deref()), ("codex", Some("thr-1")));
+    assert_eq!(stored.switched.len(), 1);
+    assert!(stored.switched[0].handed && stored.switched[0].from == "claude");
+}
+
+#[test]
+fn switching_twice_labels_each_speaker() {
+    let h = Harness::with_codex("turn", "service");
+    let t = Id::new();
+    claude_turn(&h, t, "hello");
+    h.send(Command::SetThreadOptions { thread: t, model: codex_model(), permission_mode: PermissionMode::FullAccess });
+    turn(&h, t, "more");
+    h.send(Command::SetThreadOptions { thread: t, model: default_model(), permission_mode: PermissionMode::FullAccess });
+    claude_turn(&h, t, "back");
+    let texts = user_texts(&h.log());
+    let last = texts.last().unwrap();
+    let (claude, codex) = (last.find("Claude: one").unwrap_or_else(|| panic!("Claude: {texts:?}")), last.find("Codex: Changed the first line to done.").unwrap_or_else(|| panic!("Codex: {texts:?}")));
+    assert!(claude < codex && last.ends_with("back"), "{last}");
+    // A new Claude session: the first one missed what Codex did.
+    let argvs = session_argvs(&h.log());
+    assert_eq!(argvs.len(), 2);
+    assert!(!argvs[1].contains(&"--resume".to_string()), "{argvs:?}");
+    assert!(notices(&h, t).contains(&"Claude took over from Codex and was given the thread's history.".to_string()));
+}
+
+#[test]
+fn accept_edits_becomes_ask_on_codex() {
+    let h = Harness::with_codex("turn", "service");
+    let t = Id::new();
+    h.send(Command::Send { thread: t, project: h.project(), text: "hello".into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    h.send(Command::SetThreadOptions { thread: t, model: codex_model(), permission_mode: PermissionMode::AcceptEdits });
+    h.send(Command::Send { thread: t, project: h.project(), text: "more".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(h.thread(t).permission_mode, PermissionMode::Ask);
+    assert_eq!(sent(&h.codex_log(), "thread/start")[0]["params"]["approvalPolicy"], "untrusted");
+    // A new thread on Codex in it, too.
+    let fresh = Id::new();
+    h.send(Command::Send { thread: fresh, project: h.project(), text: "hi".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.wait_thread(fresh, |v| v.state == ThreadState::Active);
+    assert_eq!(h.thread(fresh).permission_mode, PermissionMode::Ask);
+}
+
+#[test]
+fn a_lost_codex_thread_says_codex() {
+    let h = Harness::with_codex("turn", "service_missing");
+    let t = Id::new();
+    turn(&h, t, "first");
+    // Its session is closed for being idle; the next resumes, and Codex no longer has it.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    turn(&h, t, "second");
+    assert_eq!(sent(&h.codex_log(), "thread/resume").len(), 1);
+    assert!(notices(&h, t).contains(&"Codex no longer had this conversation; Kapelle gave the agent the thread's history.".to_string()), "{:?}", notices(&h, t));
 }
