@@ -154,16 +154,20 @@ fn the_same_options_do_not_restart() {
 }
 
 #[test]
-fn another_provider_is_refused_once_a_thread_has_a_session() {
+fn another_provider_takes_the_thread_over() {
     let h = Harness::new("turn");
     let t = Id::new();
     h.send(send(t, h.project(), "a"));
     h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert!(h.thread(t).session.is_some());
     let other = ModelChoice { provider: "codex".into(), model: "gpt".into(), options: Default::default() };
-    h.send(Command::SetThreadOptions { thread: t, model: other, permission_mode: PermissionMode::Ask });
+    h.send(Command::SetThreadOptions { thread: t, model: other.clone(), permission_mode: PermissionMode::Ask });
     h.send(Command::RenameThread { thread: t, title: "after".into() });
     let view = titled(&h, t, "after");
-    assert_eq!((view.thread.provider.as_str(), view.thread.model, view.thread.permission_mode), ("claude", default_model(), PermissionMode::FullAccess));
+    assert_eq!((view.thread.provider.as_str(), view.thread.model, view.thread.permission_mode), ("codex", other, PermissionMode::Ask));
+    // Claude's conversation is left; the next agent starts its own.
+    assert_eq!((view.thread.session, view.thread.switched.len()), (None, 1));
+    assert_eq!(view.thread.switched[0].from, "claude");
 }
 
 #[test]
