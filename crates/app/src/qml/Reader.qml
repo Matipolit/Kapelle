@@ -109,7 +109,16 @@ Kirigami.Page {
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
 
-    actions: [
+    // Kirigami makes the page's header, with a button for each action, anew
+    // every time the page is put somewhere: four times over as it is pushed.
+    // A header that goes before its buttons are made complains ("Could not
+    // create delegate for ToolBarLayout"), so the actions come once the
+    // header stays, as the page starts to show.
+    property bool settled: false
+    QQC2.StackView.onActivating: settled = true
+    actions: settled ? pageActions : []
+
+    readonly property list<Kirigami.Action> pageActions: [
         Kirigami.Action {
             visible: page.markdown
             text: page.source ? "Rendered" : "Source"

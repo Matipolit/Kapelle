@@ -392,7 +392,7 @@ ColumnLayout {
         QQC2.TextArea {
             id: area
 
-            placeholderText: "Message, in Markdown… (/ for commands)"
+            placeholderText: "Write in Markdown (/ for commands)"
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
             font: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: root.pointSize })
