@@ -188,7 +188,8 @@ void ComposerStyle::attach(QTextDocument *document)
         return;
     connect(document, &QTextDocument::contentsChange, this, &ComposerStyle::restyleChanged);
     parse(0, 0, 1);
-    m_cursorLine = -1;
+    m_cursorBlock = -1;
+    m_cursorSegment = 0;
     setCursorPosition(m_cursorPosition);
     restyleAll();
 }
@@ -199,19 +200,24 @@ void ComposerStyle::setCursorPosition(int position)
     QTextDocument *document = this->document();
     if (!document)
         return;
-    int line = -1;
+    QTextBlock entered;
+    int segment = 0;
     if (position >= 0) {
-        const QTextBlock block = document->findBlock(position);
-        line = block.isValid() ? block.blockNumber() : document->lastBlock().blockNumber();
+        entered = document->findBlock(position);
+        if (!entered.isValid())
+            entered = document->lastBlock();
+        segment = entered.text().left(position - entered.position()).count(QChar::LineSeparator);
     }
-    if (line == m_cursorLine)
+    const int line = entered.isValid() ? entered.blockNumber() : -1;
+    if (line == m_cursorBlock && segment == m_cursorSegment)
         return;
-    const QTextBlock left = document->findBlockByNumber(m_cursorLine);
-    m_cursorLine = line;
+    const QTextBlock left = document->findBlockByNumber(m_cursorBlock);
+    m_cursorBlock = line;
+    m_cursorSegment = segment;
     QScopedValueRollback<bool> restyling(m_restyling, true);
     if (left.isValid())
         rehighlightBlock(left);
-    if (const QTextBlock entered = document->findBlockByNumber(line); entered.isValid())
+    if (entered.isValid() && entered != left)
         rehighlightBlock(entered);
 }
 
@@ -309,10 +315,23 @@ void ComposerStyle::highlightBlock(const QString &text)
         timer.start();
     const QTextBlock block = currentBlock();
     const int position = block.position();
-    const bool revealed = block.blockNumber() == m_cursorLine;
+    // Where the cursor's line is in this paragraph, if it is here. A run
+    // never crosses a line separator: Rust reads them as line ends.
+    int shown_from = -1;
+    int shown_to = -2;
+    if (block.blockNumber() == m_cursorBlock) {
+        shown_from = 0;
+        for (int segment = 0; segment < m_cursorSegment && shown_from >= 0; ++segment) {
+            const int separator = text.indexOf(QChar::LineSeparator, shown_from);
+            shown_from = separator < 0 ? -1 : separator + 1;
+        }
+        const int separator = shown_from < 0 ? -1 : text.indexOf(QChar::LineSeparator, shown_from);
+        shown_to = separator < 0 ? text.size() : separator;
+    }
     for (auto run = firstRunIn(block); run != m_runs.cend() && run->start < position + text.size(); ++run) {
         const int start = run->start - position;
         const int end = std::min(run->end - position, int(text.size()));
+        const bool revealed = shown_from >= 0 && start >= shown_from && start <= shown_to;
         if (!(run->flags & style::symbol) || revealed) {
             setFormat(start, end - start, format(run->flags, revealed));
             continue;
@@ -395,7 +414,7 @@ void register_composer_style()
     qmlRegisterType<ComposerStyle>("kapelle.compose", 1, 0, "ComposerStyle");
 }
 
-rust::Vec<double> probe_widths(rust::Str text, std::int32_t cursor_line, double point_size, std::int32_t at, std::int32_t remove, rust::Str insert, double resize)
+rust::Vec<double> probe_widths(rust::Str text, std::int32_t cursor, double point_size, std::int32_t at, std::int32_t remove, rust::Str insert, double resize)
 {
     if (!QCoreApplication::instance()) {
         if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
@@ -416,15 +435,15 @@ rust::Vec<double> probe_widths(rust::Str text, std::int32_t cursor_line, double 
     style.setFont(font);
     style.attach(&document);
     document.setPlainText(QString::fromUtf8(text.data(), qsizetype(text.size())));
-    style.setCursorPosition(cursor_line < 0 ? -1 : document.findBlockByNumber(cursor_line).position());
-    QTextCursor cursor(&document);
-    cursor.setPosition(at);
+    style.setCursorPosition(cursor);
+    QTextCursor editing(&document);
+    editing.setPosition(at);
     if (remove > 0) {
-        cursor.setPosition(at + remove, QTextCursor::KeepAnchor);
-        cursor.removeSelectedText();
+        editing.setPosition(at + remove, QTextCursor::KeepAnchor);
+        editing.removeSelectedText();
     }
     if (!insert.empty())
-        cursor.insertText(QString::fromUtf8(insert.data(), qsizetype(insert.size())));
+        editing.insertText(QString::fromUtf8(insert.data(), qsizetype(insert.size())));
     if (resize > 0) {
         font.setPointSizeF(resize);
         document.setDefaultFont(font);
@@ -435,7 +454,8 @@ rust::Vec<double> probe_widths(rust::Str text, std::int32_t cursor_line, double 
     rust::Vec<double> widths;
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         const QTextLayout *layout = block.layout();
-        widths.push_back(layout && layout->lineCount() > 0 ? layout->lineAt(0).naturalTextWidth() : 0.0);
+        for (int line = 0; layout && line < layout->lineCount(); ++line)
+            widths.push_back(layout->lineAt(line).naturalTextWidth());
     }
     return widths;
 }
