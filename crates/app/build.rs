@@ -1,6 +1,7 @@
 //! Builds Kapelle's little C++, against the same Qt as qtbridge: handing Qt
 //! the QML compiled ahead of time (`src/qml_cache.cpp`; the compiling is done
-//! here too), and reading images off the clipboard (`src/clipboard.cpp`).
+//! here too), reading images off the clipboard (`src/clipboard.cpp`), and
+//! drawing the composer's Markdown (`src/composer_style.cpp`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,7 +13,9 @@ fn main() {
         println!("cargo::rerun-if-changed=src/qml_cache.{ext}");
         println!("cargo::rerun-if-changed=src/clipboard.{ext}");
         println!("cargo::rerun-if-changed=src/activities.{ext}");
+        println!("cargo::rerun-if-changed=src/composer_style.{ext}");
     }
+    println!("cargo::rerun-if-changed=src/composer_highlighter.h");
     println!("cargo::rerun-if-changed=src/app_icon.h");
     // The packages name the Qt Declarative they are built against here, so
     // that a new Qt compiles the QML and the C++ again. Watching Qt's files
@@ -22,14 +25,22 @@ fn main() {
     println!("cargo::rerun-if-env-changed=KAPELLE_QT_VERSION");
     let qt = QtInstallation::default();
     // The activity watcher is a QObject for its slot (a D-Bus signal is
-    // delivered to one): moc makes its meta-object.
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    // delivered to one), and the composer's highlighter has properties for
+    // QML: moc makes their meta-objects. moc includes the header by a path
+    // relative to its output; both paths are the real ones, so that a
+    // worktree whose `target` is a link to another checkout's still includes
+    // its own header.
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap()).canonicalize().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").canonicalize().unwrap();
     let moc = out_dir.join("moc_activities_watcher.cpp");
-    qt.run_moc(Path::new("src/activities_watcher.h"), &moc);
-    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs", "src/clipboard.rs", "src/activities.rs"]);
+    qt.run_moc(&src.join("activities_watcher.h"), &moc);
+    let highlighter_moc = out_dir.join("moc_composer_highlighter.cpp");
+    qt.run_moc(&src.join("composer_highlighter.h"), &highlighter_moc);
+    let mut build = cxx_build::bridges(["src/main.rs", "src/qml_cache.rs", "src/clipboard.rs", "src/activities.rs", "src/composer_style.rs"]);
     build.std("c++17").file("src/qml_cache.cpp").file("src/clipboard.cpp").file("src/activities.cpp").file(&moc);
+    build.file("src/composer_style.cpp").file(&highlighter_moc);
     qt.configure_builder(&mut build);
-    let modules = vec!["Core", "Gui", "Qml", "DBus"];
+    let modules = vec!["Core", "Gui", "Qml", "Quick", "DBus"];
     for dir in qt.include_dirs(modules.iter(), false) {
         build.include(dir);
     }
