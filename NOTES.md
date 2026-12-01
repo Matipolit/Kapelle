@@ -148,6 +148,26 @@ went wrong on the way and what to watch for.
   table is in `rows/Highlighter.qml`.
 - The QML module is all that is used; no KDE headers are needed to build.
 
+## Composer styling (2026-12-01)
+
+- The composer's Markdown is drawn by `ComposerStyle`
+  (`crates/app/src/composer_highlighter.h`), a `QSyntaxHighlighter` styled
+  by `kapelle_core::composer_style`. A symbol is hidden by a letter spacing
+  of `QFont::AbsoluteSpacing` and minus its own advance, measured in the
+  font it is drawn in (a heading's, code's), plus a transparent colour.
+  `QFont::PercentageSpacing` at 0 doesn't hide anything: the characters
+  keep their width.
+- On an edit, its `parse` is connected to `contentsChange` before
+  `QSyntaxHighlighter::setDocument` (so the base class styles the edited
+  line with the new runs) and `restyleChanged` after (for other lines whose
+  runs changed, such as below a fence just opened).
+- A `QTextDocument` signals no `contentsChange` until it has a layout: a
+  test document needs `documentLayout()` called first, or its edits
+  arrive as one.
+- moc includes the header by a path relative to its output; `build.rs`
+  gives it real paths, or a worktree whose `target` links to another
+  checkout's includes that checkout's header.
+
 ## Tests
 
 - QML units are tested with Qt's `qmltestrunner`: `tools/qml-tests.sh`
