@@ -78,7 +78,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
             2 if round % 2 == 1 => (None, ItemBody::AssistantMessage { text: "Let me look at how pages are requested first.".into(), streaming: false }),
             1 => (None, ItemBody::Reasoning { text: "The list is paged; a page arriving above the viewport would move everything below it.".into(), streaming: false }),
             2 => (None, tool(ToolKind::Command, "cargo test -p kapelle-core view", "{\n  \"command\": \"cargo test -p kapelle-core view\"\n}", &lines(100), None)),
-            3 => (None, tool(ToolKind::FileChange, "crates/core/src/view.rs", "{\n  \"file_path\": \"crates/core/src/view.rs\"\n}", "The file has been updated.", Some((12, 3)))),
+            3 => (None, tool(ToolKind::FileChange, "crates/core/src/view.rs", "{\n  \"file_path\": \"crates/core/src/view.rs\",\n  \"old_string\": \"fn head(output: &str) -> (String, u32) {\\n    let total = output.lines().count();\\n    if total <= 40 {\",\n  \"new_string\": \"/// The first `OUTPUT_LINES` lines, and how many more there are: a long comment line here wraps in a narrow window, so its tint has to cover every row it takes.\\nfn head(output: &str) -> (String, u32) {\\n    let total = output.lines().count();\\n    if total <= OUTPUT_LINES {\",\n  \"replace_all\": false\n}", "The file has been updated.", Some((2, 1)))),
             6 => (None, match round % 4 {
                 0 => ItemBody::Question {
                     request: format!("demo-{n}"),
