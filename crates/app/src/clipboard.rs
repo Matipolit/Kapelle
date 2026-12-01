@@ -1,6 +1,7 @@
 //! An image on the clipboard, ready to go with a message: scaled down to
 //! what Claude looks at and encoded small enough for it to take
-//! (`clipboard.cpp`, with Qt's image classes).
+//! (`clipboard.cpp`, with Qt's image classes). And text selected in the
+//! chat, for the middle button to paste.
 
 // `encode_rgba` and `image_from_offer` are there for the tests.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -12,6 +13,9 @@ mod ffi {
         /// The clipboard's image, encoded; empty when it holds none.
         /// `media_type` is set to the encoding's.
         fn clipboard_image(media_type: &mut String) -> Vec<u8>;
+        /// Puts `text` where the middle button pastes from, on a system
+        /// that has such a place (X11's and Wayland's primary selection).
+        fn set_selection_text(text: &str);
         /// `pixels` (RGBA, `width` × `height`) encoded as `clipboard_image`
         /// encodes.
         fn encode_rgba(width: u32, height: u32, pixels: &[u8], media_type: &mut String) -> Vec<u8>;
@@ -37,6 +41,12 @@ pub fn image() -> Option<Encoded> {
     let mut media_type = String::new();
     let bytes = ffi::clipboard_image(&mut media_type);
     (!bytes.is_empty()).then_some(Encoded { media_type, bytes })
+}
+
+/// Text selected with the mouse, for the middle button to paste. Needs
+/// the Qt application.
+pub fn set_selection(text: &str) {
+    ffi::set_selection_text(text);
 }
 
 #[cfg(test)]

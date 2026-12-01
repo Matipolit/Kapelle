@@ -16,6 +16,8 @@ ChatRow {
 
     signal copyRequested(string text)
 
+    selectable: code
+
     QQC2.Frame {
         width: parent.width
         padding: 0
@@ -69,6 +71,9 @@ ChatRow {
                 TextEdit {
                     id: code
 
+                    // As wide as the frame at least: a selection can start
+                    // right of a short line.
+                    width: Math.max(implicitWidth, scroller.width)
                     padding: Kirigami.Units.largeSpacing
                     readOnly: true
                     selectByMouse: true
