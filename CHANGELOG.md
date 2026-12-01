@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.7 — 2026-12-01
+
+- Text in the chat is selected over its blocks: one drag takes a heading
+  and the text under it, code, and whole messages. Double and triple
+  clicks, drags by words and paragraphs, Shift and a click, Ctrl+C and the
+  middle button's paste work as in a text field.
+
 ## 0.5.6 — 2026-11-30
 
 - A project on another PC with a short title keeps its sidebar row
