@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.0 — 2026-12-01
+
+- Codex: threads on Codex's models beside Claude's, run on one shared
+  `codex app-server` (`--codex <path>` or `codexPath` for another one).
+  Imported T3 Codex chats carry on. Not in projects on another machine yet.
+- A thread's agent can be changed in the model picker at any time; the new
+  one is given the thread's history, each line named by who said it.
+
 ## 0.5.9 — 2026-12-01
 
 - An opened file change shows what it changed, the lines taken out red
