@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.1 — 2026-12-01
+
+- Agents are asked to read, search and edit files with their own tools,
+  which Kapelle shows (an edit as its diff), not with shell one-liners.
+
 ## 0.6.0 — 2026-12-01
 
 - Codex: threads on Codex's models beside Claude's, run on one shared
