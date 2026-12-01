@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
+use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::config::{Config, MachineConfig, Paths};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
@@ -36,7 +37,9 @@ Options:
                      side (default: \"default\")
   --claude <path>    The Claude Code program to run, for this start only
                      (default: the config's, or `claude` on PATH)
-  --headless         No window: only the part that runs the agents, until
+  --codex <path>     The Codex program to run, for this start only
+                     (default: the config's, or `codex` on PATH)
+  --headless        No window: only the part that runs the agents, until
                      it is told to stop (Ctrl+C, SIGTERM)
   --serve            What ssh runs on a PC for another computer's Kapelle:
                      connects it to this PC's Kapelle service, starting the
@@ -67,6 +70,7 @@ struct Args {
     /// `--data`: which data folder.
     data: String,
     claude: Option<PathBuf>,
+    codex: Option<PathBuf>,
     /// `--seed-demo [N]`: put a made-up project into the data and exit.
     seed_demo: Option<usize>,
     /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
@@ -96,7 +100,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -111,6 +115,7 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--claude" => args.claude = Some(value("--claude")?.into()),
+            "--codex" => args.codex = Some(value("--codex")?.into()),
             "--seed-demo" => {
                 let count = it.next_if(|next| next.parse::<usize>().is_ok()).and_then(|next| next.parse().ok());
                 args.seed_demo = Some(count.unwrap_or(40));
@@ -257,11 +262,15 @@ fn main() {
             std::process::exit(0);
         }
     };
-    let claude = args.claude.or_else(|| Config::load(&paths.config_file).claude_path).unwrap_or_else(|| "claude".into());
+    let config = Config::load(&paths.config_file);
+    let claude = args.claude.or_else(|| config.claude_path.clone()).unwrap_or_else(|| "claude".into());
+    let codex = args.codex.or_else(|| config.codex_path.clone()).unwrap_or_else(|| "codex".into());
+    // Codex's one process for all its threads lives as long as an idle agent does.
+    let codex = CodexAdapter::new(codex).idle(std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60));
     let ui_file = paths.config_file.with_file_name("ui.json");
     let service = ServiceConfig {
         paths,
-        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>],
+        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>],
         clock: Arc::new(SystemClock),
         timings: Timings::default(),
         t3_home: kapelle_core::t3::default_home(),
