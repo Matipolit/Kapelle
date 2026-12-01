@@ -31,7 +31,9 @@ fn main() {
     // worktree whose `target` is a link to another checkout's still includes
     // its own header.
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap()).canonicalize().unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").canonicalize().unwrap();
+    // Read as it runs, not built in: checkouts sharing a target directory
+    // share this script's build too.
+    let src = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src").canonicalize().unwrap();
     let moc = out_dir.join("moc_activities_watcher.cpp");
     qt.run_moc(&src.join("activities_watcher.h"), &moc);
     let highlighter_moc = out_dir.join("moc_composer_highlighter.cpp");
