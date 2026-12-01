@@ -24,8 +24,8 @@ async fn two_threads_on_one_process() {
     let log = dir.path().join("log");
     let adapter = fake_codex_adapter("two_threads", &log);
     let server = adapter.server().unwrap();
-    let (first, mut first_events) = server.open("thread/start", start(dir.path())).await.unwrap();
-    let (second, mut second_events) = adapter.server().unwrap().open("thread/start", start(dir.path())).await.unwrap();
+    let (first, mut first_events, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (second, mut second_events, _) = adapter.server().unwrap().open("thread/start", start(dir.path())).await.unwrap();
     assert_eq!((first["thread"]["id"].as_str(), second["thread"]["id"].as_str()), (Some("thr-1"), Some("thr-2")));
     assert_eq!(codex_processes(&log), 1);
     // Each hears only of its own thread.
@@ -62,8 +62,8 @@ async fn a_dead_server_ends_every_session() {
     let log = dir.path().join("log");
     let adapter = fake_codex_adapter("dies", &log);
     let server = adapter.server().unwrap();
-    let (_, mut first) = server.open("thread/start", start(dir.path())).await.unwrap();
-    let (_, mut second) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (_, mut first, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (_, mut second, _) = server.open("thread/start", start(dir.path())).await.unwrap();
     for events in [&mut first, &mut second] {
         match next(events).await {
             Some(FromServer::Gone { detail }) => assert!(detail.contains("boom"), "{detail}"),
@@ -85,8 +85,8 @@ async fn idle_server_closes() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let server = fake_codex_adapter("two_threads", &log).server().unwrap();
-    server.open("thread/start", start(dir.path())).await.unwrap();
-    server.drop_thread("thr-1");
+    let (_, _events, token) = server.open("thread/start", start(dir.path())).await.unwrap();
+    server.drop_thread("thr-1", token);
     tokio::time::sleep(CODEX_IDLE + GRACE).await;
     let entries = read_log(&log);
     assert!(entries.iter().any(|entry| entry["eof"] == true), "{entries:?}");
@@ -94,6 +94,55 @@ async fn idle_server_closes() {
     assert_eq!(lines.last().unwrap()["method"], "thread/unsubscribe");
     assert_eq!(lines.last().unwrap()["params"]["threadId"], "thr-1");
     assert!(!server.is_alive());
+}
+
+#[tokio::test]
+async fn a_dropped_session_leaves_the_next_on_its_thread() {
+    // A model change ends one session and resumes the same thread in the next.
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let server = fake_codex_adapter("two_threads", &log).server().unwrap();
+    let (_, mut old, old_token) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (_, mut new, _) = server.open("thread/resume", json!({ "threadId": "thr-1" })).await.unwrap();
+    server.drop_thread("thr-1", old_token);
+    match next(&mut new).await {
+        Some(FromServer::Notification { method, .. }) => assert_eq!(method, "thread/status/changed"),
+        other => panic!("{other:?}"),
+    }
+    // The old one hears nothing more, and Codex wasn't told to drop the thread.
+    while let Ok(message) = old.try_recv() {
+        assert!(matches!(message, FromServer::Notification { .. }), "{message:?}");
+    }
+    assert!(codex_requests(&log).iter().all(|request| request["method"] != "thread/unsubscribe"));
+}
+
+#[tokio::test]
+async fn a_codex_that_never_answers_is_given_up_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let adapter = fake_codex_adapter("silent", &log);
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(Duration::from_secs(3), adapter.server().unwrap().open("thread/start", start(dir.path())))
+        .await
+        .expect("it doesn't wait for ever")
+        .err()
+        .expect("it fails");
+    assert!(err.message.contains("didn't answer"), "{}", err.message);
+    assert!(started.elapsed() < CODEX_START_WAIT + GRACE * 4, "{:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn a_child_holding_stderr_doesnt_hold_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let server = fake_codex_adapter("dies_orphan", &log).server().unwrap();
+    let (_, mut events, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(Duration::from_millis(1500), events.recv()).await.expect("the end is told before the child ends") {
+        Some(FromServer::Gone { detail }) => assert!(detail.contains("boom"), "{detail}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_millis(1500));
 }
 
 #[tokio::test]

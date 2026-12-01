@@ -200,6 +200,104 @@ async fn a_session_ends_when_codex_dies() {
     }
 }
 
+/// Waits up to a second for the fake to have been sent `method`.
+async fn eventually_sent(log: &Path, method: &str) -> Vec<Value> {
+    for _ in 0..100 {
+        if !sent(log, method).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    sent(log, method)
+}
+
+#[tokio::test]
+async fn close_mid_turn_ends_the_turn_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("stop", &log).start(spec(dir.path()), tx).unwrap();
+    session.send(user("talk"));
+    collect(&mut rx, |event| matches!(event, AgentEvent::TextDelta { .. })).await;
+    session.send(SessionCommand::Close);
+    collect(&mut rx, exited).await;
+    eventually_sent(&log, "thread/unsubscribe").await;
+    let methods: Vec<String> = codex_requests(&log).iter().map(|request| request["method"].as_str().unwrap().to_string()).collect();
+    let interrupt = methods.iter().position(|method| method == "turn/interrupt").expect("the turn was interrupted");
+    let unsubscribe = methods.iter().position(|method| method == "thread/unsubscribe").unwrap();
+    assert!(interrupt < unsubscribe, "{methods:?}");
+}
+
+#[tokio::test]
+async fn a_turn_given_up_on_says_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("stop_late", &log).start(spec(dir.path()), tx).unwrap();
+    session.send(user("talk"));
+    collect(&mut rx, |event| matches!(event, AgentEvent::TextDelta { .. })).await;
+    session.send(SessionCommand::Stop);
+    let events = collect(&mut rx, finished).await;
+    assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped }));
+    // The fake goes on with the turn regardless: none of it comes through.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let mut late = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        late.push(event);
+    }
+    assert!(late.is_empty(), "{late:?}");
+}
+
+#[tokio::test]
+async fn close_while_opening_ends_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("resume_hangs", &log).start(SessionSpec { resume: Some("thr-9".into()), ..spec(dir.path()) }, tx).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.send(SessionCommand::Close);
+    let events = tokio::time::timeout(GRACE * 3, collect(&mut rx, exited)).await.expect("it ends without the resume's answer");
+    assert_eq!(events, [AgentEvent::Exited { detail: String::new() }]);
+}
+
+#[tokio::test]
+async fn stop_while_opening_ends_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("resume_hangs", &log).start(SessionSpec { resume: Some("thr-9".into()), ..spec(dir.path()) }, tx).unwrap();
+    session.send(user("carry on"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.send(SessionCommand::Stop);
+    let events = tokio::time::timeout(GRACE * 3, collect(&mut rx, finished)).await.expect("the turn ends without the resume's answer");
+    assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped }));
+    assert!(sent(&log, "turn/start").is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_request_is_refused_with_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("unknown_request", &log).start(spec(dir.path()), tx).unwrap();
+    session.send(user("go"));
+    let events = collect(&mut rx, finished).await;
+    assert!(events.iter().any(|event| matches!(event, AgentEvent::ItemStarted { body: ItemBody::Notice { .. }, .. })), "{events:?}");
+    let answer = codex_lines(&log).into_iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("answered");
+    assert!(answer.get("error").is_some() && answer.get("result").is_none(), "{answer}");
+}
+
+#[tokio::test]
+async fn codex_refuses_a_project_on_another_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, _rx) = unbounded_channel();
+    let remote = kapelle_core::agent::RemoteSession { tools: String::new(), mcp_config: String::new(), prompt: String::new() };
+    let err = fake_codex_adapter("turn", &log).start(SessionSpec { remote: Some(remote), ..spec(dir.path()) }, tx).err().expect("refused");
+    assert!(err.0.contains("another machine"), "{}", err.0);
+    assert_eq!(codex_processes(&log), 0);
+}
+
 #[tokio::test]
 async fn describe_lists_account_and_models() {
     let dir = tempfile::tempdir().unwrap();

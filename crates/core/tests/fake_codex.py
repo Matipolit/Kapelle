@@ -22,6 +22,7 @@ Steps:
                               request in it waits for Kapelle's answer
   {"request": {...}}          send a request of the server's and wait for the answer
   {"sleep_ms": N}
+  {"orphan_s": N}             start a `sleep N` that keeps our stderr open after we end
   {"exit": N, "stderr": "why"}
 
 In everything sent, "$THREAD" is the thread the request named (a new
@@ -35,6 +36,7 @@ stdin closes; every entry also has the process's "pid".
 """
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -128,6 +130,9 @@ def run(steps, thread, turn):
             await_answer(request["id"])
         elif "sleep_ms" in step:
             time.sleep(step["sleep_ms"] / 1000)
+        elif "orphan_s" in step:
+            # A child that outlives us, holding our stderr open.
+            subprocess.Popen(["sleep", str(step["orphan_s"])], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         elif "exit" in step:
             if step.get("stderr"):
                 sys.stderr.write(step["stderr"] + "\n")

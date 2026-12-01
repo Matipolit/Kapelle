@@ -186,6 +186,11 @@ pub trait Adapter: Send + Sync {
     /// What people call it: `Claude`.
     fn name(&self) -> &'static str;
     fn permission_modes(&self) -> Vec<PermissionMode>;
+    /// Whether it can work in a project on another machine, with Kapelle's tools in place of its
+    /// own (`SessionSpec::remote`).
+    fn works_on_other_machines(&self) -> bool {
+        true
+    }
     /// Starts a session's process. Must be called inside a tokio runtime.
     /// Whatever happens after, `events` ends with exactly one `Exited`.
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError>;

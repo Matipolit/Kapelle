@@ -73,7 +73,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   runs one `codex app-server` for all of them, closed once none has been
   used for the idle time. Its models and efforts are Codex's own; it gets
   the project's `CLAUDE.md` when there is no `AGENTS.md`; Full access and
-  Ask are its permission modes. Sign in with `codex login` first.
+  Ask are its permission modes. Sign in with `codex login` first. Not in
+  projects on another machine yet: those take Claude only. A thread can
+  change agent in the model picker at any time; the next message gives the
+  new one the thread's history.
 - **Profiles** split the projects into groups, such as work and personal
   (Settings). The sidebar shows one profile at a time; the switcher at its
   top shows another, and says when a chat in one not shown waits for an
