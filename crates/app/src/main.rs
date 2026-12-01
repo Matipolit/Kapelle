@@ -1,6 +1,7 @@
 mod activities;
 mod add_project;
 mod clipboard;
+mod composer_style;
 mod instance;
 mod qml_cache;
 mod remote_modes;
@@ -316,6 +317,7 @@ fn main() {
     qtbridge::include_bytes_qml!("qml", "kapelle");
     qtbridge::include_bytes_qml!("icons/kapelle.svg", "kapelle");
     ffi::set_app_icon();
+    composer_style::register();
     app.application_name("kapelle").register::<ui::Backend>().load_qml_from_file("qrc:/kapelle/qml/Main.qml");
     let code = app.run();
     // Dropping the app tears down QML and with it the backend, which stops
