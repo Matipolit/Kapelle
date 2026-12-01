@@ -1,0 +1,60 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "replay": "interrupt",
+     "until": {
+      "method": "item/agentMessage/delta"
+     }
+    },
+    {
+     "sleep_ms": 5000
+    }
+   ]
+  },
+  {
+   "method": "turn/interrupt",
+   "times": 99
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

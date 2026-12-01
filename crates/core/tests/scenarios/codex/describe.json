@@ -1,0 +1,898 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "account/read",
+   "times": 99,
+   "result": {
+    "account": {
+     "type": "chatgpt",
+     "email": "user@example.com",
+     "planType": "plus",
+     "workspaceName": null
+    },
+    "userId": "user-example",
+    "requiresOpenaiAuth": true,
+    "workspaceRouting": {
+     "chatgptAccountId": "00000000-0000-4000-8000-000000000000",
+     "backendOrigin": "https://chatgpt.com",
+     "accountRoutingOverride": "NO_CONSTRAINT"
+    }
+   }
+  },
+  {
+   "method": "model/list",
+   "times": 99,
+   "result": {
+    "data": [
+     {
+      "id": "gpt-6.2-sol",
+      "model": "gpt-6.2-sol",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6.2-Sol",
+      "description": "Fast, go-to model for coding and everyday work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "2x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "unavailableForModel"
+      },
+      "isDefault": true
+     },
+     {
+      "id": "gpt-6.2-astra",
+      "model": "gpt-6.2-astra",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6.2-Astra",
+      "description": "Our most capable model for complex coding and professional work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "2x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "unavailableForModel"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-6.1-terra",
+      "model": "gpt-6.1-terra",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6.1 Terra",
+      "description": "Efficient model that excels at visual understanding and computer use.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "unavailableForModel"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-reserve",
+      "model": "gpt-reserve",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-Reserve",
+      "description": "Fast and affordable agentic coding model.",
+      "modelSpecialty": null,
+      "hidden": true,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v1",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-6.1-sol",
+      "model": "gpt-6.1-sol",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": {
+       "message": "Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost."
+      },
+      "displayName": "GPT-6.1-Sol",
+      "description": "Previous generation model for coding and everyday work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "2x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "unavailableForModel"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-6-astra",
+      "model": "gpt-6-astra",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6-Astra",
+      "description": "Previous generation model for complex coding and professional work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "2x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "unavailableForModel"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-6-sol",
+      "model": "gpt-6-sol",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6-Sol",
+      "description": "Legacy model for coding and everyday work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-6-luna",
+      "model": "gpt-6-luna",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-6-Luna",
+      "description": "Fast and affordable model for easier tasks.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-5.6-sol",
+      "model": "gpt-5.6-sol",
+      "upgrade": "gpt-6.2-sol",
+      "upgradeInfo": {
+       "model": "gpt-6.2-sol",
+       "upgradeCopy": null,
+       "modelLink": null,
+       "migrationMarkdown": "GPT-5.6 Sol retires on December 23, 2026.\n\nSwitch to GPT-6.2 Sol to continue working in Codex.",
+       "retirementAt": 1798056000
+      },
+      "availabilityNux": null,
+      "displayName": "GPT-5.6-Sol",
+      "description": "Legacy model for coding and everyday work.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "low",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-5.6-terra",
+      "model": "gpt-5.6-terra",
+      "upgrade": "gpt-6.1-terra",
+      "upgradeInfo": {
+       "model": "gpt-6.1-terra",
+       "upgradeCopy": null,
+       "modelLink": null,
+       "migrationMarkdown": "GPT-5.6 Terra retires on December 23, 2026.\n\nSwitch to GPT-6.1 Terra to continue working in Codex.",
+       "retirementAt": 1798056000
+      },
+      "availabilityNux": null,
+      "displayName": "GPT-5.6-Terra",
+      "description": "Legacy balanced model for agentic coding.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       },
+       {
+        "reasoningEffort": "ultra",
+        "description": "Maximum reasoning with automatic task delegation"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v2",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "GPT-5.6-Luna",
+      "description": "Legacy fast model for simpler tasks.",
+      "modelSpecialty": null,
+      "hidden": false,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v1",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     },
+     {
+      "id": "codex-auto-review",
+      "model": "codex-auto-review",
+      "upgrade": null,
+      "upgradeInfo": null,
+      "availabilityNux": null,
+      "displayName": "Codex Auto Review",
+      "description": "Automatic approval review model for Codex.",
+      "modelSpecialty": null,
+      "hidden": true,
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "low",
+        "description": "Fast responses with lighter reasoning"
+       },
+       {
+        "reasoningEffort": "medium",
+        "description": "Balances speed and reasoning depth for everyday tasks"
+       },
+       {
+        "reasoningEffort": "high",
+        "description": "Greater reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "xhigh",
+        "description": "Extra high reasoning depth for complex problems"
+       },
+       {
+        "reasoningEffort": "max",
+        "description": "Maximum reasoning depth for the hardest problems"
+       }
+      ],
+      "defaultReasoningEffort": "medium",
+      "inputModalities": [
+       "text",
+       "image"
+      ],
+      "supportsPersonality": false,
+      "multiAgentVersion": "v1",
+      "additionalSpeedTiers": [
+       "fast"
+      ],
+      "serviceTiers": [
+       {
+        "id": "priority",
+        "name": "Fast",
+        "description": "1.5x speed, increased usage"
+       }
+      ],
+      "defaultServiceTier": null,
+      "availableAccessPrograms": {
+       "cyber": [
+        "standard"
+       ],
+       "daybreakAvailability": "enrollmentRequired"
+      },
+      "isDefault": false
+     }
+    ],
+    "nextCursor": null
+   }
+  },
+  {
+   "method": "skills/list",
+   "times": 99,
+   "result": {
+    "data": [
+     {
+      "cwd": "/tmp/probe-codex-skills-1ir9dpqu",
+      "skills": [
+       {
+        "name": "create-statusline",
+        "description": "Build and enable a custom MCP statusline for the Codex CLI. Use when someone wants a provider that displays information in the terminal footer.",
+        "path": "/home/user/.codex/skills/.system/create-statusline/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       },
+       {
+        "name": "imagegen",
+        "description": "Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas.",
+        "interface": {
+         "displayName": "Image Gen",
+         "shortDescription": "Generate or edit images for websites, games, and more",
+         "iconSmall": "/home/user/.codex/skills/.system/imagegen/assets/imagegen-small.svg",
+         "iconLarge": "/home/user/.codex/skills/.system/imagegen/assets/imagegen.png",
+         "iconSmallUrl": null,
+         "iconLargeUrl": null,
+         "brandColor": null,
+         "defaultPrompt": "Use $imagegen to make or edit an image for this project."
+        },
+        "path": "/home/user/.codex/skills/.system/imagegen/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       },
+       {
+        "name": "openai-docs",
+        "description": "API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip this skill for API questions and use the developer docs. Read this skill before answering how Codex or ChatGPT Work behaves, where to find a feature, or how to configure or troubleshoot this app or coding agent. This includes conversation history, model and cache behavior, instruction precedence, permissions, and tool availability. Use for API onboarding only when the user is connecting to the OpenAI API for the first time. Skip action requests, such as scheduling an automation, and tasks fully answered by supplied text or data.",
+        "interface": {
+         "displayName": "OpenAI Docs",
+         "shortDescription": "Codex and ChatGPT Work Q&A, plus first-time API setup",
+         "iconSmall": "/home/user/.codex/skills/.system/openai-docs/assets/openai-small.svg",
+         "iconLarge": "/home/user/.codex/skills/.system/openai-docs/assets/openai.png",
+         "iconSmallUrl": null,
+         "iconLargeUrl": null,
+         "brandColor": null,
+         "defaultPrompt": "Use $openai-docs to explain a Codex or ChatGPT Work feature, help with my first OpenAI API integration, or migrate a request to my chosen model."
+        },
+        "path": "/home/user/.codex/skills/.system/openai-docs/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       },
+       {
+        "name": "review-agent",
+        "description": "Perform a read-only, defect-first review of a specified code change and return every actionable finding. Use when another agent delegates review of uncommitted changes, a base-branch diff, a commit, or custom review instructions.",
+        "interface": {
+         "displayName": "Review Agent",
+         "shortDescription": "Find actionable bugs in code changes",
+         "iconSmall": null,
+         "iconLarge": null,
+         "iconSmallUrl": null,
+         "iconLargeUrl": null,
+         "brandColor": null,
+         "defaultPrompt": "Use $review-agent to review the requested code changes and return actionable findings."
+        },
+        "path": "/home/user/.codex/skills/.system/review-agent/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       },
+       {
+        "name": "skill-creator",
+        "description": "Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources.",
+        "shortDescription": "Create or update a skill",
+        "interface": {
+         "displayName": "Skill Creator",
+         "shortDescription": "Create or update a skill",
+         "iconSmall": "/home/user/.codex/skills/.system/skill-creator/assets/skill-creator-small.svg",
+         "iconLarge": "/home/user/.codex/skills/.system/skill-creator/assets/skill-creator.png",
+         "iconSmallUrl": null,
+         "iconLargeUrl": null,
+         "brandColor": null,
+         "defaultPrompt": null
+        },
+        "path": "/home/user/.codex/skills/.system/skill-creator/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       },
+       {
+        "name": "skill-installer",
+        "description": "Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill, or install a skill from another repo (including private repos).",
+        "shortDescription": "Install curated skills from openai/skills or other repos",
+        "interface": {
+         "displayName": "Skill Installer",
+         "shortDescription": "Install curated skills from openai/skills or other repos",
+         "iconSmall": "/home/user/.codex/skills/.system/skill-installer/assets/skill-installer-small.svg",
+         "iconLarge": "/home/user/.codex/skills/.system/skill-installer/assets/skill-installer.png",
+         "iconSmallUrl": null,
+         "iconLargeUrl": null,
+         "brandColor": null,
+         "defaultPrompt": null
+        },
+        "path": "/home/user/.codex/skills/.system/skill-installer/SKILL.md",
+        "scope": "system",
+        "enabled": true,
+        "pluginId": null
+       }
+      ],
+      "errors": []
+     }
+    ]
+   }
+  }
+ ]
+}

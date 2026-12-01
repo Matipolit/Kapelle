@@ -12,7 +12,7 @@ use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState,
+    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
@@ -114,9 +114,9 @@ fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[Backgro
     }
 }
 
-/// What the user is told when the agent couldn't be started.
-pub(super) fn start_failed(err: &AgentError) -> String {
-    format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.").replace(".. Run", ". Run")
+/// What the user is told when `provider`'s agent couldn't be started.
+pub(super) fn start_failed(provider: &str, err: &AgentError) -> String {
+    format!("Couldn't start {}: {err}. Run `{provider}` in a terminal to fix this.", handover::program(provider)).replace(".. Run", ". Run")
 }
 
 /// How long after its background work ended an agent is given to begin
@@ -211,6 +211,10 @@ impl Service {
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
+        if project.is_remote(self.store.machine()) && self.adapter(&model.provider).is_some_and(|adapter| !adapter.works_on_other_machines()) {
+            let name = self.agent_name(&model.provider);
+            return refuse(self, text, format!("{name} doesn't work in projects on another machine yet; pick a Claude model for this thread."));
+        }
         let is_new = !self.threads.contains_key(&thread);
         self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
@@ -234,6 +238,7 @@ impl Service {
             pc_jobs: Vec::new(),
             pc_calls: Vec::new(),
             held: false,
+            switched: Vec::new(),
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -400,7 +405,7 @@ impl Service {
                 if held {
                     self.change_thread(thread, |known| known.held = true);
                 }
-                return Err(start_failed(&err));
+                return Err(start_failed(&self.threads[&thread].provider, &err));
             }
         };
         if self.open == Some(thread) {
@@ -429,7 +434,16 @@ impl Service {
         let (outgoing, handed) = self.outgoing(thread, text);
         let images = self.attachments(text);
         if handed {
-            self.append_note(thread, ItemBody::notice(handover::HANDED));
+            // The first history a new agent gets says who it took over from.
+            let switch = self.threads.get(&thread).and_then(|known| known.switched.last().filter(|switch| !switch.handed).map(|switch| (switch.from.clone(), known.provider.clone())));
+            let note = match switch {
+                Some((from, to)) => {
+                    self.change_thread(thread, |known| known.switched.last_mut().into_iter().for_each(|switch| switch.handed = true));
+                    format!("{} took over from {} and was given the thread's history.", self.agent_name(&to), self.agent_name(&from))
+                }
+                None => handover::HANDED.to_string(),
+            };
+            self.append_note(thread, ItemBody::notice(note));
         }
         let Some(live) = self.live.get_mut(&thread) else { return };
         live.unanswered = fresh.then(|| text.to_string());
@@ -519,7 +533,15 @@ impl Service {
             return (text.to_string(), false);
         }
         let items = self.check(self.store.items(thread)).unwrap_or_default();
-        match handover::history(&items) {
+        // A switch takes effect as the new agent is handed the thread: what the old one still
+        // said after it was picked (it was mid-turn) is the old one's.
+        let now = self.clock.now();
+        if let Some(switch) = self.threads.get_mut(&thread).and_then(|known| known.switched.last_mut()).filter(|switch| !switch.handed) {
+            switch.at = switch.at.max(now);
+        }
+        let Some(known) = self.threads.get(&thread) else { return (text.to_string(), false) };
+        let speaker = |at: Ts| self.agent_name(handover::speaker(known, at));
+        match handover::history(&items, &speaker) {
             Some(history) => (format!("{history}{text}"), true),
             None => (text.to_string(), false),
         }
@@ -535,10 +557,21 @@ impl Service {
         session.last_active = Instant::now();
         match event {
             AgentEvent::SessionStarted { session: name } => {
+                let provider = session.started_with.0.provider.clone();
                 if let Some(known) = self.threads.get_mut(&thread) {
-                    known.session = Some(name);
-                    // A fork is made once: from here on the thread carries on its own session.
-                    known.fork_session = false;
+                    match known.switched.last_mut() {
+                        // The thread went to another agent while this one was starting: the
+                        // conversation is the old agent's, kept with the switch.
+                        Some(switch) if provider != known.provider && switch.from == provider && !switch.handed => {
+                            switch.session = Some(name);
+                            switch.fork_session = false;
+                        }
+                        _ => {
+                            known.session = Some(name);
+                            // A fork is made once: from here on the thread carries on its own session.
+                            known.fork_session = false;
+                        }
+                    }
                     let stored = self.store.put_thread(known);
                     self.check(stored);
                     self.sidebar_dirty = true;
@@ -764,20 +797,45 @@ impl Service {
     }
 
     /// The model, its options and the permission mode for a thread's next
-    /// message. A thread that has a conversation stays with its provider.
+    /// message. Another provider's model changes the thread's agent: the next
+    /// message starts a session of it, given the thread's history.
     pub(super) fn set_thread_options(&mut self, thread: Id, model: ModelChoice, permission_mode: PermissionMode) {
+        // An agent without the mode picked (Codex has no Accept edits) asks instead.
+        let permission_mode = match self.adapter(&model.provider) {
+            Some(adapter) if !adapter.permission_modes().contains(&permission_mode) => PermissionMode::Ask,
+            _ => permission_mode,
+        };
         let Some(known) = self.threads.get(&thread) else { return };
         if known.model == model && known.permission_mode == permission_mode {
             return;
         }
-        if model.provider != known.provider && known.session.is_some() {
-            return;
-        }
+        let now = self.clock.now();
         self.change_thread(thread, |known| {
+            let undone = known.switched.last().is_some_and(|switch| !switch.handed && switch.from == model.provider);
+            if model.provider != known.provider && undone {
+                // Back before the other agent said anything: as if it never was.
+                let switch = known.switched.pop().expect("there is one");
+                known.session = switch.session;
+                known.fork_session = switch.fork_session;
+            } else if model.provider != known.provider {
+                // The old agent's conversation is left as it is; the new one starts afresh.
+                known.switched.push(AgentSwitch {
+                    at: now,
+                    from: std::mem::take(&mut known.provider),
+                    handed: false,
+                    session: known.session.take(),
+                    fork_session: std::mem::take(&mut known.fork_session),
+                });
+            }
             known.provider = model.provider.clone();
             known.model = model;
             known.permission_mode = permission_mode;
         });
+    }
+
+    /// What people call `provider`'s agent: `Claude`.
+    pub(super) fn agent_name(&self, provider: &str) -> String {
+        self.adapter(provider).map_or_else(|| provider.to_string(), |adapter| adapter.name().to_string())
     }
 
     /// Adds an item of Kapelle's own to the end of a thread.

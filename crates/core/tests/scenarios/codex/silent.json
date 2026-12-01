@@ -1,0 +1,8 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99
+  }
+ ]
+}

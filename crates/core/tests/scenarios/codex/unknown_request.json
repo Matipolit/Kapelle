@@ -1,0 +1,83 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "item/brandNew/requestSomething",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "completed",
+        "error": null,
+        "items": []
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

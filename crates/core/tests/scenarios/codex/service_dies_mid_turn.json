@@ -1,0 +1,85 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "account/read",
+   "times": 99,
+   "result": {
+    "account": {
+     "type": "apiKey"
+    },
+    "requiresOpenaiAuth": true
+   }
+  },
+  {
+   "method": "model/list",
+   "times": 99,
+   "result": {
+    "data": [],
+    "nextCursor": null
+   }
+  },
+  {
+   "method": "skills/list",
+   "times": 99,
+   "result": {
+    "data": []
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "replay": "interrupt",
+     "until": {
+      "method": "item/agentMessage/delta"
+     }
+    },
+    {
+     "sleep_ms": 100
+    },
+    {
+     "exit": 3,
+     "stderr": "boom"
+    }
+   ]
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

@@ -40,6 +40,7 @@ fn made_up_thread(project: Id, title: &str, at: Ts) -> Thread {
         pc_jobs: Vec::new(),
         pc_calls: Vec::new(),
         held: false,
+        switched: Vec::new(),
     }
 }
 

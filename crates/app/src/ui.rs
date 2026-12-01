@@ -2835,6 +2835,7 @@ mod tests {
                 pc_jobs: Vec::new(),
                 pc_calls: Vec::new(),
                 held: false,
+                switched: Vec::new(),
             },
             state: ThreadState::Active,
             needs_user,
@@ -2962,6 +2963,7 @@ mod tests {
                 pc_jobs: Vec::new(),
                 pc_calls: Vec::new(),
                 held: false,
+                switched: Vec::new(),
             },
             state: ThreadState::Active,
             needs_user: false,
@@ -2979,12 +2981,19 @@ mod tests {
             models: Vec::new(),
             permission_modes: Vec::new(),
         };
-        ui.service_event(Event::Providers { providers: vec![claude_info] });
+        ui.service_event(Event::Providers { providers: vec![claude_info.clone()] });
         ui.service_event(Event::Sidebar { projects: Vec::new(), threads: vec![codex.clone(), claude.clone()], scratch: None });
         ui.open_thread(codex.thread.id);
         assert!(ui.session.borrow().thread_read_only);
         ui.open_thread(claude.thread.id);
         assert!(!ui.session.borrow().thread_read_only);
+        // Once Kapelle has Codex, its chats are carried on like any other.
+        let codex_info = ProviderInfo { id: "codex".into(), name: "Codex".into(), ..claude_info.clone() };
+        ui.service_event(Event::Providers { providers: vec![claude_info.clone(), codex_info] });
+        ui.open_thread(codex.thread.id);
+        assert!(!ui.session.borrow().thread_read_only);
+        ui.service_event(Event::Providers { providers: vec![claude_info] });
+        assert!(ui.session.borrow().thread_read_only);
         // Nothing is open: nothing to be read only.
         ui.open.set(None);
         ui.refresh_thread();

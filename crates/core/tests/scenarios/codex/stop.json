@@ -1,0 +1,109 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "match": {
+    "threadId": "thr-1"
+   },
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "replay": "interrupt",
+     "until": {
+      "method": "item/agentMessage/delta"
+     }
+    },
+    {
+     "sleep_ms": 5000
+    },
+    {
+     "replay": "interrupt",
+     "skip_to": {
+      "method": "turn/completed"
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/start",
+   "match": {
+    "threadId": "thr-2"
+   },
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "sleep_ms": 150
+    },
+    {
+     "replay": "turn"
+    }
+   ]
+  },
+  {
+   "method": "turn/interrupt",
+   "times": 99,
+   "cancels": true,
+   "result": {},
+   "then": [
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "interrupted",
+        "error": null,
+        "items": []
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

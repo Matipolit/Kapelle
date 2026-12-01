@@ -75,11 +75,9 @@ RowLayout {
                 QQC2.MenuItem {
                     required property var modelData
 
-                    // A thread that has begun stays with its provider.
-                    readonly property bool other: root.session.threadHasSession && root.choice && modelData.provider !== root.choice.provider
-
-                    text: modelData.header && other ? modelData.name + " — start a new thread to switch provider" : modelData.name
-                    enabled: !modelData.header && !other && modelData.available
+                    // Another agent's model hands the thread to that agent with its next message.
+                    text: modelData.name
+                    enabled: !modelData.header && modelData.available
                     font.bold: modelData.header
                     checkable: !modelData.header
                     checked: !modelData.header && root.choice && modelData.provider === root.choice.provider && modelData.model.id === root.choice.model
