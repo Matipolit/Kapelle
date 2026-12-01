@@ -199,3 +199,40 @@ async fn a_session_ends_when_codex_dies() {
         assert!(events.recv().await.is_none());
     }
 }
+
+#[tokio::test]
+async fn describe_lists_account_and_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let adapter = fake_codex_adapter("describe", &log);
+    let (account, models) = adapter.describe().await.unwrap();
+    assert_eq!(account, "user@example.com");
+    assert_eq!(models[0].id, "gpt-6.2-sol");
+    assert!(models.iter().all(|model| model.options.iter().any(|option| option.id == "effort")));
+    let commands = adapter.commands(dir.path().to_path_buf()).await.unwrap();
+    assert!(commands.iter().any(|command| command.name == "imagegen"));
+    assert_eq!(sent(&log, "skills/list")[0]["params"]["cwds"], json!([dir.path()]));
+    // One process for all of it.
+    assert_eq!(codex_processes(&log), 1);
+}
+
+#[tokio::test]
+async fn not_signed_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let err = fake_codex_adapter("logged_out", &log).describe().await.unwrap_err();
+    assert!(err.0.contains("codex login"), "{}", err.0);
+}
+
+#[tokio::test]
+async fn a_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let request = kapelle_core::agent::TextRequest { model: "gpt-6-luna".into(), instructions: "Write a title.".into(), input: "The hedge is too tall.".into() };
+    let title = fake_codex_adapter("title", &log).generate_text(request).await.unwrap();
+    assert_eq!(title, "Prune the hedge");
+    let start = &sent(&log, "thread/start")[0]["params"];
+    assert_eq!((start["ephemeral"].as_bool(), start["baseInstructions"].as_str()), (Some(true), Some("Write a title.")));
+    let turn = &sent(&log, "turn/start")[0]["params"];
+    assert_eq!((turn["effort"].as_str(), turn["input"][0]["text"].as_str()), (Some("low"), Some("The hedge is too tall.")));
+}
