@@ -68,7 +68,7 @@ FormCard.FormCardPage {
         Layout.topMargin: Kirigami.Units.largeSpacing
 
         FormCard.FormTextDelegate {
-            text: "Other computers this one reaches over ssh. A project can live on one of them."
+            text: "Remote computers available over ssh. A project can live on one of them."
             textItem.wrapMode: Text.Wrap
         }
     }
@@ -109,7 +109,7 @@ FormCard.FormCardPage {
                 if (machine.refused)
                     return machine.reason
                 if (!machine.linked)
-                    return "Not connected; Kapelle connects when a project there needs it."
+                    return "Not connected."
                 if (machine.connected)
                     return "Connected since " + Qt.formatTime(new Date(machine.since), "hh:mm")
                 if (connecting)
