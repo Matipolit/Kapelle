@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import kapelle
+import kapelle.compose
 
 // Where a message is written, in Markdown, and what it goes with: the
 // model, its options, the permission mode.
@@ -433,14 +434,16 @@ ColumnLayout {
                 }
             }
 
-            // Markdown stands out as it is typed. Without KDE's highlighting
-            // it is plain text.
-            Loader {
-                source: "rows/Highlighter.qml"
-                onLoaded: {
-                    item.textEdit = area
-                    item.lang = "markdown"
-                }
+            // Markdown as it will look; its symbols show on the line being
+            // edited.
+            ComposerStyle {
+                document: area.textDocument
+                cursorPosition: area.cursorPosition
+                font: area.font
+                symbolColor: Kirigami.Theme.disabledTextColor
+                linkColor: Kirigami.Theme.linkColor
+                codeBackground: Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                codeFamily: Kirigami.Theme.fixedWidthFont.family
             }
         }
     }

@@ -50,8 +50,13 @@ pub fn placed_blocks(source: &str) -> Vec<Placed> {
     placed(source, false)
 }
 
+/// What Markdown is read with, here and by the composer's styling.
+pub(crate) fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
 fn placed(source: &str, local_images: bool) -> Vec<Placed> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options = options();
     let lines = Lines::new(source);
     let mut out = Vec::new();
     let mut writer = Writer { local_images, ..Writer::default() };

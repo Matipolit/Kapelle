@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod change;
+pub mod composer_style;
 pub mod config;
 pub mod demo;
 pub mod files;
