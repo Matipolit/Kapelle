@@ -261,6 +261,12 @@ ColumnLayout {
                     }
                 }
                 DelegateChoice {
+                    roleValue: "diff"
+                    Rows.DiffRow {
+                        selection: rowSelection
+                    }
+                }
+                DelegateChoice {
                     roleValue: "question"
                     Rows.QuestionRow {}
                 }
