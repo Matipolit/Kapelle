@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.9 — 2026-12-01
+
+- An opened file change shows what it changed, the lines taken out red
+  and the lines put in green, instead of the tool's JSON. Old chats too.
+
 ## 0.5.8 — 2026-12-01
 
 - Opening a file in the reader no longer fills the terminal with
