@@ -90,7 +90,7 @@ The only how-choices with real alternatives:
 ## 1. The context meter
 
 ```
-│ [ message, in Markdown…                                         ] │
+│ [ Write in Markdown                                             ] │
 │ Opus · high ▾   Full access ▾        ▓▓▓░░░░░ 62k / 200k   Send ⏎ │
 ```
 
@@ -292,7 +292,7 @@ WORKING
 
 ## 8. Font size
 
-- Settings gains "Text": a switch "Use the system's text size" (on by
+- Settings gains "Text": a switch "Use system font size" (on by
   default) and a point size from 7 to 24, applied at once.
 - It sets the size of the chat (text, code, tool rows, details), the
   composer and the reader. The sidebar, tool bars, buttons and menus keep
@@ -308,7 +308,7 @@ WORKING
 │ ◐ Explore · Find where pages are fetched      Grep   1:12         │
 │ ◐ general-purpose · Run the perf pass         Bash   0:40         │
 │───────────────────────────────────────────────────────────────────│
-│ [ message, in Markdown…                                         ] │
+│ [  Write in Markdown…                                           ] │
 ```
 
 - **A strip between the chat and the composer** lists every subagent of

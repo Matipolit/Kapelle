@@ -84,8 +84,8 @@ FormCard.FormCardPage {
         FormCard.FormSwitchDelegate {
             id: followSystem
 
-            text: "Use the system's text size"
-            description: "For the chat, the message being written and the reader."
+            text: "Use system font size"
+            description: "For the chat, the message composer and the file reader."
             onToggled: Backend.setTextSize(checked ? 0 : Math.round(Kirigami.Theme.defaultFont.pointSize))
         }
 
@@ -114,7 +114,7 @@ FormCard.FormCardPage {
             id: generated
 
             text: "Generate with a model"
-            description: "A short title is written from your first message. Each one is a small call on your account."
+            description: "A short title is generated from your first message. This increases usage slightly."
             checked: page.titleModel !== null && page.titleModel !== undefined
             enabled: page.models.length > 0
             onClicked: {
@@ -152,7 +152,7 @@ FormCard.FormCardPage {
     FormCard.FormCard {
         FormCard.FormTextDelegate {
             text: "Groups of projects, such as work and personal"
-            description: "The sidebar shows one profile at a time. A profile tied to a Plasma activity is shown when you switch to that activity. Projects that are in no other profile are in the first one."
+            description: "Depending on the selected profile, only its projects are shown. A profile tied to a Plasma activity is shown when you switch to that activity."
         }
     }
 
@@ -282,7 +282,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "computer"
             text: "Other machines…"
-            description: "Computers this one reaches over ssh, where a project can live."
+            description: "Remote computers available over ssh."
             onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: page.session })
         }
     }
@@ -295,7 +295,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "document-import"
             text: "Import from T3 Code…"
-            description: "Bring chats from T3 Code into Kapelle as threads."
+            description: "Bring chats from T3 Code into Kapelle."
             onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: page.session })
         }
     }
