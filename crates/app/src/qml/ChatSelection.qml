@@ -20,7 +20,7 @@ MouseArea {
     // the end. What is copied is read from here.
     property var rowAt: index => null
     // The kinds of rows that have text to select.
-    readonly property var kinds: ["text", "code", "detail"]
+    readonly property var kinds: ["text", "code", "detail", "diff"]
 
     // Where the selection began and where it is now: a row's index and a
     // place in its text (`end`: wherever the text ends).

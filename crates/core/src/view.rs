@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::change;
 use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, ThreadState, ToolKind, ToolStatus,
@@ -33,6 +34,9 @@ pub enum RowKind {
     Tool,
     /// A tool's input or output, or reasoning's text, under its opened row.
     Detail,
+    /// A file change, as the lines it took out and put in, under its
+    /// opened row.
+    Diff,
     Question,
     Approval,
     Error,
@@ -82,7 +86,9 @@ pub struct ChatRow {
     pub kind: RowKind,
     /// 0, or deeper inside an opened subagent.
     pub depth: u32,
-    /// Speaker: the name. Text: HTML. Code and Detail: plain text.
+    /// Speaker: the name. Text: HTML. Code and Detail: plain text. Diff:
+    /// each line `+`, `-` or ` ` and the line (an imported one may have a
+    /// unified diff's headers too).
     /// Approval: what the tool wants to do. Error, Notice, Queued: the text.
     /// JobNote: `Kapelle · ` and the note's title.
     /// Turn: when it began, in milliseconds since the epoch. Image: its
@@ -91,7 +97,8 @@ pub struct ChatRow {
     /// Code: its language.
     pub lang: String,
     /// Tool: its title. Detail: "Input" or "Output", or under a JobNote
-    /// "What the agent was told". Approval: the tool.
+    /// "What the agent was told". Diff: "Change", or "Change, every
+    /// occurrence". Approval: the tool.
     /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
@@ -106,11 +113,13 @@ pub struct ChatRow {
     /// whether it is.
     pub openable: bool,
     pub open: bool,
-    /// Detail: how many lines were cut off; 0 when all are shown.
+    /// Detail and Diff: how many lines were cut off; 0 when all are shown.
     pub hidden_lines: u32,
     /// The last row of a message that is still arriving.
     pub streaming: bool,
-    /// Question: `{questions, answers}`. Otherwise null.
+    /// Question: `{questions, answers}`. Diff: the lines it took out and
+    /// put in, as `[{first, count, added}]` (`change::runs`). Otherwise
+    /// null.
     pub data: Value,
     pub stripe: Stripe,
     pub panel: Panel,
@@ -550,12 +559,33 @@ impl ChatView {
                 if !open {
                     return;
                 }
-                if !input.is_empty() {
-                    rows.push(ChatRow { title: "Input".into(), text: input.clone(), ..row("in", RowKind::Detail) });
+                let shown = |text: &str| if self.whole.contains(&item.id) { (text.to_string(), 0) } else { head(text) };
+                // A file change shows what it changed rather than what the
+                // tool was given; one imported from T3 Code was given
+                // nothing, and its output is the diff.
+                let change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
+                match change {
+                    Some(change) => {
+                        let title = if change.every { "Change, every occurrence" } else { "Change" };
+                        let (text, hidden_lines) = shown(&change.diff);
+                        let data = json!(change::runs(&text));
+                        rows.push(ChatRow { title: title.into(), text, hidden_lines, data, ..row("in", RowKind::Diff) });
+                    }
+                    None if !input.is_empty() => {
+                        rows.push(ChatRow { title: "Input".into(), text: input.clone(), ..row("in", RowKind::Detail) })
+                    }
+                    None => {}
                 }
                 if !output.is_empty() {
-                    let (text, hidden_lines) = if self.whole.contains(&item.id) { (output.clone(), 0) } else { head(output) };
-                    rows.push(ChatRow { title: "Output".into(), text, hidden_lines, ..row("out", RowKind::Detail) });
+                    let (text, hidden_lines) = shown(output);
+                    // Only what T3 Code imported has no input; another's
+                    // error may quote a diff it was given.
+                    let row = if *tool == ToolKind::FileChange && input.is_empty() && change::is_unified(output) {
+                        ChatRow { title: "Change".into(), data: json!(change::runs(&text)), text, hidden_lines, ..row("out", RowKind::Diff) }
+                    } else {
+                        ChatRow { title: "Output".into(), text, hidden_lines, ..row("out", RowKind::Detail) }
+                    };
+                    rows.push(row);
                 }
                 let children = self.children.get(&item.id).map_or(&[][..], Vec::as_slice);
                 for (n, child) in children.iter().enumerate() {
@@ -1181,6 +1211,82 @@ mod tests {
         // Opened again, the output is still shown whole.
         view.toggle(agent.id);
         assert_eq!(view.rows()[3].hidden_lines, 0);
+    }
+
+    /// The rows of one tool call, opened.
+    fn opened(body: ItemBody) -> (ChatView, Id, Vec<ChatRow>) {
+        let call = item(body);
+        let mut view = ChatView::open("Claude", vec![call.clone()], vec![]);
+        view.toggle(call.id);
+        let rows = view.rows();
+        (view, call.id, rows)
+    }
+
+    #[test]
+    fn an_opened_edit_shows_its_diff_in_place_of_its_input() {
+        let input = r#"{"file_path": "a.rs", "old_string": "a\nb", "new_string": "a\nc", "replace_all": true}"#;
+        let (_, _, rows) = opened(tool(ToolKind::FileChange, "a.rs", input, "The file has been updated."));
+        use RowKind::*;
+        assert_eq!(kinds(&rows), [Speaker, Tool, Diff, Detail]);
+        assert_eq!((rows[2].title.as_str(), rows[2].text.as_str()), ("Change, every occurrence", " a\n-b\n+c"));
+        assert_eq!(rows[2].data, json!([{"first": 1, "count": 1, "added": false}, {"first": 2, "count": 1, "added": true}]));
+        assert_eq!(rows[3].title, "Output");
+    }
+
+    #[test]
+    fn a_failed_edits_error_is_output_even_when_it_quotes_a_diff() {
+        // Editing a patch: the error repeats the text it didn't find.
+        let input = r#"{"file_path": "x.patch", "old_string": "+++ b/x\n@@ -1 +1 @@\n-a", "new_string": "+++ b/x\n@@ -1 +1 @@\n-b"}"#;
+        let output = "String to replace not found in file.\nString: +++ b/x\n@@ -1 +1 @@\n-a";
+        let (_, _, rows) = opened(tool(ToolKind::FileChange, "x.patch", input, output));
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff, RowKind::Detail]);
+        assert_eq!(rows[3].title, "Output");
+    }
+
+    #[test]
+    fn an_edit_still_running_shows_its_diff() {
+        let input = r#"{"file_path": "a.rs", "old_string": "a\nb", "new_string": "a\nc", "replace_all": false}"#;
+        let mut body = tool(ToolKind::FileChange, "a.rs", input, "");
+        if let ItemBody::ToolCall { status, .. } = &mut body {
+            *status = ToolStatus::Running;
+        }
+        let (_, _, rows) = opened(body);
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff]);
+        assert_eq!(rows[2].title, "Change");
+    }
+
+    #[test]
+    fn a_long_write_is_cut_like_output() {
+        let content: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        let input = serde_json::to_string(&json!({"file_path": "a.rs", "content": content})).unwrap();
+        let (mut view, id, rows) = opened(tool(ToolKind::FileChange, "a.rs", &input, "File created successfully at: a.rs"));
+        assert_eq!((rows[2].kind, rows[2].text.lines().count(), rows[2].hidden_lines), (RowKind::Diff, 40, 60));
+        assert!(rows[2].text.starts_with("+line 1\n") && rows[2].text.ends_with("+line 40"));
+        view.show_all(id);
+        assert_eq!((view.rows()[2].text.lines().count(), view.rows()[2].hidden_lines), (100, 0));
+    }
+
+    #[test]
+    fn an_input_that_doesnt_parse_shows_as_it_is() {
+        let (_, _, rows) = opened(tool(ToolKind::FileChange, "a.rs", "{\n  \"content\": \"cut off\n… (truncated)", ""));
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Detail]);
+        assert_eq!(rows[2].title, "Input");
+    }
+
+    #[test]
+    fn an_imported_change_shows_its_unified_diff() {
+        let diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b";
+        let (_, _, rows) = opened(tool(ToolKind::FileChange, "x", "", diff));
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff]);
+        assert_eq!((rows[2].title.as_str(), rows[2].text.as_str()), ("Change", diff));
+        assert_eq!(rows[2].data, json!([{"first": 3, "count": 1, "added": false}, {"first": 4, "count": 1, "added": true}]));
+    }
+
+    #[test]
+    fn only_file_changes_get_a_diff() {
+        let (_, _, rows) = opened(tool(ToolKind::Command, "x", r#"{"content": "x"}"#, ""));
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Detail]);
+        assert_eq!(rows[2].title, "Input");
     }
 
     #[test]
