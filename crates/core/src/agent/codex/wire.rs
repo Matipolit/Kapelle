@@ -2,14 +2,15 @@
 //! session (`session.rs`) does the talking.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
-use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TurnOutcome};
-use crate::model::{ApprovalState, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
+use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TextRequest, TurnOutcome};
+use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
 /// What Codex is told for a permission mode: `(approvalPolicy, sandbox)`. Codex has no Accept
 /// edits: its nearest runs ordinary commands unasked, so a thread in it asks as Ask does.
@@ -247,6 +248,84 @@ impl Translator {
     }
 }
 
+/// The models `model/list` offers, the default first; hidden ones left out. Each has one
+/// option, its effort.
+pub fn models(reply: &Value) -> Vec<ModelInfo> {
+    let mut models: Vec<(bool, ModelInfo)> = reply["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["hidden"].as_bool() != Some(true))
+        .filter_map(|model| {
+            let id = model["id"].as_str()?.to_string();
+            let values: Vec<String> =
+                model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str()).map(String::from).collect();
+            let options = if values.is_empty() {
+                Vec::new()
+            } else {
+                let default = model["defaultReasoningEffort"].as_str().map(String::from);
+                vec![ModelOption { id: "effort".into(), name: "Effort".into(), values, default }]
+            };
+            let name = model["displayName"].as_str().filter(|name| !name.is_empty()).unwrap_or(&id).to_string();
+            let description = model["description"].as_str().unwrap_or_default().to_string();
+            Some((model["isDefault"].as_bool() == Some(true), ModelInfo { id, name, description, options }))
+        })
+        .collect();
+    // Stable: the rest keep Codex's order.
+    models.sort_by_key(|(default, _)| !*default);
+    models.into_iter().map(|(_, model)| model).collect()
+}
+
+/// The account `account/read` names, as Settings shows it.
+pub fn account(reply: &Value) -> Result<String, AgentError> {
+    let account = &reply["account"];
+    match account["type"].as_str() {
+        Some("chatgpt") => Ok(account["email"].as_str().unwrap_or("ChatGPT").to_string()),
+        Some("apiKey") => Ok("API key".to_string()),
+        Some(other) => Ok(other.to_string()),
+        None => Err(AgentError("Codex isn't signed in; run `codex login`.".into())),
+    }
+}
+
+/// A folder's skills, offered as commands.
+pub fn skills(reply: &Value) -> Vec<SlashCommand> {
+    reply["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|folder| folder["skills"].as_array().cloned().unwrap_or_default())
+        .filter(|skill| skill["enabled"].as_bool() != Some(false))
+        .filter_map(|skill| {
+            let name = skill["name"].as_str()?.to_string();
+            let description = skill["shortDescription"].as_str().filter(|text| !text.is_empty()).or(skill["description"].as_str()).unwrap_or_default().to_string();
+            Some(SlashCommand { name, description, argument_hint: String::new() })
+        })
+        .collect()
+}
+
+/// A thread for one piece of text (a title): left on no disk, with the request's instructions in
+/// place of Codex's own and as few tools as it lets go of.
+pub fn title_params(cwd: &Path, request: &TextRequest) -> Value {
+    json!({
+        "cwd": cwd,
+        "model": request.model,
+        "ephemeral": true,
+        "approvalPolicy": "never",
+        "sandbox": "read-only",
+        "baseInstructions": request.instructions,
+        "config": {
+            "features": { "shell_tool": false, "view_image": false, "multi_agent": false, "apps": false, "goals": false },
+            "web_search": "disabled",
+            "include_permissions_instructions": false,
+            "include_environment_context": false,
+            "include_apps_instructions": false,
+            "include_collaboration_mode_instructions": false,
+            "skills": { "include_instructions": false },
+            "project_doc_max_bytes": 0,
+        },
+    })
+}
+
 /// A command as the model wrote it, without the shell around it.
 fn raw_command(item: &Value) -> String {
     match item["commandActions"].as_array().map(Vec::as_slice) {
@@ -406,6 +485,8 @@ mod tests {
     use crate::agent::codex::server::RpcError;
     use crate::agent::{AgentEvent, Answer, SessionSpec, TurnOutcome};
     use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
+
+
 
     fn fixture(name: &str) -> Vec<Value> {
         let text = match name {
@@ -619,5 +700,63 @@ mod tests {
         assert!(is_missing(&error));
         let other = RpcError { code: -32600, message: "invalid session id: invalid character".into(), data: Value::Null };
         assert!(!is_missing(&other));
+    }
+
+    /// The result of the recording's one reply.
+    fn reply(name: &str) -> Value {
+        let text = match name {
+            "models" => include_str!("../../../tests/fixtures/codex/models.jsonl"),
+            "account" => include_str!("../../../tests/fixtures/codex/account.jsonl"),
+            "skills" => include_str!("../../../tests/fixtures/codex/skills.jsonl"),
+            _ => unreachable!(),
+        };
+        text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line.get("result").is_some()).unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn models_from_the_list() {
+        let models = models(&reply("models"));
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids[0], "gpt-6.2-sol", "the default comes first");
+        assert!(!ids.contains(&"gpt-reserve") && !ids.contains(&"codex-auto-review"), "hidden ones are left out: {ids:?}");
+        assert_eq!(ids.len(), 10);
+        let luna = models.iter().find(|model| model.id == "gpt-6-luna").unwrap();
+        assert_eq!(luna.name, "GPT-6-Luna");
+        assert_eq!(luna.options.len(), 1);
+        let effort = &luna.options[0];
+        assert_eq!((effort.id.as_str(), effort.name.as_str(), effort.default.as_deref()), ("effort", "Effort", Some("medium")));
+        assert_eq!(effort.values, ["low", "medium", "high", "xhigh", "max"]);
+    }
+
+    #[test]
+    fn accounts() {
+        assert_eq!(account(&reply("account")), Ok("user@example.com".to_string()));
+        let out = account(&json!({ "account": null, "requiresOpenaiAuth": true })).unwrap_err();
+        assert!(out.0.contains("codex login"), "{}", out.0);
+        assert_eq!(account(&json!({ "account": { "type": "apiKey" } })), Ok("API key".to_string()));
+        assert_eq!(account(&json!({ "account": { "type": "amazonBedrock" } })), Ok("amazonBedrock".to_string()));
+    }
+
+    #[test]
+    fn skills_as_commands() {
+        let mut listed = reply("skills");
+        // One switched off isn't offered.
+        listed["data"][0]["skills"][0]["enabled"] = json!(false);
+        let commands = skills(&listed);
+        let names: Vec<&str> = commands.iter().map(|command| command.name.as_str()).collect();
+        assert_eq!(names, ["imagegen", "openai-docs", "review-agent", "skill-creator", "skill-installer"]);
+        assert!(commands.iter().all(|command| !command.description.is_empty() && command.argument_hint.is_empty()));
+    }
+
+    #[test]
+    fn title_params_ask_for_little() {
+        let request = TextRequest { model: "gpt-6-luna".into(), instructions: "Write a title.".into(), input: "the chat".into() };
+        let params = title_params(Path::new("/scratch"), &request);
+        assert_eq!((params["ephemeral"].as_bool(), params["model"].as_str()), (Some(true), Some("gpt-6-luna")));
+        assert_eq!(params["baseInstructions"], "Write a title.");
+        assert_eq!((params["approvalPolicy"].as_str(), params["sandbox"].as_str()), (Some("never"), Some("read-only")));
+        assert_eq!(params["config"]["features"]["shell_tool"], false);
+        assert_eq!(params["config"]["web_search"], "disabled");
+        assert_eq!(params["cwd"], "/scratch");
     }
 }

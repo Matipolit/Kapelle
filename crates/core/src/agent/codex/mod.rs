@@ -17,7 +17,7 @@ pub mod server;
 mod session;
 pub mod wire;
 
-use server::Server;
+use server::{FromServer, Server};
 
 #[derive(Clone)]
 pub struct CodexAdapter {
@@ -142,14 +142,76 @@ impl Adapter for CodexAdapter {
     }
 
     fn describe(&self) -> Reply<(String, Vec<ModelInfo>)> {
-        Box::pin(async { Err(AgentError("Codex isn't described yet".into())) })
+        let adapter = self.clone();
+        Box::pin(async move {
+            let server = adapter.server()?;
+            let account = wire::account(&server.call("account/read", json!({ "refreshToken": false })).await.map_err(said)?)?;
+            let mut models = Vec::new();
+            let mut cursor = Value::Null;
+            loop {
+                let page = server.call("model/list", json!({ "cursor": cursor })).await.map_err(said)?;
+                models.extend(wire::models(&page));
+                match page["nextCursor"].as_str() {
+                    Some(next) if !next.is_empty() => cursor = json!(next),
+                    _ => break,
+                }
+            }
+            Ok((account, models))
+        })
     }
 
-    fn commands(&self, _cwd: PathBuf) -> Reply<Vec<SlashCommand>> {
-        Box::pin(async { Ok(Vec::new()) })
+    fn commands(&self, cwd: PathBuf) -> Reply<Vec<SlashCommand>> {
+        let adapter = self.clone();
+        Box::pin(async move {
+            let server = adapter.server()?;
+            Ok(wire::skills(&server.call("skills/list", json!({ "cwds": [cwd] })).await.map_err(said)?))
+        })
     }
 
-    fn generate_text(&self, _request: TextRequest) -> Reply<String> {
-        Box::pin(async { Err(AgentError("Codex titles aren't there yet".into())) })
+    fn generate_text(&self, request: TextRequest) -> Reply<String> {
+        let adapter = self.clone();
+        Box::pin(async move {
+            let server = adapter.server()?;
+            let cwd = adapter.scratch_folder().map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", adapter.scratch.display())))?.to_path_buf();
+            let (opened, mut events) = server.open("thread/start", wire::title_params(&cwd, &request)).await.map_err(said)?;
+            let thread = opened["thread"]["id"].as_str().unwrap_or_default().to_string();
+            let turn = json!({ "threadId": thread, "effort": "low", "input": [{ "type": "text", "text": request.input, "text_elements": [] }] });
+            let answer = async {
+                server.call("turn/start", turn).await.map_err(said)?;
+                let mut text = String::new();
+                while let Some(message) = events.recv().await {
+                    match message {
+                        FromServer::Notification { method, params } if method == "item/completed" && params["item"]["type"] == "agentMessage" => {
+                            text = params["item"]["text"].as_str().unwrap_or_default().to_string();
+                        }
+                        FromServer::Notification { method, params } if method == "turn/completed" => {
+                            if params["turn"]["status"] == "failed" {
+                                let message = params["turn"]["error"]["message"].as_str().unwrap_or("Codex's turn failed");
+                                return Err(AgentError(message.to_string()));
+                            }
+                            return Ok(text);
+                        }
+                        FromServer::Gone { detail } => return Err(AgentError(if detail.is_empty() { "Codex ended".into() } else { detail })),
+                        _ => {}
+                    }
+                }
+                Err(AgentError("Codex ended".into()))
+            };
+            let answer = tokio::time::timeout(ONE_OFF, answer).await.unwrap_or_else(|_| Err(AgentError("Codex took too long".into())));
+            server.drop_thread(&thread);
+            let text = answer?.trim().to_string();
+            if text.is_empty() {
+                return Err(AgentError("Codex gave no text".into()));
+            }
+            Ok(text)
+        })
     }
+}
+
+/// How long a piece of text outside any conversation may take.
+const ONE_OFF: Duration = Duration::from_secs(120);
+
+/// An error Codex answered, in words for the user.
+fn said(err: server::RpcError) -> AgentError {
+    AgentError(err.message)
 }
