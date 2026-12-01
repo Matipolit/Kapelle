@@ -3,7 +3,17 @@
 //! Code's `Edit`, `Write` and `NotebookEdit`, and Kapelle's own), so that
 //! every chat has it, old ones too.
 
+use serde::Serialize;
 use serde_json::Value;
+
+/// Lines next to each other that were all taken out, or all put in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Run {
+    /// Its first line, counted from 0, and how many.
+    pub first: usize,
+    pub count: usize,
+    pub added: bool,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -77,6 +87,38 @@ fn middle(old: &[&str], new: &[&str], out: &mut Vec<String>) {
     }
 }
 
+/// The stretches of lines a diff took out or put in, for tinting. A
+/// unified diff's file headers (`--- a/x` then `+++ b/x`) aren't changes;
+/// a diff of Kapelle's own has none, so there `--- ` is a removed `-- `.
+pub fn runs(diff: &str) -> Vec<Run> {
+    let lines: Vec<&str> = diff.lines().collect();
+    let unified = is_unified(diff);
+    let header = |at: usize| {
+        unified
+            && match lines[at] {
+                line if line.starts_with("--- ") => lines.get(at + 1).is_some_and(|next| next.starts_with("+++ ")),
+                line if line.starts_with("+++ ") => at > 0 && lines[at - 1].starts_with("--- "),
+                _ => false,
+            }
+    };
+    let mut out: Vec<Run> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let added = match line.as_bytes().first() {
+            Some(b'+') => true,
+            Some(b'-') => false,
+            _ => continue,
+        };
+        if header(at) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(run) if run.added == added && run.first + run.count == at => run.count += 1,
+            _ => out.push(Run { first: at, count: 1, added }),
+        }
+    }
+    out
+}
+
 /// Whether `text` is a unified diff already: it has a hunk's header.
 pub fn is_unified(text: &str) -> bool {
     text.lines().any(|line| line.starts_with("@@"))
@@ -130,5 +172,28 @@ mod tests {
     fn a_unified_diff_is_told_by_its_hunk_header() {
         assert!(is_unified("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"));
         assert!(!is_unified("The file has been updated."));
+    }
+
+    fn run(first: usize, count: usize, added: bool) -> Run {
+        Run { first, count, added }
+    }
+
+    #[test]
+    fn lines_of_one_kind_together_are_one_run() {
+        assert_eq!(runs(" a\n-b\n-c\n+B\n d\n+e"), [run(1, 2, false), run(3, 1, true), run(5, 1, true)]);
+        assert_eq!(runs(" kept"), []);
+    }
+
+    #[test]
+    fn a_removed_comment_is_a_change_not_a_header() {
+        // `-- ` taken out and put in, as SQL's and Lua's comments are.
+        assert_eq!(runs(" select 1;\n--- old note\n+-- new note"), [run(1, 1, false), run(2, 1, true)]);
+        assert_eq!(runs("+++ x"), [run(0, 1, true)]);
+    }
+
+    #[test]
+    fn a_unified_diffs_file_headers_are_not_changes() {
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n--- b\n+c\n end";
+        assert_eq!(runs(diff), [run(4, 2, false), run(6, 1, true)]);
     }
 }
