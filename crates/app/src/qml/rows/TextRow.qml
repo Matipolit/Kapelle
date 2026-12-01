@@ -15,6 +15,16 @@ ChatRow {
 
     signal copyRequested(string text)
 
+    selectable: edit
+
+    // A file opens in the reader; the rest is the browser's.
+    function openLink(link) {
+        if (link.startsWith("kapelle-file:"))
+            Backend.openFile(decodeURIComponent(link.slice("kapelle-file:".length)))
+        else
+            Qt.openUrlExternally(link)
+    }
+
     TextEdit {
         id: edit
 
@@ -29,13 +39,8 @@ ChatRow {
         selectedTextColor: Kirigami.Theme.highlightedTextColor
         font: row.textFont
 
-        onLinkActivated: link => {
-            // A file opens in the reader; the rest is the browser's.
-            if (link.startsWith("kapelle-file:"))
-                Backend.openFile(decodeURIComponent(link.slice("kapelle-file:".length)))
-            else
-                Qt.openUrlExternally(link)
-        }
+        // In the chat the selection over rows takes the clicks, links' too.
+        onLinkActivated: link => row.openLink(link)
 
         HoverHandler {
             cursorShape: edit.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
@@ -59,8 +64,9 @@ ChatRow {
         QQC2.MenuItem {
             text: "Copy"
             icon.name: "edit-copy"
-            enabled: edit.selectedText !== ""
-            onTriggered: edit.copy()
+            // In the chat: all of the selection, whatever rows it is over.
+            enabled: row.selection ? !row.selection.empty : edit.selectedText !== ""
+            onTriggered: row.selection ? row.selection.copy() : edit.copy()
         }
 
         QQC2.MenuItem {

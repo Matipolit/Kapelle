@@ -71,6 +71,13 @@ rust::Vec<std::uint8_t> clipboard_image(rust::String &media_type)
     return image_of(QGuiApplication::clipboard()->mimeData(), media_type);
 }
 
+void set_selection_text(rust::Str text)
+{
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (clipboard->supportsSelection())
+        clipboard->setText(QString::fromUtf8(text.data(), qsizetype(text.size())), QClipboard::Selection);
+}
+
 rust::Vec<std::uint8_t> image_from_offer(rust::Str text, bool with_image, rust::String &media_type)
 {
     QMimeData data;
