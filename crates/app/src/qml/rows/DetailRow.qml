@@ -7,6 +7,8 @@ import kapelle
 ChatRow {
     id: row
 
+    selectable: edit
+
     readonly property int hiddenLines: row.extra && row.extra.hiddenLines !== undefined ? row.extra.hiddenLines : 0
 
     Column {
@@ -22,6 +24,8 @@ ChatRow {
         }
 
         TextEdit {
+            id: edit
+
             width: parent.width
             readOnly: true
             selectByMouse: true

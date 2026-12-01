@@ -223,12 +223,14 @@ ColumnLayout {
                 DelegateChoice {
                     roleValue: "text"
                     Rows.TextRow {
+                        selection: rowSelection
                         onCopyRequested: text => root.copy(text)
                     }
                 }
                 DelegateChoice {
                     roleValue: "code"
                     Rows.CodeRow {
+                        selection: rowSelection
                         onCopyRequested: text => root.copy(text)
                     }
                 }
@@ -254,7 +256,9 @@ ColumnLayout {
                 }
                 DelegateChoice {
                     roleValue: "detail"
-                    Rows.DetailRow {}
+                    Rows.DetailRow {
+                        selection: rowSelection
+                    }
                 }
                 DelegateChoice {
                     roleValue: "question"
@@ -279,6 +283,18 @@ ColumnLayout {
                     Rows.NoteRow {}
                 }
             }
+        }
+
+        // Text is selected over rows: from a heading into what follows,
+        // through code, a whole message in one drag.
+        ChatSelection {
+            id: rowSelection
+
+            anchors.fill: list
+            view: list
+            rowAt: index => Backend.chatRow(index)
+            onCopyRequested: text => root.copy(text)
+            onSelectionMade: text => Backend.setSelectionClipboard(text)
         }
 
         Kirigami.PlaceholderMessage {

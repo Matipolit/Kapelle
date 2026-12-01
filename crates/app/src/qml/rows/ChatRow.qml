@@ -10,6 +10,7 @@ import kapelle
 Item {
     id: row
 
+    required property int index
     required property string row_id
     required property string item
     required property string kind
@@ -23,6 +24,11 @@ Item {
     required property bool open
     required property bool streaming
     required property var extra
+
+    // One selection over the list's rows (ChatSelection), and the text in
+    // this row that it takes in; null for none.
+    property var selection: null
+    property TextEdit selectable: null
 
     // The row's content goes here.
     default property alias content: body.data
@@ -56,6 +62,27 @@ Item {
     readonly property color textColor: inPanel ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
 
     width: ListView.view ? ListView.view.width : 0
+
+    // Shows its part of the selection: when it is made, and when the
+    // selection, its place in the list or its text changes.
+    function showSelection() {
+        if (selection)
+            selection.show(row)
+    }
+    Component.onCompleted: showSelection()
+    onIndexChanged: showSelection()
+    Connections {
+        target: row.selection
+        function onUpdated() {
+            row.showSelection()
+        }
+    }
+    Connections {
+        target: row.selection ? row.selectable : null
+        function onTextChanged() {
+            row.showSelection()
+        }
+    }
     implicitHeight: body.childrenRect.height + verticalPadding * 2 + (panelTop ? panelPadding : 0) + (panelBottom ? panelPadding : 0)
 
     // The panel the agent's work sits on.

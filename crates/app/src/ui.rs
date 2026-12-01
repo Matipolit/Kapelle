@@ -2364,6 +2364,20 @@ impl Backend {
         id(&item).and_then(|item| self.ui.view.borrow().markdown_of(item)).unwrap_or_default()
     }
 
+    /// Text selected in the chat, for the middle button to paste.
+    #[qslot]
+    fn set_selection_clipboard(&self, text: String) {
+        crate::clipboard::set_selection(&text);
+    }
+
+    /// A row of the chat by its place in the list, as `{kind, text}`: for
+    /// copying a selection over rows that are out of view. Null past the end.
+    #[qslot]
+    fn chat_row(&self, index: i32) -> Value {
+        let chat = self.ui.chat.borrow();
+        usize::try_from(index).ok().and_then(|at| chat.items().get(at)).map_or(Value::Null, |row| json!({"kind": row.kind, "text": row.text}))
+    }
+
     /// `answers`: an object, by question text, of the labels chosen or one
     /// free text.
     #[qslot]
