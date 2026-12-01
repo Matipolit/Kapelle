@@ -21,12 +21,12 @@ mod ffi {
 
         /// Makes `ComposerStyle` known to QML, as `import kapelle.compose`.
         fn register_composer_style();
-        /// Each line's width, as a `ComposerStyle` draws `text` at
-        /// `point_size` with the cursor on line `cursor_line` (-1: none),
-        /// after deleting `remove` characters at `at` and typing `insert`
-        /// there, and then (when it is over 0) changing the size to
-        /// `resize`. Makes a `QGuiApplication` if there is none.
-        fn probe_widths(text: &str, cursor_line: i32, point_size: f64, at: i32, remove: i32, insert: &str, resize: f64) -> Vec<f64>;
+        /// Each drawn line's width, as a `ComposerStyle` draws `text` at
+        /// `point_size` with the cursor at `cursor` (-1: nowhere), after
+        /// deleting `remove` characters at `at` and typing `insert` there,
+        /// and then (when it is over 0) changing the size to `resize`.
+        /// Makes a `QGuiApplication` if there is none.
+        fn probe_widths(text: &str, cursor: i32, point_size: f64, at: i32, remove: i32, insert: &str, resize: f64) -> Vec<f64>;
     }
 
     extern "Rust" {
@@ -80,5 +80,11 @@ mod tests {
         // …and deleting it hides their symbols again.
         let unfenced = ffi::probe_widths("```\na\n~~b~~", -1, 11.0, 0, 4, "", 0.0);
         assert!(close(unfenced[1], before), "{} against {before}", unfenced[1]);
+        // Shift+Enter puts a line separator in the paragraph, not a new one:
+        // with the cursor on the second line, the first hides its symbols.
+        let separated = widths("~~ab~~\u{2028}~~cd~~", 7);
+        let (ab, cd) = (widths("ab", -1)[0], widths("cd", -1)[0]);
+        assert!(close(separated[0], ab), "{} against {ab}", separated[0]);
+        assert!(separated[1] > cd + 10.0, "{} against {cd}", separated[1]);
     }
 }

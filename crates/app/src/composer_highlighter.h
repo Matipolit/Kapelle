@@ -95,7 +95,10 @@ private:
     QPointer<QQuickTextDocument> m_quickDocument;
     QList<Run> m_runs;
     int m_cursorPosition = -1;
-    int m_cursorLine = -1;
+    // The cursor's line: its paragraph (block), and which of the lines that
+    // Shift+Enter's separators (U+2028) make in it.
+    int m_cursorBlock = -1;
+    int m_cursorSegment = 0;
     // Our own restyling is going on: the document's change signals are ours.
     bool m_restyling = false;
     QFont m_font;
