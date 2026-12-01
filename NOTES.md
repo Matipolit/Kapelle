@@ -167,6 +167,23 @@ went wrong on the way and what to watch for.
 - moc includes the header by a path relative to its output; `build.rs`
   gives it real paths, or a worktree whose `target` links to another
   checkout's includes that checkout's header.
+- `tools/perf/typing.sh` times keys typed into the composer, styled and
+  not (`KAPELLE_TYPING_PROBE=<kilobytes of draft>`,
+  `KAPELLE_TYPING_PROBE_PLAIN=1`). On the desktop the windows must stay in
+  front: a covered window gets no frames on Wayland and records none.
+  Release build on this laptop, Qt 6.10, Wayland, 2026-12-01, median key
+  to frame:
+
+  | Draft | Styled | Plain | Styling per key |
+  |---|---|---|---|
+  | empty, idle | 1.68 ms | 1.75 ms | 16 µs |
+  | 200 KB, idle | 8.68 ms | 4.11 ms | 3.0 ms |
+  | empty, a reply streaming | 16.48 ms | 16.58 ms | 13 µs |
+
+  The 200 KB draft is past the 2 ms the design allowed before parsing only
+  from the edited line's top-level element: the whole text is parsed and
+  every line's runs hashed on each key. While a reply streams, a key waits
+  a whole frame whether styled or not: not the styling's doing.
 
 ## Tests
 

@@ -5,16 +5,25 @@
 #include "kapelle/src/composer_style.rs.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QElapsedTimer>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QScopedValueRollback>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTimer>
 #include <QtQml/qqml.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <utility>
 
 namespace kapelle {
 
@@ -42,6 +51,98 @@ qreal heading_scale(int level)
 
 const quint16 font_bits = style::strong | style::emphasis | style::code | style::code_block | style::heading_mask;
 
+// The typing probe (KAPELLE_TYPING_PROBE=<kilobytes of draft>, see
+// tools/perf/typing.sh): types into the composer and says how long each key
+// took to reach the screen. KAPELLE_TYPING_PROBE_PLAIN=1 styles nothing, for
+// comparing.
+bool probing()
+{
+    static const bool on = qEnvironmentVariableIsSet("KAPELLE_TYPING_PROBE");
+    return on;
+}
+
+bool plain()
+{
+    static const bool on = qEnvironmentVariableIntValue("KAPELLE_TYPING_PROBE_PLAIN") == 1;
+    return on;
+}
+
+// About `kilobytes` of Markdown, for starting from a long draft.
+QString long_draft(int kilobytes)
+{
+    QString draft;
+    for (int line = 1; draft.size() < kilobytes * 1024; ++line)
+        draft += QStringLiteral("Line %1 has **bold** words, `some code` and [a link](https://example.com/%1).\n\n").arg(line);
+    return draft;
+}
+
+qreal percentile(QList<qreal> values, qreal at)
+{
+    std::sort(values.begin(), values.end());
+    return values.isEmpty() ? 0 : values.at(std::min(qsizetype(values.size() * at), values.size() - 1));
+}
+
+// Typed into `editor` from 3 s on: 60 letters, one each 40 ms, then a line
+// on stderr and Kapelle quits.
+void start_typing_probe(ComposerStyle *style, QQuickItem *editor)
+{
+    struct Probe {
+        QElapsedTimer pressed;
+        std::mutex lock;
+        bool waiting = false;
+        QList<qreal> frames;
+        QList<qreal> styling;
+        int typed = 0;
+    };
+    auto probe = std::make_shared<Probe>();
+    QTimer::singleShot(3000, editor, [=] {
+        QQuickWindow *window = editor->window();
+        const int kilobytes = qEnvironmentVariableIntValue("KAPELLE_TYPING_PROBE");
+        editor->forceActiveFocus();
+        if (kilobytes > 0)
+            editor->setProperty("text", long_draft(kilobytes));
+        editor->setProperty("cursorPosition", editor->property("length"));
+        // On the render thread, as the frame is handed over.
+        QObject::connect(window, &QQuickWindow::frameSwapped, window, [=] {
+            std::lock_guard<std::mutex> locked(probe->lock);
+            if (!probe->waiting)
+                return;
+            probe->waiting = false;
+            probe->frames.append(probe->pressed.nsecsElapsed() / 1e6);
+        }, Qt::DirectConnection);
+        auto *tick = new QTimer(editor);
+        QObject::connect(tick, &QTimer::timeout, editor, [=] {
+            if (probe->typed == 60) {
+                tick->stop();
+                QTimer::singleShot(300, editor, [=] {
+                    std::lock_guard<std::mutex> locked(probe->lock);
+                    fprintf(stderr, "typing probe: draft %d KB, %s: key→frame ms median %.2f p90 %.2f max %.2f, styling µs median %.0f\n",
+                            kilobytes, plain() ? "plain" : "styled", percentile(probe->frames, 0.5), percentile(probe->frames, 0.9),
+                            percentile(probe->frames, 1.0), percentile(probe->styling, 0.5));
+                    // Out of the event loop at once: quit() would ask the
+                    // window, which asks first while a reply streams.
+                    QCoreApplication::exit(0);
+                });
+                return;
+            }
+            const int letter = probe->typed++ % 26;
+            const QString text(QChar(u'a' + letter));
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_A + letter, Qt::NoModifier, text);
+            QKeyEvent release(QEvent::KeyRelease, Qt::Key_A + letter, Qt::NoModifier, text);
+            style->takeStylingNanos();
+            {
+                std::lock_guard<std::mutex> locked(probe->lock);
+                probe->waiting = true;
+                probe->pressed.start();
+            }
+            QCoreApplication::sendEvent(window, &press);
+            QCoreApplication::sendEvent(window, &release);
+            probe->styling.append(style->takeStylingNanos() / 1e3);
+        });
+        tick->start(40);
+    });
+}
+
 } // namespace
 
 ComposerStyle::ComposerStyle(QObject *parent)
@@ -61,6 +162,18 @@ void ComposerStyle::setQuickDocument(QQuickTextDocument *document)
 {
     m_quickDocument = document;
     attach(document ? document->textDocument() : nullptr);
+    static bool probe_started = false;
+    if (probing() && !probe_started && document) {
+        if (auto *editor = qobject_cast<QQuickItem *>(document->parent())) {
+            probe_started = true;
+            start_typing_probe(this, editor);
+        }
+    }
+}
+
+qint64 ComposerStyle::takeStylingNanos()
+{
+    return std::exchange(m_stylingNanos, 0);
 }
 
 void ComposerStyle::attach(QTextDocument *document)
@@ -134,19 +247,24 @@ void ComposerStyle::setCodeFamily(const QString &family)
 
 void ComposerStyle::parse(int, int removed, int added)
 {
-    if (m_restyling || (removed == 0 && added == 0) || !document())
+    if (m_restyling || (removed == 0 && added == 0) || !document() || plain())
         return;
+    QElapsedTimer timer;
+    if (probing())
+        timer.start();
     const QString text = document()->toPlainText();
     const rust::Vec<StyleRun> runs = composer_runs(rust::Slice<const std::uint16_t>(reinterpret_cast<const std::uint16_t *>(text.utf16()), std::size_t(text.size())));
     m_runs.clear();
     m_runs.reserve(runs.size());
     for (const StyleRun &run : runs)
         m_runs.append(Run { int(run.start), int(run.end), run.flags });
+    if (probing())
+        m_stylingNanos += timer.nsecsElapsed();
 }
 
 void ComposerStyle::restyleChanged(int, int removed, int added)
 {
-    if (m_restyling || (removed == 0 && added == 0) || !document())
+    if (m_restyling || (removed == 0 && added == 0) || !document() || plain())
         return;
     QScopedValueRollback<bool> restyling(m_restyling, true);
     for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
@@ -184,6 +302,11 @@ size_t ComposerStyle::hashOf(const QTextBlock &block) const
 
 void ComposerStyle::highlightBlock(const QString &text)
 {
+    if (plain())
+        return;
+    QElapsedTimer timer;
+    if (probing())
+        timer.start();
     const QTextBlock block = currentBlock();
     const int position = block.position();
     const bool revealed = block.blockNumber() == m_cursorLine;
@@ -206,6 +329,8 @@ void ComposerStyle::highlightBlock(const QString &text)
         setCurrentBlockUserData(styled);
     }
     styled->hash = hashOf(block);
+    if (probing())
+        m_stylingNanos += timer.nsecsElapsed();
 }
 
 QFont ComposerStyle::fontFor(quint16 flags) const

@@ -64,6 +64,9 @@ public:
     void setCodeBackground(const QColor &color);
     QString codeFamily() const { return m_codeFamily; }
     void setCodeFamily(const QString &family);
+    // The time spent styling since it was last taken, for the typing probe
+    // (KAPELLE_TYPING_PROBE); only counted while that runs.
+    qint64 takeStylingNanos();
 
 protected:
     void highlightBlock(const QString &text) override;
@@ -102,6 +105,7 @@ private:
     QString m_codeFamily = QStringLiteral("monospace");
     QHash<quint32, QTextCharFormat> m_formats;
     QHash<QPair<quint16, QString>, QTextCharFormat> m_hidden;
+    qint64 m_stylingNanos = 0;
 };
 
 } // namespace kapelle
