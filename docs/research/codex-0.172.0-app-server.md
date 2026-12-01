@@ -763,15 +763,35 @@ JavaScript runs (a shared gRPC host), not where the tools act.
   Codex's own exec-server environments would handle even that, at the price
   of a Codex binary on the far machine.
 
+## Seen in a live turn
+
+One real turn, 2026-12-01, through Kapelle (`a_real_codex_turn` in
+`crates/core/tests/live.rs`), on `gpt-6-luna` at effort low, full access,
+prompt "Run `cat notes.txt`, then change its first line to `done`. Reply with
+one word." The traffic, scrubbed, is
+`crates/core/tests/fixtures/codex/live-code-mode.jsonl`.
+
+- **A code-mode model's tool calls come as ordinary items.** Each nested
+  `exec_command` arrived as its own `commandExecution` (`source:
+  "unifiedExecStartup"`), with `commandActions` (`read` for `cat notes.txt`,
+  `unknown` for the edit), `aggregatedOutput` and `exitCode`. No item for the
+  `exec` JavaScript itself.
+- The model changed the file with a `python3 -c` command rather than
+  `apply_patch`: no `fileChange` item. Which one a model uses is its choice.
+- No `reasoning` item at effort low. The reply was one `agentMessage` with
+  `phase: "final_answer"`, one delta.
+- `thread/tokenUsage/updated` three times; `modelContextWindow` 258400 for
+  `gpt-6-luna`; the last request 15217 input (14976 cached) + 5 output tokens,
+  the turn 45485 in all.
+- `mcpServer/startupStatus/updated` twice (the user's own MCP servers), and
+  `account/updated` at start.
+
 ## Only a live turn can confirm
 
-- How a code-mode model's tool calls through `exec` appear: as
-  `commandExecution` / `fileChange` / `mcpToolCall` items, or as something
-  else.
-- Real reasoning: whether summary deltas stream, and whether `content` stays
-  empty. Real `phase` values, real item ids.
-- Real token numbers and context window for the gpt-6 models. The price of a
-  title thread.
+- Real reasoning at higher efforts: whether summary deltas stream, and
+  whether `content` stays empty.
+- A `fileChange` from a real model's `apply_patch`. The price of a title
+  thread.
 - Subagents (`collabAgentToolCall`, `subAgentActivity`, child threads'
   events), web search items, image generation.
 - Auto-compaction mid-turn and `thread/compact/start`.
@@ -779,5 +799,5 @@ JavaScript runs (a shared gRPC host), not where the tools act.
   with `apply_patch` left in a PC thread.
 - `cancel` and `acceptForSession` decisions; `item/permissions/requestApproval`;
   MCP elicitation; `isBlocking: false` questions.
-- The model list and `account` for a signed-in account.
+
 - A real exec-server on another machine (here it was this one).
