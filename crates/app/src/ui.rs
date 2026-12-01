@@ -131,8 +131,8 @@ pub struct ChatItem {
     /// What only some rows have (a model's row holds at most 15 fields),
     /// always an object. Every row: `stripe` (`user`, `agent` or empty) and
     /// `panel` (`top`, `middle`, `bottom`, `only` or empty). Tool: `added`
-    /// and `removed`, -1 when not known. Detail and Diff: `hiddenLines`.
-    /// Question: `questions` and `answers`.
+    /// and `removed`, -1 when not known. Detail: `hiddenLines`. Diff:
+    /// `hiddenLines` and `runs`. Question: `questions` and `answers`.
     extra: Value,
 }
 
@@ -172,7 +172,8 @@ impl From<ChatRow> for ChatItem {
             extra: {
                 let mut extra = match row.kind {
                     RowKind::Tool => json!({"added": row.added, "removed": row.removed}),
-                    RowKind::Detail | RowKind::Diff => json!({"hiddenLines": row.hidden_lines}),
+                    RowKind::Detail => json!({"hiddenLines": row.hidden_lines}),
+                    RowKind::Diff => json!({"hiddenLines": row.hidden_lines, "runs": row.data}),
                     _ if row.data.is_object() => row.data,
                     _ => json!({}),
                 };
@@ -3005,8 +3006,9 @@ mod tests {
             ..ChatRow::default()
         });
         assert_eq!(item.extra, json!({"hiddenLines": 60, "stripe": "agent", "panel": "bottom"}));
-        let item = ChatItem::from(ChatRow { kind: RowKind::Diff, hidden_lines: 3, ..ChatRow::default() });
-        assert_eq!((item.kind.as_str(), &item.extra), ("diff", &json!({"hiddenLines": 3, "stripe": "", "panel": ""})));
+        let runs = json!([{"first": 1, "count": 2, "added": true}]);
+        let item = ChatItem::from(ChatRow { kind: RowKind::Diff, hidden_lines: 3, data: runs.clone(), ..ChatRow::default() });
+        assert_eq!((item.kind.as_str(), &item.extra), ("diff", &json!({"hiddenLines": 3, "runs": runs, "stripe": "", "panel": ""})));
         let item = ChatItem::from(ChatRow { kind: RowKind::Question, data: json!({"questions": []}), ..ChatRow::default() });
         assert_eq!(item.extra, json!({"questions": [], "stripe": "", "panel": ""}));
         assert_eq!(ChatItem::from(ChatRow { kind: RowKind::Turn, ..ChatRow::default() }).kind, "turn");

@@ -13,22 +13,6 @@ ChatRow {
 
     readonly property int hiddenLines: row.extra && row.extra.hiddenLines !== undefined ? row.extra.hiddenLines : 0
 
-    // The lines taken out or put in, by where they start in the text and
-    // where the next line does (-1 for none); a unified diff's `---` and
-    // `+++` headers aren't changes.
-    readonly property var changed: {
-        const out = []
-        let start = 0
-        for (const line of row.text.split("\n")) {
-            const next = start + line.length + 1
-            const sign = line.charAt(0)
-            if ((sign === "+" || sign === "-") && !line.startsWith("+++ ") && !line.startsWith("--- "))
-                out.push({ start: start, next: next < row.text.length ? next : -1, added: sign === "+" })
-            start = next
-        }
-        return out
-    }
-
     Column {
         width: parent.width
         spacing: Kirigami.Units.smallSpacing
@@ -45,30 +29,10 @@ ChatRow {
             width: parent.width
             height: edit.height
 
-            // Behind each changed line, all the rows it wraps to.
-            Repeater {
-                model: row.changed
-
-                Rectangle {
-                    required property var modelData
-
-                    // Laid out again whenever the text is.
-                    readonly property real lineTop: {
-                        edit.contentHeight
-                        edit.width
-                        return edit.positionToRectangle(modelData.start).y
-                    }
-                    readonly property real lineBottom: {
-                        edit.contentHeight
-                        edit.width
-                        return modelData.next < 0 ? edit.height : edit.positionToRectangle(modelData.next).y
-                    }
-
-                    y: lineTop
-                    width: parent.width
-                    height: lineBottom - lineTop
-                    color: Qt.alpha(modelData.added ? Kirigami.Theme.positiveBackgroundColor : Kirigami.Theme.negativeBackgroundColor, 0.6)
-                }
+            DiffTints {
+                width: parent.width
+                edit: edit
+                runs: row.extra && row.extra.runs ? row.extra.runs : []
             }
 
             TextEdit {

@@ -117,7 +117,9 @@ pub struct ChatRow {
     pub hidden_lines: u32,
     /// The last row of a message that is still arriving.
     pub streaming: bool,
-    /// Question: `{questions, answers}`. Otherwise null.
+    /// Question: `{questions, answers}`. Diff: the lines it took out and
+    /// put in, as `[{first, count, added}]` (`change::runs`). Otherwise
+    /// null.
     pub data: Value,
     pub stripe: Stripe,
     pub panel: Panel,
@@ -566,7 +568,8 @@ impl ChatView {
                     Some(change) => {
                         let title = if change.every { "Change, every occurrence" } else { "Change" };
                         let (text, hidden_lines) = shown(&change.diff);
-                        rows.push(ChatRow { title: title.into(), text, hidden_lines, ..row("in", RowKind::Diff) });
+                        let data = json!(change::runs(&text));
+                        rows.push(ChatRow { title: title.into(), text, hidden_lines, data, ..row("in", RowKind::Diff) });
                     }
                     None if !input.is_empty() => {
                         rows.push(ChatRow { title: "Input".into(), text: input.clone(), ..row("in", RowKind::Detail) })
@@ -575,12 +578,14 @@ impl ChatView {
                 }
                 if !output.is_empty() {
                     let (text, hidden_lines) = shown(output);
-                    let (title, kind) = if *tool == ToolKind::FileChange && change::is_unified(output) {
-                        ("Change", RowKind::Diff)
+                    // Only what T3 Code imported has no input; another's
+                    // error may quote a diff it was given.
+                    let row = if *tool == ToolKind::FileChange && input.is_empty() && change::is_unified(output) {
+                        ChatRow { title: "Change".into(), data: json!(change::runs(&text)), text, hidden_lines, ..row("out", RowKind::Diff) }
                     } else {
-                        ("Output", RowKind::Detail)
+                        ChatRow { title: "Output".into(), text, hidden_lines, ..row("out", RowKind::Detail) }
                     };
-                    rows.push(ChatRow { title: title.into(), text, hidden_lines, ..row("out", kind) });
+                    rows.push(row);
                 }
                 let children = self.children.get(&item.id).map_or(&[][..], Vec::as_slice);
                 for (n, child) in children.iter().enumerate() {
@@ -1224,6 +1229,17 @@ mod tests {
         use RowKind::*;
         assert_eq!(kinds(&rows), [Speaker, Tool, Diff, Detail]);
         assert_eq!((rows[2].title.as_str(), rows[2].text.as_str()), ("Change, every occurrence", " a\n-b\n+c"));
+        assert_eq!(rows[2].data, json!([{"first": 1, "count": 1, "added": false}, {"first": 2, "count": 1, "added": true}]));
+        assert_eq!(rows[3].title, "Output");
+    }
+
+    #[test]
+    fn a_failed_edits_error_is_output_even_when_it_quotes_a_diff() {
+        // Editing a patch: the error repeats the text it didn't find.
+        let input = r#"{"file_path": "x.patch", "old_string": "+++ b/x\n@@ -1 +1 @@\n-a", "new_string": "+++ b/x\n@@ -1 +1 @@\n-b"}"#;
+        let output = "String to replace not found in file.\nString: +++ b/x\n@@ -1 +1 @@\n-a";
+        let (_, _, rows) = opened(tool(ToolKind::FileChange, "x.patch", input, output));
+        assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff, RowKind::Detail]);
         assert_eq!(rows[3].title, "Output");
     }
 
@@ -1263,6 +1279,7 @@ mod tests {
         let (_, _, rows) = opened(tool(ToolKind::FileChange, "x", "", diff));
         assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff]);
         assert_eq!((rows[2].title.as_str(), rows[2].text.as_str()), ("Change", diff));
+        assert_eq!(rows[2].data, json!([{"first": 3, "count": 1, "added": false}, {"first": 4, "count": 1, "added": true}]));
     }
 
     #[test]
