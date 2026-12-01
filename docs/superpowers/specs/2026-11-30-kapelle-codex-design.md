@@ -61,8 +61,8 @@ never hangs silently.
 
 ## Constraints and facts
 
-The protocol is written up, probed on Codex 0.166.0, in
-`docs/research/codex-0.166.0-app-server.md`; each fact there is marked
+The protocol is written up, probed on Codex 0.166.0 and re-checked on 0.172.0, in
+`docs/research/codex-0.172.0-app-server.md`; each fact there is marked
 seen, seen with a stand-in model, or schema only. What matters here:
 
 - The user installed Codex 0.172.0 on `PATH` (`~/.local/bin/codex`),
