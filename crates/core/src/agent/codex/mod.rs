@@ -14,6 +14,8 @@ use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
 #[doc(hidden)]
 pub mod server;
+mod session;
+pub mod wire;
 
 use server::Server;
 
@@ -132,8 +134,11 @@ impl Adapter for CodexAdapter {
         vec![PermissionMode::FullAccess, PermissionMode::Ask]
     }
 
-    fn start(&self, _spec: SessionSpec, _events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
-        Err(AgentError("Codex sessions aren't there yet".into()))
+    fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
+        let server = self.server()?;
+        let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+        session::spawn(server, spec, receiver, events, self.graces);
+        Ok(SessionHandle::new(commands))
     }
 
     fn describe(&self) -> Reply<(String, Vec<ModelInfo>)> {

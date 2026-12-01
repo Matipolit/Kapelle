@@ -25,8 +25,8 @@ Steps:
   {"exit": N, "stderr": "why"}
 
 In everything sent, "$THREAD" is the thread the request named (a new
-"thr-<n>" for thread/start and thread/fork) and "$TURN" the turn (a new
-"turn-<n>" for each turn/start). Replayed lines get them in place of the
+"thr-<n>" for thread/start and thread/fork) and "$TURN" the turn (the one the
+request named, or a new "turn-<n>" for each turn/start). Replayed lines get them in place of the
 recording's thread and turn ids. Unknown methods are answered -32601.
 
 With $FAKE_CODEX_LOG set it appends JSON lines there: {"argv", "cwd"} at the
@@ -143,7 +143,7 @@ def answer(rules, message):
         return
     if "times" in rule:
         rule["times"] -= 1
-    thread, turn = params.get("threadId"), None
+    thread, turn = params.get("threadId"), params.get("turnId") or params.get("expectedTurnId")
     if method in ("thread/start", "thread/fork"):
         counters["thread"] += 1
         thread = f"thr-{counters['thread']}"
