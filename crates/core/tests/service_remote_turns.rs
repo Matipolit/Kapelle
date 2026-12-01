@@ -83,8 +83,7 @@ fn pc_session_starts_after_context() {
     let argvs = session_argvs(&h.log());
     assert_eq!(argvs.len(), 1);
     let prompt = value_of(&argvs[0], "--append-system-prompt");
-    let (kapelle, ours) = prompt.split_once("\n\n").unwrap();
-    assert_eq!(kapelle, KAPELLE_PROMPT);
+    let ours = prompt.strip_prefix(&format!("{KAPELLE_PROMPT}\n\n")).expect("Kapelle's prompt first");
     assert!(ours.starts_with(&format!("{FIRST} (")), "{ours}");
     assert!(ours.contains(&format!(" CPUs), in the folder `{}`. {TOOLS_SAY}\n\n", folder.display())), "{ours}");
     let instructions = format!("\n\nThe project's instructions, from that machine:\n\nContents of {}:\n\nUse tabs.\n", folder.join("CLAUDE.md").display());
