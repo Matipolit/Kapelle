@@ -180,11 +180,11 @@ mod tests {
 
     #[test]
     fn speakers_by_time() {
-        let switched = vec![AgentSwitch { at: 10, from: "claude".into(), handed: true }];
+        let switched = vec![AgentSwitch { at: 10, from: "claude".into(), handed: true, session: None, fork_session: false }];
         let thread = a_thread("codex", switched);
         assert_eq!((speaker(&thread, 5), speaker(&thread, 15)), ("claude", "codex"));
         // Two switches: each stretch is its own agent's.
-        let switched = vec![AgentSwitch { at: 10, from: "claude".into(), handed: true }, AgentSwitch { at: 20, from: "codex".into(), handed: false }];
+        let switched = vec![AgentSwitch { at: 10, from: "claude".into(), handed: true, session: None, fork_session: false }, AgentSwitch { at: 20, from: "codex".into(), handed: false, session: None, fork_session: false }];
         let thread = a_thread("claude", switched);
         assert_eq!((speaker(&thread, 5), speaker(&thread, 15), speaker(&thread, 25)), ("claude", "codex", "claude"));
         assert_eq!(speaker(&a_thread("codex", Vec::new()), 5), "codex");

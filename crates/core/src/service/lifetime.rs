@@ -190,14 +190,9 @@ impl Service {
             self.append_note(thread, ItemBody::notice("Stopped."));
         } else {
             let detail = detail.trim();
-            self.fail(
-                thread,
-                if detail.is_empty() {
-                    "Claude Code stopped unexpectedly.".into()
-                } else {
-                    format!("Claude Code stopped unexpectedly: {detail}")
-                },
-            );
+            let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
+            let program = handover::program(&provider);
+            self.fail(thread, if detail.is_empty() { format!("{program} stopped unexpectedly.") } else { format!("{program} stopped unexpectedly: {detail}") });
         }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();

@@ -211,6 +211,10 @@ impl Service {
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
         }
+        if project.is_remote(self.store.machine()) && self.adapter(&model.provider).is_some_and(|adapter| !adapter.works_on_other_machines()) {
+            let name = self.agent_name(&model.provider);
+            return refuse(self, text, format!("{name} doesn't work in projects on another machine yet; pick a Claude model for this thread."));
+        }
         let is_new = !self.threads.contains_key(&thread);
         self.threads.entry(thread).or_insert_with(|| Thread {
             id: thread,
@@ -529,6 +533,12 @@ impl Service {
             return (text.to_string(), false);
         }
         let items = self.check(self.store.items(thread)).unwrap_or_default();
+        // A switch takes effect as the new agent is handed the thread: what the old one still
+        // said after it was picked (it was mid-turn) is the old one's.
+        let now = self.clock.now();
+        if let Some(switch) = self.threads.get_mut(&thread).and_then(|known| known.switched.last_mut()).filter(|switch| !switch.handed) {
+            switch.at = switch.at.max(now);
+        }
         let Some(known) = self.threads.get(&thread) else { return (text.to_string(), false) };
         let speaker = |at: Ts| self.agent_name(handover::speaker(known, at));
         match handover::history(&items, &speaker) {
@@ -547,10 +557,21 @@ impl Service {
         session.last_active = Instant::now();
         match event {
             AgentEvent::SessionStarted { session: name } => {
+                let provider = session.started_with.0.provider.clone();
                 if let Some(known) = self.threads.get_mut(&thread) {
-                    known.session = Some(name);
-                    // A fork is made once: from here on the thread carries on its own session.
-                    known.fork_session = false;
+                    match known.switched.last_mut() {
+                        // The thread went to another agent while this one was starting: the
+                        // conversation is the old agent's, kept with the switch.
+                        Some(switch) if provider != known.provider && switch.from == provider && !switch.handed => {
+                            switch.session = Some(name);
+                            switch.fork_session = false;
+                        }
+                        _ => {
+                            known.session = Some(name);
+                            // A fork is made once: from here on the thread carries on its own session.
+                            known.fork_session = false;
+                        }
+                    }
                     let stored = self.store.put_thread(known);
                     self.check(stored);
                     self.sidebar_dirty = true;
@@ -790,11 +811,21 @@ impl Service {
         }
         let now = self.clock.now();
         self.change_thread(thread, |known| {
-            if model.provider != known.provider {
-                known.switched.push(AgentSwitch { at: now, from: std::mem::take(&mut known.provider), handed: false });
+            let undone = known.switched.last().is_some_and(|switch| !switch.handed && switch.from == model.provider);
+            if model.provider != known.provider && undone {
+                // Back before the other agent said anything: as if it never was.
+                let switch = known.switched.pop().expect("there is one");
+                known.session = switch.session;
+                known.fork_session = switch.fork_session;
+            } else if model.provider != known.provider {
                 // The old agent's conversation is left as it is; the new one starts afresh.
-                known.session = None;
-                known.fork_session = false;
+                known.switched.push(AgentSwitch {
+                    at: now,
+                    from: std::mem::take(&mut known.provider),
+                    handed: false,
+                    session: known.session.take(),
+                    fork_session: std::mem::take(&mut known.fork_session),
+                });
             }
             known.provider = model.provider.clone();
             known.model = model;

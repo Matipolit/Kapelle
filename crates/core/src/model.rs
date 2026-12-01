@@ -192,6 +192,12 @@ pub struct AgentSwitch {
     /// The new agent has been given the thread's history.
     #[serde(default)]
     pub handed: bool,
+    /// The conversation the old agent had, and whether it was to be carried on in a copy: back
+    /// with it if the switch is undone before the new agent says anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_session: bool,
 }
 
 /// A thread's job on another machine.

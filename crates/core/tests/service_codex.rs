@@ -1,6 +1,7 @@
 //! Codex threads through the whole service, on the fake `codex` beside the fake `claude`.
 
 mod common;
+mod remote_common;
 
 use std::path::Path;
 
@@ -216,4 +217,71 @@ fn a_lost_codex_thread_says_codex() {
     turn(&h, t, "second");
     assert_eq!(sent(&h.codex_log(), "thread/resume").len(), 1);
     assert!(notices(&h, t).contains(&"Codex no longer had this conversation; Kapelle gave the agent the thread's history.".to_string()), "{:?}", notices(&h, t));
+}
+
+#[test]
+fn codex_dying_mid_turn_says_codex() {
+    let h = Harness::with_codex("turn", "service_dies_mid_turn");
+    let t = Id::new();
+    h.send(send_codex(t, h.project(), "talk"));
+    let view = h.wait_thread(t, |v| v.failed);
+    assert!(!view.thread.title.is_empty());
+    let errors: Vec<String> = items(&h, t)
+        .into_iter()
+        .filter_map(|item| match item.body {
+            ItemBody::Error { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(errors.iter().any(|error| error.starts_with("Codex stopped unexpectedly") && error.contains("boom")), "{errors:?}");
+}
+
+#[test]
+fn a_switch_mid_turn_leaves_the_old_agents_lines_its_own() {
+    let h = Harness::with_codex("slow_turn", "service");
+    let t = Id::new();
+    h.send(send(t, h.project(), "hello"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    // Claude hasn't answered yet: the message to Codex waits for its turn.
+    h.send(send_codex(t, h.project(), "more"));
+    let codex_turn = || sent(&h.codex_log(), "turn/start");
+    eventually("Codex got the message", || !codex_turn().is_empty());
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let text = codex_turn()[0]["params"]["input"][0]["text"].as_str().unwrap().to_string();
+    assert!(text.contains("Claude: one") && !text.contains("Codex: one"), "{text}");
+}
+
+#[test]
+fn switching_back_before_a_message_keeps_the_conversation() {
+    let h = Harness::with_codex("turn", "service");
+    let t = Id::new();
+    claude_turn(&h, t, "hello");
+    let session = h.thread(t).session.expect("Claude's session");
+    h.send(Command::SetThreadOptions { thread: t, model: codex_model(), permission_mode: PermissionMode::FullAccess });
+    h.send(Command::SetThreadOptions { thread: t, model: default_model(), permission_mode: PermissionMode::FullAccess });
+    claude_turn(&h, t, "again");
+    let stored = h.thread(t);
+    assert_eq!((stored.provider.as_str(), stored.switched.len()), ("claude", 0));
+    // The same conversation carried on, with no history handed and no one taking over.
+    assert_eq!(user_texts(&h.log()).last().map(String::as_str), Some("again"));
+    assert!(session_argvs(&h.log()).iter().all(|argv| !argv.contains(&"--resume".to_string()) || has_pair(argv, "--resume", &session)));
+    assert!(!notices(&h, t).iter().any(|notice| notice.contains("took over")), "{:?}", notices(&h, t));
+    assert!(codex_requests(&h.codex_log()).iter().all(|request| request["method"] != "thread/start"));
+}
+
+#[test]
+fn codex_refuses_a_project_on_another_machine() {
+    let pc = remote_common::Pc::start(remote_common::MACHINE);
+    let h = Harness::with_config_and_codex("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service");
+    let folder = pc.folder("work");
+    h.send(Command::AddProject { path: folder, profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    let t = Id::new();
+    h.send(send_codex(t, project, "hello"));
+    let Event::SendFailed { text, message, .. } = h.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
+    assert_eq!(text, "hello");
+    assert_eq!(message, "Codex doesn't work in projects on another machine yet; pick a Claude model for this thread.");
+    assert!(codex_requests(&h.codex_log()).iter().all(|request| request["method"] != "thread/start"));
 }

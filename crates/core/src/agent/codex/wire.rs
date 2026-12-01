@@ -65,16 +65,21 @@ pub fn is_missing(error: &RpcError) -> bool {
     error.message.starts_with("no rollout found for thread id")
 }
 
-/// What Kapelle answers a request of Codex's it can't put to the user yet; `None` for those it
-/// can (approvals).
+/// Whether a request of Codex's is put to the user (an approval).
+pub fn kapelle_asks(method: &str) -> bool {
+    matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+}
+
+/// What Kapelle answers a request of Codex's it knows but can't put to the user yet: each a
+/// refusal that grants nothing. `None` for approvals, and for requests it doesn't know, which
+/// get a JSON-RPC error: an empty answer might mean yes to a newer Codex.
 pub fn refusal(method: &str) -> Option<Value> {
     match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => None,
         "item/permissions/requestApproval" => Some(json!({ "permissions": {}, "scope": "turn" })),
         "mcpServer/elicitation/request" => Some(json!({ "action": "decline" })),
         "item/tool/requestUserInput" => Some(json!({ "answers": {} })),
         "item/tool/call" => Some(json!({ "contentItems": [], "success": false })),
-        _ => Some(json!({})),
+        _ => None,
     }
 }
 
@@ -709,7 +714,9 @@ mod tests {
     fn what_kapelle_cant_answer_is_declined() {
         assert_eq!(refusal("mcpServer/elicitation/request"), Some(json!({ "action": "decline" })));
         assert_eq!(refusal("item/tool/requestUserInput"), Some(json!({ "answers": {} })));
-        assert!(refusal("item/commandExecution/requestApproval").is_none());
+        assert!(refusal("item/commandExecution/requestApproval").is_none() && kapelle_asks("item/commandExecution/requestApproval"));
+        // One Kapelle doesn't know gets no answer that could be read as a yes.
+        assert!(refusal("item/brandNew/requestSomething").is_none() && !kapelle_asks("item/brandNew/requestSomething"));
         let mut translator = Translator::new();
         let events = translator.request(&json!(9), "item/tool/requestUserInput", &json!({ "threadId": "t" }));
         assert!(matches!(started(&events)[..], [ItemBody::Notice { .. }]), "{events:?}");

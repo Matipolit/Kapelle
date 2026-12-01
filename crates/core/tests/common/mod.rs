@@ -41,6 +41,9 @@ pub fn codex_scenario(name: &str) -> PathBuf {
 /// How long the fake Codex's shared process lives with no thread on it.
 pub const CODEX_IDLE: Duration = Duration::from_millis(300);
 
+/// How long the fake Codex is given to answer `initialize`.
+pub const CODEX_START_WAIT: Duration = Duration::from_millis(500);
+
 /// A Codex adapter on the fake, following `name`, logging to `log`.
 pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
     CodexAdapter::new(fake_codex())
@@ -49,6 +52,7 @@ pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
         .scratch(log.with_file_name("codex-scratch"))
         .graces(Graces { stop: GRACE, close: GRACE })
         .idle(CODEX_IDLE)
+        .start_wait(CODEX_START_WAIT)
 }
 
 /// The JSON-RPC requests Kapelle sent the fake Codex, in order, every process's.
@@ -286,6 +290,11 @@ impl Harness {
         Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((String::new(), program)))
     }
 
+    /// As `with_config`, with Codex too, on the fake following `codex`.
+    pub fn with_config_and_codex(scenario: &str, config: Value, dialer: Dialer, codex: &str) -> Harness {
+        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, Some((codex.into(), fake_codex())))
+    }
+
     /// With `config` in the config file from the start, and other machines
     /// reached through `dialer`.
     pub fn with_config(scenario: &str, config: Value, dialer: Dialer) -> Harness {
@@ -505,7 +514,8 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
                     .env("FAKE_CODEX_LOG", dir.join("codex.log").to_str().unwrap())
                     .scratch(dir.join("codex-scratch"))
                     .graces(Graces { stop: GRACE, close: GRACE })
-                    .idle(CODEX_IDLE);
+                    .idle(CODEX_IDLE)
+                    .start_wait(CODEX_START_WAIT);
                 adapters.push(Arc::new(codex) as Arc<dyn Adapter>);
             }
             adapters
