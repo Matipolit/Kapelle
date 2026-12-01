@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.2 — 2026-12-01
+
+- The composer shows Markdown as it will look, read by the same parser as
+  the sent message: bold, italics, code, headings and links styled, their
+  symbols hidden on every line but the one being edited. Kate's Markdown
+  colours are gone from it.
+- `tools/perf/typing.sh` measures how long a key takes to reach the screen.
+
 ## 0.6.1 — 2026-12-01
 
 - Agents are asked to read, search and edit files with their own tools,

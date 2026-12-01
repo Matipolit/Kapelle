@@ -4,7 +4,7 @@ resolver = "3"
 
 # Kapelle's one version, for both crates: see CLAUDE.md for when it moves.
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 
 # A smaller binary: optimised across crates as one unit, without the symbol
 # table. Panics still say what and where.
