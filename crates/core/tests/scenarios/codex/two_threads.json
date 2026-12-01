@@ -1,0 +1,6 @@
+{"on": [
+  {"method": "initialize", "times": 99, "result": {"userAgent": "kapelle/0.172.0 (fake)", "codexHome": "/home/user/.codex", "platformFamily": "unix", "platformOs": "linux"}},
+  {"method": "thread/start", "times": 99, "result": {"thread": {"id": "$THREAD", "status": {"type": "idle"}, "turns": []}},
+   "then": [{"sleep_ms": 50}, {"send": {"method": "thread/status/changed", "params": {"threadId": "$THREAD", "status": {"type": "idle"}}}}]},
+  {"method": "thread/unsubscribe", "times": 99, "result": {"status": "unsubscribed"}}
+]}
