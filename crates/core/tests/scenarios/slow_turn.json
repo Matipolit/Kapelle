@@ -1,0 +1,1 @@
+{"default": [{"expect": {"request": {"subtype": "initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}}, {"expect": {"type": "user"}}, {"sleep_ms": 400}, {"replay": "turns", "until": {"type": "result"}}, {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}}]}

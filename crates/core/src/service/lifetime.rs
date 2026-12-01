@@ -11,9 +11,6 @@ use super::{Service, handover};
 use crate::agent::{AgentError, SessionCommand};
 use crate::model::{Id, ItemBody};
 
-/// The spec's words for a conversation Claude Code no longer has.
-const LOST: &str = "Claude Code no longer has this conversation; the agent starts without the earlier context.";
-
 impl Service {
     /// How long a process with nothing to do is kept.
     fn idle_time(&self) -> Duration {
@@ -146,12 +143,13 @@ impl Service {
     /// it is sent `text`, the message the old one was, after the thread's
     /// history when there is any.
     pub(super) fn carry_on_missing(&mut self, thread: Id, text: Option<String>) {
+        let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
         let Some(text) = text else {
-            return self.append_note(thread, ItemBody::notice(LOST));
+            return self.append_note(thread, ItemBody::notice(handover::lost(&provider)));
         };
         let (outgoing, handed) = self.outgoing(thread, &text);
         let images = self.attachments(&text);
-        self.append_note(thread, ItemBody::notice(if handed { handover::HANDED_LOST } else { LOST }));
+        self.append_note(thread, ItemBody::notice(if handed { handover::handed_lost(&provider) } else { handover::lost(&provider) }));
         if let Some(live) = self.live.get_mut(&thread)
             && let Some(session) = &live.session
         {
@@ -162,8 +160,9 @@ impl Service {
 
     /// No new session could be started for a thread whose conversation was gone.
     pub(super) fn missing_failed(&mut self, thread: Id, err: AgentError) {
-        self.append_note(thread, ItemBody::notice(LOST));
-        self.fail(thread, format!("Couldn't start Claude Code: {err}"));
+        let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
+        self.append_note(thread, ItemBody::notice(handover::lost(&provider)));
+        self.fail(thread, format!("Couldn't start {}: {err}", handover::program(&provider)));
     }
 
     /// A thread's process is gone.
@@ -191,14 +190,9 @@ impl Service {
             self.append_note(thread, ItemBody::notice("Stopped."));
         } else {
             let detail = detail.trim();
-            self.fail(
-                thread,
-                if detail.is_empty() {
-                    "Claude Code stopped unexpectedly.".into()
-                } else {
-                    format!("Claude Code stopped unexpectedly: {detail}")
-                },
-            );
+            let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
+            let program = handover::program(&provider);
+            self.fail(thread, if detail.is_empty() { format!("{program} stopped unexpectedly.") } else { format!("{program} stopped unexpectedly: {detail}") });
         }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();

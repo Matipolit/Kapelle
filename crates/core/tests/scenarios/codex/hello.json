@@ -1,0 +1,5 @@
+{"on": [
+  {"method": "initialize", "times": 99, "result": {"userAgent": "kapelle/0.172.0 (fake)", "codexHome": "/home/user/.codex", "platformFamily": "unix", "platformOs": "linux"}},
+  {"method": "thread/start", "times": 99, "result": {"thread": {"id": "$THREAD", "status": {"type": "idle"}, "turns": []}, "model": "gpt-6.2-sol"},
+   "then": [{"send": {"method": "thread/started", "params": {"thread": {"id": "$THREAD", "status": {"type": "idle"}, "turns": []}}}}]}
+]}

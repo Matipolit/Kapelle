@@ -160,7 +160,8 @@ impl Service {
             (Ok(()), Then::Deliver(text)) => self.hand_over(thread, &text, true),
             (Ok(()), Then::Missing(text)) => self.carry_on_missing(thread, text),
             (Err(err), Then::Deliver(_)) => {
-                self.fail(thread, super::turns::start_failed(&err));
+                let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
+                self.fail(thread, super::turns::start_failed(&provider, &err));
                 self.hold_queue(thread);
             }
             (Err(err), Then::Missing(_)) => self.missing_failed(thread, err),

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kapelle_core::agent::claude::ClaudeAdapter;
+use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::agent::{AgentEvent, Graces};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -27,6 +28,46 @@ pub fn fake_adapter(name: &str, log: &Path) -> ClaudeAdapter {
         .env("FAKE_CLAUDE_LOG", log.to_str().unwrap())
         .scratch(log.with_file_name("scratch"))
         .graces(Graces { stop: GRACE, close: GRACE })
+}
+
+pub fn fake_codex() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_codex.py")
+}
+
+pub fn codex_scenario(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios/codex").join(format!("{name}.json"))
+}
+
+/// How long the fake Codex's shared process lives with no thread on it.
+pub const CODEX_IDLE: Duration = Duration::from_millis(300);
+
+/// How long the fake Codex is given to answer `initialize`.
+pub const CODEX_START_WAIT: Duration = Duration::from_millis(500);
+
+/// A Codex adapter on the fake, following `name`, logging to `log`.
+pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
+    CodexAdapter::new(fake_codex())
+        .env("FAKE_CODEX_SCENARIO", codex_scenario(name).to_str().unwrap())
+        .env("FAKE_CODEX_LOG", log.to_str().unwrap())
+        .scratch(log.with_file_name("codex-scratch"))
+        .graces(Graces { stop: GRACE, close: GRACE })
+        .idle(CODEX_IDLE)
+        .start_wait(CODEX_START_WAIT)
+}
+
+/// The JSON-RPC requests Kapelle sent the fake Codex, in order, every process's.
+pub fn codex_requests(log: &Path) -> Vec<Value> {
+    read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).filter(|line| line.get("method").is_some() && line.get("id").is_some()).collect()
+}
+
+/// Everything Kapelle wrote to the fake Codex, in order.
+pub fn codex_lines(log: &Path) -> Vec<Value> {
+    read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).collect()
+}
+
+/// How many fake Codex processes were started.
+pub fn codex_processes(log: &Path) -> usize {
+    read_log(log).iter().filter(|entry| entry.get("argv").is_some()).count()
 }
 
 /// The environment of the fake's conversation processes that `fake_claude.py` notes, in order.
@@ -211,6 +252,8 @@ pub struct Harness {
     /// How the service reaches other machines.
     dialer: Dialer,
     waits: Waits,
+    /// The Codex there is besides Claude: its scenario, and the program in `codex`'s place.
+    codex: Option<(String, PathBuf)>,
 }
 
 /// How long the service waits for other machines.
@@ -234,32 +277,47 @@ impl Harness {
 
     /// With something else in `claude`'s place.
     pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
-        Harness::starting(scenario, program, None, service::ssh_dialer(), WAITS)
+        Harness::starting(scenario, program, None, service::ssh_dialer(), WAITS, None)
+    }
+
+    /// With Codex too, on the fake following `codex` (`scenarios/codex/<codex>.json`).
+    pub fn with_codex(scenario: &str, codex: &str) -> Harness {
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((codex.into(), fake_codex())))
+    }
+
+    /// With Codex too, `program` in `codex`'s place.
+    pub fn with_codex_program(scenario: &str, program: PathBuf) -> Harness {
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((String::new(), program)))
+    }
+
+    /// As `with_config`, with Codex too, on the fake following `codex`.
+    pub fn with_config_and_codex(scenario: &str, config: Value, dialer: Dialer, codex: &str) -> Harness {
+        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, Some((codex.into(), fake_codex())))
     }
 
     /// With `config` in the config file from the start, and other machines
     /// reached through `dialer`.
     pub fn with_config(scenario: &str, config: Value, dialer: Dialer) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, None)
     }
 
     /// As `with_config`, a session of a project on another machine waiting `context_wait` for
     /// the project's instructions.
     pub fn with_context_wait(scenario: &str, config: Value, dialer: Dialer, context_wait: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { context: context_wait, ..WAITS })
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { context: context_wait, ..WAITS }, None)
     }
 
     /// As `with_config`, the window waiting `ask_wait` for another machine's answer.
     pub fn with_ask_wait(scenario: &str, config: Value, dialer: Dialer, ask_wait: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { ask: ask_wait, ..WAITS })
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { ask: ask_wait, ..WAITS }, None)
     }
 
     /// As `with_config`, a link kept `link_grace` once nothing of its machine is left.
     pub fn with_link_grace(scenario: &str, config: Value, dialer: Dialer, link_grace: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { link_grace, ..WAITS })
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { link_grace, ..WAITS }, None)
     }
 
-    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, waits: Waits) -> Harness {
+    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, waits: Waits, codex: Option<(String, PathBuf)>) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
         std::fs::create_dir(dir.path().join("t3")).unwrap();
@@ -268,7 +326,7 @@ impl Harness {
             std::fs::write(dir.path().join("config/config.json"), serde_json::to_string_pretty(&config).unwrap()).unwrap();
         }
         let clock = Arc::new(OffsetClock::default());
-        let (handle, events) = start(dir.path(), scenario, &program, clock.clone(), dialer.clone(), waits);
+        let (handle, events) = start(dir.path(), scenario, &program, clock.clone(), dialer.clone(), waits, codex.as_ref());
         let mut harness = Harness {
             dir,
             scenario: scenario.into(),
@@ -281,6 +339,7 @@ impl Harness {
             scratch: Id::new(),
             dialer,
             waits,
+            codex,
         };
         harness.send(Command::AddProject { path: harness.project_dir(), profile: None, machine: None });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
@@ -336,6 +395,11 @@ impl Harness {
     /// Where the fake writes what it was started with and sent.
     pub fn log(&self) -> PathBuf {
         self.dir.path().join("fake.log")
+    }
+
+    /// What the fake Codex wrote down.
+    pub fn codex_log(&self) -> PathBuf {
+        self.dir.path().join("codex.log")
     }
 
     pub fn send(&self, command: Command) {
@@ -417,7 +481,7 @@ impl Harness {
     /// Stops the service and starts it again on the same folders.
     pub fn restart(&mut self) {
         self.stop();
-        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone(), self.dialer.clone(), self.waits);
+        let (handle, events) = start(self.dir.path(), &self.scenario, &self.program, self.clock.clone(), self.dialer.clone(), self.waits, self.codex.as_ref());
         self.handle = Some(handle);
         self.events = events;
         self.seen.borrow_mut().clear();
@@ -434,7 +498,7 @@ impl Harness {
     }
 }
 
-fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, dialer: Dialer, waits: Waits) -> (Handle, Receiver<Event>) {
+fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, dialer: Dialer, waits: Waits, codex: Option<&(String, PathBuf)>) -> (Handle, Receiver<Event>) {
     let adapter = ClaudeAdapter::new(program.to_path_buf())
         .env("FAKE_CLAUDE_SCENARIO", self::scenario(scenario).to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", dir.join("fake.log").to_str().unwrap())
@@ -442,7 +506,20 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         .graces(Graces { stop: GRACE, close: GRACE });
     let config = ServiceConfig {
         paths: Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json"), runtime_dir: dir.join("run") },
-        adapters: vec![Arc::new(adapter) as Arc<dyn Adapter>],
+        adapters: {
+            let mut adapters = vec![Arc::new(adapter) as Arc<dyn Adapter>];
+            if let Some((codex, program)) = codex {
+                let codex = CodexAdapter::new(program.clone())
+                    .env("FAKE_CODEX_SCENARIO", codex_scenario(codex).to_str().unwrap())
+                    .env("FAKE_CODEX_LOG", dir.join("codex.log").to_str().unwrap())
+                    .scratch(dir.join("codex-scratch"))
+                    .graces(Graces { stop: GRACE, close: GRACE })
+                    .idle(CODEX_IDLE)
+                    .start_wait(CODEX_START_WAIT);
+                adapters.push(Arc::new(codex) as Arc<dyn Adapter>);
+            }
+            adapters
+        },
         clock,
         t3_home: dir.join("t3"),
         timings: Timings {

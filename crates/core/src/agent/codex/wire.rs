@@ -1,0 +1,791 @@
+//! Codex's app-server messages, both ways, as Kapelle's neutral items and events. Pure: the
+//! session (`session.rs`) does the talking.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::server::RpcError;
+use crate::agent::claude::KAPELLE_PROMPT;
+use crate::agent::claude::wire::cut;
+use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TextRequest, TurnOutcome};
+use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
+
+/// What Codex is told for a permission mode: `(approvalPolicy, sandbox)`. Codex has no Accept
+/// edits: its nearest runs ordinary commands unasked, so a thread in it asks as Ask does.
+pub fn policy(mode: PermissionMode) -> (&'static str, &'static str) {
+    match mode {
+        PermissionMode::FullAccess => ("never", "danger-full-access"),
+        PermissionMode::AcceptEdits | PermissionMode::Ask => ("untrusted", "danger-full-access"),
+    }
+}
+
+/// How a session's thread is opened.
+pub fn open_method(spec: &SessionSpec) -> &'static str {
+    match (&spec.resume, spec.fork) {
+        (None, _) => "thread/start",
+        (Some(_), false) => "thread/resume",
+        (Some(_), true) => "thread/fork",
+    }
+}
+
+/// The params of `open_method(spec)`.
+pub fn thread_params(spec: &SessionSpec) -> Value {
+    let (approval, sandbox) = policy(spec.permission_mode);
+    // Projects with only a CLAUDE.md give Codex the same instructions.
+    let mut config = json!({ "project_doc_fallback_filenames": ["CLAUDE.md"] });
+    if let Some(effort) = spec.options.get("effort") {
+        config["model_reasoning_effort"] = json!(effort);
+    }
+    let mut params = json!({
+        "cwd": spec.cwd,
+        "model": spec.model,
+        "approvalPolicy": approval,
+        "sandbox": sandbox,
+        "developerInstructions": KAPELLE_PROMPT,
+        "config": config,
+    });
+    if let Some(thread) = &spec.resume {
+        params["threadId"] = json!(thread);
+        params["excludeTurns"] = json!(true);
+    }
+    params
+}
+
+/// A user's message as `turn/start` takes it: the text, then each image as a data URL.
+pub fn turn_params(thread: &str, text: &str, images: &[PastedImage]) -> Value {
+    let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
+    input.extend(images.iter().map(|image| json!({ "type": "image", "url": format!("data:{};base64,{}", image.media_type, image.data) })));
+    json!({ "threadId": thread, "input": input })
+}
+
+/// The thread asked for isn't on disk (any more).
+pub fn is_missing(error: &RpcError) -> bool {
+    error.message.starts_with("no rollout found for thread id")
+}
+
+/// Whether a request of Codex's is put to the user (an approval).
+pub fn kapelle_asks(method: &str) -> bool {
+    matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+}
+
+/// What Kapelle answers a request of Codex's it knows but can't put to the user yet: each a
+/// refusal that grants nothing. `None` for approvals, and for requests it doesn't know, which
+/// get a JSON-RPC error: an empty answer might mean yes to a newer Codex.
+pub fn refusal(method: &str) -> Option<Value> {
+    match method {
+        "item/permissions/requestApproval" => Some(json!({ "permissions": {}, "scope": "turn" })),
+        "mcpServer/elicitation/request" => Some(json!({ "action": "decline" })),
+        "item/tool/requestUserInput" => Some(json!({ "answers": {} })),
+        "item/tool/call" => Some(json!({ "contentItems": [], "success": false })),
+        _ => None,
+    }
+}
+
+/// The answer to a request of Codex's, and what to steer the turn with after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub id: Value,
+    pub result: Value,
+    /// A deny message, which Codex's answer has no room for: sent with `turn/steer`.
+    pub steer: Option<String>,
+}
+
+/// An approval put to the user.
+#[derive(Clone, Debug)]
+struct Asked {
+    id: Value,
+    key: String,
+    body: ItemBody,
+}
+
+/// One session's messages from Codex, as events.
+#[derive(Clone, Debug, Default)]
+pub struct Translator {
+    turn: Option<String>,
+    /// Items started, by id.
+    started: HashSet<String>,
+    /// The paths of file changes, by item id, for their approvals.
+    paths: HashMap<String, Vec<String>>,
+    /// Approvals waiting for the user, by request.
+    asked: HashMap<String, Asked>,
+    /// Kapelle's own notices, for their keys.
+    notices: u64,
+}
+
+impl Translator {
+    pub fn new() -> Translator {
+        Translator::default()
+    }
+
+    /// The running turn's id.
+    pub fn turn(&self) -> Option<&str> {
+        self.turn.as_deref()
+    }
+
+    fn notice(&mut self, text: String) -> AgentEvent {
+        self.notices += 1;
+        AgentEvent::ItemStarted { key: format!("notice-{}", self.notices), parent: None, body: ItemBody::notice(text) }
+    }
+
+    pub fn notification(&mut self, method: &str, params: &Value) -> Vec<AgentEvent> {
+        match method {
+            "turn/started" => {
+                self.turn = params["turn"]["id"].as_str().map(String::from);
+                vec![AgentEvent::TurnStarted]
+            }
+            "turn/completed" => {
+                self.turn = None;
+                let turn = &params["turn"];
+                let outcome = match turn["status"].as_str() {
+                    Some("interrupted") => TurnOutcome::Stopped,
+                    Some("failed") => TurnOutcome::Failed(turn["error"]["message"].as_str().unwrap_or("Codex's turn failed").to_string()),
+                    _ => TurnOutcome::Completed,
+                };
+                vec![AgentEvent::TurnFinished { outcome }]
+            }
+            "item/started" => self.item(&params["item"], false),
+            "item/completed" => self.item(&params["item"], true),
+            "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => match (params["itemId"].as_str(), params["delta"].as_str()) {
+                (Some(key), Some(delta)) if !delta.is_empty() => vec![AgentEvent::TextDelta { key: key.into(), delta: delta.into() }],
+                _ => Vec::new(),
+            },
+            // A second part of the summary starts a paragraph of its own.
+            "item/reasoning/summaryPartAdded" => match (params["itemId"].as_str(), params["summaryIndex"].as_u64()) {
+                (Some(key), Some(index)) if index > 0 => vec![AgentEvent::TextDelta { key: key.into(), delta: "\n\n".into() }],
+                _ => Vec::new(),
+            },
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let used = usage["last"]["inputTokens"].as_u64().unwrap_or(0) + usage["last"]["outputTokens"].as_u64().unwrap_or(0);
+                match usage["modelContextWindow"].as_u64() {
+                    Some(window) if window > 0 => vec![AgentEvent::Context { used, window }],
+                    _ => Vec::new(),
+                }
+            }
+            // Codex tries again by itself: said, not a failure. One it gives up on ends the turn.
+            "error" if params["willRetry"].as_bool() == Some(true) => {
+                let error = &params["error"];
+                let message = error["message"].as_str().unwrap_or("Codex had a problem");
+                let text = match error["additionalDetails"].as_str() {
+                    Some(details) if !details.is_empty() => format!("{message} ({details})"),
+                    _ => message.to_string(),
+                };
+                vec![self.notice(text)]
+            }
+            "warning" => match params["message"].as_str() {
+                Some(message) => vec![self.notice(format!("Codex: {message}"))],
+                None => Vec::new(),
+            },
+            "model/rerouted" => {
+                let (from, to) = (params["fromModel"].as_str().unwrap_or("?"), params["toModel"].as_str().unwrap_or("?"));
+                vec![self.notice(format!("Codex moved this turn from {from} to {to}."))]
+            }
+            "serverRequest/resolved" => {
+                let request = params["requestId"].to_string();
+                match self.asked.remove(&request) {
+                    Some(Asked { key, body: ItemBody::Approval { request, tool, summary, .. }, .. }) => {
+                        vec![AgentEvent::ItemUpdated { key, body: ItemBody::Approval { request, tool, summary, state: ApprovalState::Cancelled } }]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// An item started or completed.
+    fn item(&mut self, item: &Value, done: bool) -> Vec<AgentEvent> {
+        let Some(key) = item["id"].as_str() else { return Vec::new() };
+        if item["type"] == "fileChange" {
+            let paths = item["changes"].as_array().into_iter().flatten().filter_map(|change| change["path"].as_str()).map(String::from).collect();
+            self.paths.insert(key.to_string(), paths);
+        }
+        let Some(body) = body(item, done) else { return Vec::new() };
+        let first = self.started.insert(key.to_string());
+        let mut out = Vec::new();
+        if first {
+            // Text streams from nothing: what came with the start comes again in deltas.
+            let start = match &body {
+                ItemBody::AssistantMessage { .. } if !done => ItemBody::AssistantMessage { text: String::new(), streaming: true },
+                ItemBody::Reasoning { .. } if !done => ItemBody::Reasoning { text: String::new(), streaming: true },
+                body => body.clone(),
+            };
+            out.push(AgentEvent::ItemStarted { key: key.into(), parent: None, body: start });
+            if !done {
+                return out;
+            }
+        }
+        if done {
+            out.push(AgentEvent::ItemUpdated { key: key.into(), body });
+        }
+        out
+    }
+
+    /// A request of Codex's: an approval to put to the user, or something Kapelle can't put
+    /// yet, which the session declines (`refusal`) and the thread is told of.
+    pub fn request(&mut self, id: &Value, method: &str, params: &Value) -> Vec<AgentEvent> {
+        let request = id.to_string();
+        let (tool, summary) = match method {
+            "item/commandExecution/requestApproval" => ("Bash", raw_command(params)),
+            "item/fileChange/requestApproval" => {
+                let paths = params["itemId"].as_str().and_then(|item| self.paths.get(item)).cloned().unwrap_or_default();
+                ("Edit", paths.join(", "))
+            }
+            _ => return vec![self.notice(format!("Codex asked for something Kapelle can't answer yet ({method}); it was declined."))],
+        };
+        let key = format!("approval-{request}");
+        let body = ItemBody::Approval { request: request.clone(), tool: tool.into(), summary, state: ApprovalState::Pending };
+        self.asked.insert(request, Asked { id: id.clone(), key: key.clone(), body: body.clone() });
+        vec![AgentEvent::ApprovalAsked { key, body, input: params.clone() }]
+    }
+
+    /// The user's answer to `request`, as Codex takes it; `None` if it isn't waiting.
+    pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
+        let Asked { id, .. } = self.asked.remove(request)?;
+        let (decision, steer) = match answer {
+            Answer::Allow => ("accept", None),
+            Answer::Deny { message } => ("decline", Some(message.clone()).filter(|message| !message.trim().is_empty())),
+            Answer::Questions(_) => ("decline", None),
+        };
+        Some(Reply { id, result: json!({ "decision": decision }), steer })
+    }
+}
+
+/// The models `model/list` offers, the default first; hidden ones left out. Each has one
+/// option, its effort.
+pub fn models(reply: &Value) -> Vec<ModelInfo> {
+    let mut models: Vec<(bool, ModelInfo)> = reply["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["hidden"].as_bool() != Some(true))
+        .filter_map(|model| {
+            let id = model["id"].as_str()?.to_string();
+            let values: Vec<String> =
+                model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str()).map(String::from).collect();
+            let options = if values.is_empty() {
+                Vec::new()
+            } else {
+                let default = model["defaultReasoningEffort"].as_str().map(String::from);
+                vec![ModelOption { id: "effort".into(), name: "Effort".into(), values, default }]
+            };
+            let name = model["displayName"].as_str().filter(|name| !name.is_empty()).unwrap_or(&id).to_string();
+            let description = model["description"].as_str().unwrap_or_default().to_string();
+            Some((model["isDefault"].as_bool() == Some(true), ModelInfo { id, name, description, options }))
+        })
+        .collect();
+    // Stable: the rest keep Codex's order.
+    models.sort_by_key(|(default, _)| !*default);
+    models.into_iter().map(|(_, model)| model).collect()
+}
+
+/// The account `account/read` names, as Settings shows it.
+pub fn account(reply: &Value) -> Result<String, AgentError> {
+    let account = &reply["account"];
+    match account["type"].as_str() {
+        Some("chatgpt") => Ok(account["email"].as_str().unwrap_or("ChatGPT").to_string()),
+        Some("apiKey") => Ok("API key".to_string()),
+        Some(other) => Ok(other.to_string()),
+        None => Err(AgentError("Codex isn't signed in; run `codex login`.".into())),
+    }
+}
+
+/// A folder's skills, offered as commands.
+pub fn skills(reply: &Value) -> Vec<SlashCommand> {
+    reply["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|folder| folder["skills"].as_array().cloned().unwrap_or_default())
+        .filter(|skill| skill["enabled"].as_bool() != Some(false))
+        .filter_map(|skill| {
+            let name = skill["name"].as_str()?.to_string();
+            let description = skill["shortDescription"].as_str().filter(|text| !text.is_empty()).or(skill["description"].as_str()).unwrap_or_default().to_string();
+            Some(SlashCommand { name, description, argument_hint: String::new() })
+        })
+        .collect()
+}
+
+/// A thread for one piece of text (a title): left on no disk, with the request's instructions in
+/// place of Codex's own and as few tools as it lets go of.
+pub fn title_params(cwd: &Path, request: &TextRequest) -> Value {
+    json!({
+        "cwd": cwd,
+        "model": request.model,
+        "ephemeral": true,
+        "approvalPolicy": "never",
+        "sandbox": "read-only",
+        "baseInstructions": request.instructions,
+        "config": {
+            "features": { "shell_tool": false, "view_image": false, "multi_agent": false, "apps": false, "goals": false },
+            "web_search": "disabled",
+            "include_permissions_instructions": false,
+            "include_environment_context": false,
+            "include_apps_instructions": false,
+            "include_collaboration_mode_instructions": false,
+            "skills": { "include_instructions": false },
+            "project_doc_max_bytes": 0,
+        },
+    })
+}
+
+/// A command as the model wrote it, without the shell around it.
+fn raw_command(item: &Value) -> String {
+    match item["commandActions"].as_array().map(Vec::as_slice) {
+        Some([action]) if action["command"].is_string() => action["command"].as_str().unwrap_or_default().to_string(),
+        _ => {
+            let command = item["command"].as_str().unwrap_or_default();
+            command
+                .strip_prefix("/bin/bash -lc ")
+                .or_else(|| command.strip_prefix("bash -lc "))
+                .map(|inner| inner.trim_matches('\'').to_string())
+                .unwrap_or_else(|| command.to_string())
+        }
+    }
+}
+
+fn status(item: &Value, done: bool) -> ToolStatus {
+    match item["status"].as_str() {
+        _ if !done => ToolStatus::Running,
+        Some("failed" | "declined") => ToolStatus::Failed,
+        _ if item["exitCode"].as_i64().is_some_and(|code| code != 0) => ToolStatus::Failed,
+        _ if item["success"].as_bool() == Some(false) => ToolStatus::Failed,
+        _ => ToolStatus::Done,
+    }
+}
+
+fn call(tool: ToolKind, title: String, input: String, output: String, status: ToolStatus) -> ItemBody {
+    ItemBody::ToolCall { tool, title, input: cut(input, MAX_OUTPUT_BYTES), output: cut(output, MAX_OUTPUT_BYTES), status, added: None, removed: None }
+}
+
+/// The text of a tool's result: its text parts.
+fn result_text(content: &Value) -> String {
+    content.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+}
+
+/// An item as Kapelle shows it; `None` for those it doesn't.
+fn body(item: &Value, done: bool) -> Option<ItemBody> {
+    let text = |field: &str| item[field].as_str().unwrap_or_default().to_string();
+    Some(match item["type"].as_str()? {
+        "agentMessage" => ItemBody::AssistantMessage { text: text("text"), streaming: !done },
+        "plan" => ItemBody::AssistantMessage { text: text("text"), streaming: false },
+        "reasoning" => {
+            let parts = |field: &str| item[field].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n");
+            let summary = parts("summary");
+            ItemBody::Reasoning { text: if summary.is_empty() { parts("content") } else { summary }, streaming: !done }
+        }
+        "commandExecution" => {
+            let command = raw_command(item);
+            let output = text("aggregatedOutput");
+            let status = status(item, done);
+            match item["commandActions"].as_array().map(Vec::as_slice) {
+                Some([action]) if action["type"] == "read" => {
+                    let title = action["name"].as_str().map(String::from).or_else(|| action["path"].as_str().map(short_path)).unwrap_or_else(|| command.clone());
+                    call(ToolKind::FileRead, title, command, output, status)
+                }
+                Some([action]) if matches!(action["type"].as_str(), Some("search" | "listFiles")) => call(ToolKind::Search, command.clone(), command, output, status),
+                _ => {
+                    // Titled by its first line, as Claude's commands are.
+                    let title = command.trim_start().lines().next().unwrap_or("").trim_end().to_string();
+                    call(ToolKind::Command, title, command, output, status)
+                }
+            }
+        }
+        "fileChange" => {
+            let changes = item["changes"].as_array().cloned().unwrap_or_default();
+            let paths: Vec<String> = changes.iter().filter_map(|change| change["path"].as_str()).map(short_path).collect();
+            let diff = changes.iter().map(unified).collect::<Vec<_>>().join("\n");
+            let (added, removed) = counts(&diff);
+            ItemBody::ToolCall {
+                tool: ToolKind::FileChange,
+                title: paths.join(", "),
+                input: String::new(),
+                output: cut(diff, MAX_OUTPUT_BYTES),
+                status: status(item, done),
+                added: done.then_some(added),
+                removed: done.then_some(removed),
+            }
+        }
+        "mcpToolCall" => {
+            let output = match item["error"]["message"].as_str() {
+                Some(error) => error.to_string(),
+                None => result_text(&item["result"]["content"]),
+            };
+            let title = format!("{}.{}", text("server"), text("tool"));
+            call(ToolKind::Other, title, pretty(&item["arguments"]), output, status(item, done))
+        }
+        "dynamicToolCall" => {
+            let title = format!("{}.{}", text("namespace"), text("tool"));
+            call(ToolKind::Other, title, pretty(&item["arguments"]), result_text(&item["contentItems"]), status(item, done))
+        }
+        "webSearch" => call(ToolKind::Web, text("query"), text("query"), String::new(), status(item, done)),
+        "imageView" => call(ToolKind::FileRead, short_path(item["path"].as_str().unwrap_or_default()), text("path"), String::new(), status(item, done)),
+        "collabAgentToolCall" => {
+            let prompt = text("prompt");
+            let title = prompt.lines().next().map(str::to_string).filter(|line| !line.is_empty()).unwrap_or_else(|| text("tool"));
+            call(ToolKind::Subagent, title, prompt, String::new(), status(item, done))
+        }
+        "contextCompaction" => ItemBody::notice("Codex compacted the conversation."),
+        _ => return None,
+    })
+}
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// A path as a row's title shows it: the file's name and its folder.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.rsplit('/').take(2).collect();
+    match parts.as_slice() {
+        [name, folder] if !folder.is_empty() && path.matches('/').count() > 2 => format!("{folder}/{name}"),
+        _ => path.to_string(),
+    }
+}
+
+/// One change of a `fileChange` as a unified diff with its file's headers.
+fn unified(change: &Value) -> String {
+    let path = change["path"].as_str().unwrap_or_default();
+    let diff = change["diff"].as_str().unwrap_or_default();
+    match change["kind"]["type"].as_str() {
+        // A new file's diff is its text.
+        Some("add") => {
+            let lines: Vec<String> = diff.lines().map(|line| format!("+{line}")).collect();
+            format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{}", lines.len(), lines.join("\n"))
+        }
+        Some("delete") => {
+            let lines: Vec<String> = diff.lines().map(|line| format!("-{line}")).collect();
+            format!("--- a/{path}\n+++ /dev/null\n@@ -1,{} +0,0 @@\n{}", lines.len(), lines.join("\n"))
+        }
+        _ => format!("--- a/{path}\n+++ b/{path}\n{}", diff.trim_end_matches('\n')),
+    }
+}
+
+/// Lines added and removed in a unified diff, its file headers not counted.
+fn counts(diff: &str) -> (u32, u32) {
+    let mut counts = (0, 0);
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            counts.0 += 1;
+        } else if line.starts_with('-') {
+            counts.1 += 1;
+        }
+    }
+    counts
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::agent::claude::KAPELLE_PROMPT;
+    use crate::agent::codex::server::RpcError;
+    use crate::agent::{AgentEvent, Answer, SessionSpec, TurnOutcome};
+    use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
+
+
+
+    fn fixture(name: &str) -> Vec<Value> {
+        let text = match name {
+            "turn" => include_str!("../../../tests/fixtures/codex/turn.jsonl"),
+            "approval" => include_str!("../../../tests/fixtures/codex/approval.jsonl"),
+            "failed" => include_str!("../../../tests/fixtures/codex/failed.jsonl"),
+            "interrupt" => include_str!("../../../tests/fixtures/codex/interrupt.jsonl"),
+            "missing" => include_str!("../../../tests/fixtures/codex/missing.jsonl"),
+            "live-code-mode" => include_str!("../../../tests/fixtures/codex/live-code-mode.jsonl"),
+            _ => unreachable!(),
+        };
+        text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// What the translator makes of a recording's notifications and requests.
+    fn events(name: &str) -> (Translator, Vec<AgentEvent>) {
+        let mut translator = Translator::new();
+        let mut out = Vec::new();
+        for message in fixture(name) {
+            let Some(method) = message["method"].as_str() else { continue };
+            match message.get("id") {
+                Some(id) => out.extend(translator.request(id, method, &message["params"])),
+                None => out.extend(translator.notification(method, &message["params"])),
+            }
+        }
+        (translator, out)
+    }
+
+    fn spec(resume: Option<&str>, fork: bool, effort: Option<&str>) -> SessionSpec {
+        SessionSpec {
+            cwd: "/w".into(),
+            model: "gpt-6.2-sol".into(),
+            options: effort.map(|effort| BTreeMap::from([("effort".to_string(), effort.to_string())])).unwrap_or_default(),
+            permission_mode: PermissionMode::FullAccess,
+            resume: resume.map(String::from),
+            fork,
+            new_session: Id::new(),
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn policies() {
+        assert_eq!(policy(PermissionMode::FullAccess), ("never", "danger-full-access"));
+        assert_eq!(policy(PermissionMode::Ask), ("untrusted", "danger-full-access"));
+        assert_eq!(policy(PermissionMode::AcceptEdits), ("untrusted", "danger-full-access"));
+    }
+
+    #[test]
+    fn thread_params_carry_the_instructions() {
+        let params = thread_params(&spec(None, false, Some("high")));
+        assert_eq!(params["cwd"], "/w");
+        assert_eq!(params["model"], "gpt-6.2-sol");
+        assert_eq!((params["approvalPolicy"].as_str(), params["sandbox"].as_str()), (Some("never"), Some("danger-full-access")));
+        assert_eq!(params["config"]["project_doc_fallback_filenames"], json!(["CLAUDE.md"]));
+        assert_eq!(params["config"]["model_reasoning_effort"], "high");
+        assert_eq!(params["developerInstructions"], KAPELLE_PROMPT);
+        assert!(params.get("threadId").is_none());
+        assert_eq!(open_method(&spec(None, false, None)), "thread/start");
+        assert!(thread_params(&spec(None, false, None))["config"].get("model_reasoning_effort").is_none());
+
+        let resumed = thread_params(&spec(Some("thr-9"), false, None));
+        assert_eq!((resumed["threadId"].as_str(), resumed["excludeTurns"].as_bool()), (Some("thr-9"), Some(true)));
+        assert_eq!(open_method(&spec(Some("thr-9"), false, None)), "thread/resume");
+        assert_eq!(open_method(&spec(Some("thr-9"), true, None)), "thread/fork");
+        // A fork names what it copies, but takes no history back.
+        assert_eq!(thread_params(&spec(Some("thr-9"), true, None))["threadId"], "thr-9");
+    }
+
+    #[test]
+    fn turn_params_send_images_as_data_urls() {
+        let png = PastedImage { media_type: "image/png".into(), data: "iVBORw0KGgo=".into() };
+        let params = turn_params("thr-1", "look", &[png]);
+        assert_eq!(params["threadId"], "thr-1");
+        assert_eq!(params["input"][0], json!({ "type": "text", "text": "look", "text_elements": [] }));
+        assert_eq!(params["input"][1], json!({ "type": "image", "url": "data:image/png;base64,iVBORw0KGgo=" }));
+    }
+
+    fn started(events: &[AgentEvent]) -> Vec<&ItemBody> {
+        events.iter().filter_map(|event| if let AgentEvent::ItemStarted { body, .. } = event { Some(body) } else { None }).collect()
+    }
+
+    fn updated(events: &[AgentEvent]) -> Vec<&ItemBody> {
+        events.iter().filter_map(|event| if let AgentEvent::ItemUpdated { body, .. } = event { Some(body) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_turn_becomes_events() {
+        let (translator, events) = events("turn");
+        assert_eq!(events[0], AgentEvent::TurnStarted);
+        assert!(translator.turn().is_none(), "the turn is over");
+        // The user's own message isn't the agent's.
+        assert!(!started(&events).iter().any(|body| matches!(body, ItemBody::UserMessage { .. })));
+        // The reply streams: it starts empty, its text comes in deltas, and it ends whole.
+        let (key, first) = events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::ItemStarted { key, body: body @ ItemBody::AssistantMessage { .. }, .. } => Some((key.clone(), body.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(first, ItemBody::AssistantMessage { text: String::new(), streaming: true });
+        let streamed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TextDelta { key: of, delta } if *of == key => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, "Changed the first line to done.");
+        assert!(updated(&events).contains(&&ItemBody::AssistantMessage { text: "Changed the first line to done.".into(), streaming: false }));
+        // The reasoning summary streams too.
+        assert!(updated(&events).contains(&&ItemBody::Reasoning { text: "Looking at the notes first.".into(), streaming: false }));
+        // `cat notes.txt` only reads a file.
+        let read = updated(&events).into_iter().find(|body| matches!(body, ItemBody::ToolCall { tool: ToolKind::FileRead, .. })).unwrap();
+        let ItemBody::ToolCall { title, input, output, status, .. } = read else { unreachable!() };
+        assert_eq!((title.as_str(), input.as_str(), output.as_str(), *status), ("notes.txt", "cat notes.txt", "first line\nsecond line\n", ToolStatus::Done));
+        // The patch: a diff, and how many lines it moved.
+        let change = updated(&events).into_iter().find(|body| matches!(body, ItemBody::ToolCall { tool: ToolKind::FileChange, .. })).unwrap();
+        let ItemBody::ToolCall { title, input, output, status, added, removed, .. } = change else { unreachable!() };
+        assert!(title.ends_with("notes.txt"), "{title}");
+        assert!(input.is_empty());
+        assert!(output.contains("@@ -1,2 +1,2 @@") && output.contains("+done"), "{output}");
+        assert_eq!((*status, *added, *removed), (ToolStatus::Done, Some(1), Some(1)));
+        // How full the context is.
+        assert!(events.contains(&AgentEvent::Context { used: 2020, window: 258400 }));
+        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
+    }
+
+    /// A real turn on gpt-6-luna (2026-12-01), a model that calls its tools from code: each call
+    /// still comes as an item of its own.
+    #[test]
+    fn a_code_mode_turn_shows_each_tool() {
+        let (_, events) = events("live-code-mode");
+        let tools: Vec<(ToolKind, &str, ToolStatus)> = updated(&events)
+            .into_iter()
+            .filter_map(|body| match body {
+                ItemBody::ToolCall { tool, title, status, .. } => Some((*tool, title.as_str(), *status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2, "{tools:?}");
+        assert_eq!(tools[0], (ToolKind::FileRead, "notes.txt", ToolStatus::Done));
+        assert_eq!((tools[1].0, tools[1].2), (ToolKind::Command, ToolStatus::Done));
+        assert!(tools[1].1.starts_with("python3 -c"), "{}", tools[1].1);
+        assert!(updated(&events).contains(&&ItemBody::AssistantMessage { text: "Done".into(), streaming: false }));
+        assert!(events.contains(&AgentEvent::Context { used: 15222, window: 258400 }));
+        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
+    }
+
+    #[test]
+    fn failures_and_retries() {
+        let (_, events) = events("failed");
+        let notice = started(&events).into_iter().find_map(|body| match body {
+            ItemBody::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        assert!(notice.is_some_and(|text| text.contains("Reconnecting") && text.contains("stand-in failure")));
+        assert_eq!(
+            events.last(),
+            Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Failed("stream disconnected before completion: stand-in failure".into()) })
+        );
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_stopped() {
+        let (_, events) = events("interrupt");
+        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped }));
+    }
+
+    #[test]
+    fn an_approval_and_its_answers() {
+        let mut translator = Translator::new();
+        let mut asked = None;
+        for message in fixture("approval") {
+            let Some(method) = message["method"].as_str() else { continue };
+            if let Some(id) = message.get("id") {
+                asked = translator.request(id, method, &message["params"]).into_iter().next();
+                break;
+            }
+            translator.notification(method, &message["params"]);
+        }
+        let Some(AgentEvent::ApprovalAsked { key, body, .. }) = asked else { panic!("{asked:?}") };
+        assert_eq!(key, "approval-0");
+        assert_eq!(body, ItemBody::Approval { request: "0".into(), tool: "Bash".into(), summary: "touch made-here".into(), state: ApprovalState::Pending });
+
+        let mut allow = translator.clone();
+        let reply = allow.answer("0", &Answer::Allow).unwrap();
+        assert_eq!((reply.id, reply.result, reply.steer), (json!(0), json!({ "decision": "accept" }), None));
+        // Answered once only.
+        assert!(allow.answer("0", &Answer::Allow).is_none());
+
+        let mut deny = translator.clone();
+        let reply = deny.answer("0", &Answer::Deny { message: "not there".into() }).unwrap();
+        assert_eq!((reply.result, reply.steer), (json!({ "decision": "decline" }), Some("not there".into())));
+        let reply = translator.answer("0", &Answer::Deny { message: String::new() }).unwrap();
+        assert_eq!(reply.steer, None);
+    }
+
+    #[test]
+    fn an_approval_codex_withdrew_is_cancelled() {
+        let mut translator = Translator::new();
+        let params = json!({ "threadId": "t", "turnId": "u", "itemId": "call_1", "command": "/bin/bash -lc 'rm x'", "commandActions": [{ "type": "unknown", "command": "rm x" }] });
+        translator.request(&json!(4), "item/commandExecution/requestApproval", &params);
+        let events = translator.notification("serverRequest/resolved", &json!({ "threadId": "t", "requestId": 4 }));
+        assert_eq!(
+            events,
+            vec![AgentEvent::ItemUpdated {
+                key: "approval-4".into(),
+                body: ItemBody::Approval { request: "4".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Cancelled },
+            }]
+        );
+        // One Kapelle answered isn't.
+        translator.request(&json!(5), "item/commandExecution/requestApproval", &params);
+        translator.answer("5", &Answer::Allow);
+        assert!(translator.notification("serverRequest/resolved", &json!({ "threadId": "t", "requestId": 5 })).is_empty());
+    }
+
+    #[test]
+    fn what_kapelle_cant_answer_is_declined() {
+        assert_eq!(refusal("mcpServer/elicitation/request"), Some(json!({ "action": "decline" })));
+        assert_eq!(refusal("item/tool/requestUserInput"), Some(json!({ "answers": {} })));
+        assert!(refusal("item/commandExecution/requestApproval").is_none() && kapelle_asks("item/commandExecution/requestApproval"));
+        // One Kapelle doesn't know gets no answer that could be read as a yes.
+        assert!(refusal("item/brandNew/requestSomething").is_none() && !kapelle_asks("item/brandNew/requestSomething"));
+        let mut translator = Translator::new();
+        let events = translator.request(&json!(9), "item/tool/requestUserInput", &json!({ "threadId": "t" }));
+        assert!(matches!(started(&events)[..], [ItemBody::Notice { .. }]), "{events:?}");
+    }
+
+    #[test]
+    fn missing_is_recognised() {
+        let error = &fixture("missing")[0]["error"];
+        let error = RpcError { code: error["code"].as_i64().unwrap(), message: error["message"].as_str().unwrap().into(), data: Value::Null };
+        assert!(is_missing(&error));
+        let other = RpcError { code: -32600, message: "invalid session id: invalid character".into(), data: Value::Null };
+        assert!(!is_missing(&other));
+    }
+
+    /// The result of the recording's one reply.
+    fn reply(name: &str) -> Value {
+        let text = match name {
+            "models" => include_str!("../../../tests/fixtures/codex/models.jsonl"),
+            "account" => include_str!("../../../tests/fixtures/codex/account.jsonl"),
+            "skills" => include_str!("../../../tests/fixtures/codex/skills.jsonl"),
+            _ => unreachable!(),
+        };
+        text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line.get("result").is_some()).unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn models_from_the_list() {
+        let models = models(&reply("models"));
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids[0], "gpt-6.2-sol", "the default comes first");
+        assert!(!ids.contains(&"gpt-reserve") && !ids.contains(&"codex-auto-review"), "hidden ones are left out: {ids:?}");
+        assert_eq!(ids.len(), 10);
+        let luna = models.iter().find(|model| model.id == "gpt-6-luna").unwrap();
+        assert_eq!(luna.name, "GPT-6-Luna");
+        assert_eq!(luna.options.len(), 1);
+        let effort = &luna.options[0];
+        assert_eq!((effort.id.as_str(), effort.name.as_str(), effort.default.as_deref()), ("effort", "Effort", Some("medium")));
+        assert_eq!(effort.values, ["low", "medium", "high", "xhigh", "max"]);
+    }
+
+    #[test]
+    fn accounts() {
+        assert_eq!(account(&reply("account")), Ok("user@example.com".to_string()));
+        let out = account(&json!({ "account": null, "requiresOpenaiAuth": true })).unwrap_err();
+        assert!(out.0.contains("codex login"), "{}", out.0);
+        assert_eq!(account(&json!({ "account": { "type": "apiKey" } })), Ok("API key".to_string()));
+        assert_eq!(account(&json!({ "account": { "type": "amazonBedrock" } })), Ok("amazonBedrock".to_string()));
+    }
+
+    #[test]
+    fn skills_as_commands() {
+        let mut listed = reply("skills");
+        // One switched off isn't offered.
+        listed["data"][0]["skills"][0]["enabled"] = json!(false);
+        let commands = skills(&listed);
+        let names: Vec<&str> = commands.iter().map(|command| command.name.as_str()).collect();
+        assert_eq!(names, ["imagegen", "openai-docs", "review-agent", "skill-creator", "skill-installer"]);
+        assert!(commands.iter().all(|command| !command.description.is_empty() && command.argument_hint.is_empty()));
+    }
+
+    #[test]
+    fn title_params_ask_for_little() {
+        let request = TextRequest { model: "gpt-6-luna".into(), instructions: "Write a title.".into(), input: "the chat".into() };
+        let params = title_params(Path::new("/scratch"), &request);
+        assert_eq!((params["ephemeral"].as_bool(), params["model"].as_str()), (Some(true), Some("gpt-6-luna")));
+        assert_eq!(params["baseInstructions"], "Write a title.");
+        assert_eq!((params["approvalPolicy"].as_str(), params["sandbox"].as_str()), (Some("never"), Some("read-only")));
+        assert_eq!(params["config"]["features"]["shell_tool"], false);
+        assert_eq!(params["config"]["web_search"], "disabled");
+        assert_eq!(params["cwd"], "/scratch");
+    }
+}

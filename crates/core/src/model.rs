@@ -177,6 +177,27 @@ pub struct Thread {
     /// the next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// Each time its agent was changed, oldest first: who spoke before is told by these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switched: Vec<AgentSwitch>,
+}
+
+/// A thread's agent was changed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSwitch {
+    pub at: Ts,
+    /// The provider it was changed from.
+    pub from: String,
+    /// The new agent has been given the thread's history.
+    #[serde(default)]
+    pub handed: bool,
+    /// The conversation the old agent had, and whether it was to be carried on in a copy: back
+    /// with it if the switch is undone before the new agent says anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_session: bool,
 }
 
 /// A thread's job on another machine.
@@ -498,6 +519,7 @@ pub(crate) mod tests {
             pc_jobs: Vec::new(),
             pc_calls: Vec::new(),
             held: false,
+            switched: Vec::new(),
         }
     }
 
