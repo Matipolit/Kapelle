@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kapelle_core::agent::claude::ClaudeAdapter;
+use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::agent::{AgentEvent, Graces};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -27,6 +28,42 @@ pub fn fake_adapter(name: &str, log: &Path) -> ClaudeAdapter {
         .env("FAKE_CLAUDE_LOG", log.to_str().unwrap())
         .scratch(log.with_file_name("scratch"))
         .graces(Graces { stop: GRACE, close: GRACE })
+}
+
+pub fn fake_codex() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_codex.py")
+}
+
+pub fn codex_scenario(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios/codex").join(format!("{name}.json"))
+}
+
+/// How long the fake Codex's shared process lives with no thread on it.
+pub const CODEX_IDLE: Duration = Duration::from_millis(300);
+
+/// A Codex adapter on the fake, following `name`, logging to `log`.
+pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
+    CodexAdapter::new(fake_codex())
+        .env("FAKE_CODEX_SCENARIO", codex_scenario(name).to_str().unwrap())
+        .env("FAKE_CODEX_LOG", log.to_str().unwrap())
+        .scratch(log.with_file_name("codex-scratch"))
+        .graces(Graces { stop: GRACE, close: GRACE })
+        .idle(CODEX_IDLE)
+}
+
+/// The JSON-RPC requests Kapelle sent the fake Codex, in order, every process's.
+pub fn codex_requests(log: &Path) -> Vec<Value> {
+    read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).filter(|line| line.get("method").is_some() && line.get("id").is_some()).collect()
+}
+
+/// Everything Kapelle wrote to the fake Codex, in order.
+pub fn codex_lines(log: &Path) -> Vec<Value> {
+    read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).collect()
+}
+
+/// How many fake Codex processes were started.
+pub fn codex_processes(log: &Path) -> usize {
+    read_log(log).iter().filter(|entry| entry.get("argv").is_some()).count()
 }
 
 /// The environment of the fake's conversation processes that `fake_claude.py` notes, in order.

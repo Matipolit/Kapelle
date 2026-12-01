@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCommand};
 
 pub mod claude;
+pub mod codex;
 pub mod remote;
 
 /// What a session is started with.
