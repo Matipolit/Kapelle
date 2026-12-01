@@ -293,7 +293,7 @@ effort and permission mode.
 │                   │   │ fn page(&self) -> Range<usize> {     │     │
 │                   │   └──────────────────────────────────────┘     │
 │                   │──────────────────────────────────────────────│
-│ + Add project     │ [ message, in Markdown…                     ] │
+│ + Add project     │ [ Write in Markdown                     ] │
 │                   │ Opus · high ▾   Full access ▾          Send ⏎ │
 └───────────────────┴──────────────────────────────────────────────┘
 ```
