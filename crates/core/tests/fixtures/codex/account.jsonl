@@ -1,0 +1,2 @@
+{"method":"account/updated","params":{"authMode":"chatgpt","planType":"plus","reason":"workspaceRoutingReady"},"emittedAtMs":1796124754058}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"user@example.com","planType":"plus","workspaceName":null},"userId":"user-example","requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":"00000000-0000-4000-8000-000000000000","backendOrigin":"https://chatgpt.com","accountRoutingOverride":"NO_CONSTRAINT"}}}

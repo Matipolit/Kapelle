@@ -1,9 +1,58 @@
-# Codex 0.166.0: the app-server protocol Kapelle would drive
+# Codex 0.172.0: the app-server protocol Kapelle drives
 
-Probed on 2026-11-30 against `~/.t3/tools/codex/0.166.0/bin/codex` (Codex
-isn't on `PATH` here), in throwaway folders under `/tmp`. The machine has no
-Codex login (`account/read` gives `account: null`), so nothing could reach a
-paid model.
+First probed on 2026-11-30 against T3 Code's private Codex 0.166.0, in
+throwaway folders under `/tmp`, with no Codex login (`account/read` gave
+`account: null`), so nothing could reach a paid model. Re-checked on
+2026-12-01 against the installed Codex **0.172.0** (`~/.local/bin/codex`),
+signed in with ChatGPT; see the next section for what changed. The rest of
+this note is the 0.166.0 write-up, still true on 0.172.0 unless the next
+section says otherwise.
+
+## Re-checked on 0.172.0
+
+- **The schema** (`generate-json-schema`, diffed against 0.166.0's) moved
+  only at the edges: `agentMessage` items gained `moderation`,
+  `mcpToolCall` items `environmentId`, `item/completed` a
+  `contentTokenCount`, `account/read`'s reply a `userId`; new methods
+  `thread/search/partial`, `thread/section/changed`,
+  `account/securitySetup/read`, `modelProvider/*`. Nothing Kapelle relies on
+  was removed or renamed.
+- **Recordings.** `tools/probe_codex.py` drives the real app-server; turns
+  run against a stand-in Responses API on `127.0.0.1` in a throwaway
+  `CODEX_HOME` (so the user's session history isn't touched and nothing is
+  paid for). Its output, scrubbed by `tools/scrub_fixture.py`, is
+  `crates/core/tests/fixtures/codex/*.jsonl`. Seen there on 0.172.0:
+  - `thread/start` reply and `thread/started`, now with `thread.environments`
+    (`[{environmentId:"local", cwd, …}]`).
+  - A turn: `userMessage`; `reasoning` (with `item/reasoning/summaryPartAdded`
+    and `summaryTextDelta`); `commandExecution` (`/bin/bash -lc 'cat
+    notes.txt'`, output in `aggregatedOutput`); `fileChange` with a unified
+    `diff` (`@@ -1,2 +1,2 @@ …`) for an `update`; `turn/diff/updated`;
+    `thread/tokenUsage/updated` and `account/rateLimits/updated` after each
+    model request; `agentMessage` whose `item/started` **already carries the
+    whole text** when the model sent it in one piece, followed by the deltas
+    anyway; `turn/completed`.
+  - A command approval under `untrusted` (`item/commandExecution/requestApproval`,
+    `id: 0`), answered `{"decision":"accept"}`, then `serverRequest/resolved`
+    and the item completed.
+  - An interrupt: `turn/completed` with `status: "interrupted"`, `error: null`.
+  - A failure with one retry left: `error {willRetry: true, error:{message:
+    "Reconnecting... 1/1", codexErrorInfo:{responseStreamDisconnected:…},
+    additionalDetails: "<the cause>"}}`, then `error {willRetry: false,
+    error:{message: "stream disconnected before completion: …"}}`, then
+    `turn/completed` `failed` with that error.
+  - A missing thread: unchanged, `-32600 no rollout found for thread id <id>`.
+- **Signed in** (ChatGPT): `account/read` gives `{account:{type:"chatgpt",
+  email, planType:"plus", workspaceName:null}, userId, requiresOpenaiAuth:
+  true, workspaceRouting:{…}}`, and an `account/updated` notification comes
+  first. `model/list` (`includeHidden: true`) gives one page: `gpt-6.2-sol`
+  (`isDefault`, efforts low…ultra, default low), `gpt-6.2-astra`,
+  `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`,
+  `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, and hidden `gpt-reserve`
+  and `codex-auto-review`. `gpt-5.5`, the one direct-tool model of the
+  logged-out catalog, isn't offered to this account: every model Kapelle
+  offers runs in code mode (not yet seen live; see the end).
+- `skills/list` lists six system skills (`create-statusline` is new).
 
 How each fact is marked:
 
