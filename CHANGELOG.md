@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.5.8 — 2026-12-01
+
+- Opening a file in the reader no longer fills the terminal with
+  Kirigami's "Could not create delegate for ToolBarLayout".
+- Shorter, plainer descriptions in the settings, on the machines page and
+  in the message field.
+
 ## 0.5.7 — 2026-12-01
 
 - Text in the chat is selected over its blocks: one drag takes a heading
