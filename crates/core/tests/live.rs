@@ -112,8 +112,9 @@ fn a_real_codex_turn() {
         eprintln!("{:?}", item.body);
     }
     let tools: Vec<&ItemBody> = items.iter().map(|item| &item.body).filter(|body| matches!(body, ItemBody::ToolCall { .. })).collect();
-    assert!(tools.iter().any(|body| matches!(body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::FileChange, .. })), "no file change row: {tools:#?}");
-    assert!(tools.iter().any(|body| !matches!(body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::FileChange, .. })), "no command or read row: {tools:#?}");
+    // The read, and the change (a patch or a command: the model picks): a row each at least.
+    assert!(tools.len() >= 2, "{tools:#?}");
+    assert!(tools.iter().all(|body| matches!(body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Done, .. })), "{tools:#?}");
     assert!(std::fs::read_to_string(h.project_dir().join("notes.txt")).unwrap().starts_with("done"));
     assert!(h.thread(t).context.is_some(), "no context came");
 }

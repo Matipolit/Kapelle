@@ -495,6 +495,7 @@ mod tests {
             "failed" => include_str!("../../../tests/fixtures/codex/failed.jsonl"),
             "interrupt" => include_str!("../../../tests/fixtures/codex/interrupt.jsonl"),
             "missing" => include_str!("../../../tests/fixtures/codex/missing.jsonl"),
+            "live-code-mode" => include_str!("../../../tests/fixtures/codex/live-code-mode.jsonl"),
             _ => unreachable!(),
         };
         text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
@@ -612,6 +613,27 @@ mod tests {
         assert_eq!((*status, *added, *removed), (ToolStatus::Done, Some(1), Some(1)));
         // How full the context is.
         assert!(events.contains(&AgentEvent::Context { used: 2020, window: 258400 }));
+        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
+    }
+
+    /// A real turn on gpt-6-luna (2026-12-01), a model that calls its tools from code: each call
+    /// still comes as an item of its own.
+    #[test]
+    fn a_code_mode_turn_shows_each_tool() {
+        let (_, events) = events("live-code-mode");
+        let tools: Vec<(ToolKind, &str, ToolStatus)> = updated(&events)
+            .into_iter()
+            .filter_map(|body| match body {
+                ItemBody::ToolCall { tool, title, status, .. } => Some((*tool, title.as_str(), *status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2, "{tools:?}");
+        assert_eq!(tools[0], (ToolKind::FileRead, "notes.txt", ToolStatus::Done));
+        assert_eq!((tools[1].0, tools[1].2), (ToolKind::Command, ToolStatus::Done));
+        assert!(tools[1].1.starts_with("python3 -c"), "{}", tools[1].1);
+        assert!(updated(&events).contains(&&ItemBody::AssistantMessage { text: "Done".into(), streaming: false }));
+        assert!(events.contains(&AgentEvent::Context { used: 15222, window: 258400 }));
         assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
     }
 
