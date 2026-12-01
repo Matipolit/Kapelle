@@ -2,6 +2,7 @@
 //! agents and the service that runs them. Nothing here depends on Qt.
 
 pub mod agent;
+pub mod change;
 pub mod config;
 pub mod demo;
 pub mod files;
