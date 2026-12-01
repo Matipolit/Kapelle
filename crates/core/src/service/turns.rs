@@ -114,9 +114,9 @@ fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[Backgro
     }
 }
 
-/// What the user is told when the agent couldn't be started.
-pub(super) fn start_failed(err: &AgentError) -> String {
-    format!("Couldn't start Claude Code: {err}. Run `claude` in a terminal to fix this.").replace(".. Run", ". Run")
+/// What the user is told when `provider`'s agent couldn't be started.
+pub(super) fn start_failed(provider: &str, err: &AgentError) -> String {
+    format!("Couldn't start {}: {err}. Run `{provider}` in a terminal to fix this.", handover::program(provider)).replace(".. Run", ". Run")
 }
 
 /// How long after its background work ended an agent is given to begin
@@ -400,7 +400,7 @@ impl Service {
                 if held {
                     self.change_thread(thread, |known| known.held = true);
                 }
-                return Err(start_failed(&err));
+                return Err(start_failed(&self.threads[&thread].provider, &err));
             }
         };
         if self.open == Some(thread) {

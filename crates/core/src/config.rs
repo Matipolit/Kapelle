@@ -127,6 +127,8 @@ pub struct MachineConfig {
 pub struct Config {
     /// `None`: `claude` on `PATH`.
     pub claude_path: Option<PathBuf>,
+    /// `None`: `codex` on `PATH`.
+    pub codex_path: Option<PathBuf>,
     /// 0: threads don't settle by themselves.
     pub auto_settle_days: u32,
     /// How long an agent's process is kept with nothing to do.
@@ -244,6 +246,7 @@ impl Default for Config {
         };
         Config {
             claude_path: None,
+            codex_path: None,
             auto_settle_days: 7,
             idle_close_minutes: 10,
             default_model: choice("default", &[("effort", "high")]),
@@ -267,6 +270,7 @@ mod tests {
         let c = Config::load(Path::new("/nonexistent/config.json"));
         assert_eq!((c.auto_settle_days, c.idle_close_minutes), (7, 10));
         assert_eq!(c.claude_path, None);
+        assert_eq!(c.codex_path, None);
         assert_eq!(c.default_model, choice("claude", "default", &[("effort", "high")]));
         assert_eq!(c.default_permission_mode, PermissionMode::FullAccess);
         assert_eq!(c.title_model, Some(choice("claude", "haiku", &[])));
@@ -291,6 +295,7 @@ mod tests {
         let path = dir.path().join("deep/er/config.json");
         let config = Config {
             claude_path: Some("/opt/claude".into()),
+            codex_path: Some("/opt/codex".into()),
             auto_settle_days: 0,
             idle_close_minutes: 1,
             default_model: choice("claude", "opus", &[("effort", "max")]),

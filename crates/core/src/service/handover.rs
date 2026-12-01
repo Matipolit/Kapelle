@@ -95,6 +95,15 @@ const TOO_LONG: &str = "(A message too long to give is left out.)";
 const PREAMBLE: &str = "Kapelle, the app the user talks to you in, gives you this thread's history, which this session doesn't have: \
 what the user and you said, and a line for each tool you used. Carry on from it.";
 
+/// What the user calls `provider`'s program: "Claude Code" for `claude`.
+pub(super) fn program(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
 /// What a tool call of this kind did, as the history says it.
 fn word(tool: ToolKind) -> &'static str {
     match tool {

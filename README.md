@@ -3,7 +3,7 @@
 A desktop app for working with coding agents, in Rust with a Qt Quick
 interface through [qtbridge](https://crates.io/crates/qtbridge) and KDE's
 Kirigami. It runs the agent tools already installed on the machine itself
-(Claude Code so far); there is no server to start and nothing to sign up
+(Claude Code and Codex); there is no server to start and nothing to sign up
 for, and Kapelle sends nothing anywhere of its own.
 
 It is built in stages; `docs/superpowers/specs/` has the designs and
@@ -20,7 +20,8 @@ cargo run -p kapelle -- --help        # all options
   side (for trying things out on data that doesn't matter). A second
   Kapelle on the same data shows the first and exits. It was called
   `--profile` before profiles grouped projects, and still takes that name.
-- `--claude <path>` runs that Claude Code for this start.
+- `--claude <path>` runs that Claude Code for this start; `--codex <path>`
+  that Codex.
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Of what a second Kapelle on the same data asks, it takes
   only a project to add (`--add-project`, under "Another machine").
@@ -68,6 +69,11 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   When Claude Code no longer has a thread's conversation (it deletes
   those left for a month), the new session is given the thread's history
   with your message, so the agent carries on knowing what was said.
+- **Codex** threads too, picked in the model picker under Codex: Kapelle
+  runs one `codex app-server` for all of them, closed once none has been
+  used for the idle time. Its models and efforts are Codex's own; it gets
+  the project's `CLAUDE.md` when there is no `AGENTS.md`; Full access and
+  Ask are its permission modes. Sign in with `codex login` first.
 - **Profiles** split the projects into groups, such as work and personal
   (Settings). The sidebar shows one profile at a time; the switcher at its
   top shows another, and says when a chat in one not shown waits for an
@@ -95,8 +101,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   empty sidebar) lists T3's chats by project; the ticked ones come in as
   threads, with their tool calls, subagents' work and attachments, once
   each. T3's database is only read. A Claude chat carries on from where
-  T3 left it, in a copy of its Claude Code session; Codex chats are for
-  reading until Kapelle has Codex.
+  T3 left it, in a copy of its Claude Code session; a Codex chat in a
+  fork of its Codex thread.
 - **Slash commands:** a message starting with `/` offers the commands and
   skills Claude Code takes in that project, and runs them. `/model`,
   `/effort`, `/clear` (a new thread) and `/rename` are carried out by
@@ -128,7 +134,7 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
-Not there yet: Codex and other agents, attachments, a full-screen composer,
+Not there yet: other agents (agy), attachments, a full-screen composer,
 subagents across providers, secret requests, importing T3 Code's chats,
 remote access. The design lists them as stages 2 to 6.
 
