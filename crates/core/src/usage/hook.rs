@@ -16,6 +16,18 @@ const TOO_OLD: i64 = 900;
 /// the moment it was asked.
 const SAME_WINDOW: i64 = 3600;
 
+/// The most of the hook's input read: a tool's whole output comes with it, and the input must be
+/// whole to be read at all.
+const MAX_INPUT: u64 = 16 * 1024 * 1024;
+
+/// The hook's input, from `from` (stdin): all of it, up to `MAX_INPUT`.
+pub fn read_input(from: impl std::io::Read) -> String {
+    use std::io::Read;
+    let mut input = String::new();
+    let _ = from.take(MAX_INPUT).read_to_string(&mut input);
+    input
+}
+
 /// The hook's shell command: `program --usage-hook`, the program's path quoted for the shell.
 pub fn command(program: &Path) -> String {
     format!("'{}' --usage-hook", program.to_string_lossy().replace('\'', "'\\''"))
@@ -37,7 +49,8 @@ pub fn respond(input: &str, file: Option<&UsageFile>, said_dir: &Path, now: i64)
     let mut said = Said::parse(&std::fs::read_to_string(&record).unwrap_or_default());
     let mut notes = Vec::new();
     for limit in limits_from_response(file.response.as_ref()?) {
-        if limit.kind != "session" && limit.kind != "weekly_all" {
+        // A window already reset is a new one, which the next reading tells of.
+        if (limit.kind != "session" && limit.kind != "weekly_all") || limit.resets_at.is_some_and(|at| at <= now) {
             continue;
         }
         let threshold = if limit.percent >= SECOND {
@@ -291,6 +304,21 @@ mod tests {
         let prompt = json!({"session_id": "a", "hook_event_name": "UserPromptSubmit", "prompt": "go on"}).to_string();
         let said: Value = serde_json::from_str(&respond(&prompt, Some(&reading(json!([session(95.0, NOW + 3600)]))), dir.path(), NOW).unwrap()).unwrap();
         assert_eq!(said["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    }
+
+    #[test]
+    fn a_window_already_reset_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(respond(&input("a"), Some(&reading(json!([session(98.0, NOW - 30)]))), dir.path(), NOW), None);
+    }
+
+    #[test]
+    fn a_long_tool_output_is_read_whole() {
+        let long = json!({"session_id": "a", "hook_event_name": "PostToolUse", "tool_response": "x".repeat(300_000)}).to_string();
+        let read = read_input(long.as_bytes());
+        assert_eq!(read.len(), long.len());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(respond(&read, Some(&reading(json!([session(95.0, NOW + 3600)]))), dir.path(), NOW).is_some());
     }
 
     #[test]

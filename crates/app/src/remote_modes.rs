@@ -76,9 +76,7 @@ pub fn mcp_bridge_mode(socket: &Path, token: &str) -> Result<(), String> {
 /// `--usage-hook`: Claude Code's hook input on stdin, Kapelle's notes of the plan's limits on
 /// stdout when there are new ones. Always succeeds, so no tool call is held up by it.
 pub fn usage_hook_mode(paths: &Paths) -> Result<(), String> {
-    use std::io::Read;
-    let mut input = String::new();
-    let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut input);
+    let input = kapelle_core::usage::hook::read_input(std::io::stdin());
     let file = kapelle_core::usage::SharedPaths::default_place().and_then(|shared| kapelle_core::usage::UsageFile::read(&shared.file()));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
     if let Some(said) = kapelle_core::usage::hook::respond(&input, file.as_ref(), &paths.usage_said(), now) {
