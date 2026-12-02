@@ -41,6 +41,9 @@ Options:
                      (default: the config's, or `claude` on PATH)
   --codex <path>     The Codex program to run, for this start only
                      (default: the config's, or `codex` on PATH)
+  --antigravity <path>
+                     The Antigravity (`agy`) program to run, for this start only
+                     (default: the config's, or `agy` on PATH)
   --headless        No window: only the part that runs the agents, until
                      it is told to stop (Ctrl+C, SIGTERM)
   --serve            What ssh runs on a PC for another computer's Kapelle:
@@ -73,6 +76,7 @@ struct Args {
     data: String,
     claude: Option<PathBuf>,
     codex: Option<PathBuf>,
+    antigravity: Option<PathBuf>,
     /// `--seed-demo [N]`: put a made-up project into the data and exit.
     seed_demo: Option<usize>,
     /// `--seed-t3 <dir>`: make a made-up T3 Code home there and exit.
@@ -104,7 +108,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -120,6 +124,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--claude" => args.claude = Some(value("--claude")?.into()),
             "--codex" => args.codex = Some(value("--codex")?.into()),
+            "--antigravity" => args.antigravity = Some(value("--antigravity")?.into()),
             "--seed-demo" => {
                 let count = it.next_if(|next| next.parse::<usize>().is_ok()).and_then(|next| next.parse().ok());
                 args.seed_demo = Some(count.unwrap_or(40));
@@ -273,8 +278,11 @@ fn main() {
     let config = Config::load(&paths.config_file);
     let claude = args.claude.or_else(|| config.claude_path.clone()).unwrap_or_else(|| "claude".into());
     let codex = args.codex.or_else(|| config.codex_path.clone()).unwrap_or_else(|| "codex".into());
-    // Codex's one process for all its threads lives as long as an idle agent does.
-    let codex = CodexAdapter::new(codex).idle(std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60));
+    let antigravity_bin = args.antigravity.or_else(|| config.antigravity_path.clone()).unwrap_or_else(|| "agy".into());
+    // Codex's and Antigravity's shared processes live as long as an idle agent does.
+    let idle = std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60);
+    let codex = CodexAdapter::new(codex).idle(idle);
+    let antigravity = AntigravityAdapter::new(antigravity_bin.clone()).idle(idle);
     let ui_file = paths.config_file.with_file_name("ui.json");
     // The plan's usage, shared with the Claude Usage widget: none without a runtime folder.
     let usage = kapelle_core::usage::SharedPaths::default_place().zip(std::env::var_os("HOME").map(std::path::PathBuf::from)).map(|(shared, home)| kapelle_core::usage::Fetcher {
@@ -285,7 +293,7 @@ fn main() {
     });
     let service = ServiceConfig {
         paths,
-        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>, Arc::new(AntigravityAdapter::new("agy".into())) as Arc<dyn Adapter>],
+        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>, Arc::new(antigravity) as Arc<dyn Adapter>],
         clock: Arc::new(SystemClock),
         timings: Timings::default(),
         t3_home: kapelle_core::t3::default_home(),
@@ -331,6 +339,9 @@ fn main() {
     qml_cache::register();
     qtbridge::include_bytes_qml!("qml", "kapelle");
     qtbridge::include_bytes_qml!("icons/kapelle.svg", "kapelle");
+    qtbridge::include_bytes_qml!("icons/claude.svg", "kapelle");
+    qtbridge::include_bytes_qml!("icons/codex.svg", "kapelle");
+    qtbridge::include_bytes_qml!("icons/antigravity.svg", "kapelle");
     ffi::set_app_icon();
     composer_style::register();
     app.application_name("kapelle").register::<ui::Backend>().load_qml_from_file("qrc:/kapelle/qml/Main.qml");

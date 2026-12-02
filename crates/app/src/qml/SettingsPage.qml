@@ -121,9 +121,18 @@ FormCard.FormCardPage {
 
         FormCard.FormSwitchDelegate {
             text: "Show Codex's usage"
-            description: "Codex's limits, once a Codex turn has reported them."
+            description: "Codex's limits, cached from the last Codex reading."
             checked: page.session.showCodexUsage
             onToggled: Backend.setUsageShown("codex", checked)
+        }
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormSwitchDelegate {
+            text: "Show Antigravity's usage"
+            description: "Antigravity's 5-hour and weekly quota limits."
+            checked: page.session.showAntigravityUsage
+            onToggled: Backend.setUsageShown("antigravity", checked)
         }
     }
 

@@ -4,8 +4,9 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import kapelle
 
-// What the next message goes with: the model, each of its options (its
-// effort, say), and how much the agent may do without asking.
+// What the next message goes with: the provider (with its logo), its model,
+// each of the model's options (its effort, say), and how much the agent may do
+// without asking.
 RowLayout {
     id: root
 
@@ -17,15 +18,17 @@ RowLayout {
     readonly property var model: provider ? (provider.models.find(m => m.id === choice.model) ?? null) : null
     readonly property var modeNames: ({ "fullAccess": "Full access", "acceptEdits": "Accept edits", "ask": "Ask" })
 
-    // The models of every provider, each provider's under its name.
-    readonly property var entries: {
-        const list = []
-        for (const p of providers) {
-            list.push({ header: true, provider: p.id, name: p.available ? p.name : p.name + " (not available)" })
-            for (const m of p.models)
-                list.push({ header: false, provider: p.id, model: m, name: m.name, available: p.available })
-        }
-        return list
+    // Last model picked per provider in this window, so switching back restores it.
+    property var lastModelByProvider: ({})
+
+    function providerIcon(id) {
+        if (id === "claude")
+            return "qrc:/kapelle/icons/claude.svg"
+        if (id === "codex")
+            return "qrc:/kapelle/icons/codex.svg"
+        if (id === "antigravity")
+            return "qrc:/kapelle/icons/antigravity.svg"
+        return "applications-science"
     }
 
     // The options a model is picked with: what is picked now where the
@@ -39,7 +42,19 @@ RowLayout {
         return options
     }
     function pick(providerId, model) {
+        const remembered = Object.assign({}, root.lastModelByProvider)
+        remembered[providerId] = model.id
+        root.lastModelByProvider = remembered
         Backend.setModel({ provider: providerId, model: model.id, options: optionsFor(model) })
+    }
+    function pickProvider(prov) {
+        if (!prov || !prov.models || prov.models.length === 0)
+            return
+        if (root.choice && root.choice.provider === prov.id)
+            return
+        const rememberedId = root.lastModelByProvider[prov.id]
+        const nextModel = (rememberedId ? prov.models.find(m => m.id === rememberedId) : null) ?? prov.models[0]
+        pick(prov.id, nextModel)
     }
     function setOption(id, value) {
         const options = Object.assign({}, root.choice.options)
@@ -55,14 +70,48 @@ RowLayout {
     spacing: Kirigami.Units.smallSpacing
     visible: choice !== null && choice !== undefined
 
+    // Provider picker (first step): logo + provider name.
+    QQC2.ToolButton {
+        id: providerButton
+
+        text: root.provider ? root.provider.name : (root.choice ? root.choice.provider : "")
+        icon.source: root.choice ? root.providerIcon(root.choice.provider) : ""
+        icon.color: "transparent"
+        onClicked: providerMenu.popup(this, 0, -providerMenu.height)
+
+        QQC2.ToolTip.text: root.provider && root.provider.account ? root.provider.name + " · " + root.provider.account : "Agent provider"
+        QQC2.ToolTip.visible: hovered
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+        QQC2.Menu {
+            id: providerMenu
+
+            Repeater {
+                model: root.providers
+
+                QQC2.MenuItem {
+                    required property var modelData
+
+                    text: modelData.available ? modelData.name : modelData.name + " (not available)"
+                    icon.source: root.providerIcon(modelData.id)
+                    icon.color: "transparent"
+                    enabled: modelData.available && modelData.models.length > 0
+                    checkable: true
+                    checked: root.choice && modelData.id === root.choice.provider
+                    onTriggered: root.pickProvider(modelData)
+                }
+            }
+        }
+    }
+
+    // Model picker (second step): only the selected provider's models.
     QQC2.ToolButton {
         id: modelButton
 
         text: root.model ? root.model.name : (root.choice ? root.choice.model : "")
-        icon.name: "applications-science"
         onClicked: models.popup(this, 0, -models.height)
 
-        QQC2.ToolTip.text: root.model ? root.model.description : "The model"
+        QQC2.ToolTip.text: root.model && root.model.description ? root.model.description : "The model"
         QQC2.ToolTip.visible: hovered
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
 
@@ -70,20 +119,18 @@ RowLayout {
             id: models
 
             Repeater {
-                model: root.entries
+                model: root.provider ? root.provider.models : []
 
                 QQC2.MenuItem {
                     required property var modelData
 
-                    // Another agent's model hands the thread to that agent with its next message.
                     text: modelData.name
-                    enabled: !modelData.header && modelData.available
-                    font.bold: modelData.header
-                    checkable: !modelData.header
-                    checked: !modelData.header && root.choice && modelData.provider === root.choice.provider && modelData.model.id === root.choice.model
-                    onTriggered: root.pick(modelData.provider, modelData.model)
+                    enabled: root.provider && root.provider.available
+                    checkable: true
+                    checked: root.choice && modelData.id === root.choice.model
+                    onTriggered: root.pick(root.provider.id, modelData)
 
-                    QQC2.ToolTip.text: modelData.header ? "" : modelData.model.description
+                    QQC2.ToolTip.text: modelData.description ?? ""
                     QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
@@ -91,7 +138,7 @@ RowLayout {
         }
     }
 
-    // One button for each thing the model lets be picked.
+    // One button for each thing the model lets be picked (e.g. effort).
     Repeater {
         model: root.model ? root.model.options : []
 

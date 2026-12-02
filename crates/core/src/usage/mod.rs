@@ -15,7 +15,7 @@ use crate::t3::time::parse_time;
 mod fetch;
 pub mod hook;
 
-pub use fetch::{Fetcher, refresh_shared};
+pub use fetch::{Fetcher, fetch_antigravity_limits, refresh_shared};
 
 /// How often Kapelle wants a new reading, in seconds; also near a limit: the endpoint answers a
 /// reading a minute a 429 within minutes, and then nothing for ten.
@@ -136,6 +136,89 @@ pub fn limits_from_response(response: &Value) -> Vec<Limit> {
     limits
 }
 
+/// Cached limits for agents that don't share Claude's `usage.json` (Codex and Antigravity),
+/// kept on disk so the sidebar shows the last reading immediately on startup.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageCache {
+    #[serde(default)]
+    pub codex: Vec<Limit>,
+    #[serde(default)]
+    pub codex_fetched_at: Option<i64>,
+    #[serde(default)]
+    pub antigravity: Vec<Limit>,
+    #[serde(default)]
+    pub antigravity_fetched_at: Option<i64>,
+}
+
+impl AgentUsageCache {
+    pub fn read(path: &Path) -> AgentUsageCache {
+        std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let folder = path.parent().ok_or_else(|| io::Error::other("the usage cache has no folder"))?;
+        ensure_private_dir(folder)?;
+        let temporary = folder.join(format!(".usage-cache.json.{}", std::process::id()));
+        let written = (|| {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, path)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        written
+    }
+}
+
+/// Antigravity's limits from `agy usage --json`: each group's 5-hour and weekly buckets, converted
+/// from remaining fraction to used percent.
+pub fn antigravity_limits_from_response(response: &Value) -> Vec<Limit> {
+    let groups = response["command"]["data"]["groups"].as_array().or_else(|| response["groups"].as_array());
+    let mut out = Vec::new();
+    for group in groups.into_iter().flatten() {
+        let group_name = group["name"].as_str().unwrap_or_default();
+        let prefix = if group_name.starts_with("Gemini") {
+            "Gemini"
+        } else if group_name.starts_with("Claude") {
+            "Claude/GPT"
+        } else {
+            group_name
+        };
+        let mut buckets: Vec<&Value> = group["buckets"].as_array().into_iter().flatten().collect();
+        // Put 5-hour before weekly, matching Claude and Codex.
+        buckets.sort_by_key(|b| match b["window"].as_str() {
+            Some("5h") => 0,
+            Some("weekly") => 1,
+            _ => 2,
+        });
+        for bucket in buckets {
+            let Some(remaining) = bucket["remaining_fraction"].as_f64() else { continue };
+            let percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0);
+            let window = match bucket["window"].as_str() {
+                Some("5h") => "5-hour",
+                Some("weekly") => "weekly",
+                Some(other) => other,
+                None => bucket["name"].as_str().unwrap_or("limit"),
+            };
+            let resets_at = bucket["reset_time"]
+                .as_str()
+                .and_then(parse_time)
+                .map(|ms| ms.div_euclid(1000))
+                .filter(|&ts| ts > 0);
+            let label = if prefix.is_empty() {
+                format!("Antigravity · {window}")
+            } else {
+                format!("Antigravity · {prefix} {window}")
+            };
+            out.push(Limit { kind: "antigravity".into(), label, percent, resets_at });
+        }
+    }
+    out
+}
+
 /// What the widget calls a limit: its kind, with the model or surface it is for.
 fn label(entry: &Value) -> String {
     let kind = entry["kind"].as_str().unwrap_or_default();
@@ -206,5 +289,56 @@ mod tests {
         assert_eq!(std::fs::read_dir(&shared.dir).unwrap().count(), 1, "no temporary file left");
         std::fs::write(shared.file(), "not json").unwrap();
         assert_eq!(UsageFile::read(&shared.file()), None);
+    }
+
+    #[test]
+    fn antigravity_limits_convert_remaining_to_used_and_order_windows() {
+        let response = json!({
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.90, "reset_time": "2026-12-09T17:08:57Z"},
+                                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-02T22:08:57Z"}
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"}
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let limits = antigravity_limits_from_response(&response);
+        assert_eq!(limits.len(), 3);
+        assert_eq!(limits[0].label, "Antigravity · Gemini 5-hour");
+        assert!((limits[0].percent - 25.0).abs() < 1e-6);
+        assert!(limits[0].resets_at.is_some());
+        assert_eq!(limits[1].label, "Antigravity · Gemini weekly");
+        assert!((limits[1].percent - 10.0).abs() < 1e-6);
+        assert_eq!(limits[2].label, "Antigravity · Claude/GPT weekly");
+        assert_eq!(limits[2].percent, 0.0);
+        assert_eq!(limits[2].resets_at, None, "epoch 0 reset_time is omitted");
+    }
+
+    #[test]
+    fn agent_usage_cache_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage-cache.json");
+        assert_eq!(AgentUsageCache::read(&path), AgentUsageCache::default());
+        let cache = AgentUsageCache {
+            codex: vec![Limit { kind: "codex".into(), label: "Codex · 5-hour".into(), percent: 12.0, resets_at: Some(2000) }],
+            codex_fetched_at: Some(1500),
+            antigravity: vec![Limit { kind: "antigravity".into(), label: "Antigravity · Gemini 5-hour".into(), percent: 5.0, resets_at: Some(3000) }],
+            antigravity_fetched_at: Some(1600),
+        };
+        cache.write(&path).unwrap();
+        assert_eq!(AgentUsageCache::read(&path), cache);
     }
 }

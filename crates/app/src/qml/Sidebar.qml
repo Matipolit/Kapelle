@@ -505,6 +505,7 @@ ColumnLayout {
         usage: root.session.usage
         showClaude: root.session.showClaudeUsage
         showCodex: root.session.showCodexUsage
+        showAntigravity: root.session.showAntigravityUsage
     }
 
     Kirigami.Separator {

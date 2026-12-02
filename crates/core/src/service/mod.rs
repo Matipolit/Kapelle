@@ -218,7 +218,8 @@ pub(crate) enum Internal {
     /// The shared usage reading, as just read; `None`: Claude Code isn't signed in here.
     Usage(Option<crate::usage::UsageFile>),
     /// An agent's own limits, as it last said them: Codex's.
-    AgentLimits(Vec<crate::usage::Limit>),
+    /// Limits reported by an agent (`codex` or `antigravity`).
+    AgentLimits { provider: &'static str, limits: Vec<crate::usage::Limit> },
 }
 
 pub(crate) struct Service {
@@ -305,6 +306,7 @@ impl Service {
             .collect();
         let (internal, internal_events) = unbounded_channel();
         let started_at = config.clock.now();
+        let usage_cache = config.paths.data_dir.join("usage-cache.json");
         Ok(Service {
             store,
             config: Config::load(&config.paths.config_file),
@@ -335,7 +337,7 @@ impl Service {
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
             waypipe_here: crate::remote::on_path("waypipe"),
-            usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone())),
+            usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
         })
     }
@@ -462,7 +464,7 @@ impl Service {
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
             Internal::Usage(file) => self.usage_read(file),
-            Internal::AgentLimits(limits) => self.agent_limits(limits),
+            Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
         }
     }
 
@@ -750,6 +752,7 @@ impl Service {
         match provider {
             "claude" => self.config.show_claude_usage = shown,
             "codex" => self.config.show_codex_usage = shown,
+            "antigravity" => self.config.show_antigravity_usage = shown,
             _ => return,
         }
         self.save_config();
@@ -913,6 +916,7 @@ impl Service {
                 text_size: self.config.text_size,
                 show_claude_usage: self.config.show_claude_usage,
                 show_codex_usage: self.config.show_codex_usage,
+                show_antigravity_usage: self.config.show_antigravity_usage,
                 profiles: self.config.profiles.clone(),
             },
         });
