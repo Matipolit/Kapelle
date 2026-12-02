@@ -12,6 +12,10 @@ use serde_json::Value;
 use crate::config::ensure_private_dir;
 use crate::t3::time::parse_time;
 
+mod fetch;
+
+pub use fetch::{Fetcher, refresh_shared};
+
 /// How often Kapelle wants a new reading, in seconds.
 pub const INTERVAL: i64 = 180;
 /// How often while a limit is at or past `FIRST`.
