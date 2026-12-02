@@ -106,6 +106,28 @@ FormCard.FormCardPage {
     }
 
     FormCard.FormHeader {
+        title: "Usage meter"
+    }
+
+    FormCard.FormCard {
+        FormCard.FormSwitchDelegate {
+            text: "Show Claude's usage"
+            description: "The 5-hour and weekly limits, at the foot of the sidebar. Agents are still told when a limit is near."
+            checked: page.session.showClaudeUsage
+            onToggled: Backend.setUsageShown("claude", checked)
+        }
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormSwitchDelegate {
+            text: "Show Codex's usage"
+            description: "Codex's limits, once a Codex turn has reported them."
+            checked: page.session.showCodexUsage
+            onToggled: Backend.setUsageShown("codex", checked)
+        }
+    }
+
+    FormCard.FormHeader {
         title: "Thread titles"
     }
 

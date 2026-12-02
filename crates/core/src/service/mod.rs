@@ -411,6 +411,7 @@ impl Service {
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
             Command::ListCommands { project } => self.list_commands(project),
             Command::SetTextSize { size } => self.set_text_size(size),
+            Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
             Command::ListT3Chats => self.list_t3_chats(),
             Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
             Command::ReconnectMachine { name } => self.reconnect_machine(name),
@@ -745,6 +746,15 @@ impl Service {
         self.save_config();
     }
 
+    fn set_usage_shown(&mut self, provider: &str, shown: bool) {
+        match provider {
+            "claude" => self.config.show_claude_usage = shown,
+            "codex" => self.config.show_codex_usage = shown,
+            _ => return,
+        }
+        self.save_config();
+    }
+
     /// Writes the config and tells the window.
     fn save_config(&mut self) {
         if let Err(err) = self.config.save(&self.paths.config_file) {
@@ -901,6 +911,8 @@ impl Service {
                 default_model: self.config.default_model.clone(),
                 default_permission_mode: self.config.default_permission_mode,
                 text_size: self.config.text_size,
+                show_claude_usage: self.config.show_claude_usage,
+                show_codex_usage: self.config.show_codex_usage,
                 profiles: self.config.profiles.clone(),
             },
         });

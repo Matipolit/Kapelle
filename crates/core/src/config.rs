@@ -144,6 +144,9 @@ pub struct Config {
     pub title_model: Option<ModelChoice>,
     /// The chat's text size in points; `None`: the system's.
     pub text_size: Option<u32>,
+    /// Whether the sidebar's usage meter shows Claude's limits, and Codex's.
+    pub show_claude_usage: bool,
+    pub show_codex_usage: bool,
     pub machines: Vec<MachineConfig>,
     /// The program that runs ssh.
     pub ssh_command: String,
@@ -258,6 +261,8 @@ impl Default for Config {
             default_permission_mode: PermissionMode::FullAccess,
             title_model: Some(choice("haiku", &[])),
             text_size: None,
+            show_claude_usage: true,
+            show_codex_usage: true,
             machines: Vec::new(),
             ssh_command: "ssh".into(),
             profiles: Vec::new(),
@@ -307,6 +312,8 @@ mod tests {
             default_permission_mode: PermissionMode::Ask,
             title_model: None,
             text_size: Some(14),
+            show_claude_usage: false,
+            show_codex_usage: true,
             machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
             ssh_command: "/usr/bin/ssh".into(),
             profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],

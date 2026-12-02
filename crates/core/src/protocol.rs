@@ -99,6 +99,8 @@ pub enum Command {
     ListCommands { project: Id },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
+    /// Shows or hides a provider's limits in the usage meter (`claude` or `codex`).
+    SetUsageShown { provider: String, shown: bool },
     /// Connects to the machine named `name` at once, without waiting for
     /// the next try; also after it was refused.
     ReconnectMachine { name: String },
@@ -197,6 +199,10 @@ pub struct ThreadView {
     pub jobs_running: u32,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
@@ -206,6 +212,11 @@ pub struct SettingsView {
     /// The chat's text size in points; `None`: the system's.
     #[serde(default)]
     pub text_size: Option<u32>,
+    /// Whether the usage meter shows Claude's limits, and Codex's.
+    #[serde(default = "yes")]
+    pub show_claude_usage: bool,
+    #[serde(default = "yes")]
+    pub show_codex_usage: bool,
     #[serde(default)]
     pub profiles: Vec<Profile>,
 }
@@ -437,6 +448,7 @@ mod tests {
             Command::ListCommands { project: id() },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
+            Command::SetUsageShown { provider: "codex".into(), shown: false },
             Command::ReconnectMachine { name: "PC".into() },
             Command::AddMachine { name: "PC".into(), ssh: "me@pc.lan".into(), data: Some("dev".into()) },
             Command::EditMachine { name: "PC".into(), new_name: "Box".into(), ssh: "box".into(), data: None },
@@ -453,7 +465,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 42);
+        assert_eq!(names.len(), 43);
         commands.iter().for_each(round_trip);
     }
 
@@ -531,6 +543,8 @@ mod tests {
                     default_model: choice("claude", "default", &[("effort", "high")]),
                     default_permission_mode: PermissionMode::FullAccess,
                     text_size: Some(13),
+                    show_claude_usage: true,
+                    show_codex_usage: false,
                     profiles: vec![crate::profiles::Profile { id: id(), name: "Work".into(), activity: Some("a-1".into()) }],
                 },
             },
