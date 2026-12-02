@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use super::{Internal, Service};
 use crate::protocol::{Event, UsageView};
-use crate::usage::{FIRST, INTERVAL, Limit, NEAR_INTERVAL, UsageFile, limits_from_response, refresh_shared};
+use crate::agent::UsageForAgents;
+use crate::usage::{FIRST, INTERVAL, Limit, NEAR_INTERVAL, SharedPaths, UsageFile, hook, limits_from_response, refresh_shared};
 
 /// What the service knows of the usage.
 #[derive(Default)]
@@ -16,6 +17,14 @@ pub(super) struct Usage {
     codex: Vec<Limit>,
     /// What the window was sent last.
     sent: Option<UsageView>,
+    /// Where the reading is shared; `None` when the usage isn't fetched.
+    shared: Option<SharedPaths>,
+}
+
+impl Usage {
+    pub(super) fn new(shared: Option<SharedPaths>) -> Usage {
+        Usage { shared, ..Default::default() }
+    }
 }
 
 /// How long until the next reading is wanted, in seconds: sooner once a limit is near.
@@ -52,6 +61,12 @@ impl Service {
                 tokio::time::sleep(Duration::from_secs(wait as u64)).await;
             }
         });
+    }
+
+    /// How a session's agent learns of the usage; `None` when Kapelle doesn't keep it.
+    pub(super) fn usage_for_agents(&self) -> Option<UsageForAgents> {
+        let shared = self.usage.shared.as_ref()?;
+        Some(UsageForAgents { hook: hook::command(&self.bridge_program), file: shared.file() })
     }
 
     pub(super) fn usage_read(&mut self, file: Option<UsageFile>) {

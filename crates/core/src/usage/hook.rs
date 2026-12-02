@@ -16,6 +16,11 @@ const TOO_OLD: i64 = 900;
 /// the moment it was asked.
 const SAME_WINDOW: i64 = 3600;
 
+/// The hook's shell command: `program --usage-hook`, the program's path quoted for the shell.
+pub fn command(program: &Path) -> String {
+    format!("'{}' --usage-hook", program.to_string_lossy().replace('\'', "'\\''"))
+}
+
 /// What the hook prints for the hook's JSON `input`: Claude Code's hook output with the notes
 /// for the limits newly past a threshold in this session, or `None` when there is nothing new to
 /// say. What each session was told is kept in `said_dir/<session_id>`; what can't be kept there
@@ -286,6 +291,11 @@ mod tests {
         let prompt = json!({"session_id": "a", "hook_event_name": "UserPromptSubmit", "prompt": "go on"}).to_string();
         let said: Value = serde_json::from_str(&respond(&prompt, Some(&reading(json!([session(95.0, NOW + 3600)]))), dir.path(), NOW).unwrap()).unwrap();
         assert_eq!(said["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    }
+
+    #[test]
+    fn the_hook_command_is_quoted() {
+        assert_eq!(command(Path::new("/opt/it's/kapelle")), "'/opt/it'\\''s/kapelle' --usage-hook");
     }
 
     #[test]

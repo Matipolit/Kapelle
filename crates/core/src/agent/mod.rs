@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -37,6 +37,29 @@ pub struct SessionSpec {
     /// The project is on another machine: `cwd` is a stand-in, and the
     /// tools are Kapelle's, run there.
     pub remote: Option<RemoteSession>,
+    /// The plan's usage, when Kapelle keeps it: how the agent is told of it.
+    pub usage: Option<UsageForAgents>,
+}
+
+/// How an agent learns of the plan's usage: a hook that tells it when a limit is near (Claude's),
+/// and the file it can read when asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageForAgents {
+    /// The hook's shell command: `kapelle --usage-hook`.
+    pub hook: String,
+    /// The shared reading: `usage.json`.
+    pub file: PathBuf,
+}
+
+/// Said to an agent on this computer after Kapelle's prompt: where the usage is. `told`: the agent
+/// has the hook, so it hears when a limit is near.
+pub fn usage_line(file: &Path, told: bool) -> String {
+    let line = format!(
+        "Your Claude plan's usage (the 5-hour and weekly limits) is kept in `{}`, as Anthropic's usage endpoint answered it; \
+read it if the user asks about usage or limits.",
+        file.display()
+    );
+    if told { format!("{line} There is no need to check it otherwise: Kapelle tells you when a limit is near.") } else { line }
 }
 
 /// How a session of a project on another machine is started: see `remote`.
