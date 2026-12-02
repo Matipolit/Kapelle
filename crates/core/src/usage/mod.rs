@@ -13,6 +13,7 @@ use crate::config::ensure_private_dir;
 use crate::t3::time::parse_time;
 
 mod fetch;
+pub mod hook;
 
 pub use fetch::{Fetcher, refresh_shared};
 

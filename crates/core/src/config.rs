@@ -80,6 +80,11 @@ impl Paths {
         self.runtime_dir.join("mcp.sock")
     }
 
+    /// What `kapelle --usage-hook` told each Claude session of its limits, a file per session.
+    pub fn usage_said(&self) -> PathBuf {
+        self.runtime_dir.join("usage-said")
+    }
+
     /// Held by the running service, so only one runs per data (`--data`).
     pub fn remote_lock(&self) -> PathBuf {
         self.runtime_dir.join("remote.lock")
