@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.4 — 2026-12-02
+
+- Google Antigravity (`agy`) as a third agent: its models in the picker,
+  one `agy` process per turn, full access only.
+- Codex's limits in the usage meter, a section and a setting for each
+  provider; one reading every 3 minutes.
+
 ## 0.6.3 — 2026-12-02
 
 - A usage meter at the foot of the sidebar: the Claude plan's 5-hour and
