@@ -98,10 +98,12 @@ struct Args {
     add_project_in: Option<String>,
     /// `--mcp-bridge <socket> <token>`.
     mcp_bridge: Option<(PathBuf, String)>,
+    /// `--usage-hook`: what Claude Code runs to be told its limits are near.
+    usage_hook: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -154,6 +156,8 @@ fn parse_args() -> Result<Args, String> {
                 let socket = value(&arg)?;
                 args.mcp_bridge = Some((socket.into(), value(&arg)?));
             }
+            // Internal: the hook Claude Code runs after each tool call, and when a prompt is sent.
+            "--usage-hook" => args.usage_hook = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             // Main.qml opens the settings page, the machines over it, or the
@@ -198,6 +202,8 @@ fn main() {
     // These load no Qt and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
         Some(remote_modes::mcp_bridge_mode(socket, token))
+    } else if args.usage_hook {
+        Some(remote_modes::usage_hook_mode(&paths))
     } else if args.serve {
         Some(remote_modes::serve_mode(&paths, &args.data))
     } else if args.remote_service {
@@ -269,6 +275,13 @@ fn main() {
     // Codex's one process for all its threads lives as long as an idle agent does.
     let codex = CodexAdapter::new(codex).idle(std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60));
     let ui_file = paths.config_file.with_file_name("ui.json");
+    // The plan's usage, shared with the Claude Usage widget: none without a runtime folder.
+    let usage = kapelle_core::usage::SharedPaths::default_place().zip(std::env::var_os("HOME").map(std::path::PathBuf::from)).map(|(shared, home)| kapelle_core::usage::Fetcher {
+        shared,
+        credentials: home.join(".claude/.credentials.json"),
+        curl: "curl".into(),
+        claude: claude.clone(),
+    });
     let service = ServiceConfig {
         paths,
         adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>],
@@ -280,10 +293,11 @@ fn main() {
             log::warn!("couldn't tell which program this is, for Claude Code to start as the kapelle tools: {err}");
             "kapelle".into()
         }),
+        usage,
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
-        let service = ServiceConfig { adapters: Vec::new(), ..service };
+        let service = ServiceConfig { adapters: Vec::new(), usage: None, ..service };
         match add_project::alone(service, listener, target, profile) {
             Ok(added) => {
                 println!("{added}");

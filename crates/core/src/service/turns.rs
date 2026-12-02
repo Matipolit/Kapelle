@@ -473,6 +473,7 @@ impl Service {
             fork: known.fork_session && known.session.is_some(),
             new_session: Id::new(),
             remote: None,
+            usage: self.usage_for_agents(),
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();

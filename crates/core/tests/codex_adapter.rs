@@ -22,6 +22,7 @@ fn spec(cwd: &Path) -> SessionSpec {
         fork: false,
         new_session: Id::new(),
         remote: None,
+        usage: None,
     }
 }
 
@@ -333,4 +334,22 @@ async fn a_title() {
     assert_eq!((start["ephemeral"].as_bool(), start["baseInstructions"].as_str()), (Some(true), Some("Write a title.")));
     let turn = &sent(&log, "turn/start")[0]["params"];
     assert_eq!((turn["effort"].as_str(), turn["input"][0]["text"].as_str()), (Some("low"), Some("The hedge is too tall.")));
+}
+
+#[tokio::test]
+async fn codex_limits_reach_the_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let adapter = fake_codex_adapter("rate_limits", &log);
+    let mut limits = adapter.limits().expect("Codex tells its limits");
+    assert!(limits.borrow().is_empty());
+    let (tx, mut rx) = unbounded_channel();
+    let session = adapter.start(spec(dir.path()), tx).unwrap();
+    session.send(user("talk"));
+    collect(&mut rx, finished).await;
+    tokio::time::timeout(Duration::from_secs(5), limits.wait_for(|limits| !limits.is_empty())).await.expect("in time").unwrap();
+    let labels: Vec<(String, f64)> = limits.borrow().iter().map(|limit| (limit.label.clone(), limit.percent)).collect();
+    assert_eq!(labels, [("Codex · 5-hour".to_string(), 42.0), ("Codex · weekly".to_string(), 7.0)]);
+    session.send(SessionCommand::Close);
+    collect(&mut rx, exited).await;
 }

@@ -4,7 +4,9 @@ A desktop app for working with coding agents, in Rust with a Qt Quick
 interface through [qtbridge](https://crates.io/crates/qtbridge) and KDE's
 Kirigami. It runs the agent tools already installed on the machine itself
 (Claude Code and Codex); there is no server to start and nothing to sign up
-for, and Kapelle sends nothing anywhere of its own.
+for, and Kapelle sends nothing anywhere of its own but one question: it
+asks Anthropic for your Claude plan's usage, with Claude Code's sign-in,
+for the usage meter.
 
 It is built in stages; `docs/superpowers/specs/` has the designs and
 `docs/superpowers/plans/` the plans. Stage 1, the core, is what is here.
@@ -77,6 +79,16 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   projects on another machine yet: those take Claude only. A thread can
   change agent in the model picker at any time; the next message gives the
   new one the thread's history.
+- **Usage**: a meter at the foot of the sidebar shows how much of the
+  Claude plan's 5-hour and weekly limits is used, every limit on hover
+  (Codex's too, once it said them). It turns amber at 90% and red at 97%.
+  The reading is the one `/usage` shows, fetched every 3 minutes (every
+  minute past 90%) into `$XDG_RUNTIME_DIR/claude-usage/usage.json`, a file
+  the Claude Usage Plasma widget shares: whichever of the two finds it due
+  fetches it, so together they ask no more often than one. Claude agents
+  are told, in the middle of a turn, when a limit passes 90% and again at
+  97%, so a long run can finish in a clean state; otherwise they hear
+  nothing of it.
 - **Profiles** split the projects into groups, such as work and personal
   (Settings). The sidebar shows one profile at a time; the switcher at its
   top shows another, and says when a chat in one not shown waits for an

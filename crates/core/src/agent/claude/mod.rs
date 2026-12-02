@@ -10,8 +10,10 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
+use serde_json::json;
+
 use crate::agent::{
-    Adapter, AgentError, AgentEvent, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TextRequest,
+    Adapter, AgentError, AgentEvent, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TextRequest, usage_line,
 };
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
@@ -123,8 +125,22 @@ heredocs or Python one-liners, even where your other instructions allow them: Ka
 did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \
 building, running tests, git and the like.";
 
+/// `--settings` for the usage hook: after every tool call, and when a prompt is sent. Claude Code
+/// adds these to the user's own hooks.
+fn usage_settings(hook: &str) -> String {
+    let hook = json!({"type": "command", "command": hook, "timeout": 10});
+    json!({"hooks": {
+        "PostToolUse": [{"matcher": "*", "hooks": [hook.clone()]}],
+        "UserPromptSubmit": [{"hooks": [hook]}],
+    }})
+    .to_string()
+}
+
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
+    if let Some(usage) = &spec.usage {
+        args.extend(["--settings".into(), usage_settings(&usage.hook)]);
+    }
     match &spec.remote {
         // Its tools are the `kapelle` ones; the user's own MCP servers stay.
         Some(remote) => args.extend([
@@ -135,7 +151,11 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
             "--append-system-prompt".into(),
             format!("{KAPELLE_PROMPT}\n\n{}", remote.prompt),
         ]),
-        None => args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]),
+        // Only here: elsewhere its file tools work on the other machine, where the path means nothing.
+        None => match &spec.usage {
+            Some(usage) => args.extend(["--append-system-prompt".into(), format!("{KAPELLE_PROMPT}\n\n{}", usage_line(&usage.file, true))]),
+            None => args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]),
+        },
     }
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
@@ -348,7 +368,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::agent::remote;
+    use crate::agent::{UsageForAgents, remote};
     use crate::model::Id;
     use crate::remote::wire::{InstructionFile, MachineStatus};
 
@@ -362,6 +382,7 @@ mod tests {
             fork,
             new_session: Id::new(),
             remote: None,
+            usage: None,
         }
     }
 
@@ -451,6 +472,41 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
         assert_eq!(session_args(&local), expected);
         assert!(session_env(&local).is_empty());
+    }
+
+    fn usage() -> UsageForAgents {
+        UsageForAgents { hook: "'/usr/bin/kapelle' --usage-hook".into(), file: "/run/user/1000/claude-usage/usage.json".into() }
+    }
+
+    #[test]
+    fn a_local_session_gets_the_hook_and_the_line() {
+        let args = session_args(&SessionSpec { usage: Some(usage()), ..spec(None, false) });
+        let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
+        let hook = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --usage-hook", "timeout": 10});
+        assert_eq!(settings, serde_json::json!({"hooks": {
+            "PostToolUse": [{"matcher": "*", "hooks": [hook.clone()]}],
+            "UserPromptSubmit": [{"hooks": [hook]}],
+        }}));
+        let line = usage_line(Path::new("/run/user/1000/claude-usage/usage.json"), true);
+        assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{line}"));
+        assert_eq!(
+            line,
+            "Your Claude plan's usage (the 5-hour and weekly limits) is kept in `/run/user/1000/claude-usage/usage.json`, as Anthropic's usage \
+endpoint answered it; read it if the user asks about usage or limits. There is no need to check it otherwise: Kapelle tells you when a limit is near."
+        );
+    }
+
+    #[test]
+    fn a_session_elsewhere_gets_the_hook_not_the_line() {
+        let remote = remote::session(Path::new("/usr/bin/kapelle"), Path::new("/run/k/mcp.sock"), "t0k3n", "Elsewhere.".into());
+        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote), ..spec(None, false) });
+        assert!(value_of(&args, "--settings").contains("--usage-hook"));
+        assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere."));
+    }
+
+    #[test]
+    fn without_usage_there_is_no_hook() {
+        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--settings"));
     }
 
     #[test]

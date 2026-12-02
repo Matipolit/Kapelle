@@ -12,10 +12,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::agent::Graces;
+use crate::usage::Limit;
+
+use super::wire::codex_limits;
 
 /// How many of stderr's last lines are kept to say why the process ended.
 const STDERR_LINES: usize = 5;
@@ -78,12 +81,13 @@ pub struct Server {
 impl Server {
     /// Starts `command` (its pipes are set here) and says `initialize` with `client`, giving it
     /// `start_wait` to answer. Must be called inside a tokio runtime.
-    pub fn spawn(mut command: Command, client: Value, idle: Duration, start_wait: Duration, graces: Graces) -> std::io::Result<Server> {
+    /// Codex's limits, as it says them, go to `limits`.
+    pub fn spawn(mut command: Command, client: Value, idle: Duration, start_wait: Duration, graces: Graces, limits: Arc<watch::Sender<Vec<Limit>>>) -> std::io::Result<Server> {
         command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let child = command.spawn()?;
         let (commands, receiver) = unbounded_channel();
         let alive = Arc::new(AtomicBool::new(true));
-        tokio::spawn(run(child, receiver, client, Waits { idle, start: start_wait }, graces, alive.clone()));
+        tokio::spawn(run(child, receiver, client, Waits { idle, start: start_wait }, graces, alive.clone(), limits));
         Ok(Server { commands, alive, tokens: Arc::new(AtomicU64::new(1)) })
     }
 
@@ -164,6 +168,8 @@ struct State {
     /// thread's messages go.
     pending: HashMap<u64, (Option<Answer>, Option<(Token, UnboundedSender<FromServer>)>)>,
     threads: HashMap<String, (Token, UnboundedSender<FromServer>)>,
+    /// Where Codex's limits go: they are the account's, of no thread.
+    limits: Arc<watch::Sender<Vec<Limit>>>,
 }
 
 impl State {
@@ -233,6 +239,14 @@ impl State {
             }
             (Some(method), id) => {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
+                if method == "account/rateLimits/updated" && id.is_none() {
+                    let limits = codex_limits(&params);
+                    // None given says nothing new: the last ones stand.
+                    if !limits.is_empty() {
+                        self.limits.send_replace(limits);
+                    }
+                    return;
+                }
                 let thread = params["threadId"].as_str().map(str::to_string);
                 let events = thread.as_deref().and_then(|thread| self.threads.get(thread)).map(|(_, events)| events.clone());
                 let delivered = match (&events, id) {
@@ -266,13 +280,13 @@ impl State {
 
 /// The process's life: lines out of it are routed, commands become lines into it, until it has
 /// ended and its stdout is drained.
-async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client: Value, waits: Waits, graces: Graces, alive: Arc<AtomicBool>) {
+async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client: Value, waits: Waits, graces: Graces, alive: Arc<AtomicBool>, limits: Arc<watch::Sender<Vec<Limit>>>) {
     let stdout = child.stdout.take().expect("stdout is piped");
     // Kept as they come: a child of Codex's may hold stderr open long after it ended.
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
     tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped"), stderr.clone()));
     let mut lines = BufReader::new(stdout).lines();
-    let mut state = State { stdin: child.stdin.take(), next_id: 1, pending: HashMap::new(), threads: HashMap::new() };
+    let mut state = State { stdin: child.stdin.take(), next_id: 1, pending: HashMap::new(), threads: HashMap::new(), limits };
     // Its end is waited for on the side: stdout may outlive it.
     let pid = child.id();
     let (ended_tx, mut ended) = oneshot::channel();

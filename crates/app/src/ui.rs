@@ -473,6 +473,8 @@ pub struct Session {
     /// The output of those of them shown (`watchJob`), by job id: the last
     /// `SHOWN_OUTPUT` bytes of each, `""` until some comes.
     job_outputs: Value,
+    /// The plan's usage for the meter (`UsageView`), `null` until the first reading.
+    usage: Value,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -529,6 +531,7 @@ impl Session {
     qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
     qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
     qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
+    qproperty!("usage", Member = usage, Notify = usage_changed);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -580,6 +583,9 @@ impl Session {
 
     #[qsignal]
     fn job_outputs_changed(&mut self);
+
+    #[qsignal]
+    fn usage_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
     /// `images` pasted into it (`[{mediaType, data, url}]`).
@@ -1247,6 +1253,11 @@ impl Ui {
                 }
             }
             Event::JobOutput { .. } => {}
+            Event::Usage { usage } => {
+                let mut session = self.session.borrow_mut();
+                session.usage = serde_json::to_value(&usage).unwrap_or_default();
+                session.usage_changed();
+            }
         }
     }
 
@@ -3382,6 +3393,21 @@ mod tests {
 
     fn pc_job(label: &str, started_at: i64, ended: bool) -> PcJob {
         PcJob { id: Id::new(), label: label.into(), command: format!("python {label}.py"), started_at, ended }
+    }
+
+    #[test]
+    fn the_usage_reaches_the_session() {
+        let ui = bare_ui();
+        assert_eq!(ui.session.borrow().usage, Value::Null, "no meter before a reading");
+        let usage = kapelle_core::protocol::UsageView {
+            limits: vec![kapelle_core::usage::Limit { kind: "session".into(), label: "Session".into(), percent: 31.0, resets_at: Some(1_796_277_540) }],
+            codex: Vec::new(),
+            fetched_at: Some(1_796_270_000),
+            error: None,
+        };
+        ui.service_event(Event::Usage { usage: usage.clone() });
+        assert_eq!(ui.session.borrow().usage, serde_json::to_value(&usage).unwrap());
+        assert_eq!(ui.session.borrow().usage["limits"][0]["resetsAt"], 1_796_277_540);
     }
 
     #[test]

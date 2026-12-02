@@ -73,6 +73,18 @@ pub fn mcp_bridge_mode(socket: &Path, token: &str) -> Result<(), String> {
     done.map_err(|err| format!("Kapelle's tools at {}: {err}", socket.display()))
 }
 
+/// `--usage-hook`: Claude Code's hook input on stdin, Kapelle's notes of the plan's limits on
+/// stdout when there are new ones. Always succeeds, so no tool call is held up by it.
+pub fn usage_hook_mode(paths: &Paths) -> Result<(), String> {
+    let input = kapelle_core::usage::hook::read_input(std::io::stdin());
+    let file = kapelle_core::usage::SharedPaths::default_place().and_then(|shared| kapelle_core::usage::UsageFile::read(&shared.file()));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    if let Some(said) = kapelle_core::usage::hook::respond(&input, file.as_ref(), &paths.usage_said(), now) {
+        println!("{said}");
+    }
+    Ok(())
+}
+
 /// `--remote-service`: the service itself, until it has been idle for a while.
 pub fn service_mode(paths: &Paths) -> Result<(), String> {
     let machine = Store::open(&paths.database()).map_err(|err| format!("couldn't open the database: {err}"))?.machine();
