@@ -333,8 +333,8 @@ impl Service {
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
             waypipe_here: crate::remote::on_path("waypipe"),
+            usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone())),
             usage_fetcher: config.usage,
-            usage: Default::default(),
         })
     }
 

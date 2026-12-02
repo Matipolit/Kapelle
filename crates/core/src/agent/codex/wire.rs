@@ -43,7 +43,10 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
         "model": spec.model,
         "approvalPolicy": approval,
         "sandbox": sandbox,
-        "developerInstructions": KAPELLE_PROMPT,
+        "developerInstructions": match &spec.usage {
+            Some(usage) => format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::usage_line(&usage.file, false)),
+            None => KAPELLE_PROMPT.to_owned(),
+        },
         "config": config,
     });
     if let Some(thread) = &spec.resume {
@@ -530,7 +533,17 @@ mod tests {
             fork,
             new_session: Id::new(),
             remote: None,
+            usage: None,
         }
+    }
+
+    #[test]
+    fn codex_is_told_where_the_file_is() {
+        let file = std::path::PathBuf::from("/run/user/1000/claude-usage/usage.json");
+        let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: file.clone() };
+        let params = thread_params(&SessionSpec { usage: Some(usage), ..spec(None, false, None) });
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::usage_line(&file, false)));
+        assert!(!crate::agent::usage_line(&file, false).contains("tells you"));
     }
 
     #[test]
