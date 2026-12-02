@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use super::{FIRST, Limit, SECOND, UsageFile, limits_from_response};
 use crate::config::ensure_private_dir;
 
-/// A reading older than this, in seconds, says nothing: no one is keeping it fresh.
-const TOO_OLD: i64 = 900;
+/// A reading older than this, in seconds, says nothing: no one is keeping it fresh. It outlasts
+/// a 429's ten-minute pause between two fetches.
+const TOO_OLD: i64 = 1200;
 /// Two reset times closer than this, in seconds, are the same window: the endpoint's move with
 /// the moment it was asked.
 const SAME_WINDOW: i64 = 3600;
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn an_old_reading_says_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let file = UsageFile { fetched_at: Some(NOW - 901), ..reading(json!([session(99.0, NOW + 3600)])) };
+        let file = UsageFile { fetched_at: Some(NOW - 1201), ..reading(json!([session(99.0, NOW + 3600)])) };
         assert_eq!(respond(&input("a"), Some(&file), dir.path(), NOW), None);
     }
 

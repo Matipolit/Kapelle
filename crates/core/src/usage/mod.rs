@@ -17,10 +17,9 @@ pub mod hook;
 
 pub use fetch::{Fetcher, refresh_shared};
 
-/// How often Kapelle wants a new reading, in seconds.
+/// How often Kapelle wants a new reading, in seconds; also near a limit: the endpoint answers a
+/// reading a minute a 429 within minutes, and then nothing for ten.
 pub const INTERVAL: i64 = 180;
-/// How often while a limit is at or past `FIRST`.
-pub const NEAR_INTERVAL: i64 = 60;
 /// The percent at which an agent is first told, and the meter turns amber.
 pub const FIRST: f64 = 90.0;
 /// The percent at which an agent is told to stop starting new work, and the meter turns red.

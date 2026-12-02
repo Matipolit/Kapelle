@@ -5,7 +5,7 @@ import org.kde.kirigami as Kirigami
 
 // The plan usage at the foot of the sidebar: Claude's and Codex's limits, a
 // bar each, with every limit also available on hover. Amber from 90%, red
-// from 97%: `kapelle_core::usage::FIRST` and `SECOND`. A reading older than 10
+// from 97%: `kapelle_core::usage::FIRST` and `SECOND`. A reading older than 20
 // minutes is dimmed. Shown only once there is a reading.
 ColumnLayout {
     id: root
@@ -21,7 +21,7 @@ ColumnLayout {
     readonly property var codex: usage && showCodex ? usage.codex : []
     readonly property var session: limits.find(limit => limit.kind === "session")
     readonly property var weekly: limits.find(limit => limit.kind === "weekly_all")
-    readonly property bool stale: usage !== null && (usage.fetchedAt === null || now / 1000 - usage.fetchedAt > 600)
+    readonly property bool stale: usage !== null && (usage.fetchedAt === null || now / 1000 - usage.fetchedAt > 1200)
 
     // The clock as last read: once a minute while shown, for the times to reset.
     property real now: Date.now()
@@ -118,7 +118,7 @@ ColumnLayout {
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.topMargin: Kirigami.Units.smallSpacing
                 text: section.modelData.title
-                font: Kirigami.Theme.smallFont
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
                 font.bold: true
                 opacity: 0.7
             }

@@ -116,8 +116,9 @@ The steps each program follows to get a reading, given its interval:
    refreshes and saves it) and read the file again. Call the endpoint.
    On 401/403, refresh that way once and try again.
 
-Kapelle's interval is 3 minutes, and 1 minute while any limit is at or past
-90%. The widget keeps its own (3 minutes by default).
+Kapelle's interval is 3 minutes, also near a limit: a minute's interval
+past 90% drew a 429 within minutes, and then ten minutes of nothing. The
+widget keeps its own (3 minutes by default).
 
 ### Kapelle: the reading
 
