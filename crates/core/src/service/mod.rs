@@ -43,6 +43,7 @@ mod remote_jobs;
 mod remote_sessions;
 pub mod titles;
 mod turns;
+mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
 pub use remote_jobs::agent_note;
@@ -111,6 +112,8 @@ pub struct ServiceConfig {
     /// What Claude Code starts, as `<it> --mcp-bridge <socket> <token>`, to reach the `kapelle`
     /// tools: this program.
     pub bridge_program: PathBuf,
+    /// How the plan's usage is fetched; `None`: it isn't.
+    pub usage: Option<crate::usage::Fetcher>,
 }
 
 /// Where events go. Called on the service's thread.
@@ -212,6 +215,8 @@ pub(crate) enum Internal {
     /// It ended: `outcome` is the machine's answer (`None`: the call was given up), and `delivered`
     /// whether it reached Claude Code (not if the request or its connection went away first).
     ToolCallEnded { thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool },
+    /// The shared usage reading, as just read; `None`: Claude Code isn't signed in here.
+    Usage(Option<crate::usage::UsageFile>),
 }
 
 pub(crate) struct Service {
@@ -257,6 +262,10 @@ pub(crate) struct Service {
     bridge_program: PathBuf,
     /// Whether waypipe is installed on this computer, for Test.
     waypipe_here: bool,
+    /// How the plan's usage is fetched, until the task that does it starts.
+    usage_fetcher: Option<crate::usage::Fetcher>,
+    /// What the shared usage reading last held, and Codex's limits.
+    usage: usage::Usage,
 }
 
 impl Service {
@@ -324,6 +333,8 @@ impl Service {
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
             waypipe_here: crate::remote::on_path("waypipe"),
+            usage_fetcher: config.usage,
+            usage: Default::default(),
         })
     }
 
@@ -336,6 +347,7 @@ impl Service {
         self.emit_sidebar();
         self.describe_providers();
         self.listen_for_tools();
+        self.watch_usage();
         loop {
             // After each thing handled, as before the first.
             self.follow_links();
@@ -446,6 +458,7 @@ impl Service {
             }
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
+            Internal::Usage(file) => self.usage_read(file),
         }
     }
 
