@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
+use kapelle_core::agent::antigravity::AntigravityAdapter;
 use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::config::{Config, MachineConfig, Paths};
 use kapelle_core::protocol::{Command, Event};
@@ -284,7 +285,7 @@ fn main() {
     });
     let service = ServiceConfig {
         paths,
-        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>],
+        adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>, Arc::new(AntigravityAdapter::new("agy".into())) as Arc<dyn Adapter>],
         clock: Arc::new(SystemClock),
         timings: Timings::default(),
         t3_home: kapelle_core::t3::default_home(),

@@ -117,6 +117,7 @@ pub(super) fn program(provider: &str) -> &str {
     match provider {
         "claude" => "Claude Code",
         "codex" => "Codex",
+        "antigravity" => "Antigravity",
         other => other,
     }
 }
