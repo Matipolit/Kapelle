@@ -5,7 +5,7 @@ mod attachments;
 #[doc(hidden)]
 pub mod fixture;
 mod map;
-mod time;
+pub(crate) mod time;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
