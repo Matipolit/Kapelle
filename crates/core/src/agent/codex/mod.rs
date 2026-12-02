@@ -8,9 +8,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, SessionHandle, SessionSpec, TextRequest};
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
+use crate::usage::Limit;
 
 #[doc(hidden)]
 pub mod server;
@@ -34,6 +36,8 @@ pub struct CodexAdapter {
     version: String,
     /// The shared process, once started.
     server: Arc<Mutex<Option<Server>>>,
+    /// Codex's limits, as its process last said them; they outlive the process.
+    limits: Arc<watch::Sender<Vec<Limit>>>,
 }
 
 impl CodexAdapter {
@@ -49,6 +53,7 @@ impl CodexAdapter {
             scratch,
             version: env!("CARGO_PKG_VERSION").into(),
             server: Arc::default(),
+            limits: Arc::new(watch::Sender::new(Vec::new())),
         }
     }
 
@@ -99,7 +104,7 @@ impl CodexAdapter {
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }
-        let server = Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))?;
+        let server = Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces, self.limits.clone()).map_err(|err| self.start_error(err))?;
         *shared = Some(server.clone());
         Ok(server)
     }
@@ -131,6 +136,10 @@ impl CodexAdapter {
 }
 
 impl Adapter for CodexAdapter {
+    fn limits(&self) -> Option<watch::Receiver<Vec<Limit>>> {
+        Some(self.limits.subscribe())
+    }
+
     fn provider(&self) -> &'static str {
         "codex"
     }

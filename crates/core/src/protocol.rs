@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::profiles::Profile;
 use crate::t3::ChatInfo;
+use crate::usage::Limit;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -283,6 +284,23 @@ pub enum Event {
     },
     /// New output of a job `WatchJob` watches, decoded lossily.
     JobOutput { thread: Id, job: Id, text: String },
+    /// The plan's usage, sent when it changes; never while Claude Code isn't signed in here.
+    Usage { usage: UsageView },
+}
+
+/// The plan's usage, as the meter shows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageView {
+    /// Claude's, from the shared reading.
+    pub limits: Vec<Limit>,
+    /// Codex's, as its app-server last said them.
+    #[serde(default)]
+    pub codex: Vec<Limit>,
+    /// When Claude's were read, in unix seconds.
+    pub fetched_at: Option<i64>,
+    /// Why the last try to read them failed, if it did: `UsageFile::error`.
+    pub error: Option<String>,
 }
 
 /// Another machine, as the window shows it.

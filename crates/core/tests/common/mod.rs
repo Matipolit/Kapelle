@@ -277,48 +277,61 @@ impl Harness {
 
     /// With something else in `claude`'s place.
     pub fn with_program(scenario: &str, program: PathBuf) -> Harness {
-        Harness::starting(scenario, program, None, service::ssh_dialer(), WAITS, None)
+        Harness::starting(scenario, program, None, service::ssh_dialer(), WAITS, None, None)
     }
 
     /// With Codex too, on the fake following `codex` (`scenarios/codex/<codex>.json`).
     pub fn with_codex(scenario: &str, codex: &str) -> Harness {
-        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((codex.into(), fake_codex())))
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((codex.into(), fake_codex())), None)
     }
 
     /// With Codex too, `program` in `codex`'s place.
     pub fn with_codex_program(scenario: &str, program: PathBuf) -> Harness {
-        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((String::new(), program)))
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((String::new(), program)), None)
     }
 
     /// As `with_config`, with Codex too, on the fake following `codex`.
     pub fn with_config_and_codex(scenario: &str, config: Value, dialer: Dialer, codex: &str) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, Some((codex.into(), fake_codex())))
+        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, Some((codex.into(), fake_codex())), None)
     }
 
     /// With `config` in the config file from the start, and other machines
     /// reached through `dialer`.
     pub fn with_config(scenario: &str, config: Value, dialer: Dialer) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, None)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, WAITS, None, None)
     }
 
     /// As `with_config`, a session of a project on another machine waiting `context_wait` for
     /// the project's instructions.
     pub fn with_context_wait(scenario: &str, config: Value, dialer: Dialer, context_wait: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { context: context_wait, ..WAITS }, None)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { context: context_wait, ..WAITS }, None, None)
     }
 
     /// As `with_config`, the window waiting `ask_wait` for another machine's answer.
     pub fn with_ask_wait(scenario: &str, config: Value, dialer: Dialer, ask_wait: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { ask: ask_wait, ..WAITS }, None)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { ask: ask_wait, ..WAITS }, None, None)
     }
 
     /// As `with_config`, a link kept `link_grace` once nothing of its machine is left.
     pub fn with_link_grace(scenario: &str, config: Value, dialer: Dialer, link_grace: Duration) -> Harness {
-        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { link_grace, ..WAITS }, None)
+        Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { link_grace, ..WAITS }, None, None)
     }
 
-    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, waits: Waits, codex: Option<(String, PathBuf)>) -> Harness {
+    /// With Codex too, on the fake following `codex`, and the plan's usage kept, its shared reading
+    /// holding `response` (fresh, so nothing is fetched).
+    pub fn with_codex_and_usage(scenario: &str, codex: &str, response: Value) -> Harness {
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), WAITS, Some((codex.into(), fake_codex())), Some(response))
+    }
+
+    fn starting(scenario: &str, program: PathBuf, config: Option<Value>, dialer: Dialer, waits: Waits, codex: Option<(String, PathBuf)>, usage: Option<Value>) -> Harness {
         let dir = tempfile::tempdir().unwrap();
+        if let Some(response) = usage {
+            // Signed in, with a reading fetched just now.
+            std::fs::write(dir.path().join("credentials.json"), r#"{"claudeAiOauth": {"accessToken": "t"}}"#).unwrap();
+            let fetched_at = service::SystemClock.now() / 1000;
+            let file = kapelle_core::usage::UsageFile { version: 1, fetched_at: Some(fetched_at), response: Some(response), error: None, retry_after: None };
+            file.write(&dir.path().join("shared/usage.json")).unwrap();
+        }
         std::fs::create_dir(dir.path().join("project")).unwrap();
         std::fs::create_dir(dir.path().join("t3")).unwrap();
         if let Some(config) = config {
@@ -532,6 +545,13 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         },
         dialer,
         bridge_program: PathBuf::from("/usr/bin/kapelle"),
+        // Only where a test put a reading: see `with_codex_and_usage`.
+        usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
+            shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },
+            credentials: dir.join("credentials.json"),
+            curl: "/bin/false".into(),
+            claude: "/bin/true".into(),
+        }),
     };
     let (sender, events) = channel();
     let handle = service::spawn(

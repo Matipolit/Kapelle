@@ -3,9 +3,25 @@
 use crate::model::Ts;
 
 /// `2026-10-06T13:45:55.769Z` as ms since the epoch; the fraction is
-/// optional. `None` for anything else.
+/// optional and may be longer (what's past ms is dropped), and an offset
+/// (`+01:00`) may stand for the `Z`. `None` for anything else.
 pub fn parse_time(text: &str) -> Option<Ts> {
-    let text = text.strip_suffix('Z')?;
+    let (text, offset) = match text.strip_suffix('Z') {
+        Some(text) => (text, 0),
+        None => {
+            let (text, offset) = text.split_at_checked(text.len().checked_sub(6)?)?;
+            let bytes = offset.as_bytes();
+            let sign = match bytes[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            if bytes[3] != b':' || !bytes[1..3].iter().chain(&bytes[4..]).all(u8::is_ascii_digit) {
+                return None;
+            }
+            (text, sign * (offset[1..3].parse::<i64>().ok()? * 3600 + offset[4..].parse::<i64>().ok()? * 60))
+        }
+    };
     let (seconds, fraction) = match text.split_once('.') {
         Some((seconds, fraction)) => (seconds, Some(fraction)),
         None => (text, None),
@@ -33,7 +49,7 @@ pub fn parse_time(text: &str) -> Option<Ts> {
         }
     };
     let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-    Some(seconds * 1000 + millis)
+    Some((seconds - offset) * 1000 + millis)
 }
 
 /// Days from 1970-01-01 to a date of the proleptic Gregorian calendar
@@ -45,4 +61,18 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_and_long_fractions_parse() {
+        assert_eq!(parse_time("2026-12-03T05:59:00.123456+00:00"), parse_time("2026-12-03T05:59:00.123Z"));
+        assert_eq!(parse_time("2026-12-03T06:59:00+01:00"), parse_time("2026-12-03T05:59:00Z"));
+        assert_eq!(parse_time("2026-12-03T04:29:00-01:30"), parse_time("2026-12-03T05:59:00Z"));
+        assert_eq!(parse_time("2026-12-03T05:59:00Z"), Some(1_796_277_540_000));
+        assert_eq!(parse_time("2026-12-03T05:59:00+0100"), None);
+    }
 }
