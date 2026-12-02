@@ -500,6 +500,11 @@ ColumnLayout {
         }
     }
 
+    UsageMeter {
+        Layout.fillWidth: true
+        usage: root.session.usage
+    }
+
     Kirigami.Separator {
         Layout.fillWidth: true
     }
