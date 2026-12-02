@@ -10,6 +10,7 @@ use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
 use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TextRequest, TurnOutcome};
+use crate::usage::Limit;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
 /// What Codex is told for a permission mode: `(approvalPolicy, sandbox)`. Codex has no Accept
@@ -54,6 +55,26 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
         params["excludeTurns"] = json!(true);
     }
     params
+}
+
+/// Codex's limits from `account/rateLimits/updated`: its primary and secondary windows, those it
+/// gave. Empty when it gave none, as when signed in with an API key.
+pub fn codex_limits(params: &Value) -> Vec<Limit> {
+    let limits = &params["rateLimits"];
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|window| {
+            let window = &limits[*window];
+            let percent = window["usedPercent"].as_f64()?;
+            let label = match window["windowDurationMins"].as_u64() {
+                Some(300) => "Codex · 5-hour".to_owned(),
+                Some(10080) => "Codex · weekly".to_owned(),
+                Some(minutes) => format!("Codex · {} h", minutes / 60),
+                None => "Codex".to_owned(),
+            };
+            Some(Limit { kind: "codex".into(), label, percent, resets_at: window["resetsAt"].as_i64() })
+        })
+        .collect()
 }
 
 /// A user's message as `turn/start` takes it: the text, then each image as a data URL.
@@ -544,6 +565,25 @@ mod tests {
         let params = thread_params(&SessionSpec { usage: Some(usage), ..spec(None, false, None) });
         assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::usage_line(&file, false)));
         assert!(!crate::agent::usage_line(&file, false).contains("tells you"));
+    }
+
+    #[test]
+    fn codex_limits_are_read() {
+        let params = json!({"rateLimits": {
+            "primary": {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1_796_277_540},
+            "secondary": {"usedPercent": 7.5, "windowDurationMins": 10080, "resetsAt": 1_796_800_000},
+        }});
+        let limit = |label: &str, percent, resets_at| crate::usage::Limit { kind: "codex".into(), label: label.into(), percent, resets_at: Some(resets_at) };
+        assert_eq!(codex_limits(&params), [limit("Codex · 5-hour", 42.0, 1_796_277_540), limit("Codex · weekly", 7.5, 1_796_800_000)]);
+        let odd = json!({"rateLimits": {"primary": {"usedPercent": 3, "windowDurationMins": 1440}}});
+        assert_eq!(codex_limits(&odd), [crate::usage::Limit { kind: "codex".into(), label: "Codex · 24 h".into(), percent: 3.0, resets_at: None }]);
+    }
+
+    #[test]
+    fn null_codex_limits_are_none() {
+        let recorded = json!({"rateLimits": {"limitId": "codex", "limitName": null, "normalModelSlug": null, "primary": null, "secondary": null, "credits": null}});
+        assert!(codex_limits(&recorded).is_empty());
+        assert!(codex_limits(&json!({})).is_empty());
     }
 
     #[test]
