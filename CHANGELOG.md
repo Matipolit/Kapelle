@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.3 — 2026-12-02
+
+- A usage meter at the foot of the sidebar: the Claude plan's 5-hour and
+  weekly limits, amber from 90% and red from 97%, every limit (Codex's
+  too) on hover. The reading is shared with the Claude Usage Plasma widget
+  in `$XDG_RUNTIME_DIR/claude-usage/usage.json`, so the two ask Anthropic
+  no more often than one.
+- Claude agents are told mid-turn, by a hook, when the 5-hour or weekly
+  limit passes 90% and again at 97%, so a long run can end in a clean
+  state; agents here are told where the reading is.
+
 ## 0.6.2 — 2026-12-01
 
 - The composer shows Markdown as it will look, read by the same parser as
