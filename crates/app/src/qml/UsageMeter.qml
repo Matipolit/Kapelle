@@ -3,17 +3,22 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// The Claude plan's usage at the foot of the sidebar: the 5-hour session and
-// the weekly limit, a bar each, every limit (Codex's too) on hover. Amber from
-// 90%, red from 97%: `kapelle_core::usage::FIRST` and `SECOND`. A reading
-// older than 10 minutes is dimmed. Shown only once there is a reading.
+// The plan usage at the foot of the sidebar: Claude's and Codex's limits, a
+// bar each, with every limit also available on hover. Amber from 90%, red
+// from 97%: `kapelle_core::usage::FIRST` and `SECOND`. A reading older than 10
+// minutes is dimmed. Shown only once there is a reading.
 ColumnLayout {
     id: root
 
     // `UsageView`: {limits, codex, fetchedAt, error}, or null.
     required property var usage
 
-    readonly property var limits: usage ? usage.limits : []
+    // Which providers the settings show.
+    property bool showClaude: true
+    property bool showCodex: true
+
+    readonly property var limits: usage && showClaude ? usage.limits : []
+    readonly property var codex: usage && showCodex ? usage.codex : []
     readonly property var session: limits.find(limit => limit.kind === "session")
     readonly property var weekly: limits.find(limit => limit.kind === "weekly_all")
     readonly property bool stale: usage !== null && (usage.fetchedAt === null || now / 1000 - usage.fetchedAt > 600)
@@ -21,7 +26,7 @@ ColumnLayout {
     // The clock as last read: once a minute while shown, for the times to reset.
     property real now: Date.now()
 
-    visible: limits.length > 0
+    visible: limits.length > 0 || codex.length > 0
     spacing: 0
     opacity: stale ? 0.5 : 1
 
@@ -44,6 +49,19 @@ ColumnLayout {
         return Qt.formatDateTime(new Date(resetsAt * 1000), "ddd HH")
     }
 
+    // `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Codex · 720 h` → `30d`.
+    function shortName(label) {
+        const name = label.replace("Codex · ", "")
+        if (name === "5-hour")
+            return "5h"
+        if (name === "weekly")
+            return "Week"
+        const hours = /^(\d+) h$/.exec(name)
+        if (hours)
+            return Number(hours[1]) >= 24 ? Math.round(Number(hours[1]) / 24) + "d" : hours[1] + "h"
+        return name
+    }
+
     function colour(percent) {
         return percent >= 97 ? Kirigami.Theme.negativeTextColor
             : percent >= 90 ? Kirigami.Theme.neutralTextColor
@@ -59,7 +77,9 @@ ColumnLayout {
     readonly property string details: {
         if (!usage)
             return ""
-        const lines = usage.limits.concat(usage.codex).map(limit => line(limit))
+        const lines = limits.concat(codex).map(limit => line(limit))
+        if (lines.length === 0)
+            return ""
         const read = usage.fetchedAt === null ? "Not read yet"
             : stale ? "Last updated " + Math.floor((now / 1000 - usage.fetchedAt) / 60) + " min ago"
             : "Read " + Qt.formatDateTime(new Date(usage.fetchedAt * 1000), "HH:mm")
@@ -71,54 +91,91 @@ ColumnLayout {
         Layout.fillWidth: true
     }
 
+    // A section per provider, a thin rule between them.
     Repeater {
-        model: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined)
+        model: [
+            { title: "Claude", rows: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined) },
+            { title: "Codex", rows: root.codex.map(limit => ({ name: root.shortName(limit.label), limit: limit })) }
+        ].filter(section => section.rows.length > 0)
 
-        RowLayout {
-            id: row
+        ColumnLayout {
+            id: section
 
+            required property int index
             required property var modelData
 
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
-            Layout.topMargin: Kirigami.Units.smallSpacing
-            spacing: Kirigami.Units.smallSpacing
+            spacing: 0
 
-            QQC2.Label {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 2
-                text: row.modelData.name
-                font: Kirigami.Theme.smallFont
-            }
-
-            Rectangle {
+            Kirigami.Separator {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
-                radius: height / 2
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
-
-                Rectangle {
-                    width: parent.width * Math.min(100, Math.max(0, row.modelData.limit.percent)) / 100
-                    height: parent.height
-                    radius: parent.radius
-                    color: root.colour(row.modelData.limit.percent)
-                }
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: section.index > 0
+                opacity: 0.6
             }
 
             QQC2.Label {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 2
-                horizontalAlignment: Text.AlignRight
-                text: Math.floor(row.modelData.limit.percent) + "%"
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                text: section.modelData.title
                 font: Kirigami.Theme.smallFont
-                color: row.modelData.limit.percent >= 90 ? root.colour(row.modelData.limit.percent) : Kirigami.Theme.textColor
-            }
-
-            QQC2.Label {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5
-                horizontalAlignment: Text.AlignRight
-                text: root.untilReset(row.modelData.limit.resetsAt)
-                font: Kirigami.Theme.smallFont
+                font.bold: true
                 opacity: 0.7
+            }
+
+            Repeater {
+                model: section.modelData.rows
+
+                RowLayout {
+                    id: row
+
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.largeSpacing
+                    Layout.rightMargin: Kirigami.Units.largeSpacing
+                    Layout.topMargin: Kirigami.Units.smallSpacing
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Label {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5
+                        text: row.modelData.name
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideRight
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Kirigami.Units.gridUnit
+                        Layout.preferredHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
+                        radius: height / 2
+                        color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
+
+                        Rectangle {
+                            width: parent.width * Math.min(100, Math.max(0, row.modelData.limit.percent)) / 100
+                            height: parent.height
+                            radius: parent.radius
+                            color: root.colour(row.modelData.limit.percent)
+                        }
+                    }
+
+                    QQC2.Label {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 2
+                        horizontalAlignment: Text.AlignRight
+                        text: Math.floor(row.modelData.limit.percent) + "%"
+                        font: Kirigami.Theme.smallFont
+                        color: row.modelData.limit.percent >= 90 ? root.colour(row.modelData.limit.percent) : Kirigami.Theme.textColor
+                    }
+
+                    QQC2.Label {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5
+                        horizontalAlignment: Text.AlignRight
+                        text: root.untilReset(row.modelData.limit.resetsAt)
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideLeft
+                        opacity: 0.7
+                    }
+                }
             }
         }
     }

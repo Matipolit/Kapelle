@@ -424,6 +424,9 @@ pub struct Session {
     reader_remote: bool,
     /// The chat's text size in points; 0 for the system's.
     text_size: i32,
+    /// Whether the usage meter shows Claude's limits, and Codex's.
+    show_claude_usage: bool,
+    show_codex_usage: bool,
     /// How much of its model's context the open thread fills, in tokens;
     /// 0 and 0 while that isn't known.
     context_used: i32,
@@ -511,6 +514,8 @@ impl Session {
     qproperty!("readerImage", Member = reader_image, Notify = reader_changed);
     qproperty!("readerRemote", Member = reader_remote, Notify = reader_changed);
     qproperty!("textSize", Member = text_size, Notify = settings_changed);
+    qproperty!("showClaudeUsage", Member = show_claude_usage, Notify = settings_changed);
+    qproperty!("showCodexUsage", Member = show_codex_usage, Notify = settings_changed);
     qproperty!("contextUsed", Member = context_used, Notify = context_changed);
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
     qproperty!("commands", Member = commands, Notify = commands_changed);
@@ -923,6 +928,8 @@ impl Ui {
             let mut session = session.borrow_mut();
             session.sidebar_hidden = state.sidebar_hidden;
             session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
+            session.show_claude_usage = true;
+            session.show_codex_usage = true;
             session.profiles = json!([]);
             session.activities = json!([]);
             session.profile_settings = json!([]);
@@ -1125,6 +1132,8 @@ impl Ui {
                     let mut session = self.session.borrow_mut();
                     session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
                     session.text_size = settings.text_size.map_or(0, |size| size as i32);
+                    session.show_claude_usage = settings.show_claude_usage;
+                    session.show_codex_usage = settings.show_codex_usage;
                     session.settings_changed();
                     let listed = serde_json::to_value(&settings.profiles).unwrap_or_default();
                     if session.profile_settings != listed {
@@ -2520,6 +2529,12 @@ impl Backend {
 
     // -- Settings
 
+    /// Shows or hides a provider's limits in the usage meter.
+    #[qslot]
+    fn set_usage_shown(&self, provider: String, shown: bool) {
+        self.ui.send(Command::SetUsageShown { provider, shown });
+    }
+
     /// The chat's text size in points; 0 for the system's.
     #[qslot]
     fn set_text_size(&self, size: i32) {
@@ -2863,6 +2878,8 @@ mod tests {
                 default_model: ModelChoice { provider: "claude".into(), model: "default".into(), options: Default::default() },
                 default_permission_mode: PermissionMode::FullAccess,
                 text_size: None,
+                show_claude_usage: true,
+                show_codex_usage: true,
                 profiles,
             },
         }

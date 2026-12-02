@@ -503,6 +503,8 @@ ColumnLayout {
     UsageMeter {
         Layout.fillWidth: true
         usage: root.session.usage
+        showClaude: root.session.showClaudeUsage
+        showCodex: root.session.showCodexUsage
     }
 
     Kirigami.Separator {
