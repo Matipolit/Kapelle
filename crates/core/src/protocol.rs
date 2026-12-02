@@ -99,7 +99,7 @@ pub enum Command {
     ListCommands { project: Id },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
-    /// Shows or hides a provider's limits in the usage meter (`claude` or `codex`).
+    /// Shows or hides a provider's limits in the usage meter (`claude`, `codex`, or `antigravity`).
     SetUsageShown { provider: String, shown: bool },
     /// Connects to the machine named `name` at once, without waiting for
     /// the next try; also after it was refused.
@@ -212,11 +212,13 @@ pub struct SettingsView {
     /// The chat's text size in points; `None`: the system's.
     #[serde(default)]
     pub text_size: Option<u32>,
-    /// Whether the usage meter shows Claude's limits, and Codex's.
+    /// Whether the usage meter shows Claude's, Codex's, and Antigravity's limits.
     #[serde(default = "yes")]
     pub show_claude_usage: bool,
     #[serde(default = "yes")]
     pub show_codex_usage: bool,
+    #[serde(default = "yes")]
+    pub show_antigravity_usage: bool,
     #[serde(default)]
     pub profiles: Vec<Profile>,
 }
@@ -308,6 +310,9 @@ pub struct UsageView {
     /// Codex's, as its app-server last said them.
     #[serde(default)]
     pub codex: Vec<Limit>,
+    /// Antigravity's, from `agy usage --json`.
+    #[serde(default)]
+    pub antigravity: Vec<Limit>,
     /// When Claude's were read, in unix seconds.
     pub fetched_at: Option<i64>,
     /// Why the last try to read them failed, if it did: `UsageFile::error`.
@@ -545,6 +550,7 @@ mod tests {
                     text_size: Some(13),
                     show_claude_usage: true,
                     show_codex_usage: false,
+                    show_antigravity_usage: true,
                     profiles: vec![crate::profiles::Profile { id: id(), name: "Work".into(), activity: Some("a-1".into()) }],
                 },
             },

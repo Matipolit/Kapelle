@@ -10,15 +10,17 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: root
 
-    // `UsageView`: {limits, codex, fetchedAt, error}, or null.
+    // `UsageView`: {limits, codex, antigravity, fetchedAt, error}, or null.
     required property var usage
 
     // Which providers the settings show.
     property bool showClaude: true
     property bool showCodex: true
+    property bool showAntigravity: true
 
-    readonly property var limits: usage && showClaude ? usage.limits : []
-    readonly property var codex: usage && showCodex ? usage.codex : []
+    readonly property var limits: usage && showClaude ? (usage.limits ?? []) : []
+    readonly property var codex: usage && showCodex ? (usage.codex ?? []) : []
+    readonly property var antigravity: usage && showAntigravity ? (usage.antigravity ?? []) : []
     readonly property var session: limits.find(limit => limit.kind === "session")
     readonly property var weekly: limits.find(limit => limit.kind === "weekly_all")
     readonly property bool stale: usage !== null && (usage.fetchedAt === null || now / 1000 - usage.fetchedAt > 1200)
@@ -26,7 +28,7 @@ ColumnLayout {
     // The clock as last read: once a minute while shown, for the times to reset.
     property real now: Date.now()
 
-    visible: limits.length > 0 || codex.length > 0
+    visible: limits.length > 0 || codex.length > 0 || antigravity.length > 0
     spacing: 0
     opacity: stale ? 0.5 : 1
 
@@ -49,13 +51,21 @@ ColumnLayout {
         return Qt.formatDateTime(new Date(resetsAt * 1000), "ddd HH")
     }
 
-    // `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Codex · 720 h` → `30d`.
+    // `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Antigravity · Gemini 5-hour` → `Gem 5h`.
     function shortName(label) {
-        const name = label.replace("Codex · ", "")
+        const name = label.replace("Codex · ", "").replace("Antigravity · ", "")
         if (name === "5-hour")
             return "5h"
         if (name === "weekly")
             return "Week"
+        if (name === "Gemini 5-hour")
+            return "Gem 5h"
+        if (name === "Gemini weekly")
+            return "Gem Wk"
+        if (name === "Claude/GPT 5-hour")
+            return "3P 5h"
+        if (name === "Claude/GPT weekly")
+            return "3P Wk"
         const hours = /^(\d+) h$/.exec(name)
         if (hours)
             return Number(hours[1]) >= 24 ? Math.round(Number(hours[1]) / 24) + "d" : hours[1] + "h"
@@ -77,7 +87,7 @@ ColumnLayout {
     readonly property string details: {
         if (!usage)
             return ""
-        const lines = limits.concat(codex).map(limit => line(limit))
+        const lines = limits.concat(codex).concat(antigravity).map(limit => line(limit))
         if (lines.length === 0)
             return ""
         const read = usage.fetchedAt === null ? "Not read yet"
@@ -94,8 +104,9 @@ ColumnLayout {
     // A section per provider, a thin rule between them.
     Repeater {
         model: [
-            { title: "Claude", rows: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined) },
-            { title: "Codex", rows: root.codex.map(limit => ({ name: root.shortName(limit.label), limit: limit })) }
+            { title: "Claude", icon: "qrc:/kapelle/icons/claude.svg", rows: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined) },
+            { title: "Codex", icon: "qrc:/kapelle/icons/codex.svg", rows: root.codex.map(limit => ({ name: root.shortName(limit.label), limit: limit })) },
+            { title: "Antigravity", icon: "qrc:/kapelle/icons/antigravity.svg", rows: root.antigravity.map(limit => ({ name: root.shortName(limit.label), limit: limit })) }
         ].filter(section => section.rows.length > 0)
 
         ColumnLayout {
@@ -114,13 +125,23 @@ ColumnLayout {
                 opacity: 0.6
             }
 
-            QQC2.Label {
+            RowLayout {
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.topMargin: Kirigami.Units.smallSpacing
-                text: section.modelData.title
-                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                font.bold: true
-                opacity: 0.7
+                spacing: Kirigami.Units.smallSpacing / 2
+
+                Kirigami.Icon {
+                    source: section.modelData.icon
+                    implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+                    implicitHeight: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+                }
+
+                QQC2.Label {
+                    text: section.modelData.title
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.bold: true
+                    opacity: 0.7
+                }
             }
 
             Repeater {
@@ -138,7 +159,7 @@ ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.Label {
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 3.2
                         text: row.modelData.name
                         font: Kirigami.Theme.smallFont
                         elide: Text.ElideRight

@@ -184,6 +184,26 @@ async fn ask(curl: &Path, token: &str) -> Result<Answer, String> {
     }
 }
 
+/// Runs `agy usage --json` and parses the quota buckets into `Limit`s.
+pub async fn fetch_antigravity_limits(program: &Path) -> Result<Vec<super::Limit>, String> {
+    let run = Command::new(program)
+        .args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let body: Value = serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
+    Ok(super::antigravity_limits_from_response(&body))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;

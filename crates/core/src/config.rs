@@ -134,6 +134,8 @@ pub struct Config {
     pub claude_path: Option<PathBuf>,
     /// `None`: `codex` on `PATH`.
     pub codex_path: Option<PathBuf>,
+    /// `None`: `agy` on `PATH`.
+    pub antigravity_path: Option<PathBuf>,
     /// 0: threads don't settle by themselves.
     pub auto_settle_days: u32,
     /// How long an agent's process is kept with nothing to do.
@@ -144,9 +146,10 @@ pub struct Config {
     pub title_model: Option<ModelChoice>,
     /// The chat's text size in points; `None`: the system's.
     pub text_size: Option<u32>,
-    /// Whether the sidebar's usage meter shows Claude's limits, and Codex's.
+    /// Whether the sidebar's usage meter shows Claude's, Codex's, and Antigravity's limits.
     pub show_claude_usage: bool,
     pub show_codex_usage: bool,
+    pub show_antigravity_usage: bool,
     pub machines: Vec<MachineConfig>,
     /// The program that runs ssh.
     pub ssh_command: String,
@@ -255,6 +258,7 @@ impl Default for Config {
         Config {
             claude_path: None,
             codex_path: None,
+            antigravity_path: None,
             auto_settle_days: 7,
             idle_close_minutes: 10,
             default_model: choice("default", &[("effort", "high")]),
@@ -263,6 +267,7 @@ impl Default for Config {
             text_size: None,
             show_claude_usage: true,
             show_codex_usage: true,
+            show_antigravity_usage: true,
             machines: Vec::new(),
             ssh_command: "ssh".into(),
             profiles: Vec::new(),
@@ -306,6 +311,7 @@ mod tests {
         let config = Config {
             claude_path: Some("/opt/claude".into()),
             codex_path: Some("/opt/codex".into()),
+            antigravity_path: Some("/opt/agy".into()),
             auto_settle_days: 0,
             idle_close_minutes: 1,
             default_model: choice("claude", "opus", &[("effort", "max")]),
@@ -314,6 +320,7 @@ mod tests {
             text_size: Some(14),
             show_claude_usage: false,
             show_codex_usage: true,
+            show_antigravity_usage: false,
             machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
             ssh_command: "/usr/bin/ssh".into(),
             profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],

@@ -1,60 +1,106 @@
-//! The plan's usage, for the window: a task keeps the shared reading fresh (see `crate::usage`) and
-//! tells the service each time it has read it; the service sends the window what changed.
+//! The plan's usage, for the window: a task keeps the shared Claude reading fresh (see
+//! `crate::usage`), another polls agents that report limits on demand (Antigravity), and agents
+//! that push limits during sessions (Codex) feed in too. Codex's and Antigravity's limits are
+//! cached on disk so the sidebar shows them immediately on startup.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::{Internal, Service};
-use crate::protocol::{Event, UsageView};
 use crate::agent::UsageForAgents;
-use crate::usage::{INTERVAL, Limit, SharedPaths, UsageFile, hook, limits_from_response, refresh_shared};
+use crate::protocol::{Event, UsageView};
+use crate::usage::{AgentUsageCache, INTERVAL, Limit, SharedPaths, UsageFile, hook, limits_from_response, refresh_shared};
 
 /// What the service knows of the usage.
 #[derive(Default)]
 pub(super) struct Usage {
-    /// The shared reading, as last read; `None` until one is.
+    /// The shared Claude reading, as last read; `None` until one is.
     file: Option<UsageFile>,
-    /// Codex's limits, as its app-server last said them.
-    codex: Vec<Limit>,
+    /// Codex's and Antigravity's limits, cached on disk.
+    cache: AgentUsageCache,
+    /// Where `cache` is kept on disk.
+    cache_path: PathBuf,
     /// What the window was sent last.
     sent: Option<UsageView>,
-    /// Where the reading is shared; `None` when the usage isn't fetched.
+    /// Where Claude's reading is shared; `None` when Claude's usage isn't fetched.
     shared: Option<SharedPaths>,
 }
 
 impl Usage {
-    pub(super) fn new(shared: Option<SharedPaths>) -> Usage {
-        Usage { shared, ..Default::default() }
+    pub(super) fn new(shared: Option<SharedPaths>, cache_path: PathBuf) -> Usage {
+        Usage { shared, cache_path, ..Default::default() }
     }
 }
 
-/// What the meter shows of a reading, with Codex's limits.
-pub(super) fn view(file: &UsageFile, codex: &[Limit]) -> UsageView {
+/// What the meter shows of a reading, with Codex's and Antigravity's limits.
+pub(super) fn view(file: Option<&UsageFile>, cache: &AgentUsageCache) -> UsageView {
+    let fetched_at = [file.and_then(|f| f.fetched_at), cache.antigravity_fetched_at, cache.codex_fetched_at].into_iter().flatten().max();
     UsageView {
-        limits: file.response.as_ref().map(limits_from_response).unwrap_or_default(),
-        codex: codex.to_vec(),
-        fetched_at: file.fetched_at,
-        error: file.error.clone(),
+        limits: file.and_then(|f| f.response.as_ref()).map(limits_from_response).unwrap_or_default(),
+        codex: cache.codex.clone(),
+        antigravity: cache.antigravity.clone(),
+        fetched_at,
+        error: file.and_then(|f| f.error.clone()),
     }
 }
 
 impl Service {
-    /// Starts the task that keeps the shared reading fresh, if the usage is fetched at all. It
-    /// reads the shared file each time a reading is wanted, which fetches only if it is due, and
-    /// tells the service what it holds.
+    /// Loads cached agent limits and starts the tasks that keep Claude's and other agents'
+    /// readings fresh.
     pub(super) fn watch_usage(&mut self) {
-        // The agents that say their own limits: each change is passed on as it comes.
+        self.usage.cache = AgentUsageCache::read(&self.usage.cache_path);
+        self.send_usage();
+
+        // Agents that push their own limits during sessions (Codex).
         for adapter in &self.adapters {
             let Some(mut limits) = adapter.limits() else { continue };
+            let provider = adapter.provider();
             let internal = self.internal.clone();
             tokio::spawn(async move {
                 while limits.changed().await.is_ok() {
                     let said = limits.borrow_and_update().clone();
-                    if internal.send(Internal::AgentLimits(said)).is_err() {
+                    if internal.send(Internal::AgentLimits { provider, limits: said }).is_err() {
                         return;
                     }
                 }
             });
         }
+
+        // Agents whose limits are fetched on demand (Antigravity).
+        for adapter in &self.adapters {
+            if adapter.fetch_limits().is_none() {
+                continue;
+            }
+            let adapter = adapter.clone();
+            let provider = adapter.provider();
+            let internal = self.internal.clone();
+            let clock = self.clock.clone();
+            let mut last_fetched = match provider {
+                "antigravity" => self.usage.cache.antigravity_fetched_at,
+                "codex" => self.usage.cache.codex_fetched_at,
+                _ => None,
+            };
+            tokio::spawn(async move {
+                loop {
+                    let now = clock.now().div_euclid(1000);
+                    let due = last_fetched.is_none_or(|fetched| now - fetched >= INTERVAL);
+                    if due && let Some(fut) = adapter.fetch_limits() {
+                        match fut.await {
+                            Ok(limits) if !limits.is_empty() => {
+                                last_fetched = Some(clock.now().div_euclid(1000));
+                                if internal.send(Internal::AgentLimits { provider, limits }).is_err() {
+                                    return;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) => log::debug!("usage ({provider}): {err}"),
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(INTERVAL as u64)).await;
+                }
+            });
+        }
+
         let Some(fetcher) = self.usage_fetcher.take() else { return };
         let internal = self.internal.clone();
         let clock = self.clock.clone();
@@ -76,8 +122,25 @@ impl Service {
         Some(UsageForAgents { hook: hook::command(&self.bridge_program), file: shared.file() })
     }
 
-    pub(super) fn agent_limits(&mut self, limits: Vec<Limit>) {
-        self.usage.codex = limits;
+    pub(super) fn agent_limits(&mut self, provider: &'static str, limits: Vec<Limit>) {
+        if limits.is_empty() {
+            return;
+        }
+        let now = self.clock.now().div_euclid(1000);
+        match provider {
+            "codex" => {
+                self.usage.cache.codex = limits;
+                self.usage.cache.codex_fetched_at = Some(now);
+            }
+            "antigravity" => {
+                self.usage.cache.antigravity = limits;
+                self.usage.cache.antigravity_fetched_at = Some(now);
+            }
+            _ => return,
+        }
+        if let Err(err) = self.usage.cache.write(&self.usage.cache_path) {
+            log::warn!("usage: couldn't write {}: {err}", self.usage.cache_path.display());
+        }
         self.send_usage();
     }
 
@@ -86,10 +149,13 @@ impl Service {
         self.send_usage();
     }
 
-    /// Sends the window the usage if it changed. Nothing while there is no reading of Claude's.
+    /// Sends the window the usage if it changed. Nothing while there is no reading for any
+    /// provider.
     fn send_usage(&mut self) {
-        let Some(file) = &self.usage.file else { return };
-        let shown = view(file, &self.usage.codex);
+        if self.usage.file.is_none() && self.usage.cache.codex.is_empty() && self.usage.cache.antigravity.is_empty() {
+            return;
+        }
+        let shown = view(self.usage.file.as_ref(), &self.usage.cache);
         if self.usage.sent.as_ref() != Some(&shown) {
             self.usage.sent = Some(shown.clone());
             self.emit(Event::Usage { usage: shown });
@@ -108,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn the_view_is_made_from_the_file() {
+    fn the_view_is_made_from_the_file_and_cache() {
         let file = UsageFile {
             version: 1,
             fetched_at: Some(1000),
@@ -117,7 +183,20 @@ mod tests {
             retry_after: Some(1600),
         };
         let codex = vec![Limit { kind: "codex".into(), label: "Codex · 5-hour".into(), percent: 4.0, resets_at: None }];
-        assert_eq!(view(&file, &codex), UsageView { limits: vec![limit(31.0)], codex: codex.clone(), fetched_at: Some(1000), error: Some("rate_limited".into()) });
-        assert_eq!(view(&UsageFile::default(), &[]), UsageView { limits: Vec::new(), codex: Vec::new(), fetched_at: None, error: None });
+        let antigravity = vec![Limit { kind: "antigravity".into(), label: "Antigravity · Gemini 5-hour".into(), percent: 2.0, resets_at: None }];
+        let cache = AgentUsageCache {
+            codex: codex.clone(),
+            codex_fetched_at: Some(900),
+            antigravity: antigravity.clone(),
+            antigravity_fetched_at: Some(1100),
+        };
+        assert_eq!(
+            view(Some(&file), &cache),
+            UsageView { limits: vec![limit(31.0)], codex, antigravity, fetched_at: Some(1100), error: Some("rate_limited".into()) }
+        );
+        assert_eq!(
+            view(Some(&UsageFile::default()), &AgentUsageCache::default()),
+            UsageView { limits: Vec::new(), codex: Vec::new(), antigravity: Vec::new(), fetched_at: None, error: None }
+        );
     }
 }

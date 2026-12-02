@@ -424,9 +424,10 @@ pub struct Session {
     reader_remote: bool,
     /// The chat's text size in points; 0 for the system's.
     text_size: i32,
-    /// Whether the usage meter shows Claude's limits, and Codex's.
+    /// Whether the usage meter shows Claude's, Codex's, and Antigravity's limits.
     show_claude_usage: bool,
     show_codex_usage: bool,
+    show_antigravity_usage: bool,
     /// How much of its model's context the open thread fills, in tokens;
     /// 0 and 0 while that isn't known.
     context_used: i32,
@@ -516,6 +517,7 @@ impl Session {
     qproperty!("textSize", Member = text_size, Notify = settings_changed);
     qproperty!("showClaudeUsage", Member = show_claude_usage, Notify = settings_changed);
     qproperty!("showCodexUsage", Member = show_codex_usage, Notify = settings_changed);
+    qproperty!("showAntigravityUsage", Member = show_antigravity_usage, Notify = settings_changed);
     qproperty!("contextUsed", Member = context_used, Notify = context_changed);
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
     qproperty!("commands", Member = commands, Notify = commands_changed);
@@ -930,6 +932,7 @@ impl Ui {
             session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
             session.show_claude_usage = true;
             session.show_codex_usage = true;
+            session.show_antigravity_usage = true;
             session.profiles = json!([]);
             session.activities = json!([]);
             session.profile_settings = json!([]);
@@ -1134,6 +1137,7 @@ impl Ui {
                     session.text_size = settings.text_size.map_or(0, |size| size as i32);
                     session.show_claude_usage = settings.show_claude_usage;
                     session.show_codex_usage = settings.show_codex_usage;
+                    session.show_antigravity_usage = settings.show_antigravity_usage;
                     session.settings_changed();
                     let listed = serde_json::to_value(&settings.profiles).unwrap_or_default();
                     if session.profile_settings != listed {
@@ -2880,6 +2884,7 @@ mod tests {
                 text_size: None,
                 show_claude_usage: true,
                 show_codex_usage: true,
+                show_antigravity_usage: true,
                 profiles,
             },
         }
@@ -3419,6 +3424,7 @@ mod tests {
         let usage = kapelle_core::protocol::UsageView {
             limits: vec![kapelle_core::usage::Limit { kind: "session".into(), label: "Session".into(), percent: 31.0, resets_at: Some(1_796_277_540) }],
             codex: Vec::new(),
+            antigravity: Vec::new(),
             fetched_at: Some(1_796_270_000),
             error: None,
         };

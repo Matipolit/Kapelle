@@ -227,4 +227,8 @@ pub trait Adapter: Send + Sync {
     fn limits(&self) -> Option<tokio::sync::watch::Receiver<Vec<crate::usage::Limit>>> {
         None
     }
+    /// Fetches the agent's own usage limits on demand (e.g. `agy usage --json`).
+    fn fetch_limits(&self) -> Option<Reply<Vec<crate::usage::Limit>>> {
+        None
+    }
 }

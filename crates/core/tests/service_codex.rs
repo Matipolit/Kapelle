@@ -301,9 +301,14 @@ fn codex_limits_join_the_usage() {
 }
 
 #[test]
-fn without_claude_s_reading_codex_limits_are_not_sent() {
-    let h = Harness::with_codex("turn", "rate_limits");
+fn codex_limits_are_sent_without_claude_s_reading_and_cached() {
+    let mut h = Harness::with_codex("turn", "rate_limits");
     turn(&h, Id::new(), "talk");
-    h.settle(std::time::Duration::from_millis(200));
-    assert!(!h.history().iter().any(|e| matches!(e, Event::Usage { .. })), "the meter is Claude's");
+    let Event::Usage { usage } = h.seen_or_wait(|e| matches!(e, Event::Usage { usage } if !usage.codex.is_empty())) else { unreachable!() };
+    assert!(usage.limits.is_empty());
+    assert_eq!(usage.codex.iter().map(|limit| (limit.label.as_str(), limit.percent)).collect::<Vec<_>>(), [("Codex · 5-hour", 42.0), ("Codex · weekly", 7.0)]);
+    // Restarting loads the cached limits immediately, before any Codex turn runs.
+    h.restart();
+    let Event::Usage { usage: after } = h.seen_or_wait(|e| matches!(e, Event::Usage { usage } if !usage.codex.is_empty())) else { unreachable!() };
+    assert_eq!(after.codex, usage.codex);
 }
