@@ -3,6 +3,19 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.5 — 2026-12-02
+
+- Google Antigravity now runs over one shared `agy acp` process (like
+  Codex), supporting multiple sessions, Ask/Accept edits/Full access
+  modes, slash commands, context usage, images, and `--antigravity` /
+  `antigravityPath` config.
+- Antigravity models are grouped by base model with a separate Effort
+  picker, and the composer picker now selects provider first (with
+  Claude, Codex, and Antigravity logos) and model second.
+- Antigravity's 5-hour and weekly quota limits appear in the usage meter
+  (with a toggle in Settings), and Codex's and Antigravity's limits are
+  cached on disk so they show immediately on startup.
+
 ## 0.6.4 — 2026-12-02
 
 - Google Antigravity (`agy`) as a third agent: its models in the picker,
