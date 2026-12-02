@@ -145,10 +145,11 @@ enum Answer {
     Rejected,
 }
 
-/// One request, by `curl`: the headers on its stdin, the status after the body.
+/// One request, by `curl`: the headers on its stdin, the status after the body. `-q` first: the
+/// user's `.curlrc` isn't read, so nothing there can make curl print the headers.
 async fn ask(curl: &Path, token: &str) -> Result<Answer, String> {
     let mut child = Command::new(curl)
-        .args(["--silent", "--show-error", "--max-time", &CURL_TIME.to_string(), "-H", "@-", "-w", "\n%{http_code}", URL])
+        .args(["-q", "--silent", "--show-error", "--max-time", &CURL_TIME.to_string(), "-H", "@-", "-w", "\n%{http_code}", URL])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -209,8 +210,9 @@ mod tests {
             let root = dir.path();
             let script = |name: &str, body: String| {
                 let path = root.join(name);
-                std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+                std::fs::write(&path, format!("#!/bin/sh\n[ -n \"$STAGE_PROBE\" ] && exit 0\n{body}")).unwrap();
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                runnable(&path);
                 path
             };
             let d = root.display();
@@ -287,6 +289,7 @@ mod tests {
         stage.refresh().await.unwrap();
         let argv = stage.read("curl.argv");
         assert!(!argv.contains("tok"), "{argv}");
+        assert!(argv.starts_with("-q "), "the user's .curlrc is not read, so it can't make curl print the headers: {argv}");
         assert!(argv.contains("https://api.anthropic.com/api/oauth/usage"), "{argv}");
         let stdin = stage.read("curl.stdin");
         assert!(stdin.contains("Authorization: Bearer tok\n"), "{stdin}");
@@ -349,6 +352,7 @@ mod tests {
         let stage = Stage::new();
         // No reply: the stand-in prints nothing, as curl does when it can't connect.
         std::fs::write(&stage.fetcher.curl, "#!/bin/sh\ncat > /dev/null\nexit 7\n").unwrap();
+        runnable(&stage.fetcher.curl);
         assert_eq!(stage.refresh().await.unwrap().error.as_deref(), Some("offline"));
     }
 
@@ -394,6 +398,21 @@ mod tests {
         std::fs::remove_file(&stage.fetcher.credentials).unwrap();
         assert_eq!(stage.refresh().await, None);
         assert!(!Path::new(&stage.fetcher.shared.file()).exists());
+    }
+
+    /// Waits until a script just written can be run: while another test's thread forks, its child
+    /// holds the script open for writing until it execs, and running it fails as busy.
+    fn runnable(path: &Path) {
+        for _ in 0..200 {
+            match std::process::Command::new(path).env("STAGE_PROBE", "1").stdin(std::process::Stdio::null()).status() {
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(5)),
+                done => {
+                    done.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("{} stayed busy", path.display());
     }
 
     /// The lock, held by the test as another program would hold it.

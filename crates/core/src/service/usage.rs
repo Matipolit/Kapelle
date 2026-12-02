@@ -32,6 +32,12 @@ pub(super) fn next_interval(limits: &[Limit]) -> i64 {
     if limits.iter().any(|limit| limit.percent >= FIRST) { NEAR_INTERVAL } else { INTERVAL }
 }
 
+/// How old a reading may be before the next is fetched, and how long the task waits between
+/// reads: `next_interval` of what it holds; `INTERVAL` without one.
+pub(super) fn poll_interval(file: Option<&UsageFile>) -> i64 {
+    file.and_then(|file| file.response.as_ref()).map_or(INTERVAL, |response| next_interval(&limits_from_response(response)))
+}
+
 /// What the meter shows of a reading, with Codex's limits.
 pub(super) fn view(file: &UsageFile, codex: &[Limit]) -> UsageView {
     UsageView {
@@ -64,14 +70,16 @@ impl Service {
         let internal = self.internal.clone();
         let clock = self.clock.clone();
         tokio::spawn(async move {
+            // Near a limit a reading a minute old is due, not only one three minutes old.
+            let mut interval = INTERVAL;
             loop {
                 let now = || clock.now().div_euclid(1000);
-                let file = refresh_shared(&fetcher, now, INTERVAL).await;
-                let wait = file.as_ref().map_or(INTERVAL, |file| next_interval(&view(file, &[]).limits));
+                let file = refresh_shared(&fetcher, now, interval).await;
+                interval = poll_interval(file.as_ref());
                 if internal.send(Internal::Usage(file)).is_err() {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(wait as u64)).await;
+                tokio::time::sleep(Duration::from_secs(interval as u64)).await;
             }
         });
     }
@@ -118,6 +126,22 @@ mod tests {
         assert_eq!(next_interval(&[limit(89.9)]), 180);
         assert_eq!(next_interval(&[limit(30.0), limit(90.0)]), 60);
         assert_eq!(next_interval(&[]), 180);
+    }
+
+    #[test]
+    fn a_near_limit_reading_a_minute_old_is_due() {
+        let reading = |percent: f64| UsageFile {
+            version: 1,
+            fetched_at: Some(1000),
+            response: Some(json!({"limits": [{"kind": "session", "percent": percent}]})),
+            error: None,
+            retry_after: None,
+        };
+        let near = reading(92.0);
+        assert!(crate::usage::due(Some(&near), 1061, poll_interval(Some(&near))));
+        let calm = reading(40.0);
+        assert!(!crate::usage::due(Some(&calm), 1061, poll_interval(Some(&calm))));
+        assert_eq!(poll_interval(None), 180);
     }
 
     #[test]
