@@ -1247,6 +1247,7 @@ impl Ui {
                 }
             }
             Event::JobOutput { .. } => {}
+            Event::Usage { .. } => {}
         }
     }
 

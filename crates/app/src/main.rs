@@ -269,6 +269,13 @@ fn main() {
     // Codex's one process for all its threads lives as long as an idle agent does.
     let codex = CodexAdapter::new(codex).idle(std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60));
     let ui_file = paths.config_file.with_file_name("ui.json");
+    // The plan's usage, shared with the Claude Usage widget: none without a runtime folder.
+    let usage = kapelle_core::usage::SharedPaths::default_place().zip(std::env::var_os("HOME").map(std::path::PathBuf::from)).map(|(shared, home)| kapelle_core::usage::Fetcher {
+        shared,
+        credentials: home.join(".claude/.credentials.json"),
+        curl: "curl".into(),
+        claude: claude.clone(),
+    });
     let service = ServiceConfig {
         paths,
         adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>],
@@ -280,10 +287,11 @@ fn main() {
             log::warn!("couldn't tell which program this is, for Claude Code to start as the kapelle tools: {err}");
             "kapelle".into()
         }),
+        usage,
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
-        let service = ServiceConfig { adapters: Vec::new(), ..service };
+        let service = ServiceConfig { adapters: Vec::new(), usage: None, ..service };
         match add_project::alone(service, listener, target, profile) {
             Ok(added) => {
                 println!("{added}");

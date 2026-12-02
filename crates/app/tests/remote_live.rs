@@ -142,6 +142,7 @@ impl Live {
             t3_home: dir.path().join("t3"),
             dialer: service::ssh_dialer(),
             bridge_program: env!("CARGO_BIN_EXE_kapelle").into(),
+            usage: None,
         };
         let (sender, events) = channel();
         let handle = service::spawn(config, Arc::new(move |event| {

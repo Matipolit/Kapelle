@@ -532,6 +532,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         },
         dialer,
         bridge_program: PathBuf::from("/usr/bin/kapelle"),
+        usage: None,
     };
     let (sender, events) = channel();
     let handle = service::spawn(

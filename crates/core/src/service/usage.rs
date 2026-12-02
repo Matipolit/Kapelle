@@ -1,0 +1,103 @@
+//! The plan's usage, for the window: a task keeps the shared reading fresh (see `crate::usage`) and
+//! tells the service each time it has read it; the service sends the window what changed.
+
+use std::time::Duration;
+
+use super::{Internal, Service};
+use crate::protocol::{Event, UsageView};
+use crate::usage::{FIRST, INTERVAL, Limit, NEAR_INTERVAL, UsageFile, limits_from_response, refresh_shared};
+
+/// What the service knows of the usage.
+#[derive(Default)]
+pub(super) struct Usage {
+    /// The shared reading, as last read; `None` until one is.
+    file: Option<UsageFile>,
+    /// Codex's limits, as its app-server last said them.
+    codex: Vec<Limit>,
+    /// What the window was sent last.
+    sent: Option<UsageView>,
+}
+
+/// How long until the next reading is wanted, in seconds: sooner once a limit is near.
+pub(super) fn next_interval(limits: &[Limit]) -> i64 {
+    if limits.iter().any(|limit| limit.percent >= FIRST) { NEAR_INTERVAL } else { INTERVAL }
+}
+
+/// What the meter shows of a reading, with Codex's limits.
+pub(super) fn view(file: &UsageFile, codex: &[Limit]) -> UsageView {
+    UsageView {
+        limits: file.response.as_ref().map(limits_from_response).unwrap_or_default(),
+        codex: codex.to_vec(),
+        fetched_at: file.fetched_at,
+        error: file.error.clone(),
+    }
+}
+
+impl Service {
+    /// Starts the task that keeps the shared reading fresh, if the usage is fetched at all. It
+    /// reads the shared file each time a reading is wanted, which fetches only if it is due, and
+    /// tells the service what it holds.
+    pub(super) fn watch_usage(&mut self) {
+        let Some(fetcher) = self.usage_fetcher.take() else { return };
+        let internal = self.internal.clone();
+        let clock = self.clock.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = || clock.now().div_euclid(1000);
+                let file = refresh_shared(&fetcher, now, INTERVAL).await;
+                let wait = file.as_ref().map_or(INTERVAL, |file| next_interval(&view(file, &[]).limits));
+                if internal.send(Internal::Usage(file)).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(wait as u64)).await;
+            }
+        });
+    }
+
+    pub(super) fn usage_read(&mut self, file: Option<UsageFile>) {
+        self.usage.file = file;
+        self.send_usage();
+    }
+
+    /// Sends the window the usage if it changed. Nothing while there is no reading of Claude's.
+    fn send_usage(&mut self) {
+        let Some(file) = &self.usage.file else { return };
+        let shown = view(file, &self.usage.codex);
+        if self.usage.sent.as_ref() != Some(&shown) {
+            self.usage.sent = Some(shown.clone());
+            self.emit(Event::Usage { usage: shown });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn limit(percent: f64) -> Limit {
+        Limit { kind: "session".into(), label: "Session".into(), percent, resets_at: None }
+    }
+
+    #[test]
+    fn near_a_limit_the_poll_is_faster() {
+        assert_eq!(next_interval(&[limit(89.9)]), 180);
+        assert_eq!(next_interval(&[limit(30.0), limit(90.0)]), 60);
+        assert_eq!(next_interval(&[]), 180);
+    }
+
+    #[test]
+    fn the_view_is_made_from_the_file() {
+        let file = UsageFile {
+            version: 1,
+            fetched_at: Some(1000),
+            response: Some(json!({"limits": [{"kind": "session", "percent": 31}]})),
+            error: Some("rate_limited".into()),
+            retry_after: Some(1600),
+        };
+        let codex = vec![Limit { kind: "codex".into(), label: "Codex · 5-hour".into(), percent: 4.0, resets_at: None }];
+        assert_eq!(view(&file, &codex), UsageView { limits: vec![limit(31.0)], codex: codex.clone(), fetched_at: Some(1000), error: Some("rate_limited".into()) });
+        assert_eq!(view(&UsageFile::default(), &[]), UsageView { limits: Vec::new(), codex: Vec::new(), fetched_at: None, error: None });
+    }
+}
