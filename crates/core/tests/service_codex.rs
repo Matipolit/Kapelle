@@ -285,3 +285,25 @@ fn codex_refuses_a_project_on_another_machine() {
     assert_eq!(message, "Codex doesn't work in projects on another machine yet; pick a Claude model for this thread.");
     assert!(codex_requests(&h.codex_log()).iter().all(|request| request["method"] != "thread/start"));
 }
+
+#[test]
+fn codex_limits_join_the_usage() {
+    let h = Harness::with_codex_and_usage("turn", "rate_limits", json!({"limits": [{"kind": "session", "percent": 31}]}));
+    let first = h.seen_or_wait(|e| matches!(e, Event::Usage { .. }));
+    let Event::Usage { usage } = first else { unreachable!() };
+    assert_eq!(usage.limits.iter().map(|limit| limit.percent).collect::<Vec<_>>(), [31.0]);
+    assert!(usage.codex.is_empty());
+    turn(&h, Id::new(), "talk");
+    let joined = h.seen_or_wait(|e| matches!(e, Event::Usage { usage } if !usage.codex.is_empty()));
+    let Event::Usage { usage } = joined else { unreachable!() };
+    assert_eq!(usage.codex.iter().map(|limit| (limit.label.as_str(), limit.percent)).collect::<Vec<_>>(), [("Codex · 5-hour", 42.0), ("Codex · weekly", 7.0)]);
+    assert_eq!(usage.limits.len(), 1);
+}
+
+#[test]
+fn without_claude_s_reading_codex_limits_are_not_sent() {
+    let h = Harness::with_codex("turn", "rate_limits");
+    turn(&h, Id::new(), "talk");
+    h.settle(std::time::Duration::from_millis(200));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Usage { .. })), "the meter is Claude's");
+}

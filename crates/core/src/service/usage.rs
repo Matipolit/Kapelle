@@ -47,6 +47,19 @@ impl Service {
     /// reads the shared file each time a reading is wanted, which fetches only if it is due, and
     /// tells the service what it holds.
     pub(super) fn watch_usage(&mut self) {
+        // The agents that say their own limits: each change is passed on as it comes.
+        for adapter in &self.adapters {
+            let Some(mut limits) = adapter.limits() else { continue };
+            let internal = self.internal.clone();
+            tokio::spawn(async move {
+                while limits.changed().await.is_ok() {
+                    let said = limits.borrow_and_update().clone();
+                    if internal.send(Internal::AgentLimits(said)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
         let Some(fetcher) = self.usage_fetcher.take() else { return };
         let internal = self.internal.clone();
         let clock = self.clock.clone();
@@ -67,6 +80,11 @@ impl Service {
     pub(super) fn usage_for_agents(&self) -> Option<UsageForAgents> {
         let shared = self.usage.shared.as_ref()?;
         Some(UsageForAgents { hook: hook::command(&self.bridge_program), file: shared.file() })
+    }
+
+    pub(super) fn agent_limits(&mut self, limits: Vec<Limit>) {
+        self.usage.codex = limits;
+        self.send_usage();
     }
 
     pub(super) fn usage_read(&mut self, file: Option<UsageFile>) {

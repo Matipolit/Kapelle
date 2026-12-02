@@ -217,6 +217,8 @@ pub(crate) enum Internal {
     ToolCallEnded { thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool },
     /// The shared usage reading, as just read; `None`: Claude Code isn't signed in here.
     Usage(Option<crate::usage::UsageFile>),
+    /// An agent's own limits, as it last said them: Codex's.
+    AgentLimits(Vec<crate::usage::Limit>),
 }
 
 pub(crate) struct Service {
@@ -459,6 +461,7 @@ impl Service {
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
             Internal::Usage(file) => self.usage_read(file),
+            Internal::AgentLimits(limits) => self.agent_limits(limits),
         }
     }
 

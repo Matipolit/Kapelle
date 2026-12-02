@@ -222,4 +222,8 @@ pub trait Adapter: Send + Sync {
     /// The commands the agent takes in a folder.
     fn commands(&self, cwd: PathBuf) -> Reply<Vec<SlashCommand>>;
     fn generate_text(&self, request: TextRequest) -> Reply<String>;
+    /// The agent's own usage limits, as it last said them, for those that say them.
+    fn limits(&self) -> Option<tokio::sync::watch::Receiver<Vec<crate::usage::Limit>>> {
+        None
+    }
 }

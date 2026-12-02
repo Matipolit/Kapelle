@@ -1,0 +1,105 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "account/rateLimits/updated",
+      "params": {
+       "rateLimits": {
+        "limitId": "codex",
+        "limitName": null,
+        "primary": null,
+        "secondary": null,
+        "credits": null,
+        "planType": null
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "account/rateLimits/updated",
+      "params": {
+       "rateLimits": {
+        "limitId": "codex",
+        "limitName": null,
+        "primary": {
+         "usedPercent": 42,
+         "windowDurationMins": 300,
+         "resetsAt": 1796277540
+        },
+        "secondary": {
+         "usedPercent": 7,
+         "windowDurationMins": 10080,
+         "resetsAt": 1796800000
+        },
+        "credits": null,
+        "planType": "plus"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "completed",
+        "items": [],
+        "error": null
+       }
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
