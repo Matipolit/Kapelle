@@ -2,8 +2,11 @@
 //! (`agents`, `delegate_task`, `task_status`, `task_wait`, `task_cancel`). A task is a thread of
 //! the parent's project with a link to its parent; tasks get no task tools of their own.
 
+use std::time::Duration;
+
 use serde_json::Value;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
@@ -31,8 +34,8 @@ impl Service {
             "delegate_task" => self.delegate(thread, &input),
             "task_status" => self.task_status(thread, &input),
             "task_cancel" => self.task_cancel(thread, &input),
-            // What it is given is checked as for the others.
-            _ => self.tasks_of(thread, named(&input)).and_then(|_| Err("Not built yet.".into())),
+            "task_wait" => return self.task_wait(thread, &input, reply),
+            _ => Err(format!("Kapelle has no task tool `{name}`.")),
         };
         let _ = reply.send(answer);
     }
@@ -179,6 +182,73 @@ impl Service {
         Ok(self.reports(&tasks))
     }
 
+    /// What `task_wait` does for `parent`: holds `reply` until none of the tasks named, or of all
+    /// its tasks, is running, or until the timeout asked for, 30 minutes if none is.
+    fn task_wait(&mut self, parent: Id, input: &Value, reply: oneshot::Sender<Result<String, String>>) {
+        let asked = self.tasks_of(parent, named(input)).and_then(|tasks| {
+            let seconds = match input.get("timeout_seconds").filter(|seconds| !seconds.is_null()) {
+                None => MAX_WAIT,
+                Some(seconds) => seconds.as_u64().filter(|seconds| (1..=MAX_WAIT).contains(seconds)).ok_or(format!("timeout_seconds is from 1 to {MAX_WAIT}."))?,
+            };
+            Ok((tasks, seconds))
+        });
+        let (tasks, seconds) = match asked {
+            Ok((tasks, _)) if tasks.is_empty() => {
+                let _ = reply.send(Ok("This thread has no tasks.".into()));
+                return;
+            }
+            Ok(asked) => asked,
+            Err(message) => {
+                let _ = reply.send(Err(message));
+                return;
+            }
+        };
+        let now = Instant::now();
+        self.waits.push(Wait { parent, tasks, until: now + Duration::from_secs(seconds), seconds, reply });
+        self.answer_waits(now);
+    }
+
+    /// When the first wait times out.
+    pub(super) fn wait_deadline(&self) -> Option<Instant> {
+        self.waits.iter().map(|wait| wait.until).min()
+    }
+
+    /// Answers each wait none of whose tasks is running any more, or whose time is up at `now`.
+    /// A wait no one listens for any more, or whose thread is gone, is dropped unanswered.
+    pub(super) fn answer_waits(&mut self, now: Instant) {
+        let mut at = 0;
+        while at < self.waits.len() {
+            let wait = &self.waits[at];
+            if wait.reply.is_closed() || !self.threads.contains_key(&wait.parent) {
+                self.waits.remove(at);
+                continue;
+            }
+            let running = wait.tasks.iter().filter(|task| self.task_state(**task) == TaskState::Running).count();
+            if running > 0 && now < wait.until {
+                at += 1;
+                continue;
+            }
+            let wait = self.waits.remove(at);
+            let mut text = wait
+                .tasks
+                .iter()
+                .map(|task| match self.task_state(*task) {
+                    TaskState::NeedsUser => {
+                        format!("{}: needs the user. The user has been asked in its thread; wait again, or carry on.", self.task_name(*task))
+                    }
+                    _ => self.task_report(*task),
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if running > 0 {
+                text = format!("Waited {} s; still running: {running}.\n{text}", wait.seconds);
+            }
+            if wait.reply.send(Ok(text)).is_ok() {
+                self.told(&wait.tasks);
+            }
+        }
+    }
+
     /// What `task_cancel` does for `parent`: stops each task named that is running, and says so,
     /// or how it had ended.
     fn task_cancel(&mut self, parent: Id, input: &Value) -> Result<String, String> {
@@ -227,13 +297,18 @@ impl Service {
     /// The reports of `tasks`, one after the other. The parent has been told of those that ended.
     fn reports(&mut self, tasks: &[Id]) -> String {
         let reports: Vec<String> = tasks.iter().map(|task| self.task_report(*task)).collect();
+        self.told(tasks);
+        reports.join("\n\n")
+    }
+
+    /// The parent has been told of those of `tasks` that ended.
+    fn told(&mut self, tasks: &[Id]) {
         for &task in tasks {
             let untold = self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| !link.told);
             if untold && self.task_state(task).ended() {
                 self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
             }
         }
-        reports.join("\n\n")
     }
 
     /// How a task is doing. One that has no turn running and no end recorded was running when
@@ -255,8 +330,8 @@ impl Service {
     }
 
     /// A task's turn ended as `end`. This is the one place a task's end is recorded, and from
-    /// which what waits on it hears of it; the parent hasn't been told yet. A thread that isn't a
-    /// task is left alone.
+    /// which what waits on it hears of it; the parent hasn't been told yet, unless a wait tells it
+    /// now. A thread that isn't a task is left alone.
     pub(super) fn task_ended(&mut self, task: Id, end: TaskEnd) {
         if self.threads.get(&task).is_none_or(|known| known.task.is_none()) {
             return;
@@ -267,6 +342,7 @@ impl Service {
                 link.told = false;
             }
         });
+        self.answer_waits(Instant::now());
     }
 
     /// A turn started in `task`: it runs again, whatever it had ended as.
@@ -297,12 +373,10 @@ impl Service {
     /// A task in one line, as the task tools give it: its id, title, agent and model, its state,
     /// and the last tool it used.
     fn task_line(&self, task: Id) -> String {
-        let Some(known) = self.threads.get(&task) else {
+        if !self.threads.contains_key(&task) {
             return format!("Task {task}: gone");
-        };
-        let state = self.task_state(task).word();
-        let title = known.task.as_ref().map_or(&known.title, |link| &link.title);
-        let mut line = format!("Task {task} \"{title}\" ({} · {}): {state}", self.agent_name(&known.provider), known.model.model);
+        }
+        let mut line = format!("{}: {}", self.task_name(task), self.task_state(task).word());
         let items = self.store.items(task).unwrap_or_default();
         let last_tool = items.iter().rev().find_map(|item| match &item.body {
             ItemBody::ToolCall { title, .. } => Some(title),
@@ -312,6 +386,15 @@ impl Service {
             line.push_str(&format!("; last tool: {tool}"));
         }
         line
+    }
+
+    /// A task as its line starts: its id, title, agent and model.
+    fn task_name(&self, task: Id) -> String {
+        let Some(known) = self.threads.get(&task) else {
+            return format!("Task {task}");
+        };
+        let title = known.task.as_ref().map_or(&known.title, |link| &link.title);
+        format!("Task {task} \"{title}\" ({} · {})", self.agent_name(&known.provider), known.model.model)
     }
 
     /// Whether the agent `provider` can work in `project`, and why not when it can't.
@@ -324,6 +407,21 @@ impl Service {
         }
         Ok(())
     }
+}
+
+/// The longest a `task_wait` waits, in seconds, and how long it waits when it isn't told.
+const MAX_WAIT: u64 = 1800;
+
+/// A `task_wait` call waiting for its answer.
+pub(super) struct Wait {
+    /// The thread whose agent waits.
+    pub parent: Id,
+    pub tasks: Vec<Id>,
+    /// When it is answered, however its tasks are doing.
+    pub until: Instant,
+    /// How long it was asked to wait, as its answer then says.
+    pub seconds: u64,
+    pub reply: oneshot::Sender<Result<String, String>>,
 }
 
 /// How a task is doing, as the task tools say it.
