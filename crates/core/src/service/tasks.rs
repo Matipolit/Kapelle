@@ -215,7 +215,7 @@ impl Service {
 
     /// Answers each wait none of whose tasks is running any more, or whose time is up at `now`.
     /// A wait no one listens for any more, or whose thread is gone, is dropped unanswered.
-    pub(super) fn answer_waits(&mut self, now: Instant) {
+    fn answer_waits(&mut self, now: Instant) {
         let mut at = 0;
         while at < self.waits.len() {
             let wait = &self.waits[at];
@@ -349,17 +349,74 @@ impl Service {
         self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some())
     }
 
-    /// What follows from how the tasks are doing now: the waits that can be answered are. Run
-    /// whenever a thread changed, which is when a task can have ended: its end recorded and its
-    /// thread no longer working, background work and all.
+    /// What follows from how the tasks are doing now: the waits that can be answered are, and
+    /// the parent of each task that ended is told, unless a wait of its tells it. Run whenever a
+    /// thread changed, which is when a task can have ended: its end recorded and its thread no
+    /// longer working, background work and all.
     pub(super) fn settle_tasks(&mut self) {
         self.answer_waits(Instant::now());
+        let waited: Vec<Id> = self.waits.iter().flat_map(|wait| wait.tasks.iter().copied()).collect();
+        let mut untold: Vec<&Thread> = self
+            .threads
+            .values()
+            .filter(|known| known.task.as_ref().is_some_and(|link| link.ended.is_some() && !link.told) && !waited.contains(&known.id))
+            .collect();
+        untold.sort_by_key(|known| (known.created_at, known.id));
+        let untold: Vec<Id> = untold.into_iter().map(|known| known.id).collect();
+        for task in untold {
+            self.tell_parent(task);
+        }
     }
 
-    /// A turn started in `task`: it runs again, whatever it had ended as.
+    /// Tells `task`'s parent that it ended, in a note with its report, if it has ended and the
+    /// parent hasn't been told. The note goes as a job's does: at once, after the parent's turn,
+    /// or held for the user.
+    fn tell_parent(&mut self, task: Id) {
+        let Some(link) = self.threads.get(&task).and_then(|known| known.task.as_ref()) else { return };
+        let state = self.task_state(task);
+        if link.told || link.ended.is_none() || !state.ended() {
+            return;
+        }
+        let (parent, title) = (link.parent, format!("task `{}` ended: {}", link.title, state.word()));
+        let report = self.task_report(task);
+        // Written down first: a crash now can't have the parent told twice.
+        self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
+        self.enqueue_note(parent, title, report);
+    }
+
+    /// Kapelle starts: a task whose turn was running when it last ended was stopped by that, and
+    /// the parent of each task that ended and wasn't told yet is told now.
+    pub(super) fn restore_tasks(&mut self) {
+        let running: Vec<Id> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.ended.is_none())).map(|known| known.id).collect();
+        for task in running {
+            self.task_ended(task, TaskEnd::Stopped);
+        }
+        self.settle_tasks();
+    }
+
+    /// `task` is being deleted: what waits on it is told it is no task any more.
+    pub(super) fn task_gone(&mut self, task: Id) {
+        let mut at = 0;
+        while at < self.waits.len() {
+            if !self.waits[at].tasks.contains(&task) {
+                at += 1;
+                continue;
+            }
+            let wait = self.waits.remove(at);
+            let _ = wait.reply.send(Err(format!("No task `{task}` of this thread.")));
+        }
+    }
+
+    /// A turn started in `task`: it runs again, whatever it had ended as, and its parent is told
+    /// again when it ends again.
     pub(super) fn task_started(&mut self, task: Id) {
-        if self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some()) {
-            self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.ended = None));
+        if self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some() || link.told) {
+            self.change_thread(task, |known| {
+                known.task.iter_mut().for_each(|link| {
+                    link.ended = None;
+                    link.told = false;
+                })
+            });
         }
     }
 

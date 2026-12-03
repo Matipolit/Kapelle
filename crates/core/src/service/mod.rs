@@ -354,6 +354,7 @@ impl Service {
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.restore_pc_jobs();
+        self.restore_tasks();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();
@@ -515,7 +516,8 @@ impl Service {
         self.give_up_asks(now);
         self.close_idle(now);
         self.close_unused_links(now);
-        self.answer_waits(now);
+        // Waits that time out, and what a wait dropped unanswered leaves untold.
+        self.settle_tasks();
         self.show_newly_settled();
     }
 

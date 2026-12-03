@@ -236,10 +236,16 @@ impl Service {
         }
     }
 
+    /// Deletes a thread, and its tasks with it, each as a thread is deleted.
     pub(super) fn delete_thread(&mut self, thread: Id) {
         if !self.threads.contains_key(&thread) {
             return;
         }
+        let tasks: Vec<Id> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.parent == thread)).map(|known| known.id).collect();
+        for task in tasks {
+            self.delete_thread(task);
+        }
+        self.task_gone(thread);
         self.forget_thread(thread);
         let deleted = self.store.delete_thread(thread);
         self.check(deleted);
