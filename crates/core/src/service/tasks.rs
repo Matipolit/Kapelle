@@ -329,9 +329,9 @@ impl Service {
         }
     }
 
-    /// A task's turn ended as `end`. This is the one place a task's end is recorded, and from
-    /// which what waits on it hears of it; the parent hasn't been told yet, unless a wait tells it
-    /// now. A thread that isn't a task is left alone.
+    /// A task's turn ended as `end`. This is the one place a task's end is recorded; the task has
+    /// ended once its thread no longer works too, which `settle_tasks` sees to. A thread that isn't
+    /// a task is left alone.
     pub(super) fn task_ended(&mut self, task: Id, end: TaskEnd) {
         if self.threads.get(&task).is_none_or(|known| known.task.is_none()) {
             return;
@@ -342,6 +342,17 @@ impl Service {
                 link.told = false;
             }
         });
+    }
+
+    /// Whether `task` has an end recorded, whether or not it works still.
+    pub(super) fn task_end_recorded(&self, task: Id) -> bool {
+        self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some())
+    }
+
+    /// What follows from how the tasks are doing now: the waits that can be answered are. Run
+    /// whenever a thread changed, which is when a task can have ended: its end recorded and its
+    /// thread no longer working, background work and all.
+    pub(super) fn settle_tasks(&mut self) {
         self.answer_waits(Instant::now());
     }
 
