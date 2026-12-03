@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
-use kapelle_core::model::{Id, Item, ItemBody, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
+use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -44,6 +44,22 @@ fn a_local_session_is_started_with_the_bridge() {
     assert_eq!(server["args"][0], "--mcp-bridge");
     assert_eq!(server["args"][2], h.mcp_token(thread).as_str());
     assert!(value_after(&argv, "--append-system-prompt").ends_with(&format!("\n\n{TASKS_PROMPT}")));
+}
+
+#[test]
+fn a_codex_thread_is_started_with_the_bridge() {
+    // Its turn hangs, so its session lives on with the token it was started with.
+    let h = Harness::with_codex("turn", "service_hang");
+    let thread = Id::new();
+    let model = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
+    h.send(Command::Send { thread, project: h.project(), text: "count the files".into(), images: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
+    let start = || codex_requests(&h.codex_log()).into_iter().find(|request| request["method"] == "thread/start");
+    eventually("the thread is started", || start().is_some());
+    let params = start().unwrap()["params"].clone();
+    let server = &params["config"]["mcp_servers"]["kapelle"];
+    assert_eq!(server["args"][0], "--mcp-bridge");
+    assert_eq!(server["args"][2], h.mcp_token(thread).as_str());
+    assert!(params["developerInstructions"].as_str().unwrap().ends_with(&format!("\n\n{TASKS_PROMPT}")));
 }
 
 #[test]
@@ -173,6 +189,10 @@ fn delegate_task_starts_a_thread_of_another_agent() {
     assert_eq!(task.permission_mode, h.thread(parent).permission_mode);
     // Codex was sent the task's text as its first message.
     eventually("codex is given the task", || codex_requests(&h.codex_log()).iter().any(|request| request["method"] == "turn/start" && request.to_string().contains("count the files")));
+    // A task gets no task tools: its thread has no server.
+    let start = codex_requests(&h.codex_log()).into_iter().find(|request| request["method"] == "thread/start").unwrap();
+    assert!(start["params"]["config"].get("mcp_servers").is_none(), "{start}");
+    assert!(!start["params"]["developerInstructions"].as_str().unwrap().contains(TASKS_PROMPT));
 }
 
 #[test]

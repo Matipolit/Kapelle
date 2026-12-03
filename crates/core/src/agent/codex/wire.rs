@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
-use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TextRequest, TurnOutcome};
+use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TextRequest, TurnOutcome, is_task_tool};
 use crate::usage::Limit;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
@@ -39,15 +39,32 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
     if let Some(effort) = spec.options.get("effort") {
         config["model_reasoning_effort"] = json!(effort);
     }
+    // The `kapelle` server, started for this thread alone: on a resume or a fork too, as each
+    // session start has a token of its own. Its tools are offered upfront rather than left for
+    // `tool_search` to find, run unasked, and a call is given longer than `task_wait`'s 30 minutes.
+    if let Some(bridge) = &spec.bridge {
+        config["mcp_servers"] = json!({ "kapelle": {
+            "command": bridge.program.to_string_lossy(),
+            "args": bridge.args,
+            "required": true,
+            "default_tools_approval_mode": "auto",
+            "tool_timeout_sec": 1900,
+            "omit_tools_from": ["deferred"],
+        } });
+    }
+    let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
+    if let Some(usage) = &spec.usage {
+        prompt.push(crate::agent::usage_line(&usage.file, false));
+    }
+    if spec.tasks {
+        prompt.push(TASKS_PROMPT.into());
+    }
     let mut params = json!({
         "cwd": spec.cwd,
         "model": spec.model,
         "approvalPolicy": approval,
         "sandbox": sandbox,
-        "developerInstructions": match &spec.usage {
-            Some(usage) => format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::usage_line(&usage.file, false)),
-            None => KAPELLE_PROMPT.to_owned(),
-        },
+        "developerInstructions": prompt.join("\n\n"),
         "config": config,
     });
     if let Some(thread) = &spec.resume {
@@ -438,7 +455,17 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
                 None => result_text(&item["result"]["content"]),
             };
             let title = format!("{}.{}", text("server"), text("tool"));
-            call(ToolKind::Other, title, pretty(&item["arguments"]), output, status(item, done))
+            // Codex names the tool bare, by its server: only the `kapelle` server's are the task
+            // tools. A task handed to another agent shows as a subagent, by its title.
+            let (kind, title) = match (item["server"].as_str(), item["tool"].as_str()) {
+                (Some("kapelle"), Some("delegate_task")) => {
+                    let named = item["arguments"]["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
+                    (ToolKind::Subagent, named.map_or(title, String::from))
+                }
+                (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string()),
+                _ => (ToolKind::Other, title),
+            };
+            call(kind, title, pretty(&item["arguments"]), output, status(item, done))
         }
         "dynamicToolCall" => {
             let title = format!("{}.{}", text("namespace"), text("tool"));
@@ -512,7 +539,7 @@ mod tests {
     use super::*;
     use crate::agent::claude::KAPELLE_PROMPT;
     use crate::agent::codex::server::RpcError;
-    use crate::agent::{AgentEvent, Answer, SessionSpec, TurnOutcome};
+    use crate::agent::{AgentEvent, Answer, Bridge, SessionSpec, TASKS_PROMPT, TurnOutcome};
     use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
 
 
@@ -614,6 +641,56 @@ mod tests {
         assert_eq!(open_method(&spec(Some("thr-9"), true, None)), "thread/fork");
         // A fork names what it copies, but takes no history back.
         assert_eq!(thread_params(&spec(Some("thr-9"), true, None))["threadId"], "thr-9");
+    }
+
+    #[test]
+    fn thread_params_hand_codex_the_kapelle_server() {
+        assert!(thread_params(&spec(None, false, None))["config"].get("mcp_servers").is_none());
+        let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
+        let with = |resume, fork| SessionSpec { bridge: Some(bridge.clone()), tasks: true, ..spec(resume, fork, None) };
+        let server = json!({
+            "command": "/usr/bin/kapelle",
+            "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"],
+            "required": true,
+            "default_tools_approval_mode": "auto",
+            "tool_timeout_sec": 1900,
+            "omit_tools_from": ["deferred"],
+        });
+        // On every opening: each session start has a token of its own.
+        for (resume, fork) in [(None, false), (Some("thr-9"), false), (Some("thr-9"), true)] {
+            let params = thread_params(&with(resume, fork));
+            assert_eq!(params["config"]["mcp_servers"]["kapelle"], server, "{resume:?} {fork}");
+            assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{TASKS_PROMPT}"));
+        }
+        // The task tools' prompt follows the usage line.
+        let file = std::path::PathBuf::from("/run/usage.json");
+        let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: file.clone() };
+        let params = thread_params(&SessionSpec { usage: Some(usage), ..with(None, false) });
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}\n\n{TASKS_PROMPT}", crate::agent::usage_line(&file, false)));
+        // A session with the server but not the task tools isn't told of them.
+        let params = thread_params(&SessionSpec { tasks: false, ..with(None, false) });
+        assert_eq!(params["developerInstructions"], KAPELLE_PROMPT);
+    }
+
+    fn mcp_call(server: &str, tool: &str, arguments: Value) -> ItemBody {
+        let item = json!({
+            "type": "mcpToolCall", "id": "call_1", "server": server, "tool": tool, "arguments": arguments, "status": "completed",
+            "result": { "content": [{ "type": "text", "text": "Task 0190 started: Count files" }], "structuredContent": null }, "error": null,
+        });
+        body(&item, true).unwrap()
+    }
+
+    #[test]
+    fn kapelles_task_tools_are_shown_as_theirs() {
+        let ItemBody::ToolCall { tool, title, output, status, .. } = mcp_call("kapelle", "delegate_task", json!({ "title": "Count files", "task": "count the files" })) else { panic!() };
+        assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("kapelle", "task_wait", json!({ "task": "0190" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Other, "task_wait"));
+        // Another server's tool of the same name is its own.
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("other", "delegate_task", json!({ "title": "Count files" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Other, "other.delegate_task"));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("other", "task_wait", json!({})) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Other, "other.task_wait"));
     }
 
     #[test]
