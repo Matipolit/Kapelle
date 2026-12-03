@@ -178,7 +178,7 @@ fn mcp_token_ends_with_its_thread() {
     h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.is_empty()));
     // A connection made before can still talk, but its calls go nowhere.
     let read = client.call(2, "Read", json!({ "file_path": "a.txt" }));
-    let text = "This Claude Code session has ended in Kapelle.";
+    let text = "This session has ended in Kapelle.";
     assert_eq!(read, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
     assert!(refused(&h, &token));
 }

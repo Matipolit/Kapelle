@@ -829,7 +829,7 @@ impl Service {
     /// Where the tool calls of the session with `token` go: its thread's machine, in its
     /// project's folder there.
     fn tools_route(&mut self, token: &str) -> Result<mcp::Route, String> {
-        let thread = *self.mcp_tokens.get(token).ok_or("This Claude Code session has ended in Kapelle.")?;
+        let thread = *self.mcp_tokens.get(token).ok_or("This session has ended in Kapelle.")?;
         let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
         let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
         if !project.is_remote(self.store.machine()) {
