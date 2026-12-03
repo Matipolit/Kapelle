@@ -6,6 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use kapelle_core::model::Id;
+use kapelle_core::protocol::Event;
 use serde_json::{Value, json};
 
 use super::{Harness, send};
@@ -15,6 +16,18 @@ pub fn thread_in(h: &Harness, project: Id) -> Id {
     let thread = Id::new();
     h.send(send(thread, project, "Work."));
     h.wait_thread(thread, |view| view.turn_running);
+    thread
+}
+
+/// A thread in `project` whose first turn has ended and whose session has closed since (an idle
+/// one is closed 300 ms after its turn), for a scenario whose turn ends. The token it is given from
+/// then on stays good: the server checks it on every call, and nothing drops it until the thread
+/// has a session again.
+pub fn idle_thread_in(h: &Harness, project: Id) -> Id {
+    let thread = thread_in(h, project);
+    // A session's end is told as its background work, gone with it, after its token is dropped;
+    // the scenarios these tests play have no background work to tell of before that.
+    h.seen_or_wait(|e| matches!(e, Event::Background { thread: ended, .. } if *ended == thread));
     thread
 }
 

@@ -5,7 +5,7 @@ mod remote_common;
 
 use std::time::Duration;
 
-use common::mcp::{connect, thread_in};
+use common::mcp::{connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, codex_requests, eventually, has_pair};
 use kapelle_core::model::{Id, Project, TitleSource};
 use kapelle_core::protocol::{Command, Event};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 #[test]
 fn a_local_thread_is_offered_the_task_tools_only() {
     let h = Harness::new("turn");
-    let thread = thread_in(&h, h.project());
+    let thread = idle_thread_in(&h, h.project());
     let mut client = connect(&h, thread);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
@@ -56,7 +56,7 @@ fn title_runs(h: &Harness) -> usize {
 fn agents_lists_who_can_be_given_a_task() {
     let h = Harness::with_codex("turn", "service");
     models_known(&h, 2);
-    let thread = thread_in(&h, h.project());
+    let thread = idle_thread_in(&h, h.project());
     let mut client = connect(&h, thread);
     let text = text_of(&client.call(2, "agents", json!({})));
     // The caller's own agent, model and effort first; then each agent's id, name, models and efforts.
@@ -68,7 +68,7 @@ fn agents_lists_who_can_be_given_a_task() {
 fn delegate_task_starts_a_thread_of_another_agent() {
     let h = Harness::with_codex("turn", "service");
     models_known(&h, 2);
-    let parent = thread_in(&h, h.project());
+    let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let text = text_of(&client.call(2, "delegate_task", json!({ "title": "Count files", "task": "count the files", "agent": "codex" })));
     let id = task_id(&text);
@@ -91,7 +91,7 @@ fn delegate_task_starts_a_thread_of_another_agent() {
 fn delegate_task_defaults_to_the_parents_agent_and_model() {
     let h = Harness::new("turn");
     models_known(&h, 1);
-    let parent = thread_in(&h, h.project());
+    let parent = idle_thread_in(&h, h.project());
     // The parent's title is written; the task keeps the one it was given.
     eventually("the parent's title is asked for", || title_runs(&h) == 1);
     let mut client = connect(&h, parent);
@@ -115,7 +115,7 @@ fn delegate_task_defaults_to_the_parents_agent_and_model() {
 fn delegate_task_refuses_what_cant_run() {
     let mut h = Harness::with_codex("turn", "service");
     models_known(&h, 2);
-    let parent = thread_in(&h, h.project());
+    let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let refusals = [
         (json!({ "title": "t", "task": "x", "agent": "gemini" }), "no agent called `gemini`"),
@@ -141,7 +141,7 @@ fn delegate_task_refuses_what_cant_run() {
 fn a_task_is_offered_no_task_tools() {
     let h = Harness::new("turn");
     models_known(&h, 1);
-    let parent = thread_in(&h, h.project());
+    let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let task = task_id(&text_of(&client.call(2, "delegate_task", json!({ "title": "Count files", "task": "count the files" }))));
     let mut client = connect(&h, task);
