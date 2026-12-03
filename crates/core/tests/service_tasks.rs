@@ -758,3 +758,24 @@ fn after_a_restart_a_running_task_is_stopped_and_its_parent_told() {
     assert_eq!((queue[0].note.as_deref(), queue[0].held), (Some("task `Count files` ended: stopped"), true));
     assert!(queue[0].text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): stopped\n")), "{}", queue[0].text);
 }
+
+#[test]
+fn after_a_restart_an_idle_parent_is_told_without_starting_its_agent() {
+    let mut h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    h.wait_thread(task, |view| view.turn_running);
+    let sessions = session_argvs(&h.log()).len();
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let link = h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.ended.is_some())).thread.task.unwrap();
+    assert_eq!((link.ended, link.told), (Some(TaskEnd::Stopped), true));
+    // The note waits for the user, as everything waiting at start does.
+    let (_, queue) = opened(&h, parent);
+    assert_eq!(queue.len(), 1, "{queue:?}");
+    assert_eq!((queue[0].note.as_deref(), queue[0].held), (Some("task `Count files` ended: stopped"), true));
+    h.settle(Duration::from_millis(300));
+    assert_eq!(session_argvs(&h.log()).len(), sessions, "the parent's agent was started");
+}
