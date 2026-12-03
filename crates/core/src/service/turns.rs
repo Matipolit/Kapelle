@@ -239,6 +239,7 @@ impl Service {
             pc_calls: Vec::new(),
             held: false,
             switched: Vec::new(),
+            task: None,
         });
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude

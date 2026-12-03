@@ -180,6 +180,36 @@ pub struct Thread {
     /// Each time its agent was changed, oldest first: who spoke before is told by these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switched: Vec<AgentSwitch>,
+    /// It is another thread's task: given to it by that thread's agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskLink>,
+}
+
+/// What makes a thread another thread's task.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLink {
+    /// The thread whose agent gave it.
+    pub parent: Id,
+    pub title: String,
+    /// The parent's tool-call item that started it, once known.
+    #[serde(default)]
+    pub item: Option<Id>,
+    /// How its last turn ended; `None` while it runs.
+    #[serde(default)]
+    pub ended: Option<TaskEnd>,
+    /// The parent has been told of that end, by a note or by a tool's answer.
+    #[serde(default)]
+    pub told: bool,
+}
+
+/// How a task's last turn ended.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskEnd {
+    Done,
+    Failed,
+    Stopped,
 }
 
 /// A thread's agent was changed.
@@ -520,6 +550,7 @@ pub(crate) mod tests {
             pc_calls: Vec::new(),
             held: false,
             switched: Vec::new(),
+            task: None,
         }
     }
 
@@ -534,6 +565,18 @@ pub(crate) mod tests {
         old.as_object_mut().unwrap().remove("folder");
         let thread: Thread = serde_json::from_value(old).unwrap();
         assert_eq!(thread.folder, None);
+    }
+
+    #[test]
+    fn a_thread_without_a_task_is_stored_as_before() {
+        let plain = thread_at(0);
+        let stored = serde_json::to_value(&plain).unwrap();
+        assert!(stored.get("task").is_none());
+        assert_eq!(serde_json::from_value::<Thread>(stored).unwrap(), plain);
+        let task = Thread { task: Some(TaskLink { parent: plain.id, title: "t".into(), item: None, ended: Some(TaskEnd::Done), told: false }), ..thread_at(0) };
+        let stored = serde_json::to_value(&task).unwrap();
+        assert_eq!(stored["task"]["ended"], "done");
+        assert_eq!(serde_json::from_value::<Thread>(stored).unwrap(), task);
     }
 
     #[test]
