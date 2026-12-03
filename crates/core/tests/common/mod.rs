@@ -1,6 +1,8 @@
 //! What the tests that run the fake `claude` share.
 #![allow(dead_code)]
 
+pub mod mcp;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
