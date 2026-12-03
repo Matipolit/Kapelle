@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
-use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, remote};
+use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_task_tool, remote};
 use crate::model::{Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::remote::link::LinkHandle;
 use crate::remote::wire::{CallId, Outcome, Reply, Request};
@@ -89,18 +89,17 @@ impl Service {
         Ok(false)
     }
 
-    /// The session of `thread`, a thread of `project` on another machine: its folder here, and
-    /// how it reaches its tools; `prompt` is said after Kapelle's own. Every start through
-    /// `begin_session` gives one; without, it is the first paragraph alone.
-    pub(super) fn remote_session(&mut self, thread: Id, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
+    /// The session of a thread of `project` on another machine, with its folder here made;
+    /// `prompt` is said after Kapelle's own. Every start through `begin_session` gives one;
+    /// without, it is the first paragraph alone.
+    pub(super) fn remote_session(&self, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
         let stand_in = self.paths.stand_in(project.id);
         std::fs::create_dir_all(&stand_in).map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", stand_in.display())))?;
         let prompt = prompt.unwrap_or_else(|| {
             let machine = self.machine_name(project.machine);
             remote::prompt(&machine, &project.path.to_string_lossy(), self.machine_status(&machine), &[])
         });
-        let token = self.mcp_token_for(thread);
-        Ok(remote::session(&self.bridge_program, &self.paths.mcp_socket(), &token, prompt))
+        Ok(remote::session(prompt))
     }
 
     /// The machine answered, or not, what `thread`'s project's instructions are.
@@ -179,13 +178,15 @@ impl Service {
         true
     }
 
-    /// Answers at once, allowed, what a session of a project on another machine asks to run
-    /// unasked in its permission mode, with `input`. Says whether it did.
+    /// Answers at once, allowed, what is never asked of the user: a task tool, in any mode; and
+    /// what a session of a project on another machine runs unasked in its permission mode, with
+    /// `input`. Says whether it did.
     pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody, input: &Value) -> bool {
         let ItemBody::Approval { request, tool, .. } = body else { return false };
         let (_, dir) = self.place_of(thread);
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
-        if !session.remote || dir.is_empty() || !remote::allowed_unasked(session.started_with.1, tool, input, &dir) {
+        let unasked = is_task_tool(tool) || session.remote && !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir);
+        if !unasked {
             return false;
         }
         session.handle.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Allow });
