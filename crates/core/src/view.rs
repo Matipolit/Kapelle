@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::change;
 use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
-    ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, ThreadState, ToolKind, ToolStatus,
+    ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, Thread, ThreadState, ToolKind, ToolStatus, Ts,
 };
 use crate::profiles::{self, Profile};
 use crate::protocol::{MachineView, ThreadView};
@@ -155,6 +155,30 @@ pub enum RowOp {
     Remove(usize),
 }
 
+/// What the agent is called over a thread's time: a thread's agent can be
+/// changed, and what each one said stays its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Speakers {
+    /// The agents it had before, oldest first: each one's name and when it
+    /// was changed from.
+    pub until: Vec<(Ts, String)>,
+    /// The one it has now.
+    pub now: String,
+}
+
+impl Speakers {
+    /// `thread`'s; `name`: what a provider's agent is called.
+    pub fn of(thread: &Thread, name: impl Fn(&str) -> String) -> Speakers {
+        Speakers { until: thread.switched.iter().map(|switch| (switch.at, name(&switch.from))).collect(), now: name(&thread.provider) }
+    }
+
+    /// The agent that spoke at `at`: what was said in a change's
+    /// millisecond came before it.
+    pub fn at(&self, at: Ts) -> &str {
+        self.until.iter().find(|(until, _)| *until >= at).map_or(self.now.as_str(), |(_, name)| name.as_str())
+    }
+}
+
 /// A thread as rows, kept up to date change by change.
 ///
 /// The rows of one top-level item (with what is opened under it) are a
@@ -162,7 +186,7 @@ pub enum RowOp {
 /// with what was there, so the cost of a change doesn't grow with the
 /// thread.
 pub struct ChatView {
-    speaker: String,
+    speakers: Speakers,
     items: Vec<Item>,
     /// Where each item is in `items`.
     index: HashMap<Id, usize>,
@@ -193,7 +217,7 @@ impl ChatView {
 
     pub fn open(speaker: &str, items: Vec<Item>, queue: Vec<QueuedMessage>) -> ChatView {
         let mut view = ChatView {
-            speaker: speaker.into(),
+            speakers: Speakers { until: Vec::new(), now: speaker.into() },
             items: Vec::with_capacity(items.len()),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -251,6 +275,16 @@ impl ChatView {
             ops.extend(self.rerender_group(other));
         }
         ops
+    }
+
+    /// What the agent is called, when the thread's agents are known or
+    /// have changed: the headers of what each said follow.
+    pub fn set_speakers(&mut self, speakers: Speakers) -> Vec<RowOp> {
+        if self.speakers == speakers {
+            return Vec::new();
+        }
+        self.speakers = speakers;
+        (0..self.tops.len()).flat_map(|group| self.rerender_group(group)).collect()
     }
 
     /// Whether the last turn is still running. When it ends, its answer is
@@ -515,7 +549,7 @@ impl ChatView {
         let speaks = |body: &ItemBody| is_agents(body) || matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. });
         let speaker = match &item.body {
             ItemBody::UserMessage { .. } => Some("You"),
-            body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speaker.as_str()),
+            body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speakers.at(item.created_at)),
             _ => None,
         };
         if let Some(name) = speaker.filter(|_| depth == 0) {
@@ -1012,7 +1046,7 @@ mod tests {
 
     use super::*;
     use crate::model::tests::thread_at;
-    use crate::model::{Question, QuestionOption, Ts};
+    use crate::model::{AgentSwitch, Question, QuestionOption};
 
     fn item(body: ItemBody) -> Item {
         Item { id: Id::new(), thread: Id(uuid::Uuid::nil()), parent: None, created_at: 0, updated_at: 0, body }
@@ -1376,6 +1410,38 @@ mod tests {
             [(Turn, "3000"), (JobNote, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
         );
         assert_eq!(rows[4].item, note.id.to_string());
+    }
+
+    #[test]
+    fn each_run_is_headed_by_the_agent_that_wrote_it() {
+        let at = |at: Ts, item: Item| Item { created_at: at, ..item };
+        let items = vec![at(1_000, user("a")), at(1_100, assistant("one", false)), at(2_000, user("b")), at(2_100, assistant("two", false))];
+        let mut view = ChatView::open("Codex", items, vec![]);
+        let mut rows = view.rows();
+        let speakers = |rows: &[ChatRow]| -> Vec<String> {
+            rows.iter().filter(|row| row.kind == RowKind::Speaker).map(|row| row.text.clone()).collect()
+        };
+        assert_eq!(speakers(&rows), ["You", "Codex", "You", "Codex"]);
+        // The thread was Claude's until 1500: what was said by then is Claude's.
+        let ops = view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into() });
+        assert_eq!(ops.len(), 1);
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        assert_eq!(speakers(&rows), ["You", "Claude", "You", "Codex"]);
+        // Nothing changed: nothing to do.
+        assert!(view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into() }).is_empty());
+    }
+
+    #[test]
+    fn speakers_follow_a_threads_switches() {
+        let thread = Thread {
+            provider: "codex".into(),
+            switched: vec![AgentSwitch { at: 1_500, from: "claude".into(), handed: true, session: None, fork_session: false }],
+            ..thread_at(0)
+        };
+        let speakers = Speakers::of(&thread, |provider| provider.to_uppercase());
+        // What was said in the switch's millisecond came before it.
+        assert_eq!((speakers.at(1_499), speakers.at(1_500), speakers.at(1_501)), ("CLAUDE", "CLAUDE", "CODEX"));
     }
 
     #[test]
