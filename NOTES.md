@@ -1155,13 +1155,22 @@ task tools, and in a local project no server at all.
 
 - **The bridge for every session:** each adapter hands its session the
   same `kapelle --mcp-bridge <socket> <token>` in its own form: Claude
-  Code by `--mcp-config` (with `MCP_TOOL_TIMEOUT`, so a `task_wait` of 30
-  minutes isn't cut off), Codex by `config.mcp_servers.kapelle` on
-  `thread/start` (`tool_timeout_sec` 1900), Antigravity by `mcpServers`
-  on `session/new`. Each is told of the tools by `TASKS_PROMPT`, appended
-  to what it is told of Kapelle. Without the socket no session has the
-  tools: projects on other machines have no tools at all, and no thread
-  can hand off a task.
+  Code by `--mcp-config` (with `MCP_TOOL_TIMEOUT` of an hour, or the
+  user's own if longer, so a `task_wait` of 30 minutes isn't cut off),
+  Codex by `config.mcp_servers.kapelle` on `thread/start`
+  (`tool_timeout_sec` 1900), Antigravity by `mcpServers` on
+  `session/new`. Each is told of the tools by `TASKS_PROMPT`, appended to
+  what it is told of Kapelle. Without the socket no session is given the
+  server (Codex is told it is required, and might not start a thread
+  without it): projects on other machines have no tools at all, and no
+  thread can hand off a task.
+- **A task that needs the user** is told of once: a `task_wait` answers
+  for it, or `task_status` reports it, and later waits wait on for an end,
+  a new need or their timeout. Whether a parent was told is kept in memory
+  only; after a restart there is no need left to tell of.
+- **At start**, the note of a task stopped by the quit is queued held for
+  the user, as everything waiting at start is: no parent's agent is
+  started by itself.
 - **The parent's row:** each adapter shows a `delegate_task` call as a
   `ToolKind::Subagent` row titled with the task's title. When such a row
   starts or changes with an output beginning `Task <id> started:` that
@@ -1184,16 +1193,27 @@ What was seen of each agent:
   `notifications/initialized`, `tools/list`. It names Kapelle's tools
   `mcp_kapelle_<tool>`: `mcp_kapelle_agents`, kind `other`, title `Run
   mcp_kapelle_agents`. It adds a `toolSummary` key to the tool's input
-  (`rawInput: {"toolSummary": "List available Kapelle agents"}`); the
+  (`rawInput: {"toolSummary": "List available Kapelle agents"}`). That the
   `delegate_task` row is titled from `title` in that input, never from
-  `toolSummary` or agy's own title. It asks permission for the call (a
-  `tool_call` with `status: pending`), which Kapelle allows at once.
+  `toolSummary` or agy's own title, is known from the code and its test,
+  not seen live: the live run only called `agents`. It asks permission for
+  the call (a `tool_call` with `status: pending`), which Kapelle allows at
+  once. Kapelle knows its tools by the prefix `mcp_kapelle_`, which a
+  server of the user's named `kapelle_task` (tool `wait`) or
+  `kapelle_delegate` (tool `task`) would also make: such a tool would be
+  taken for Kapelle's.
 - **Claude Code:** not verified live. The ignored test `claude_calls_agents`
   (`crates/core/tests/live.rs`) was never run; what is known is from the
   fake and from Claude Code's own MCP tools on other machines.
 - **Codex:** not verified with a real model. Only its per-thread MCP server
   was seen (`docs/research/codex-0.172.0-app-server.md`); the rest is from
-  the fake app-server.
+  the fake app-server. Still open: Codex is given the server with
+  `default_tools_approval_mode: "auto"`, and whether in Ask mode
+  (`approvalPolicy: "untrusted"`) it still asks about the task tools was
+  never checked with a real Codex; the research only saw nothing asked
+  under `never`. If it asks, Kapelle declines with a notice (of
+  Codex's approvals it shows only commands' and file changes'), and the
+  call fails.
 
 Left for part 2 (the window): a task's row in its parent opening the
 task's thread (the reason `TaskLink.item` is kept), a strip of the work

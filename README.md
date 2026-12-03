@@ -165,10 +165,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   F11 gives the window the whole screen.
 
 Not there yet: attachments, a full-screen composer, secret requests,
-importing T3 Code's chats, remote access; the design lists them as stages
-2 to 6. For tasks across agents, the window's part is to come (a task's
-row in its parent opening the task's thread, a strip of the work still
-running), and Codex and Antigravity in projects on another machine.
+remote access; the design lists them among stages 2 to 6. For tasks
+across agents, the window's part is to come (a task's row in its parent
+opening the task's thread, a strip of the work still running), and Codex
+and Antigravity in projects on another machine.
 
 ## Settings without a screen
 
