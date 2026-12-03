@@ -6,8 +6,8 @@ mod remote_common;
 use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
-use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair};
-use kapelle_core::model::{Id, Item, ItemBody, Project, TaskEnd, Thread, ThreadState, TitleSource};
+use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, session_argvs, user_texts};
+use kapelle_core::model::{Id, Item, ItemBody, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -174,6 +174,18 @@ fn ended(h: &Harness, task: Id) -> Thread {
     h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.ended.is_some())).thread
 }
 
+/// A connection for `parent` once it has been told of each of `tasks` in a note and the session
+/// the notes started has closed since: the token it is given then stays good.
+fn told_by_notes(h: &Harness, parent: Id, tasks: &[Id]) -> Client {
+    for task in tasks {
+        h.wait_thread(*task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+    }
+    h.wait_thread(parent, |view| !view.turn_running);
+    // Its session's end is told as its background work, after its token is dropped.
+    h.wait(|e| matches!(e, Event::Background { thread, .. } if *thread == parent));
+    connect(h, parent)
+}
+
 /// The items of `thread`, as opening it shows them.
 fn items_of(h: &Harness, thread: Id) -> Vec<Item> {
     h.send(Command::OpenThread { thread });
@@ -188,9 +200,11 @@ fn task_status_reports_the_result() {
     let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let claude = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
-    assert_eq!(ended(&h, claude).task.unwrap().ended, Some(TaskEnd::Done));
     let codex = delegate(&mut client, 3, json!({ "title": "Read files", "task": "read the files", "agent": "codex" }));
+    assert_eq!(ended(&h, claude).task.unwrap().ended, Some(TaskEnd::Done));
     assert_eq!(ended(&h, codex).task.unwrap().ended, Some(TaskEnd::Done));
+    // The parent is told of both in notes; it can still ask.
+    let mut client = told_by_notes(&h, parent, &[claude, codex]);
     // Claude's said what turn.json has it say, and used no tool.
     let text = text_of(&client.call(4, "task_status", json!({ "tasks": [claude.to_string()] })));
     let said = format!("Task {claude} \"Count files\" (Claude · default): done\nResult:\none");
@@ -234,6 +248,7 @@ fn a_failed_task_is_failed() {
     let mut client = connect(&h, parent);
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
     assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Failed));
+    let mut client = told_by_notes(&h, parent, &[task]);
     let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
     assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): failed\n")), "{text}");
 }
@@ -248,6 +263,7 @@ fn task_cancel_stops_a_running_task() {
     let text = text_of(&client.call(3, "task_cancel", json!({ "tasks": [task.to_string()] })));
     assert_eq!(text, format!("Task {task} \"Count files\": stopped."));
     assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Stopped));
+    let mut client = told_by_notes(&h, parent, &[task]);
     let text = text_of(&client.call(4, "task_status", json!({ "tasks": [task.to_string()] })));
     assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): stopped\n")), "{text}");
     assert_eq!(items_of(&h, task).last().map(|item| &item.body), Some(&ItemBody::notice("Stopped.")));
@@ -350,6 +366,7 @@ fn task_wait_on_an_ended_task_returns_at_once() {
     let mut client = connect(&h, parent);
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
     ended(&h, task);
+    let mut client = told_by_notes(&h, parent, &[task]);
     let started = std::time::Instant::now();
     let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
@@ -362,7 +379,9 @@ fn task_wait_on_an_ended_task_returns_at_once() {
 fn quiet_thread_in(h: &Harness) -> Id {
     let thread = thread_in(h, h.project());
     h.wait_thread(thread, |view| view.state == ThreadState::Active);
-    eventually("its session is closed", || closed_sessions(&h.log()) == 1);
+    // Its session closes 300 ms later; its end is told as its background work, after its token is
+    // dropped.
+    h.wait(|e| matches!(e, Event::Background { thread: ended, .. } if *ended == thread));
     thread
 }
 
@@ -401,4 +420,157 @@ fn a_process_that_dies_after_its_turn_leaves_how_the_turn_ended() {
     // The thread says its process died; the task's end stays as its turn ended.
     let view = h.wait_thread(task, |view| view.failed);
     assert_eq!(view.thread.task.unwrap().ended, Some(TaskEnd::Done));
+}
+
+/// The items and the queue of `thread`, as opening it shows them.
+fn opened(h: &Harness, thread: Id) -> (Vec<Item>, Vec<QueuedMessage>) {
+    h.send(Command::OpenThread { thread });
+    let Event::ThreadOpened { items, queue, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) else { unreachable!() };
+    (items, queue)
+}
+
+/// The notes in `items`: their titles and texts.
+fn notes(items: &[Item]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::JobNote { title, text } => Some((title.clone(), text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits for the open `thread` to be given a note, and returns its title and text.
+fn note_added(h: &Harness, thread: Id) -> (String, String) {
+    let Event::ItemAdded { item } = h.wait(|e| matches!(e, Event::ItemAdded { item } if item.thread == thread && matches!(item.body, ItemBody::JobNote { .. }))) else { unreachable!() };
+    notes(&[item]).remove(0)
+}
+
+#[test]
+fn a_parent_not_waiting_is_told_when_its_task_ends() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    opened(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    let report = format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none");
+    assert_eq!(note_added(&h, parent), ("task `Count files` ended: done".to_string(), report.clone()));
+    // Its agent is given the note as Kapelle's.
+    eventually("the parent's agent is given the note", || user_texts(&h.log()).iter().any(|text| text.contains(&report) && text.contains("<kapelle-job-notification>")));
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+}
+
+#[test]
+fn a_parent_that_waited_isnt_told_again() {
+    let h = Harness::new("slow_turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): done\n")), "{text}");
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+    h.settle(Duration::from_millis(500));
+    let (items, queue) = opened(&h, parent);
+    assert_eq!((notes(&items), queue), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_busy_parent_is_told_after_its_turn() {
+    // The parent's turn takes two seconds; Codex's task ends well before.
+    let h = Harness::with_codex("long_turn", "service");
+    models_known(&h, 2);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    opened(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    let Event::QueueChanged { queue, .. } = h.wait(|e| matches!(e, Event::QueueChanged { thread, queue } if *thread == parent && !queue.is_empty())) else { unreachable!() };
+    assert_eq!((queue.len(), queue[0].note.as_deref(), queue[0].held), (1, Some("task `Count files` ended: done"), false));
+    assert!(h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told)).thread.task.unwrap().told);
+    assert!(h.sidebar().1.iter().any(|view| view.thread.id == parent && view.turn_running));
+    // Delivered once the parent's turn has ended.
+    let (title, text) = note_added(&h, parent);
+    assert_eq!(title, "task `Count files` ended: done");
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): done")), "{text}");
+    h.wait(|e| matches!(e, Event::QueueChanged { thread, queue } if *thread == parent && queue.is_empty()));
+}
+
+#[test]
+fn a_parent_whose_session_ended_is_still_told() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let session = h.thread(parent).session.expect("the parent's session");
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+    // The note starts the parent's agent again, on its conversation.
+    eventually("the parent's agent is started again", || session_argvs(&h.log()).iter().filter(|argv| has_pair(argv, "--resume", &session)).count() == 1);
+    eventually("the parent's agent is given the note", || user_texts(&h.log()).iter().any(|text| text.contains("<kapelle-job-notification>")));
+}
+
+#[test]
+fn a_task_messaged_again_tells_its_parent_again() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    opened(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    note_added(&h, parent);
+    h.send(common::send(task, h.project(), "count them again"));
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.ended.is_none() && !link.told));
+    assert_eq!(note_added(&h, parent).0, "task `Count files` ended: done");
+}
+
+#[test]
+fn deleting_a_parent_deletes_its_tasks() {
+    let h = Harness::new("hang");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    h.wait_thread(task, |view| view.turn_running);
+    h.send(Command::DeleteThread { thread: parent });
+    h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.is_empty()));
+    eventually("both agents' stdin is closed", || closed_sessions(&h.log()) == 2);
+}
+
+#[test]
+fn deleting_a_task_answers_what_waits_on_it() {
+    let h = Harness::new("hang");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    client.write(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "task_wait", "arguments": { "tasks": [task.to_string()] } } }));
+    h.settle(Duration::from_millis(300));
+    h.send(Command::DeleteThread { thread: task });
+    let answer = client.read();
+    assert_eq!(error_of(&answer["result"]), format!("No task `{task}` of this thread."));
+    // The parent isn't told of it afterwards.
+    h.settle(Duration::from_millis(300));
+    let (items, queue) = opened(&h, parent);
+    assert_eq!((notes(&items), queue), (Vec::new(), Vec::new()));
+    assert_eq!(h.sidebar().1.len(), 1);
+}
+
+#[test]
+fn after_a_restart_a_running_task_is_stopped_and_its_parent_told() {
+    let mut h = Harness::new("hang");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    h.wait_thread(task, |view| view.turn_running);
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let link = h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.ended.is_some())).thread.task.unwrap();
+    assert_eq!((link.ended, link.told), (Some(TaskEnd::Stopped), true));
+    // The parent was stopped by the quit too: the note waits for the user.
+    let (_, queue) = opened(&h, parent);
+    assert_eq!(queue.len(), 1, "{queue:?}");
+    assert_eq!((queue[0].note.as_deref(), queue[0].held), (Some("task `Count files` ended: stopped"), true));
+    assert!(queue[0].text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): stopped\n")), "{}", queue[0].text);
 }
