@@ -1142,3 +1142,60 @@ From the reviews of plan 3, small and not fixed there:
     `service_mcp`, `service_remote_jobs`): move it to `tests/common`.
     `FakePc::failing`'s `dials` is unused. The seed's note lacks the job id
     real notes carry.
+
+## Tasks across agents (subagents plan 1, 2026-12-03)
+
+The `kapelle` server, until now only for projects on another machine, is
+given to every session, local or not. Its five task tools (`agents`,
+`delegate_task`, `task_status`, `task_wait`, `task_cancel`) are answered
+by the service itself (`service/tasks.rs`), never sent over a link, and
+never ask the user, in any permission mode. A task is an ordinary thread
+of the parent's project with a `TaskLink` to its parent; tasks get no
+task tools, and in a local project no server at all.
+
+- **The bridge for every session:** each adapter hands its session the
+  same `kapelle --mcp-bridge <socket> <token>` in its own form: Claude
+  Code by `--mcp-config` (with `MCP_TOOL_TIMEOUT`, so a `task_wait` of 30
+  minutes isn't cut off), Codex by `config.mcp_servers.kapelle` on
+  `thread/start` (`tool_timeout_sec` 1900), Antigravity by `mcpServers`
+  on `session/new`. Each is told of the tools by `TASKS_PROMPT`, appended
+  to what it is told of Kapelle. Without the socket no session has the
+  tools: projects on other machines have no tools at all, and no thread
+  can hand off a task.
+- **The parent's row:** each adapter shows a `delegate_task` call as a
+  `ToolKind::Subagent` row titled with the task's title. When such a row
+  starts or changes with an output beginning `Task <id> started:` that
+  names a task of that thread with no row yet, the task's `TaskLink.item`
+  is that row (`link_task_item`, from both arms of `agent_event`: the
+  agents give the output in a later update than the row's start, but a
+  call first reported already finished is caught too). The agents' own subagents (Claude's Agent tool,
+  Codex's collab agents) are Subagent rows too; their output never
+  answers so, and a task already tied to a row keeps it.
+- **The fake `claude`** can't know a task's id before the test runs: a
+  `send` step's `"$SAID"` stands for the text of the user message the last
+  `expect` met, so a test sends the parent `delegate_task`'s answer and
+  the fake reports it as the call's output (`scenarios/delegates.json`).
+
+What was seen of each agent:
+
+- **Antigravity (agy 1.5.23, live):** given `mcpServers` on `session/new`
+  it starts the server at once and sends `server/discover` (answered with
+  method-not-found), `initialize` (protocolVersion `2025-11-25`),
+  `notifications/initialized`, `tools/list`. It names Kapelle's tools
+  `mcp_kapelle_<tool>`: `mcp_kapelle_agents`, kind `other`, title `Run
+  mcp_kapelle_agents`. It adds a `toolSummary` key to the tool's input
+  (`rawInput: {"toolSummary": "List available Kapelle agents"}`); the
+  `delegate_task` row is titled from `title` in that input, never from
+  `toolSummary` or agy's own title. It asks permission for the call (a
+  `tool_call` with `status: pending`), which Kapelle allows at once.
+- **Claude Code:** not verified live. The ignored test `claude_calls_agents`
+  (`crates/core/tests/live.rs`) was never run; what is known is from the
+  fake and from Claude Code's own MCP tools on other machines.
+- **Codex:** not verified with a real model. Only its per-thread MCP server
+  was seen (`docs/research/codex-0.172.0-app-server.md`); the rest is from
+  the fake app-server.
+
+Left for part 2 (the window): a task's row in its parent opening the
+task's thread (the reason `TaskLink.item` is kept), a strip of the work
+still running; and Codex and Antigravity in projects on another machine.
+Until then a task shows in the sidebar as a thread of its project.

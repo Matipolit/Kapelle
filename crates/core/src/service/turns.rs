@@ -635,6 +635,7 @@ impl Service {
                 if asks {
                     self.sidebar_dirty = true;
                 }
+                self.link_task_item(thread, item.id, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemAdded { item });
                 }
@@ -675,6 +676,7 @@ impl Service {
                     session.active.insert(item.id, item.clone());
                 }
                 let stored = self.store.update_item(&item);
+                self.link_task_item(thread, item.id, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemChanged { item });
                 }

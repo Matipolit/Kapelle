@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
-use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
+use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -255,6 +255,31 @@ fn a_task_is_offered_no_task_tools() {
     let mut client = connect(&h, task);
     assert_eq!(client.request(2, "tools/list", json!({}))["result"]["tools"], json!([]));
     assert_eq!(client.request(3, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "t", "task": "x" } }))["error"]["code"], -32602);
+}
+
+#[test]
+fn the_parents_row_of_delegate_task_is_its_tasks() {
+    let h = Harness::new("delegates");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let answer = text_of(&client.call(2, "delegate_task", json!({ "title": "Count files", "task": "count the files" })));
+    let task = task_id(&answer);
+    // The parent is told of the task's end first; the fake answers that note with the rows below
+    // too, whose output is the note, which names no task started.
+    told_by_notes(&h, parent, &[task]);
+    h.send(Command::OpenThread { thread: parent });
+    h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == parent));
+    // Then it is sent the answer: the fake's parent reports the call with it for its output, and
+    // then a subagent of its own whose output says the same, which is no row of the task's.
+    h.send(send(parent, h.project(), &answer));
+    let row = |title: &'static str| {
+        move |e: &Event| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::ToolCall { tool: ToolKind::Subagent, title: shown, output, .. } if shown == title && !output.is_empty()))
+    };
+    let Event::ItemChanged { item: delegated } = h.wait(row("Count files")) else { unreachable!() };
+    h.wait(row("Look around"));
+    h.settle(Duration::from_millis(500));
+    assert_eq!(h.thread(task).task.unwrap().item, Some(delegated.id));
 }
 
 #[test]
