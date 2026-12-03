@@ -620,13 +620,18 @@ impl Service {
                     session.active.insert(item.id, item.clone());
                 }
                 let stored = self.store.append_item(&item);
-                if matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. }) {
+                let asks = matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. });
+                if asks {
                     self.sidebar_dirty = true;
                 }
                 if is_open {
                     (self.sink)(Event::ItemAdded { item });
                 }
                 self.check(stored);
+                if asks {
+                    // What waits on a task hears that it needs the user.
+                    self.answer_waits(Instant::now());
+                }
             }
             AgentEvent::TextDelta { key, delta } => {
                 let Some(item) = session.keys.get(&key).and_then(|id| session.active.get_mut(id)) else { return };

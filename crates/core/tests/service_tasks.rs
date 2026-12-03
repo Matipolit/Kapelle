@@ -292,3 +292,67 @@ fn a_task_messaged_after_it_ended_runs_again() {
     h.wait_thread(task, |view| view.turn_running && view.thread.task.as_ref().is_some_and(|link| link.ended.is_none()));
     assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Done));
 }
+
+#[test]
+fn task_wait_returns_when_the_task_ends() {
+    let h = Harness::new("slow_turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    // Called while its turn runs, it is answered once the turn has ended.
+    assert!(h.thread(task).task.unwrap().ended.is_none());
+    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): done\nResult:\n")), "{text}");
+    assert_eq!(h.thread(task).task.unwrap().ended, Some(TaskEnd::Done));
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+}
+
+#[test]
+fn task_wait_returns_at_its_timeout() {
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    for (id, seconds) in [(3, 0), (4, 1801)] {
+        let error = error_of(&client.call(id, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": seconds })));
+        assert_eq!(error, "timeout_seconds is from 1 to 1800.");
+    }
+    let started = std::time::Instant::now();
+    let text = text_of(&client.call(5, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 1 })));
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    assert_eq!(text, format!("Waited 1 s; still running: 1.\nTask {task} \"Count files\" (Codex · gpt-6.2-sol): running"));
+    let link = h.thread(task).task.unwrap();
+    assert_eq!((link.ended, link.told), (None, false));
+}
+
+#[test]
+fn task_wait_returns_when_a_task_needs_the_user() {
+    // The parent and its task both ask for an approval, and wait.
+    let h = Harness::new("approval");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Probe", "task": "write the probe" }));
+    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Probe\" (Claude · default): needs the user. The user has been asked in its thread; wait again, or carry on."));
+    assert!(h.wait_thread(task, |view| view.needs_user).needs_user);
+    let link = h.thread(task).task.unwrap();
+    assert_eq!((link.ended, link.told), (None, false));
+}
+
+#[test]
+fn task_wait_on_an_ended_task_returns_at_once() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    ended(&h, task);
+    let started = std::time::Instant::now();
+    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(text, format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none"));
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+}

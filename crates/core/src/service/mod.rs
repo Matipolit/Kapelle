@@ -275,6 +275,8 @@ pub(crate) struct Service {
     usage_fetcher: Option<crate::usage::Fetcher>,
     /// What the shared usage reading last held, and Codex's limits.
     usage: usage::Usage,
+    /// The `task_wait` calls not answered yet.
+    waits: Vec<tasks::Wait>,
 }
 
 impl Service {
@@ -345,6 +347,7 @@ impl Service {
             waypipe_here: crate::remote::on_path("waypipe"),
             usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
+            waits: Vec::new(),
         })
     }
 
@@ -487,6 +490,7 @@ impl Service {
             self.note_deadline(),
             self.ask_deadline(),
             self.link_deadline(),
+            self.wait_deadline(),
         ]
             .into_iter()
             .flatten()
@@ -507,6 +511,7 @@ impl Service {
         self.give_up_asks(now);
         self.close_idle(now);
         self.close_unused_links(now);
+        self.answer_waits(now);
         self.show_newly_settled();
     }
 
