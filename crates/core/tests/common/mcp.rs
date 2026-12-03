@@ -1,7 +1,7 @@
 //! What the tests of the `kapelle` MCP server share: a thread with its session started, and a
 //! connection to the server.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -16,6 +16,21 @@ pub fn thread_in(h: &Harness, project: Id) -> Id {
     h.send(send(thread, project, "Work."));
     h.wait_thread(thread, |view| view.turn_running);
     thread
+}
+
+/// A connection for `thread`'s session, initialized. A session that has just ended takes its
+/// token with it (an idle one is closed 300 ms after its turn): a connection refused for that
+/// is made again with the token the thread has now.
+pub fn connect(h: &Harness, thread: Id) -> Client {
+    for _ in 0..5 {
+        let token = h.mcp_token(thread);
+        let mut client = Client::connect(h, &token);
+        // Still the thread's once initialized: dropped meanwhile, its calls would go nowhere.
+        if client.try_initialize().is_some() && h.mcp_token(thread) == token {
+            return client;
+        }
+    }
+    panic!("the server refused every connection for {thread}");
 }
 
 /// A connection to the MCP socket that showed `token`.
@@ -38,11 +53,20 @@ impl Client {
 
     /// The next line, parsed.
     pub fn read(&mut self) -> Value {
+        self.try_read().expect("the connection ended")
+    }
+
+    /// The next line, parsed; `None` if the server closed the connection, with what was sent
+    /// to it read or not.
+    pub fn try_read(&mut self) -> Option<Value> {
         let mut line = String::new();
-        let read = self.lines.read_line(&mut line).expect("a line in time");
-        assert!(read > 0, "the connection ended");
+        match self.lines.read_line(&mut line) {
+            Ok(0) => return None,
+            Err(err) if err.kind() == ErrorKind::ConnectionReset => return None,
+            read => read.expect("a line in time"),
+        };
         assert!(line.ends_with('\n'), "{line}");
-        serde_json::from_str(&line).unwrap()
+        Some(serde_json::from_str(&line).unwrap())
     }
 
     /// Sends a request and returns its response.
@@ -54,10 +78,20 @@ impl Client {
     }
 
     pub fn initialize(&mut self) -> Value {
+        self.try_initialize().expect("the connection ended")
+    }
+
+    /// As `initialize`; `None` if the server closed the connection instead, as it does for a
+    /// token it doesn't know.
+    pub fn try_initialize(&mut self) -> Option<Value> {
         let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1.332" } });
-        let response = self.request(1, "initialize", params);
-        self.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        response
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params });
+        // Closed already, it may not take what is written.
+        writeln!(self.stream, "{request}").ok()?;
+        let response = self.try_read()?;
+        assert_eq!((&response["jsonrpc"], &response["id"]), (&json!("2.0"), &json!(1)), "{response}");
+        writeln!(self.stream, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).ok()?;
+        Some(response)
     }
 
     /// A `tools/call`'s result.
