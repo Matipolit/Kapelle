@@ -77,6 +77,21 @@ fn a_task_in_a_local_project_is_given_no_server() {
     ended(&h, task);
 }
 
+#[test]
+fn without_the_socket_no_session_is_given_the_server() {
+    let mut h = Harness::new("hang");
+    // Something in the socket's place that can't be removed: the service can't listen there.
+    h.stop();
+    std::fs::create_dir_all(h.mcp_socket().join("in-the-way")).unwrap();
+    h.restart();
+    h.seen_or_wait(|e| matches!(e, Event::Problem { message } if message.contains("couldn't listen")));
+    thread_in(&h, h.project());
+    eventually("the session is started", || !session_argvs(&h.log()).is_empty());
+    let argv = session_argvs(&h.log()).pop().unwrap();
+    assert!(!argv.iter().any(|arg| arg == "--mcp-config"), "{argv:?}");
+    assert!(!value_after(&argv, "--append-system-prompt").contains(TASKS_PROMPT));
+}
+
 /// Sends `text` to a new thread in `project` in Ask mode.
 fn send_asking(h: &Harness, project: Id, text: &str) -> Id {
     let thread = Id::new();
