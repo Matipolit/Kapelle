@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.6 — 2026-12-03
+
+- Subagents across providers: any agent (Claude, Codex, Antigravity) can
+  hand a task to any agent and model with the `kapelle` tools `agents`,
+  `delegate_task`, `task_status`, `task_wait` and `task_cancel`, keep
+  working, wait for it, and is told when it ends. A task is a thread of
+  the same project, shown in the sidebar for now; in projects on another
+  machine only Claude works yet. The window's part is to come.
+- Each run of responses is headed by the agent that wrote it, not always
+  "Claude".
+
 ## 0.6.5 — 2026-12-02
 
 - Google Antigravity now runs over one shared `agy acp` process (like
