@@ -76,7 +76,7 @@ impl Offer {
 }
 
 /// Whether `name` is one of the task tools, which the service answers itself.
-fn is_task_tool(name: &str) -> bool {
+pub(crate) fn is_task_tool(name: &str) -> bool {
     TASK_TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
 }
 

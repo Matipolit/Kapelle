@@ -118,3 +118,58 @@ fn a_real_codex_turn() {
     assert!(std::fs::read_to_string(h.project_dir().join("notes.txt")).unwrap().starts_with("done"));
     assert!(h.thread(t).context.is_some(), "no context came");
 }
+
+/// The real Claude Code, once, with the `kapelle` server: it starts the bridge (`/usr/bin/kapelle
+/// --mcp-bridge`, as the harness names it; any Kapelle with the bridge carries the lines), calls
+/// a task tool without the user being asked, and reads its answer. Costs about a cent on Haiku.
+///
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live claude_calls_agents -- --ignored --nocapture
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn claude_calls_agents() {
+    if std::env::var_os("KAPELLE_LIVE").is_none() {
+        eprintln!("skipped: KAPELLE_LIVE isn't set");
+        return;
+    }
+    let h = Harness::with_program("turn", "claude".into());
+    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::Send {
+        thread: t,
+        project: h.project(),
+        text: "Call the kapelle agents tool and say what it lists.".into(),
+        images: Vec::new(),
+        model: ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() },
+        // A task tool isn't asked about even here.
+        permission_mode: PermissionMode::Ask,
+        profile: None,
+    });
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    // The real thing takes its time: up to two minutes.
+    let mut done = None;
+    for _ in 0..24 {
+        h.settle(Duration::from_secs(5));
+        if let Some(view) = h.sidebar().1.into_iter().find(|v| v.thread.id == t && v.state != ThreadState::Working) {
+            done = Some(view);
+            break;
+        }
+    }
+    let view = done.expect("the turn ended within two minutes");
+    assert!(!view.failed, "{:#?}", h.history());
+    h.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
+    for item in &items {
+        eprintln!("{:?}", item.body);
+    }
+    assert!(!items.iter().any(|item| matches!(item.body, ItemBody::Approval { .. })), "{items:#?}");
+    let called = items.iter().any(|item| {
+        matches!(&item.body, ItemBody::ToolCall { title, status: kapelle_core::model::ToolStatus::Done, .. } if title == "agents")
+    });
+    assert!(called, "no call of agents");
+    let answer = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::AssistantMessage { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(answer.as_deref().is_some_and(|text| text.contains("Claude")), "{answer:?}");
+}

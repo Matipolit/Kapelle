@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use crate::agent::remote::TOOL_PREFIX;
-use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome};
+use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome, is_task_tool};
 use crate::model::{
     ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
     ToolStatus,
@@ -633,8 +633,9 @@ pub fn interrupt_line() -> String {
     json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}).to_string()
 }
 
-/// What kind of call this is and what to show for it. The `kapelle` tools,
-/// which run on another machine, show as Claude Code's own.
+/// What kind of call this is and what to show for it. The `kapelle` tools
+/// that run on another machine show as Claude Code's own; a task handed to
+/// another agent as a subagent, by its title.
 pub fn describe_tool(name: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().unwrap_or("");
     let ours = name.strip_prefix(TOOL_PREFIX);
@@ -649,6 +650,8 @@ pub fn describe_tool(name: &str, input: &Value) -> (ToolKind, String) {
         "WebFetch" => (ToolKind::Web, field("url")),
         "WebSearch" => (ToolKind::Web, field("query")),
         "Agent" | "Task" => (ToolKind::Subagent, field("description")),
+        "delegate_task" if ours.is_some() => (ToolKind::Subagent, field("title")),
+        tool if ours.is_some() && is_task_tool(tool) => (ToolKind::Other, tool),
         _ => (ToolKind::Other, ""),
     };
     let title = title.trim();
@@ -1194,6 +1197,17 @@ mod tests {
         assert_eq!(describe_tool("mcp__x__y", &json!({})), (ToolKind::Other, "mcp__x__y".into()));
         // Nothing to show: the tool's name.
         assert_eq!(describe_tool("Bash", &json!({})), (ToolKind::Command, "Bash".into()));
+    }
+
+    #[test]
+    fn task_tool_titles() {
+        let delegate = describe_tool("mcp__kapelle__delegate_task", &json!({"title": "Count files", "task": "x"}));
+        assert_eq!(delegate, (ToolKind::Subagent, "Count files".into()));
+        for tool in ["agents", "task_status", "task_wait", "task_cancel"] {
+            assert_eq!(describe_tool(&format!("mcp__kapelle__{tool}"), &json!({"tasks": ["a"]})), (ToolKind::Other, tool.into()));
+        }
+        // Another server's are its own.
+        assert_eq!(describe_tool("mcp__other__delegate_task", &json!({"title": "t"})), (ToolKind::Other, "mcp__other__delegate_task".into()));
     }
 
     /// A `kapelle` tool's call and its result, as Claude Code reports MCP calls: the result's

@@ -503,7 +503,7 @@ impl Service {
         // the `kapelle` ones.
         let remote = self.remote_project(known.project);
         if let Some(project) = &remote {
-            spec.remote = Some(self.remote_session(thread, project, prompt)?);
+            spec.remote = Some(self.remote_session(project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);
         }
         // The `kapelle` server, reached by a bridge that shows the session's token, for a session

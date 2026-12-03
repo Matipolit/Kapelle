@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::RemoteSession;
 use super::claude::KAPELLE_PROMPT;
+use super::{RemoteSession, TASKS_PROMPT};
 use crate::model::PermissionMode;
 use crate::remote::wire::{InstructionFile, MachineStatus};
 use crate::tools::resolve;
@@ -22,17 +22,19 @@ Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger";
 /// What Claude Code calls the `kapelle` server's tools: `mcp__kapelle__Read`.
 pub const TOOL_PREFIX: &str = "mcp__kapelle__";
 
-/// The most the appended prompt holds, Kapelle's own and this one's together: it is one argument
-/// of Claude Code's, which Linux takes up to 128 KiB (`MAX_ARG_STRLEN`), or Claude Code doesn't
-/// start.
+/// The most the appended prompt holds, Kapelle's own, this one's and the task tools' together: it
+/// is one argument of Claude Code's, which Linux takes up to 128 KiB (`MAX_ARG_STRLEN`), or Claude
+/// Code doesn't start.
 const MAX_APPENDED: usize = 120_000;
 
-/// The session whose bridge, `bridge --mcp-bridge <socket> <token>`, reaches
-/// Kapelle's MCP server; `prompt` is `prompt` or `fallback_prompt`.
-pub fn session(bridge: &Path, socket: &Path, token: &str, prompt: String) -> RemoteSession {
-    let args = json!(["--mcp-bridge", socket.to_string_lossy(), token]);
-    let server = json!({"type": "stdio", "command": bridge.to_string_lossy(), "args": args});
-    RemoteSession { tools: TOOLS.into(), mcp_config: json!({"mcpServers": {"kapelle": server}}).to_string(), prompt }
+/// What the appended prompt holds besides this one, with the blank lines between: Kapelle's own,
+/// and the task tools', whether they are offered or not.
+const OTHER_PROMPTS: usize = KAPELLE_PROMPT.len() + 2 + TASKS_PROMPT.len() + 2;
+
+/// The session, its tools reached through the bridge (`SessionSpec::bridge`); `prompt` is
+/// `prompt` or `fallback_prompt`.
+pub fn session(prompt: String) -> RemoteSession {
+    RemoteSession { tools: TOOLS.into(), prompt }
 }
 
 /// Where the session works: the folder `dir` on `machine`. `status` is what
@@ -62,7 +64,7 @@ pub fn prompt(machine: &str, dir: &str, status: Option<&MachineStatus>, files: &
     }
     prompt.push_str("\n\nThe project's instructions, from that machine:");
     let parts: Vec<String> = files.iter().map(|file| format!("\n\nContents of {}:\n\n{}", file.path, file.text)).collect();
-    let room = MAX_APPENDED.saturating_sub(KAPELLE_PROMPT.len() + 2 + prompt.len());
+    let room = MAX_APPENDED.saturating_sub(OTHER_PROMPTS + prompt.len());
     if parts.iter().map(String::len).sum::<usize>() <= room {
         prompt.extend(parts);
         return prompt;
@@ -163,6 +165,8 @@ fn inside(dir: &str, path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const DIR: &str = "/home/me/work/proj";
@@ -223,9 +227,9 @@ mod tests {
         InstructionFile { path: path.into(), text }
     }
 
-    /// The size of the whole appended prompt, Kapelle's own with this one.
+    /// The size of the whole appended prompt, Kapelle's own, this one and the task tools'.
     fn appended(prompt: &str) -> usize {
-        crate::agent::claude::KAPELLE_PROMPT.len() + 2 + prompt.len()
+        KAPELLE_PROMPT.len() + 2 + prompt.len() + 2 + TASKS_PROMPT.len()
     }
 
     #[test]

@@ -6,8 +6,9 @@ mod remote_common;
 use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
-use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, user_texts};
-use kapelle_core::model::{Id, Item, ItemBody, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
+use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
+use kapelle_core::agent::TASKS_PROMPT;
+use kapelle_core::model::{Id, Item, ItemBody, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -23,6 +24,82 @@ fn a_local_thread_is_offered_the_task_tools_only() {
     assert_eq!(names, ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
     // A tool it isn't offered is unknown to it.
     assert_eq!(client.request(3, "tools/call", json!({ "name": "Read", "arguments": { "file_path": "a" } }))["error"]["code"], -32602);
+}
+
+/// What follows `flag` in `argv`.
+fn value_after(argv: &[String], flag: &str) -> String {
+    let at = argv.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("no {flag} in {argv:?}"));
+    argv[at + 1].clone()
+}
+
+#[test]
+fn a_local_session_is_started_with_the_bridge() {
+    // Its session lives on: the token it was started with is still the thread's.
+    let h = Harness::new("hang");
+    let thread = thread_in(&h, h.project());
+    eventually("the session is started", || !session_argvs(&h.log()).is_empty());
+    let argv = session_argvs(&h.log()).pop().unwrap();
+    let config: Value = serde_json::from_str(&value_after(&argv, "--mcp-config")).unwrap();
+    let server = &config["mcpServers"]["kapelle"];
+    assert_eq!(server["args"][0], "--mcp-bridge");
+    assert_eq!(server["args"][2], h.mcp_token(thread).as_str());
+    assert!(value_after(&argv, "--append-system-prompt").ends_with(&format!("\n\n{TASKS_PROMPT}")));
+}
+
+#[test]
+fn a_task_in_a_local_project_is_given_no_server() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let before = session_argvs(&h.log()).len();
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    eventually("the task's session is started", || session_argvs(&h.log()).len() > before);
+    let argv = &session_argvs(&h.log())[before];
+    assert!(!argv.iter().any(|arg| arg == "--mcp-config"), "{argv:?}");
+    assert!(!value_after(argv, "--append-system-prompt").contains(TASKS_PROMPT));
+    ended(&h, task);
+}
+
+/// Sends `text` to a new thread in `project` in Ask mode.
+fn send_asking(h: &Harness, project: Id, text: &str) -> Id {
+    let thread = Id::new();
+    let model = common::default_model();
+    h.send(Command::Send { thread, project, text: text.into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    thread
+}
+
+/// The answers written to the fake's stdin, as request id and answer.
+fn answers(h: &Harness) -> Vec<(String, Value)> {
+    let responses = stdin_lines(&h.log()).into_iter().filter(|line| line["type"] == "control_response");
+    responses.map(|line| (line["response"]["request_id"].as_str().unwrap_or_default().to_string(), line["response"]["response"].clone())).collect()
+}
+
+fn approvals_shown(h: &Harness) -> usize {
+    h.history().iter().filter(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Approval { .. }))).count()
+}
+
+#[test]
+fn a_task_tool_is_never_asked_about() {
+    let h = Harness::new("task_approval");
+    let thread = send_asking(&h, h.project(), "Who is there?");
+    h.wait_thread(thread, |view| view.thread.session.is_some() && !view.turn_running);
+    assert_eq!(answers(&h), [("r-agents".to_string(), json!({ "behavior": "allow", "updatedInput": {} }))]);
+    assert_eq!(approvals_shown(&h), 0);
+}
+
+#[test]
+fn a_task_tool_is_never_asked_about_on_another_machine() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("task_approval", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    let thread = send_asking(&h, project, "Who is there?");
+    h.wait_thread(thread, |view| view.thread.session.is_some() && !view.turn_running);
+    assert_eq!(answers(&h), [("r-agents".to_string(), json!({ "behavior": "allow", "updatedInput": {} }))]);
+    assert_eq!(approvals_shown(&h), 0);
 }
 
 #[test]
