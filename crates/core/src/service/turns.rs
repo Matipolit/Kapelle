@@ -216,31 +216,12 @@ impl Service {
             return refuse(self, text, format!("{name} doesn't work in projects on another machine yet; pick a Claude model for this thread."));
         }
         let is_new = !self.threads.contains_key(&thread);
-        self.threads.entry(thread).or_insert_with(|| Thread {
-            id: thread,
-            project: project.id,
+        if is_new {
             // Named by what was written, before the images it shows.
-            title: first_line_title(if written.trim().is_empty() { &text } else { &written }),
-            title_source: TitleSource::FirstLine,
-            provider: model.provider.clone(),
-            session: None,
-            model: model.clone(),
-            permission_mode,
-            created_at: now,
-            last_activity_at: now,
-            settled_at: None,
-            unsettled_at: None,
-            context: None,
-            folder: None,
-            imported: None,
-            fork_session: false,
-            profile: if project.scratch { profile } else { None },
-            pc_jobs: Vec::new(),
-            pc_calls: Vec::new(),
-            held: false,
-            switched: Vec::new(),
-            task: None,
-        });
+            let title = first_line_title(if written.trim().is_empty() { &text } else { &written });
+            let made = Thread { profile: if project.scratch { profile } else { None }, ..self.new_thread(thread, &project, title, model.clone(), permission_mode, now) };
+            self.threads.insert(thread, made);
+        }
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
         // Code filed the conversation.
@@ -291,6 +272,34 @@ impl Service {
         }
         if is_new {
             self.request_title(thread, text, false);
+        }
+    }
+
+    /// A thread of `project` as its first message makes it, before anything is stored.
+    pub(super) fn new_thread(&self, id: Id, project: &Project, title: String, model: ModelChoice, permission_mode: PermissionMode, now: Ts) -> Thread {
+        Thread {
+            id,
+            project: project.id,
+            title,
+            title_source: TitleSource::FirstLine,
+            provider: model.provider.clone(),
+            session: None,
+            model,
+            permission_mode,
+            created_at: now,
+            last_activity_at: now,
+            settled_at: None,
+            unsettled_at: None,
+            context: None,
+            folder: None,
+            imported: None,
+            fork_session: false,
+            profile: None,
+            pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
+            held: false,
+            switched: Vec::new(),
+            task: None,
         }
     }
 
@@ -802,11 +811,7 @@ impl Service {
     /// message. Another provider's model changes the thread's agent: the next
     /// message starts a session of it, given the thread's history.
     pub(super) fn set_thread_options(&mut self, thread: Id, model: ModelChoice, permission_mode: PermissionMode) {
-        // An agent without the mode picked (Codex has no Accept edits) asks instead.
-        let permission_mode = match self.adapter(&model.provider) {
-            Some(adapter) if !adapter.permission_modes().contains(&permission_mode) => PermissionMode::Ask,
-            _ => permission_mode,
-        };
+        let permission_mode = self.mode_of(&model.provider, permission_mode);
         let Some(known) = self.threads.get(&thread) else { return };
         if known.model == model && known.permission_mode == permission_mode {
             return;
@@ -833,6 +838,15 @@ impl Service {
             known.model = model;
             known.permission_mode = permission_mode;
         });
+    }
+
+    /// The permission mode `provider`'s agent works in when `picked` is: an agent without it
+    /// (Codex has no Accept edits) asks instead.
+    pub(super) fn mode_of(&self, provider: &str, picked: PermissionMode) -> PermissionMode {
+        match self.adapter(provider) {
+            Some(adapter) if !adapter.permission_modes().contains(&picked) => PermissionMode::Ask,
+            _ => picked,
+        }
     }
 
     /// What people call `provider`'s agent: `Claude`.
