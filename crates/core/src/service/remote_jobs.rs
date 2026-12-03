@@ -507,7 +507,7 @@ impl Service {
         let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
         let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
         self.count_jobs(thread);
-        self.enqueue_note(thread, note_title(&jobs), note_text(&jobs));
+        self.enqueue_note(thread, note_title(&jobs), note_text(&jobs), false);
     }
 
     // ---- From the window

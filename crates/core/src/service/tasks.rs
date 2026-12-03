@@ -368,6 +368,14 @@ impl Service {
     /// longer working, background work and all.
     pub(super) fn settle_tasks(&mut self) {
         self.answer_waits(Instant::now());
+        for task in self.untold() {
+            self.tell_parent(task, false);
+        }
+    }
+
+    /// The tasks that ended and whose parents haven't been told, oldest first; not those a wait is
+    /// for, which tells them.
+    fn untold(&self) -> Vec<Id> {
         let waited: Vec<Id> = self.waits.iter().flat_map(|wait| wait.tasks.iter().copied()).collect();
         let mut untold: Vec<&Thread> = self
             .threads
@@ -375,16 +383,13 @@ impl Service {
             .filter(|known| known.task.as_ref().is_some_and(|link| link.ended.is_some() && !link.told) && !waited.contains(&known.id))
             .collect();
         untold.sort_by_key(|known| (known.created_at, known.id));
-        let untold: Vec<Id> = untold.into_iter().map(|known| known.id).collect();
-        for task in untold {
-            self.tell_parent(task);
-        }
+        untold.into_iter().map(|known| known.id).collect()
     }
 
     /// Tells `task`'s parent that it ended, in a note with its report, if it has ended and the
     /// parent hasn't been told. The note goes as a job's does: at once, after the parent's turn,
-    /// or held for the user.
-    fn tell_parent(&mut self, task: Id) {
+    /// or held for the user, as it always is when `hold` says so.
+    fn tell_parent(&mut self, task: Id, hold: bool) {
         let Some(link) = self.threads.get(&task).and_then(|known| known.task.as_ref()) else { return };
         let state = self.task_state(task);
         if link.told || link.ended.is_none() || !state.ended() {
@@ -394,17 +399,20 @@ impl Service {
         let report = self.task_report(task);
         // Written down first: a crash now can't have the parent told twice.
         self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
-        self.enqueue_note(parent, title, report);
+        self.enqueue_note(parent, title, report, hold);
     }
 
     /// Kapelle starts: a task whose turn was running when it last ended was stopped by that, and
-    /// the parent of each task that ended and wasn't told yet is told now.
+    /// the parent of each task that ended and wasn't told yet is told now, in a note held for the
+    /// user as everything waiting at start is: no agent is started by itself.
     pub(super) fn restore_tasks(&mut self) {
         let running: Vec<Id> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.ended.is_none())).map(|known| known.id).collect();
         for task in running {
             self.task_ended(task, TaskEnd::Stopped);
         }
-        self.settle_tasks();
+        for task in self.untold() {
+            self.tell_parent(task, true);
+        }
     }
 
     /// `task` is being deleted: what waits on it is told it is no task any more.
