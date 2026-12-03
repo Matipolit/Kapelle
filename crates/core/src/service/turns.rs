@@ -628,10 +628,6 @@ impl Service {
                     (self.sink)(Event::ItemAdded { item });
                 }
                 self.check(stored);
-                if asks {
-                    // What waits on a task hears that it needs the user.
-                    self.answer_waits(Instant::now());
-                }
             }
             AgentEvent::TextDelta { key, delta } => {
                 let Some(item) = session.keys.get(&key).and_then(|id| session.active.get_mut(id)) else { return };

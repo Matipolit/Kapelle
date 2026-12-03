@@ -373,6 +373,10 @@ impl Service {
                 Some(event) = internal.recv() => self.internal(event),
                 _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => self.on_deadline(),
             }
+            // Every change of a thread has the sidebar sent: a task may have ended with it.
+            if self.sidebar_dirty {
+                self.settle_tasks();
+            }
             if std::mem::take(&mut self.sidebar_dirty) {
                 self.emit_sidebar();
             }

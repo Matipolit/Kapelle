@@ -182,12 +182,14 @@ impl Service {
         self.settle_items(thread, false);
         if let Some(live) = self.live.get_mut(&thread) {
             live.session = None;
-            live.turn_running = false;
             live.stopping = false;
         }
         self.emit_background(thread);
         if stopping {
             // The agent ignored the stop and was ended for it.
+            if let Some(live) = self.live.get_mut(&thread) {
+                live.turn_running = false;
+            }
             self.append_note(thread, ItemBody::notice("Stopped."));
             self.task_ended(thread, TaskEnd::Stopped);
         } else {
@@ -205,15 +207,19 @@ impl Service {
         self.sidebar_dirty = true;
     }
 
-    /// Ends a thread's turn with an error.
+    /// Ends a thread's turn with an error. With no turn running (only background work was left)
+    /// a task's turn had ended already, and stays as it ended.
     pub(super) fn fail(&mut self, thread: Id, message: String) {
         self.append_note(thread, ItemBody::Error { message });
+        let mut turn = false;
         if let Some(live) = self.live.get_mut(&thread) {
-            live.turn_running = false;
+            turn = std::mem::take(&mut live.turn_running);
             live.failed = true;
         }
         self.sidebar_dirty = true;
-        self.task_ended(thread, TaskEnd::Failed);
+        if turn || !self.task_end_recorded(thread) {
+            self.task_ended(thread, TaskEnd::Failed);
+        }
     }
 
     /// Kapelle is quitting: what was running is stopped where it is, and

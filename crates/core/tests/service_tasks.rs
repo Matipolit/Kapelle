@@ -6,8 +6,8 @@ mod remote_common;
 use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
-use common::{Harness, argvs, codex_requests, eventually, has_pair};
-use kapelle_core::model::{Id, Item, ItemBody, Project, TaskEnd, Thread, TitleSource};
+use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair};
+use kapelle_core::model::{Id, Item, ItemBody, Project, TaskEnd, Thread, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -355,4 +355,50 @@ fn task_wait_on_an_ended_task_returns_at_once() {
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(text, format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none"));
     h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+}
+
+/// A thread whose own work is over and whose session has closed since, for a scenario with
+/// background work, whose end `idle_thread_in` can't tell from the work's.
+fn quiet_thread_in(h: &Harness) -> Id {
+    let thread = thread_in(h, h.project());
+    h.wait_thread(thread, |view| view.state == ThreadState::Active);
+    eventually("its session is closed", || closed_sessions(&h.log()) == 1);
+    thread
+}
+
+#[test]
+fn a_task_with_background_work_left_hasnt_ended() {
+    // Its turn ends 600 ms before its subagent does, which it then reports on in a turn of its own.
+    let h = Harness::new("background");
+    models_known(&h, 1);
+    let parent = quiet_thread_in(&h);
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "use a subagent" }));
+    // How its turn ended is recorded, but it still works: it is running.
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Done));
+    let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): running")), "{text}");
+    // A wait is answered when the work is over, not at its timeout.
+    let started = std::time::Instant::now();
+    let text = text_of(&client.call(4, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Claude · default): done")) && text.contains("from-subagent"), "{text}");
+}
+
+#[test]
+fn a_process_that_dies_after_its_turn_leaves_how_the_turn_ended() {
+    // Its turn completes with a subagent still running; then the process dies.
+    let h = Harness::new("background_dies");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    h.wait_thread(parent, |view| view.failed);
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    let started = std::time::Instant::now();
+    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(text, format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none"));
+    // The thread says its process died; the task's end stays as its turn ended.
+    let view = h.wait_thread(task, |view| view.failed);
+    assert_eq!(view.thread.task.unwrap().ended, Some(TaskEnd::Done));
 }
