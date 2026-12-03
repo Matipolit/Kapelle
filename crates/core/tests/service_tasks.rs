@@ -6,7 +6,7 @@ mod remote_common;
 use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
-use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, session_argvs, user_texts};
+use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, user_texts};
 use kapelle_core::model::{Id, Item, ItemBody, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
@@ -23,6 +23,17 @@ fn a_local_thread_is_offered_the_task_tools_only() {
     assert_eq!(names, ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
     // A tool it isn't offered is unknown to it.
     assert_eq!(client.request(3, "tools/call", json!({ "name": "Read", "arguments": { "file_path": "a" } }))["error"]["code"], -32602);
+}
+
+#[test]
+fn a_session_that_fails_to_start_takes_its_token_with_it() {
+    let h = Harness::with_program("turn", "/nonexistent/claude".into());
+    let thread = Id::new();
+    let token = h.mcp_token(thread);
+    assert!(Client::connect(&h, &token).try_initialize().is_some());
+    h.send(send(thread, h.project(), "Work."));
+    h.wait(|e| matches!(e, Event::SendFailed { .. }));
+    assert!(Client::connect(&h, &token).try_initialize().is_none(), "the token outlived the session that never started");
 }
 
 /// The text of a tool call's answer that isn't an error.

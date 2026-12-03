@@ -23,6 +23,8 @@ fn spec(cwd: &Path) -> SessionSpec {
         new_session: Id::new(),
         remote: None,
         usage: None,
+        bridge: None,
+        tasks: false,
     }
 }
 

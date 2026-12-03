@@ -40,7 +40,32 @@ pub struct SessionSpec {
     pub remote: Option<RemoteSession>,
     /// The plan's usage, when Kapelle keeps it: how the agent is told of it.
     pub usage: Option<UsageForAgents>,
+    /// The `kapelle` MCP server, for a session offered any of its tools.
+    pub bridge: Option<Bridge>,
+    /// It is offered the task tools: its prompt says so.
+    pub tasks: bool,
 }
+
+/// The `kapelle` MCP server, for the agent to start as a stdio server named `kapelle`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bridge {
+    pub program: PathBuf,
+    /// `--mcp-bridge <socket> <token>`.
+    pub args: Vec<String>,
+}
+
+impl Bridge {
+    /// `program --mcp-bridge <socket> <token>`: it reaches Kapelle's MCP server on `socket` as the
+    /// session with `token`.
+    pub fn new(program: &Path, socket: &Path, token: &str) -> Bridge {
+        Bridge { program: program.to_path_buf(), args: vec!["--mcp-bridge".into(), socket.to_string_lossy().into_owned(), token.into()] }
+    }
+}
+
+/// Said to a session offered the task tools, after Kapelle's prompt.
+pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \
+with them you can hand a task to another agent (Claude, Codex or Antigravity, any of their models), which works on its own in this folder \
+in a thread the user can see. Use them when the user asks for another agent or model, or for work that can run beside yours.";
 
 /// How an agent learns of the plan's usage: a hook that tells it when a limit is near (Claude's),
 /// and the file it can read when asked.
