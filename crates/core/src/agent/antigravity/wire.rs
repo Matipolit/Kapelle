@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
-use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome, is_task_tool};
+use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome};
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
 /// Known effort levels in display order.
@@ -210,6 +210,15 @@ struct Asked {
     deny_option: Option<String>,
 }
 
+/// A call of one of the `kapelle` server's task tools, as far as agy has reported it.
+#[derive(Clone, Debug)]
+struct TaskCall {
+    /// The tool's bare name.
+    tool: String,
+    /// The input, kept for the updates that don't repeat it (the result's).
+    input: Value,
+}
+
 /// One session's ACP notifications and requests, translated into Kapelle events.
 #[derive(Clone, Debug, Default)]
 pub struct Translator {
@@ -222,8 +231,8 @@ pub struct Translator {
     reasoning: Option<(String, String)>,
     /// Tool calls already started, by `toolCallId`.
     tools: HashSet<String>,
-    /// Those of them that are the `kapelle` server's task tools: the tool, by `toolCallId`.
-    task_calls: HashMap<String, String>,
+    /// Those of them that are the `kapelle` server's task tools, by `toolCallId`.
+    task_calls: HashMap<String, TaskCall>,
     /// Approvals waiting for the user, by request id string.
     asked: HashMap<String, Asked>,
 }
@@ -308,10 +317,16 @@ impl Translator {
                 self.finish_message(&mut out);
                 let Some(call_id) = update["toolCallId"].as_str() else { return out };
                 let key = format!("{}-tool-{call_id}", self.prefix);
-                if let Some(task) = kapelle_task_tool(update) {
-                    self.task_calls.insert(call_id.to_string(), task.to_string());
-                }
-                let body = tool_body(update, self.task_calls.get(call_id).map(String::as_str));
+                let body = match self.task_call(call_id, update) {
+                    // An update without the input (the result's) shows the one reported before.
+                    Some(TaskCall { tool, input }) if update["rawInput"].is_null() && update["args"].is_null() => {
+                        let mut update = update.clone();
+                        update["rawInput"] = input.clone();
+                        tool_body(&update, Some(tool.as_str()))
+                    }
+                    Some(TaskCall { tool, .. }) => tool_body(update, Some(tool.as_str())),
+                    None => tool_body(update, None),
+                };
                 if self.tools.insert(call_id.to_string()) {
                     out.push(AgentEvent::ItemStarted { key, parent: None, body });
                 } else {
@@ -367,6 +382,20 @@ impl Translator {
         Some(Reply { id, result: permission_result(option) })
     }
 
+    /// The task tool call `update` is part of, if it is one: by its name, or by the call agy
+    /// reported before it. Keeps the input `update` carries.
+    fn task_call(&mut self, call_id: &str, update: &Value) -> Option<&TaskCall> {
+        if let Some(tool) = kapelle_task_tool(update) {
+            self.task_calls.entry(call_id.to_string()).or_insert_with(|| TaskCall { tool: tool.to_string(), input: Value::Null });
+        }
+        let call = self.task_calls.get_mut(call_id)?;
+        let input = if !update["rawInput"].is_null() { &update["rawInput"] } else { &update["args"] };
+        if !input.is_null() {
+            call.input = input.clone();
+        }
+        Some(call)
+    }
+
     /// Whether a `session/request_permission` request is for one of the `kapelle` server's task
     /// tools, which never ask the user: by its name, or by the call agy reported before it.
     pub fn asks_for_task_tool(&self, params: &Value) -> bool {
@@ -381,23 +410,16 @@ impl Translator {
 }
 
 /// Which of the `kapelle` server's task tools a tool call (or a permission request's `toolCall`)
-/// is, by the name agy gives it. agy 1.5.23 names them `mcp_kapelle_<tool>` (`mcp_kapelle_agents`,
-/// kind `other`, title `Run mcp_kapelle_agents`); the other usual shapes are taken too, should a
-/// later agy change: prefixed with the server (`mcp__kapelle__agents`, `kapelle/agents`, ...), or
-/// bare with the server in a field beside it. A bare name with no server to tell isn't taken:
-/// another server's tool may have it.
+/// is, by the name agy gives it: agy 1.5.23 names them `mcp_kapelle_<tool>` (`mcp_kapelle_agents`,
+/// kind `other`, title `Run mcp_kapelle_agents`). No other shape is taken, as each is allowed
+/// without asking: a bare name may be another server's tool.
 fn kapelle_task_tool(call: &Value) -> Option<&str> {
-    let name = call["name"].as_str()?;
-    let server = ["serverName", "server", "mcpServer"].iter().find_map(|field| call[*field].as_str());
-    if server.is_some_and(|server| server != SERVER) {
-        return None;
-    }
-    let bare = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)).or(server.map(|_| name))?;
-    is_task_tool(bare).then_some(bare)
+    let bare = call["name"].as_str()?.strip_prefix(PREFIX)?;
+    crate::mcp::is_task_tool(bare).then_some(bare)
 }
 
-/// How an MCP tool's name may carry the `kapelle` server's.
-const PREFIXES: &[&str] = &["mcp__kapelle__", "mcp_kapelle_", "kapelle__", "kapelle_", "kapelle/", "kapelle.", "kapelle:"];
+/// How agy names the `kapelle` server's tools.
+const PREFIX: &str = "mcp_kapelle_";
 
 /// A tool call's row; `task`: the `kapelle` task tool it is, if it is one.
 fn tool_body(update: &Value, task: Option<&str>) -> ItemBody {
@@ -555,17 +577,8 @@ mod tests {
     #[test]
     fn kapelles_task_tools_are_shown_as_theirs() {
         let count = json!({ "title": "Count files", "task": "count the files" });
-        // Named with its server, or bare with the server beside it.
-        for (name, extra) in [
-            ("mcp_kapelle_delegate_task", json!({})),
-            ("mcp__kapelle__delegate_task", json!({})),
-            ("kapelle/delegate_task", json!({})),
-            ("delegate_task", json!({ "serverName": "kapelle" })),
-            ("delegate_task", json!({ "server": "kapelle" })),
-        ] {
-            let ItemBody::ToolCall { tool, title, output, status, .. } = shown(&mcp_call(name, count.clone(), extra.clone())) else { panic!() };
-            assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done), "{name} {extra}");
-        }
+        let ItemBody::ToolCall { tool, title, output, status, .. } = shown(&mcp_call("mcp_kapelle_delegate_task", count.clone(), json!({}))) else { panic!() };
+        assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done));
         // As agy 1.5.23 reports one: titled by its name, with a summary of its own in the input,
         // which isn't the task's title.
         let summed = json!({ "title": "Count files", "task": "count the files", "toolSummary": "Hand the counting to Codex" });
@@ -580,12 +593,61 @@ mod tests {
         update["content"] = Value::Null;
         let ItemBody::ToolCall { output, .. } = shown(&update) else { panic!() };
         assert_eq!(output, "Task 0190 started: Count files");
-        // Another server's tool of the same name is its own, and so is one named bare with no
-        // server to tell.
-        for (name, extra) in [("mcp_other_delegate_task", json!({})), ("delegate_task", json!({ "serverName": "other" })), ("delegate_task", json!({}))] {
+        // Another server's tool of the same name is its own, and so is one in a shape agy doesn't
+        // give Kapelle's: only `mcp_kapelle_<tool>` is taken.
+        for (name, extra) in [
+            ("mcp_other_delegate_task", json!({})),
+            ("delegate_task", json!({})),
+            ("mcp__kapelle__delegate_task", json!({})),
+            ("kapelle/delegate_task", json!({})),
+            ("delegate_task", json!({ "serverName": "kapelle" })),
+        ] {
             let ItemBody::ToolCall { tool, title, .. } = shown(&mcp_call(name, count.clone(), extra.clone())) else { panic!() };
             assert_eq!((tool, title.as_str()), (ToolKind::Other, name), "{name} {extra}");
         }
+    }
+
+    /// A call of `agents` and one of `delegate_task` as agy 1.5.23 reported them: a `tool_call`
+    /// with the input (to which agy adds a `toolSummary`), the permission asked for it, and an
+    /// update with the result alone.
+    #[test]
+    fn agys_task_calls_keep_their_rows_to_the_end() {
+        let mut tr = Translator::new("t1".into());
+        let row = |events: Vec<AgentEvent>| match events.into_iter().last() {
+            Some(AgentEvent::ItemStarted { body, .. } | AgentEvent::ItemUpdated { body, .. }) => body,
+            other => panic!("{other:?}"),
+        };
+        let started = row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "mcp_kapelle_agents", "kind": "other",
+            "title": "Run mcp_kapelle_agents", "rawInput": { "toolSummary": "List available Kapelle agents" }, "status": "in_progress",
+        } })));
+        let ItemBody::ToolCall { tool, title, status, .. } = started else { panic!() };
+        assert_eq!((tool, title.as_str(), status), (ToolKind::Other, "agents", ToolStatus::Running));
+        let asked = json!({ "sessionId": "s1", "toolCall": {
+            "toolCallId": "c1", "name": "mcp_kapelle_agents", "kind": "other", "title": "Run mcp_kapelle_agents",
+            "rawInput": { "toolSummary": "List available Kapelle agents" }, "status": "pending",
+        }, "options": [{ "optionId": "allow", "kind": "allow_once" }] });
+        assert!(tr.asks_for_task_tool(&asked));
+        let done = row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Claude: opus, sonnet" } }],
+        } })));
+        let ItemBody::ToolCall { tool, title, input, output, status, .. } = done else { panic!() };
+        assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Other, "agents", "Claude: opus, sonnet", ToolStatus::Done));
+        assert!(input.contains("List available Kapelle agents"), "{input}");
+
+        let delegated = json!({ "title": "Count files", "task": "count the files", "agent": "codex", "toolSummary": "Hand the counting to Codex" });
+        row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "mcp_kapelle_delegate_task", "kind": "other",
+            "title": "Run mcp_kapelle_delegate_task", "rawInput": delegated, "status": "in_progress",
+        } })));
+        let done = row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Task 0190 started: Count files" } }],
+        } })));
+        let ItemBody::ToolCall { tool, title, input, output, status, .. } = done else { panic!() };
+        assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done));
+        assert!(input.contains("count the files"), "{input}");
     }
 
     #[test]

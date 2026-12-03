@@ -4,7 +4,7 @@
 //!
 //!   KAPELLE_LIVE=1 cargo test -p kapelle --test antigravity_live -- --ignored --nocapture
 //!
-//! `RUST_LOG=kapelle_core::agent::antigravity=debug` shows each tool call as agy reports it and
+//! `RUST_LOG=kapelle_core::agent::antigravity=debug` shows each tool call's name, kind and status and
 //! each permission it asks for. What a run on agy 1.5.23 showed: given `mcpServers` on
 //! `session/new`, agy starts the server at once and sends `server/discover` (answered with
 //! method-not-found), `initialize` (protocolVersion `2025-11-25`), `notifications/initialized` and
