@@ -79,9 +79,52 @@ additions:
 - **The word** *(my call)*: the tools keep the Codex design's names
   (`delegate_task`, `task_*`); the window calls the thing a task, and
   its row is a Subagent row like the providers' own.
-- **Headers in a task thread** *(my call)*: the task text, the thread's
+- **Headers in a subagent's view** *(my call)*: the task text, the thread's
   first message, is headed with the parent agent's name instead of
   "You"; messages the user sends it later are "You".
+
+### The window: one view for every subagent
+
+The user's decision (2026-12-03): a subagent, whether a Kapelle task
+handed to another provider or a provider's own (Claude's Agent tool,
+Codex's collab agents, Antigravity's if it has them), is shown the same
+way. The aim is that a subagent of another provider looks to the user
+like a native one: the user shouldn't have to know which mechanism ran
+it.
+
+- **Not in the sidebar.** A task thread isn't listed on its own (until
+  now it was, as a stop-gap).
+- **In the parent, one row.** The call that started it is a Subagent
+  row: its title, the agent and model, its state (running, needs the
+  user, done, failed, stopped) and its last tool. The row looks the
+  same for a task and a native subagent.
+- **A separate view, not nested.** Clicking the row opens the
+  subagent's own view in place of the parent's, with a way back to the
+  parent (and its header saying whose subagent it is). Native
+  subagents' items are no longer expanded under their row in the
+  parent; their work is in that view.
+- **The running-work strip** lists running subagents of both kinds,
+  with a stop button where stopping is possible.
+- **The parent counts as working** while a subagent of either kind runs,
+  and as needing the user while one needs the user, in the sidebar too.
+- **Where they differ** *(my call, for the user to check)*: a task is a
+  Kapelle thread, so its view takes messages after it ends and answers
+  its own approvals. A native subagent belongs to its provider's
+  session, so its view is read-only: its approvals are answered there
+  (they already reach Kapelle as the parent's), and nothing can be sent
+  to it. The composer says so rather than disappearing.
+
+What each provider gives today, for the plan:
+
+- **Claude:** a subagent's items carry `parent_tool_use_id` and become
+  `Item.parent` (the Agent call); `view.rs` nests them under the row.
+  The view becomes a filter of the thread's items by that parent.
+- **Codex:** `collabAgentToolCall` is a flat Subagent row; the child
+  threads' notifications are dropped ("for no thread of Kapelle's",
+  `codex/server.rs`). They have to be taken and kept, tied to the call
+  (`receiverThreadIds`), before there is anything to show.
+- **Antigravity:** no subagent mapping; whether agy reports subagents
+  over ACP at all is to be seen in a real turn.
 
 ### Agents on another machine
 
@@ -119,8 +162,9 @@ through.
    linked thread, the end-of-task note, restart. Testable with the fake
    agents.
 2. The three adapters hand their sessions the server.
-3. The window: the task's row in the parent, the running-work strip, the
-   task thread's link back, the sidebar leaving tasks out.
+3. The window: one view for every subagent (above): the row, the
+   separate view, the running-work strip, tasks out of the sidebar,
+   then each provider's native subagents moved into the same view.
 4. Codex in projects on another machine.
 5. Antigravity there: the research note, then the build it allows.
 
