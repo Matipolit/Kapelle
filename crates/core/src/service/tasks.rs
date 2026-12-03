@@ -29,7 +29,10 @@ impl Service {
         let answer = match name {
             "agents" => self.agents(thread),
             "delegate_task" => self.delegate(thread, &input),
-            _ => Err("Not built yet.".into()),
+            "task_status" => self.task_status(thread, &input),
+            "task_cancel" => self.task_cancel(thread, &input),
+            // What it is given is checked as for the others.
+            _ => self.tasks_of(thread, named(&input)).and_then(|_| Err("Not built yet.".into())),
         };
         let _ = reply.send(answer);
     }
@@ -166,21 +169,138 @@ impl Service {
         Ok(ModelChoice { provider: info.id.clone(), model: model.to_string(), options })
     }
 
+    /// What `task_status` answers `parent`: the report of each task named, or of all its tasks.
+    /// The parent has been told of those that ended.
+    fn task_status(&mut self, parent: Id, input: &Value) -> Result<String, String> {
+        let tasks = self.tasks_of(parent, named(input))?;
+        if tasks.is_empty() {
+            return Ok("This thread has no tasks.".into());
+        }
+        Ok(self.reports(&tasks))
+    }
+
+    /// What `task_cancel` does for `parent`: stops each task named that is running, and says so,
+    /// or how it had ended.
+    fn task_cancel(&mut self, parent: Id, input: &Value) -> Result<String, String> {
+        let Some(named) = named(input) else {
+            return Err("task_cancel needs the tasks: their ids, as delegate_task gave them.".into());
+        };
+        let tasks = self.tasks_of(parent, Some(named))?;
+        let mut lines = Vec::new();
+        for task in tasks {
+            let title = self.threads[&task].task.as_ref().map_or_else(String::new, |link| link.title.clone());
+            let line = match self.task_state(task) {
+                TaskState::Running | TaskState::NeedsUser => {
+                    self.stop(task);
+                    format!("Task {task} \"{title}\": stopped.")
+                }
+                ended => format!("Task {task} \"{title}\": had already ended ({}).", ended.word()),
+            };
+            lines.push(line);
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// The tasks of `parent` that `named` names, in its order, or all of them, oldest first. A
+    /// name that isn't the id of one of its tasks is refused.
+    fn tasks_of(&self, parent: Id, named: Option<&Value>) -> Result<Vec<Id>, String> {
+        let of_parent = |thread: &Thread| thread.task.as_ref().is_some_and(|link| link.parent == parent);
+        let Some(named) = named else {
+            let mut all: Vec<&Thread> = self.threads.values().filter(|known| of_parent(known)).collect();
+            all.sort_by_key(|known| (known.created_at, known.id));
+            return Ok(all.into_iter().map(|known| known.id).collect());
+        };
+        let named = match named {
+            Value::Array(list) => list.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        named
+            .iter()
+            .map(|name| {
+                let name = name.as_str().map_or_else(|| name.to_string(), str::to_string);
+                let task = name.trim().parse::<Id>().ok().filter(|task| self.threads.get(task).is_some_and(of_parent));
+                task.ok_or_else(|| format!("No task `{name}` of this thread."))
+            })
+            .collect()
+    }
+
+    /// The reports of `tasks`, one after the other. The parent has been told of those that ended.
+    fn reports(&mut self, tasks: &[Id]) -> String {
+        let reports: Vec<String> = tasks.iter().map(|task| self.task_report(*task)).collect();
+        for &task in tasks {
+            let untold = self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| !link.told);
+            if untold && self.task_state(task).ended() {
+                self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
+            }
+        }
+        reports.join("\n\n")
+    }
+
+    /// How a task is doing. One that has no turn running and no end recorded was running when
+    /// Kapelle last quit.
+    pub(super) fn task_state(&self, task: Id) -> TaskState {
+        if let Some(live) = self.live.get(&task) {
+            if live.needs_user() {
+                return TaskState::NeedsUser;
+            }
+            if live.working() {
+                return TaskState::Running;
+            }
+        }
+        match self.threads.get(&task).and_then(|known| known.task.as_ref()).and_then(|link| link.ended.as_ref()) {
+            Some(TaskEnd::Done) => TaskState::Done,
+            Some(TaskEnd::Failed) => TaskState::Failed,
+            Some(TaskEnd::Stopped) | None => TaskState::Stopped,
+        }
+    }
+
+    /// A task's turn ended as `end`. This is the one place a task's end is recorded, and from
+    /// which what waits on it hears of it; the parent hasn't been told yet. A thread that isn't a
+    /// task is left alone.
+    pub(super) fn task_ended(&mut self, task: Id, end: TaskEnd) {
+        if self.threads.get(&task).is_none_or(|known| known.task.is_none()) {
+            return;
+        }
+        self.change_thread(task, |known| {
+            if let Some(link) = &mut known.task {
+                link.ended = Some(end);
+                link.told = false;
+            }
+        });
+    }
+
+    /// A turn started in `task`: it runs again, whatever it had ended as.
+    pub(super) fn task_started(&mut self, task: Id) {
+        if self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some()) {
+            self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.ended = None));
+        }
+    }
+
+    /// A task as the task tools report it: its line, and for one that ended what it said last.
+    fn task_report(&self, task: Id) -> String {
+        let mut report = self.task_line(task);
+        if !self.task_state(task).ended() {
+            return report;
+        }
+        let items = self.store.items(task).unwrap_or_default();
+        let said = items.iter().rev().find_map(|item| match &item.body {
+            ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text),
+            _ => None,
+        });
+        match said {
+            Some(text) => report.push_str(&format!("\nResult:\n{text}")),
+            None => report.push_str("\nIt said nothing."),
+        }
+        report
+    }
+
     /// A task in one line, as the task tools give it: its id, title, agent and model, its state,
     /// and the last tool it used.
-    #[allow(dead_code)] // For task_status and task_wait.
     fn task_line(&self, task: Id) -> String {
         let Some(known) = self.threads.get(&task) else {
             return format!("Task {task}: gone");
         };
-        let ended = known.task.as_ref().and_then(|link| link.ended.as_ref());
-        let state = match ended {
-            Some(TaskEnd::Done) => "done",
-            Some(TaskEnd::Failed) => "failed",
-            Some(TaskEnd::Stopped) => "stopped",
-            None if self.live.get(&task).is_some_and(|live| live.needs_user()) => "needs the user",
-            None => "running",
-        };
+        let state = self.task_state(task).word();
         let title = known.task.as_ref().map_or(&known.title, |link| &link.title);
         let mut line = format!("Task {task} \"{title}\" ({} · {}): {state}", self.agent_name(&known.provider), known.model.model);
         let items = self.store.items(task).unwrap_or_default();
@@ -204,4 +324,36 @@ impl Service {
         }
         Ok(())
     }
+}
+
+/// How a task is doing, as the task tools say it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TaskState {
+    Running,
+    NeedsUser,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl TaskState {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            TaskState::Running => "running",
+            TaskState::NeedsUser => "needs the user",
+            TaskState::Done => "done",
+            TaskState::Failed => "failed",
+            TaskState::Stopped => "stopped",
+        }
+    }
+
+    /// Its turn is over, however it ended.
+    pub(super) fn ended(self) -> bool {
+        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Stopped)
+    }
+}
+
+/// The tasks a task tool's input names; `None` when it names none.
+fn named(input: &Value) -> Option<&Value> {
+    input.get("tasks").filter(|named| !named.is_null())
 }

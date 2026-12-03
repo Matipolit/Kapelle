@@ -9,7 +9,7 @@ use super::remote_sessions::Then;
 use super::turns::{Live, Session};
 use super::{Service, handover};
 use crate::agent::{AgentError, SessionCommand};
-use crate::model::{Id, ItemBody};
+use crate::model::{Id, ItemBody, TaskEnd};
 
 impl Service {
     /// How long a process with nothing to do is kept.
@@ -114,6 +114,7 @@ impl Service {
         self.stopped(thread);
         self.hold_queue(thread);
         self.sidebar_dirty = true;
+        self.task_ended(thread, TaskEnd::Stopped);
     }
 
     /// The conversation a thread's process was to carry on is gone. A new
@@ -188,6 +189,7 @@ impl Service {
         if stopping {
             // The agent ignored the stop and was ended for it.
             self.append_note(thread, ItemBody::notice("Stopped."));
+            self.task_ended(thread, TaskEnd::Stopped);
         } else {
             let detail = detail.trim();
             let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
@@ -211,6 +213,7 @@ impl Service {
             live.failed = true;
         }
         self.sidebar_dirty = true;
+        self.task_ended(thread, TaskEnd::Failed);
     }
 
     /// Kapelle is quitting: what was running is stopped where it is, and

@@ -12,7 +12,7 @@ use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState,
+    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
@@ -425,6 +425,7 @@ impl Service {
         live.turn_running = true;
         live.failed = false;
         live.stopping = false;
+        self.task_started(thread);
         // A session that waits to start is handed the message when it does.
         if started {
             self.hand_over(thread, &outgoing, fresh);
@@ -701,6 +702,11 @@ impl Service {
     /// said if it didn't end well.
     fn finish_turn(&mut self, thread: Id, outcome: TurnOutcome) {
         let completed = outcome == TurnOutcome::Completed;
+        let end = match &outcome {
+            TurnOutcome::Completed => TaskEnd::Done,
+            TurnOutcome::Stopped => TaskEnd::Stopped,
+            TurnOutcome::Failed(_) => TaskEnd::Failed,
+        };
         self.settle_items(thread, completed);
         match outcome {
             TurnOutcome::Completed => {}
@@ -724,6 +730,7 @@ impl Service {
             self.check(stored);
         }
         self.sidebar_dirty = true;
+        self.task_ended(thread, end);
         if completed {
             self.send_next_queued(thread);
         } else {

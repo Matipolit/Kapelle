@@ -5,9 +5,9 @@ mod remote_common;
 
 use std::time::Duration;
 
-use common::mcp::{connect, idle_thread_in, thread_in};
+use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, codex_requests, eventually, has_pair};
-use kapelle_core::model::{Id, Project, TitleSource};
+use kapelle_core::model::{Id, Item, ItemBody, Project, TaskEnd, Thread, TitleSource};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -162,4 +162,133 @@ fn delegate_task_in_a_project_on_another_machine_refuses_an_agent_that_cant_work
     let error = error_of(&client.call(2, "delegate_task", json!({ "title": "t", "task": "x", "agent": "codex" })));
     assert!(error.contains("doesn't work in projects on another machine yet"), "{error}");
     assert_eq!(h.sidebar().1.len(), 1);
+}
+
+/// Delegates a task for the client's thread and returns its id.
+fn delegate(client: &mut Client, id: u64, input: Value) -> Id {
+    task_id(&text_of(&client.call(id, "delegate_task", input)))
+}
+
+/// `task` once its turn has ended, as the sidebar shows it.
+fn ended(h: &Harness, task: Id) -> Thread {
+    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.ended.is_some())).thread
+}
+
+/// The items of `thread`, as opening it shows them.
+fn items_of(h: &Harness, thread: Id) -> Vec<Item> {
+    h.send(Command::OpenThread { thread });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) else { unreachable!() };
+    items
+}
+
+#[test]
+fn task_status_reports_the_result() {
+    let h = Harness::with_codex("turn", "service");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let claude = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    assert_eq!(ended(&h, claude).task.unwrap().ended, Some(TaskEnd::Done));
+    let codex = delegate(&mut client, 3, json!({ "title": "Read files", "task": "read the files", "agent": "codex" }));
+    assert_eq!(ended(&h, codex).task.unwrap().ended, Some(TaskEnd::Done));
+    // Claude's said what turn.json has it say, and used no tool.
+    let text = text_of(&client.call(4, "task_status", json!({ "tasks": [claude.to_string()] })));
+    let said = format!("Task {claude} \"Count files\" (Claude · default): done\nResult:\none");
+    assert_eq!(text, said);
+    assert!(h.wait_thread(claude, |view| view.thread.task.as_ref().is_some_and(|link| link.told)).thread.task.unwrap().told);
+    // Codex's used tools: the line names the last; its result is its last message.
+    let items = items_of(&h, codex);
+    let tool = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::ToolCall { title, .. } => Some(title.clone()),
+        _ => None,
+    });
+    let result = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text.clone()),
+        _ => None,
+    });
+    let (tool, result) = (tool.expect("codex used a tool"), result.expect("codex said something"));
+    let codex_said = format!("Task {codex} \"Read files\" (Codex · gpt-6.2-sol): done; last tool: {tool}\nResult:\n{result}");
+    // Every task of the thread's when none is named, in the order they were given.
+    let text = text_of(&client.call(5, "task_status", json!({})));
+    assert_eq!(text, format!("{said}\n\n{codex_said}"));
+    h.wait_thread(codex, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+}
+
+#[test]
+fn task_status_of_a_running_task() {
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): running"));
+}
+
+#[test]
+fn a_failed_task_is_failed() {
+    // Codex, whose models are known, dies mid-turn.
+    let h = Harness::with_codex("turn", "service_fails_mid_turn");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Failed));
+    let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): failed\n")), "{text}");
+}
+
+#[test]
+fn task_cancel_stops_a_running_task() {
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    let text = text_of(&client.call(3, "task_cancel", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Count files\": stopped."));
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Stopped));
+    let text = text_of(&client.call(4, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): stopped\n")), "{text}");
+    assert_eq!(items_of(&h, task).last().map(|item| &item.body), Some(&ItemBody::notice("Stopped.")));
+    // Once more: it has ended already, and stays as it is.
+    let text = text_of(&client.call(5, "task_cancel", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Count files\": had already ended (stopped)."));
+}
+
+#[test]
+fn a_task_that_isnt_the_callers_is_refused() {
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let (one, other) = (idle_thread_in(&h, h.project()), idle_thread_in(&h, h.project()));
+    let mut theirs = connect(&h, other);
+    let task = delegate(&mut theirs, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    let mut client = connect(&h, one);
+    let mut id = 2;
+    for named in [task.to_string(), "nope".to_string(), Id::new().to_string()] {
+        for tool in ["task_status", "task_wait", "task_cancel"] {
+            let error = error_of(&client.call(id, tool, json!({ "tasks": [named] })));
+            assert_eq!(error, format!("No task `{named}` of this thread."), "{tool}");
+            id += 1;
+        }
+    }
+    assert_eq!(text_of(&client.call(id, "task_status", json!({}))), "This thread has no tasks.");
+    // The other's task runs on, untold.
+    let text = text_of(&theirs.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): running"));
+    let link = h.thread(task).task.unwrap();
+    assert_eq!((link.ended, link.told), (None, false));
+}
+
+#[test]
+fn a_task_messaged_after_it_ended_runs_again() {
+    let h = Harness::new("turn");
+    models_known(&h, 1);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    ended(&h, task);
+    h.send(common::send(task, h.project(), "count them again"));
+    h.wait_thread(task, |view| view.turn_running && view.thread.task.as_ref().is_some_and(|link| link.ended.is_none()));
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Done));
 }
