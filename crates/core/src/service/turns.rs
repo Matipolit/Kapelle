@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
-use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
+use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, Bridge, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
     AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
@@ -468,8 +468,17 @@ impl Service {
     /// conversation if it has one, with the model, its options and the
     /// permission mode `picked`; the thread's if `None`. For a project on
     /// another machine, `prompt` says where it works and how; the plain one
-    /// if `None`.
+    /// if `None`. A session that doesn't start takes its token with it.
     pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
+        let started = self.start_process(thread, prompt, picked);
+        if started.is_err() {
+            self.drop_mcp_token(thread);
+        }
+        started
+    }
+
+    /// `start_session`, but for the token.
+    fn start_process(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
@@ -485,26 +494,28 @@ impl Service {
             new_session: Id::new(),
             remote: None,
             usage: self.usage_for_agents(),
+            bridge: None,
+            tasks: false,
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // Its folder isn't here: it works in a stand-in, and its tools are
-        // the `kapelle` ones, reached by a bridge that shows its token.
+        // the `kapelle` ones.
         let remote = self.remote_project(known.project);
         if let Some(project) = &remote {
             spec.remote = Some(self.remote_session(thread, project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);
         }
+        // The `kapelle` server, reached by a bridge that shows the session's token, for a session
+        // offered any of its tools.
+        let offer = self.offer(thread);
+        spec.tasks = offer.tasks;
+        if offer.pc || offer.tasks {
+            let token = self.mcp_token_for(thread);
+            spec.bridge = Some(Bridge::new(&self.bridge_program, &self.paths.mcp_socket(), &token));
+        }
         let (events, mut receiver) = unbounded_channel();
-        let handle = match adapter.start(spec, events) {
-            Ok(handle) => handle,
-            Err(err) => {
-                if remote.is_some() {
-                    self.drop_mcp_token(thread);
-                }
-                return Err(err);
-            }
-        };
+        let handle = adapter.start(spec, events)?;
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let internal = self.internal.clone();

@@ -555,6 +555,8 @@ mod tests {
             new_session: Id::new(),
             remote: None,
             usage: None,
+            bridge: None,
+            tasks: false,
         }
     }
 
