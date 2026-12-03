@@ -4,10 +4,10 @@
 mod common;
 mod remote_common;
 
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, ErrorKind, Write};
 use std::time::{Duration, Instant};
 
+use common::mcp::{Client, thread_in};
 use common::{Harness, send};
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::Event;
@@ -22,14 +22,6 @@ fn service(pc: &Pc) -> Harness {
     Harness::with_config("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer())
 }
 
-/// A thread in `project`, with its session started.
-fn thread_in(h: &Harness, project: Id) -> Id {
-    let thread = Id::new();
-    h.send(send(thread, project, "Work."));
-    h.wait_thread(thread, |view| view.turn_running);
-    thread
-}
-
 /// A project in `folder` on the PC, once added.
 fn project_on_pc(h: &Harness, folder: &std::path::Path) -> Id {
     h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()) });
@@ -38,53 +30,6 @@ fn project_on_pc(h: &Harness, folder: &std::path::Path) -> Id {
     let added: &Project = projects.iter().find(|p| p.id != h.project()).unwrap();
     assert_eq!(added.machine, MACHINE);
     added.id
-}
-
-/// A connection to the MCP socket that showed `token`.
-struct Client {
-    lines: BufReader<UnixStream>,
-    stream: UnixStream,
-}
-
-impl Client {
-    fn connect(h: &Harness, token: &str) -> Client {
-        let mut stream = UnixStream::connect(h.mcp_socket()).expect("the service listens for MCP");
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        writeln!(stream, "{token}").unwrap();
-        Client { lines: BufReader::new(stream.try_clone().unwrap()), stream }
-    }
-
-    fn write(&mut self, message: &Value) {
-        writeln!(self.stream, "{message}").unwrap();
-    }
-
-    /// The next line, parsed.
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let read = self.lines.read_line(&mut line).expect("a line in time");
-        assert!(read > 0, "the connection ended");
-        assert!(line.ends_with('\n'), "{line}");
-        serde_json::from_str(&line).unwrap()
-    }
-
-    /// Sends a request and returns its response.
-    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
-        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        let response = self.read();
-        assert_eq!((&response["jsonrpc"], &response["id"]), (&json!("2.0"), &json!(id)), "{response}");
-        response
-    }
-
-    fn initialize(&mut self) -> Value {
-        let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1.332" } });
-        let response = self.request(1, "initialize", params);
-        self.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        response
-    }
-
-    fn call(&mut self, id: u64, name: &str, arguments: Value) -> Value {
-        self.request(id, "tools/call", json!({ "name": name, "arguments": arguments }))["result"].clone()
-    }
 }
 
 /// Whether a connection showing `token` is closed at once.
@@ -116,7 +61,8 @@ fn unbase64(text: &str) -> Vec<u8> {
 fn mcp_initialize_and_list() {
     let pc = Pc::start(MACHINE);
     let h = service(&pc);
-    let thread = thread_in(&h, h.project());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
     let mut client = Client::connect(&h, &h.mcp_token(thread));
     let initialized = client.initialize();
     assert_eq!(
@@ -131,7 +77,8 @@ fn mcp_initialize_and_list() {
     let listed = client.request(3, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+    // A PC thread's are the nine PC tools, then the task tools.
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
     for tool in tools {
         assert!(tool["description"].as_str().is_some_and(|text| !text.is_empty()), "{tool}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
@@ -170,9 +117,9 @@ fn mcp_call_in_a_local_project_is_an_error() {
     let thread = thread_in(&h, h.project());
     let mut client = Client::connect(&h, &h.mcp_token(thread));
     client.initialize();
-    let read = client.call(2, "Read", json!({ "file_path": h.project_dir().join("a.txt") }));
-    let text = "This thread's project is on this computer; the kapelle tools are for projects on another machine.";
-    assert_eq!(read, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
+    // A local thread isn't offered the PC tools.
+    let read = client.request(2, "tools/call", json!({ "name": "Read", "arguments": { "file_path": h.project_dir().join("a.txt") } }));
+    assert_eq!(read["error"], json!({ "code": -32602, "message": "Unknown tool: Read" }), "{read}");
 }
 
 #[test]
@@ -222,7 +169,8 @@ fn mcp_token_ends_with_the_session() {
 fn mcp_token_ends_with_its_thread() {
     let pc = Pc::start(MACHINE);
     let h = service(&pc);
-    let thread = thread_in(&h, h.project());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
     let token = h.mcp_token(thread);
     let mut client = Client::connect(&h, &token);
     client.initialize();
@@ -230,7 +178,7 @@ fn mcp_token_ends_with_its_thread() {
     h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.is_empty()));
     // A connection made before can still talk, but its calls go nowhere.
     let read = client.call(2, "Read", json!({ "file_path": "a.txt" }));
-    let text = "This Claude Code session has ended in Kapelle.";
+    let text = "This session has ended in Kapelle.";
     assert_eq!(read, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
     assert!(refused(&h, &token));
 }

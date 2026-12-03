@@ -9,7 +9,7 @@ use super::remote_sessions::Then;
 use super::turns::{Live, Session};
 use super::{Service, handover};
 use crate::agent::{AgentError, SessionCommand};
-use crate::model::{Id, ItemBody};
+use crate::model::{Id, ItemBody, TaskEnd};
 
 impl Service {
     /// How long a process with nothing to do is kept.
@@ -114,6 +114,7 @@ impl Service {
         self.stopped(thread);
         self.hold_queue(thread);
         self.sidebar_dirty = true;
+        self.task_ended(thread, TaskEnd::Stopped);
     }
 
     /// The conversation a thread's process was to carry on is gone. A new
@@ -181,13 +182,16 @@ impl Service {
         self.settle_items(thread, false);
         if let Some(live) = self.live.get_mut(&thread) {
             live.session = None;
-            live.turn_running = false;
             live.stopping = false;
         }
         self.emit_background(thread);
         if stopping {
             // The agent ignored the stop and was ended for it.
+            if let Some(live) = self.live.get_mut(&thread) {
+                live.turn_running = false;
+            }
             self.append_note(thread, ItemBody::notice("Stopped."));
+            self.task_ended(thread, TaskEnd::Stopped);
         } else {
             let detail = detail.trim();
             let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
@@ -203,14 +207,19 @@ impl Service {
         self.sidebar_dirty = true;
     }
 
-    /// Ends a thread's turn with an error.
+    /// Ends a thread's turn with an error. With no turn running (only background work was left)
+    /// a task's turn had ended already, and stays as it ended.
     pub(super) fn fail(&mut self, thread: Id, message: String) {
         self.append_note(thread, ItemBody::Error { message });
+        let mut turn = false;
         if let Some(live) = self.live.get_mut(&thread) {
-            live.turn_running = false;
+            turn = std::mem::take(&mut live.turn_running);
             live.failed = true;
         }
         self.sidebar_dirty = true;
+        if turn || !self.task_end_recorded(thread) {
+            self.task_ended(thread, TaskEnd::Failed);
+        }
     }
 
     /// Kapelle is quitting: what was running is stopped where it is, and
@@ -227,10 +236,16 @@ impl Service {
         }
     }
 
+    /// Deletes a thread, and its tasks with it, each as a thread is deleted.
     pub(super) fn delete_thread(&mut self, thread: Id) {
         if !self.threads.contains_key(&thread) {
             return;
         }
+        let tasks: Vec<Id> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.parent == thread)).map(|known| known.id).collect();
+        for task in tasks {
+            self.delete_thread(task);
+        }
+        self.task_gone(thread);
         self.forget_thread(thread);
         let deleted = self.store.delete_thread(thread);
         self.check(deleted);

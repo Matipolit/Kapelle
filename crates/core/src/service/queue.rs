@@ -76,13 +76,13 @@ impl Service {
 
     /// Kapelle's note that jobs ended, titled `title`, goes as a message the user queued would:
     /// at once if the agent is free, after its turn if not, and held for the user after a stop
-    /// or a failure.
-    pub(super) fn enqueue_note(&mut self, thread: Id, title: String, text: String) {
+    /// or a failure, or when `hold` says so.
+    pub(super) fn enqueue_note(&mut self, thread: Id, title: String, text: String, hold: bool) {
         if !self.threads.contains_key(&thread) {
             return;
         }
         let live = self.live.get(&thread);
-        let held = self.threads.get(&thread).is_some_and(|known| known.held) || live.is_some_and(|live| live.failed);
+        let held = hold || self.threads.get(&thread).is_some_and(|known| known.held) || live.is_some_and(|live| live.failed);
         let busy = live.is_some_and(|live| live.turn_running);
         let message = QueuedMessage { id: Id::new(), thread, text, held, created_at: self.clock.now(), note: Some(title) };
         if held || busy {

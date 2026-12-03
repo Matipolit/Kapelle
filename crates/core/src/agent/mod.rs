@@ -40,7 +40,44 @@ pub struct SessionSpec {
     pub remote: Option<RemoteSession>,
     /// The plan's usage, when Kapelle keeps it: how the agent is told of it.
     pub usage: Option<UsageForAgents>,
+    /// The `kapelle` MCP server, for a session offered any of its tools.
+    pub bridge: Option<Bridge>,
+    /// It is offered the task tools: its prompt says so.
+    pub tasks: bool,
 }
+
+/// The `kapelle` MCP server, for the agent to start as a stdio server named `kapelle`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bridge {
+    pub program: PathBuf,
+    /// `--mcp-bridge <socket> <token>`.
+    pub args: Vec<String>,
+}
+
+impl Bridge {
+    /// `program --mcp-bridge <socket> <token>`: it reaches Kapelle's MCP server on `socket` as the
+    /// session with `token`.
+    pub fn new(program: &Path, socket: &Path, token: &str) -> Bridge {
+        Bridge { program: program.to_path_buf(), args: vec!["--mcp-bridge".into(), socket.to_string_lossy().into_owned(), token.into()] }
+    }
+}
+
+/// Whether `name`, as an agent reports a tool (`mcp__kapelle__agents`, or the bare name), is one of
+/// the `kapelle` server's task tools.
+pub fn is_task_tool(name: &str) -> bool {
+    crate::mcp::is_task_tool(name.strip_prefix(remote::TOOL_PREFIX).unwrap_or(name))
+}
+
+/// Whether `name` is one of the `kapelle` server's task tools as Claude reports them, by their full
+/// name (`mcp__kapelle__agents`): a bare `agents` may be another server's.
+pub fn is_kapelle_task_tool(name: &str) -> bool {
+    name.strip_prefix(remote::TOOL_PREFIX).is_some_and(crate::mcp::is_task_tool)
+}
+
+/// Said to a session offered the task tools, after Kapelle's prompt.
+pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \
+with them you can hand a task to another agent (Claude, Codex or Antigravity, any of their models), which works on its own in this folder \
+in a thread the user can see. Use them when the user asks for another agent or model, or for work that can run beside yours.";
 
 /// How an agent learns of the plan's usage: a hook that tells it when a limit is near (Claude's),
 /// and the file it can read when asked.
@@ -69,8 +106,6 @@ pub struct RemoteSession {
     /// The agent's own tools it keeps, comma-separated: those that don't
     /// touch files or run commands.
     pub tools: String,
-    /// The `kapelle` MCP server, as JSON.
-    pub mcp_config: String,
     /// Said after Kapelle's own prompt: where it works, and the project's
     /// instructions.
     pub prompt: String,
@@ -230,5 +265,30 @@ pub trait Adapter: Send + Sync {
     /// Fetches the agent's own usage limits on demand (e.g. `agy usage --json`).
     fn fetch_limits(&self) -> Option<Reply<Vec<crate::usage::Limit>>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_task_tools_by_any_name() {
+        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"] {
+            assert!(is_task_tool(tool) && is_task_tool(&format!("mcp__kapelle__{tool}")), "{tool}");
+        }
+        for tool in ["mcp__kapelle__Read", "Read", "mcp__other__agents", "Task", ""] {
+            assert!(!is_task_tool(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn kapelles_task_tools_by_their_full_name_only() {
+        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"] {
+            assert!(is_kapelle_task_tool(&format!("mcp__kapelle__{tool}")) && !is_kapelle_task_tool(tool), "{tool}");
+        }
+        for tool in ["mcp__kapelle__Read", "mcp__other__agents", ""] {
+            assert!(!is_kapelle_task_tool(tool), "{tool}");
+        }
     }
 }

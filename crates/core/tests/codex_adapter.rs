@@ -23,6 +23,8 @@ fn spec(cwd: &Path) -> SessionSpec {
         new_session: Id::new(),
         remote: None,
         usage: None,
+        bridge: None,
+        tasks: false,
     }
 }
 
@@ -293,7 +295,7 @@ async fn codex_refuses_a_project_on_another_machine() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let (tx, _rx) = unbounded_channel();
-    let remote = kapelle_core::agent::RemoteSession { tools: String::new(), mcp_config: String::new(), prompt: String::new() };
+    let remote = kapelle_core::agent::RemoteSession { tools: String::new(), prompt: String::new() };
     let err = fake_codex_adapter("turn", &log).start(SessionSpec { remote: Some(remote), ..spec(dir.path()) }, tx).err().expect("refused");
     assert!(err.0.contains("another machine"), "{}", err.0);
     assert_eq!(codex_processes(&log), 0);

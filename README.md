@@ -3,7 +3,7 @@
 A desktop app for working with coding agents, in Rust with a Qt Quick
 interface through [qtbridge](https://crates.io/crates/qtbridge) and KDE's
 Kirigami. It runs the agent tools already installed on the machine itself
-(Claude Code and Codex); there is no server to start and nothing to sign up
+(Claude Code, Codex and Google Antigravity); there is no server to start and nothing to sign up
 for, and Kapelle sends nothing anywhere of its own but one question: it
 asks Anthropic for your Claude plan's usage, with Claude Code's sign-in,
 for the usage meter.
@@ -79,6 +79,21 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   projects on another machine yet: those take Claude only. A thread can
   change agent in the model picker at any time; the next message gives the
   new one the thread's history.
+- **Antigravity** (`agy`) threads too, under Antigravity in the picker:
+  Kapelle runs one `agy acp` for all of them, as for Codex, with Ask,
+  Accept edits and Full access. Not in projects on another machine yet.
+- **Tasks across agents:** an agent can hand a task to another agent, or
+  to its own with another model or effort, through the `kapelle` tools
+  Kapelle gives every session (`agents`, `delegate_task`, `task_status`,
+  `task_wait`, `task_cancel`). The task runs as a thread of its own in the
+  same project and folder, in the same permission mode; it runs by itself
+  while the agent that gave it works on, and that agent is told when it
+  ends, with its result; Kapelle ties that agent's row of the call to the
+  task. In
+  projects on this computer any agent can hand a task to any agent; in
+  projects on another machine only Claude works yet, as a thread's agent or
+  a task's. Until the window has its part, a task shows in the sidebar as a
+  thread of its project.
 - **Usage**: a meter at the foot of the sidebar shows how much of the
   Claude plan's 5-hour and weekly limits is used, every limit on hover
   (Codex's too, once it said them). It turns amber at 90% and red at 97%.
@@ -149,9 +164,11 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
-Not there yet: other agents (agy), attachments, a full-screen composer,
-subagents across providers, secret requests, importing T3 Code's chats,
-remote access. The design lists them as stages 2 to 6.
+Not there yet: attachments, a full-screen composer, secret requests,
+remote access; the design lists them among stages 2 to 6. For tasks
+across agents, the window's part is to come (a task's row in its parent
+opening the task's thread, a strip of the work still running), and Codex
+and Antigravity in projects on another machine.
 
 ## Settings without a screen
 

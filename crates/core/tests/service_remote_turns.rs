@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
+use kapelle_core::agent::TASKS_PROMPT;
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
@@ -48,6 +49,12 @@ fn value_of<'a>(argv: &'a [String], flag: &str) -> &'a str {
     &argv[at + 1]
 }
 
+/// The prompt a session was started with, but for what it says of the task tools, last.
+fn appended(argv: &[String]) -> &str {
+    let prompt = value_of(argv, "--append-system-prompt");
+    prompt.strip_suffix(&format!("\n\n{TASKS_PROMPT}")).unwrap_or_else(|| panic!("the task tools last: {prompt}"))
+}
+
 /// Waits up to 5 s for `done`.
 fn eventually(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -82,7 +89,7 @@ fn pc_session_starts_after_context() {
     h.wait(|e| added(e, |body| matches!(body, ItemBody::AssistantMessage { .. })));
     let argvs = session_argvs(&h.log());
     assert_eq!(argvs.len(), 1);
-    let prompt = value_of(&argvs[0], "--append-system-prompt");
+    let prompt = appended(&argvs[0]);
     let ours = prompt.strip_prefix(&format!("{KAPELLE_PROMPT}\n\n")).expect("Kapelle's prompt first");
     assert!(ours.starts_with(&format!("{FIRST} (")), "{ours}");
     assert!(ours.contains(&format!(" CPUs), in the folder `{}`. {TOOLS_SAY}\n\n", folder.display())), "{ours}");
@@ -116,14 +123,15 @@ fn pc_session_works_in_a_stand_in_folder() {
     h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 1));
     assert!(!stand_in.exists());
     assert!(folder.is_dir());
-    // A project on this computer works in its own folder, without the PC's tools.
+    // A project on this computer works in its own folder, with its own tools (the `kapelle` server
+    // offers it only the task tools).
     let local = Id::new();
     h.send(send(local, h.project(), "Here."));
     h.wait_thread(local, |view| !view.turn_running);
     assert_eq!(session_cwds(&h.log())[1], h.project_dir().to_str().unwrap());
     let argv = &session_argvs(&h.log())[1];
-    assert!(!argv.iter().any(|arg| arg == "--mcp-config" || arg == "--tools"), "{argv:?}");
-    assert_eq!(session_envs(&h.log())[1], json!({}));
+    assert!(!argv.iter().any(|arg| arg == "--tools"), "{argv:?}");
+    assert_eq!(session_envs(&h.log())[1], json!({ "MCP_TOOL_TIMEOUT": "3600000" }));
 }
 
 #[test]
@@ -160,7 +168,7 @@ fn pc_session_context_timeout_uses_fallback_prompt() {
 The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it didn't answer in time. Read them with the Read tool before starting.",
         folder.display()
     );
-    assert_eq!(value_of(&argvs[0], "--append-system-prompt"), fallback);
+    assert_eq!(appended(&argvs[0]), fallback);
     assert_eq!(user_texts(&h.log()), ["Build it."]);
 }
 
@@ -199,10 +207,10 @@ fn pc_session_resume_fetches_context_too() {
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1].iter().any(|arg| arg == "--resume"), "{:?}", argvs[1]);
     // The whole prompt again, the instructions with it: the same as the first process's.
-    let prompt = value_of(&argvs[1], "--append-system-prompt");
+    let prompt = appended(&argvs[1]);
     assert!(prompt.ends_with(&format!("Contents of {}:\n\nUse tabs.\n", folder.join("CLAUDE.md").display())), "{prompt}");
     assert!(prompt.starts_with(&format!("{KAPELLE_PROMPT}\n\n{FIRST} (")), "{prompt}");
-    assert_eq!(prompt, value_of(&argvs[0], "--append-system-prompt"));
+    assert_eq!(prompt, appended(&argvs[0]));
     assert_eq!(user_texts(&h.log()), ["One.", "Three."]);
 }
 
@@ -330,7 +338,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     // Without waiting for an answer that can't come.
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let argvs = session_argvs(&h.log());
-    let prompt = value_of(&argvs[0], "--append-system-prompt");
+    let prompt = appended(&argvs[0]);
     let said = format!("couldn't be read from `PC`: {}. Read them with the Read tool before starting.", another.trim_end_matches('.'));
     assert!(prompt.ends_with(&said), "{prompt}");
 }
@@ -346,7 +354,7 @@ fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
     let thread = Id::new();
     h.send(send(thread, project, "Build it."));
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
-    let prompt = value_of(&session_argvs(&h.log())[0], "--append-system-prompt").to_owned();
+    let prompt = appended(&session_argvs(&h.log())[0]).to_owned();
     assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
 If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the Read tool before starting."), "{prompt}");
 }
