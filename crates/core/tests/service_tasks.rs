@@ -119,6 +119,17 @@ fn a_task_tool_is_never_asked_about_on_another_machine() {
 }
 
 #[test]
+fn a_bare_named_tool_is_asked_about() {
+    // Another server's tool called `agents` isn't Kapelle's.
+    let h = Harness::new("bare_approval");
+    let thread = send_asking(&h, h.project(), "Who is there?");
+    h.wait_thread(thread, |view| view.needs_user);
+    assert_eq!(answers(&h), []);
+    let asked = items_of(&h, thread).into_iter().filter(|item| matches!(&item.body, ItemBody::Approval { tool, .. } if tool == "agents")).count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
 fn a_session_that_fails_to_start_takes_its_token_with_it() {
     let h = Harness::with_program("turn", "/nonexistent/claude".into());
     let thread = Id::new();
@@ -381,7 +392,8 @@ fn a_failed_task_is_failed() {
     assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Failed));
     let mut client = told_by_notes(&h, parent, &[task]);
     let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
-    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): failed\n")), "{text}");
+    // Why it failed, as its thread says, and the start of a message it was cut off in.
+    assert_eq!(text, format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): failed\nError: Codex stopped unexpectedly: boom\nResult:\nStarti"));
 }
 
 #[test]
@@ -462,12 +474,13 @@ fn task_wait_returns_at_its_timeout() {
     let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
-    for (id, seconds) in [(3, 0), (4, 1801)] {
+    for (id, seconds) in [(3, json!(0)), (4, json!(1801)), (5, json!(60.5)), (6, json!("60")), (7, json!(-1.0))] {
         let error = error_of(&client.call(id, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": seconds })));
-        assert_eq!(error, "timeout_seconds is from 1 to 1800.");
+        assert_eq!(error, "timeout_seconds is from 1 to 1800.", "{seconds}");
     }
+    // A whole number of seconds, however it is written.
     let started = std::time::Instant::now();
-    let text = text_of(&client.call(5, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 1 })));
+    let text = text_of(&client.call(8, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 1.0 })));
     assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
     assert_eq!(text, format!("Waited 1 s; still running: 1.\nTask {task} \"Count files\" (Codex · gpt-6.2-sol): running"));
     let link = h.thread(task).task.unwrap();

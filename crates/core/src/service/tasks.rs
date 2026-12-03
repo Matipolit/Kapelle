@@ -189,7 +189,12 @@ impl Service {
         let asked = self.tasks_of(parent, named(input)).and_then(|tasks| {
             let seconds = match input.get("timeout_seconds").filter(|seconds| !seconds.is_null()) {
                 None => MAX_WAIT,
-                Some(seconds) => seconds.as_u64().filter(|seconds| (1..=MAX_WAIT).contains(seconds)).ok_or(format!("timeout_seconds is from 1 to {MAX_WAIT}."))?,
+                // A whole number, `60.0` as well as `60`.
+                Some(seconds) => seconds
+                    .as_f64()
+                    .filter(|seconds| seconds.fract() == 0.0 && (1.0..=MAX_WAIT as f64).contains(seconds))
+                    .map(|seconds| seconds as u64)
+                    .ok_or(format!("timeout_seconds is from 1 to {MAX_WAIT}."))?,
             };
             Ok((tasks, seconds))
         });
@@ -453,13 +458,24 @@ impl Service {
         }
     }
 
-    /// A task as the task tools report it: its line, and for one that ended what it said last.
+    /// A task as the task tools report it: its line, and for one that ended what it said last,
+    /// after why it failed if it did.
     fn task_report(&self, task: Id) -> String {
         let mut report = self.task_line(task);
-        if !self.task_state(task).ended() {
+        let state = self.task_state(task);
+        if !state.ended() {
             return report;
         }
         let items = self.store.items(task).unwrap_or_default();
+        if state == TaskState::Failed {
+            let why = items.iter().rev().find_map(|item| match &item.body {
+                ItemBody::Error { message } => Some(message),
+                _ => None,
+            });
+            if let Some(why) = why {
+                report.push_str(&format!("\nError: {why}"));
+            }
+        }
         let said = items.iter().rev().find_map(|item| match &item.body {
             ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text),
             _ => None,

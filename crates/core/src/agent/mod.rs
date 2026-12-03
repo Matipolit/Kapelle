@@ -68,6 +68,12 @@ pub fn is_task_tool(name: &str) -> bool {
     crate::mcp::is_task_tool(name.strip_prefix(remote::TOOL_PREFIX).unwrap_or(name))
 }
 
+/// Whether `name` is one of the `kapelle` server's task tools as Claude reports them, by their full
+/// name (`mcp__kapelle__agents`): a bare `agents` may be another server's.
+pub fn is_kapelle_task_tool(name: &str) -> bool {
+    name.strip_prefix(remote::TOOL_PREFIX).is_some_and(crate::mcp::is_task_tool)
+}
+
 /// Said to a session offered the task tools, after Kapelle's prompt.
 pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \
 with them you can hand a task to another agent (Claude, Codex or Antigravity, any of their models), which works on its own in this folder \
@@ -273,6 +279,16 @@ mod tests {
         }
         for tool in ["mcp__kapelle__Read", "Read", "mcp__other__agents", "Task", ""] {
             assert!(!is_task_tool(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn kapelles_task_tools_by_their_full_name_only() {
+        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"] {
+            assert!(is_kapelle_task_tool(&format!("mcp__kapelle__{tool}")) && !is_kapelle_task_tool(tool), "{tool}");
+        }
+        for tool in ["mcp__kapelle__Read", "mcp__other__agents", ""] {
+            assert!(!is_kapelle_task_tool(tool), "{tool}");
         }
     }
 }
