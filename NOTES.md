@@ -1202,18 +1202,18 @@ What was seen of each agent:
   server of the user's named `kapelle_task` (tool `wait`) or
   `kapelle_delegate` (tool `task`) would also make: such a tool would be
   taken for Kapelle's.
-- **Claude Code:** not verified live. The ignored test `claude_calls_agents`
-  (`crates/core/tests/live.rs`) was never run; what is known is from the
-  fake and from Claude Code's own MCP tools on other machines.
-- **Codex:** not verified with a real model. Only its per-thread MCP server
-  was seen (`docs/research/codex-0.172.0-app-server.md`); the rest is from
-  the fake app-server. Still open: Codex is given the server with
-  `default_tools_approval_mode: "auto"`, and whether in Ask mode
-  (`approvalPolicy: "untrusted"`) it still asks about the task tools was
-  never checked with a real Codex; the research only saw nothing asked
-  under `never`. If it asks, Kapelle declines with a notice (of
-  Codex's approvals it shows only commands' and file changes'), and the
-  call fails.
+- **Claude Code (live, Haiku):** it starts the bridge, names the tool
+  `mcp__kapelle__agents`, asks no one and reads the answer (the ignored
+  test `claude_calls_agents`, `crates/core/tests/live.rs`).
+- **Codex (0.172.0, live, in Ask mode):** with the server's
+  `default_tools_approval_mode` at `"auto"` Codex asked before the call
+  (`mcpServer/elicitation/request`), Kapelle declined as it does every
+  such request, and the call failed with "user rejected MCP tool call".
+  With `"approve"` nothing is asked and the call goes through, so that is
+  what the server is given with (the ignored test
+  `codex_calls_agents_in_ask_mode`, `crates/app/tests/codex_live.rs`).
+  The live runs only called `agents`; a real `delegate_task` from one
+  agent to another was not run.
 
 Left for part 2 (the window): a task's row in its parent opening the
 task's thread (the reason `TaskLink.item` is kept), a strip of the work

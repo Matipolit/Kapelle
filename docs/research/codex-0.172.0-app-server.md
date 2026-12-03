@@ -741,7 +741,10 @@ JavaScript runs (a shared gRPC host), not where the tools act.
   only at its first call when its tool list is cached (docs). Here the stub
   started with the thread.
 - Approval of MCP calls follows `default_tools_approval_mode`; the default
-  wasn't checked. Nothing asked under `never`.
+  wasn't checked. Nothing asked under `never`. *Seen* (2026-12-03, a real
+  turn under `approvalPolicy: untrusted`): with `"auto"` Codex asks before
+  a call with `mcpServer/elicitation/request`, and a declined one fails as
+  "user rejected MCP tool call"; with `"approve"` it asks nothing.
 - `config/mcpServer/reload` re-reads config for loaded threads.
   `mcpServerStatus/list` reports a server's capabilities (docs).
 

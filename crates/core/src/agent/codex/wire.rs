@@ -47,7 +47,7 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
             "command": bridge.program.to_string_lossy(),
             "args": bridge.args,
             "required": true,
-            "default_tools_approval_mode": "auto",
+            "default_tools_approval_mode": "approve",
             "tool_timeout_sec": 1900,
             "omit_tools_from": ["deferred"],
         } });
@@ -652,7 +652,7 @@ mod tests {
             "command": "/usr/bin/kapelle",
             "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"],
             "required": true,
-            "default_tools_approval_mode": "auto",
+            "default_tools_approval_mode": "approve",
             "tool_timeout_sec": 1900,
             "omit_tools_from": ["deferred"],
         });

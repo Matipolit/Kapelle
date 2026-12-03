@@ -61,7 +61,7 @@ additions:
   asked `server/discover`, `initialize` and `tools/list`.
 - **Codex** gets it through the thread's `config.mcp_servers.kapelle`
   (seen in `docs/research/codex-0.172.0-app-server.md`, "An MCP server
-  per thread works"), with `default_tools_approval_mode: "auto"` and a
+  per thread works"), with `default_tools_approval_mode: "approve"` (`"auto"` still asks in Ask mode, as a real turn showed) and a
   `tool_timeout_sec` above `task_wait`'s longest wait.
 - **Claude** gets it through `--mcp-config` on local sessions too, with
   the tools allowed unasked.
