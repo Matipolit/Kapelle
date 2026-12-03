@@ -185,19 +185,28 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     args
 }
 
-/// More environment for a session's process. A call of a `kapelle` tool may
-/// wait on the other machine for as long as a foreground command runs, or for
-/// a task for up to 30 minutes (`task_wait`), and Read's cut there is an
-/// estimate of tokens that can pass Claude Code's own limit for MCP output.
-fn session_env(spec: &SessionSpec) -> Vec<(&'static str, &'static str)> {
+/// More environment for a session's process, `users_timeout` the user's own
+/// `MCP_TOOL_TIMEOUT` if they set one. A call of a `kapelle` tool may wait on
+/// the other machine for as long as a foreground command runs, or for a task
+/// for up to 30 minutes (`task_wait`), and Read's cut there is an estimate of
+/// tokens that can pass Claude Code's own limit for MCP output.
+fn session_env(spec: &SessionSpec, users_timeout: Option<&str>) -> Vec<(&'static str, String)> {
     let mut env = Vec::new();
     if spec.bridge.is_some() {
-        env.push(("MCP_TOOL_TIMEOUT", "3600000"));
+        env.push(("MCP_TOOL_TIMEOUT", tool_timeout(users_timeout)));
     }
     if spec.remote.is_some() {
-        env.push(("MAX_MCP_OUTPUT_TOKENS", "100000"));
+        env.push(("MAX_MCP_OUTPUT_TOKENS", "100000".to_string()));
     }
     env
+}
+
+/// The `MCP_TOOL_TIMEOUT` of a session with the `kapelle` server: an hour, or
+/// the user's own if it is a longer number of milliseconds.
+fn tool_timeout(users: Option<&str>) -> String {
+    const HOUR: u64 = 3_600_000;
+    let users = users.and_then(|users| users.trim().parse::<u64>().ok());
+    users.map_or(HOUR, |users| users.max(HOUR)).to_string()
 }
 
 impl Adapter for ClaudeAdapter {
@@ -215,7 +224,8 @@ impl Adapter for ClaudeAdapter {
 
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
         let mut command = self.command();
-        command.args(session_args(&spec)).envs(session_env(&spec)).current_dir(&spec.cwd);
+        let users_timeout = std::env::var("MCP_TOOL_TIMEOUT").ok();
+        command.args(session_args(&spec)).envs(session_env(&spec, users_timeout.as_deref())).current_dir(&spec.cwd);
         let child = command.spawn().map_err(|err| self.start_error(err))?;
         let (commands, receiver) = unbounded_channel();
         tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces));
@@ -471,7 +481,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{prompt}"));
         // The user's own MCP servers stay.
         assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"), "{args:?}");
-        assert_eq!(session_env(&pc), [("MCP_TOOL_TIMEOUT", "3600000"), ("MAX_MCP_OUTPUT_TOKENS", "100000")]);
+        assert_eq!(session_env(&pc, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string()), ("MAX_MCP_OUTPUT_TOKENS", "100000".to_string())]);
 
         // A session on this computer is started as before.
         let local = spec(None, false);
@@ -484,7 +494,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
             .collect();
         let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
         assert_eq!(session_args(&local), expected);
-        assert!(session_env(&local).is_empty());
+        assert!(session_env(&local, None).is_empty());
     }
 
     fn usage() -> UsageForAgents {
@@ -536,7 +546,19 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         // Its own tools are all there, and the user's MCP servers stay.
         assert!(!args.iter().any(|arg| arg == "--tools" || arg == "--strict-mcp-config"), "{args:?}");
         // A task_wait may wait 30 minutes.
-        assert_eq!(session_env(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) }), [("MCP_TOOL_TIMEOUT", "3600000")]);
+        assert_eq!(session_env(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) }, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string())]);
+    }
+
+    #[test]
+    fn the_users_tool_timeout_stays_if_it_is_longer() {
+        assert_eq!(tool_timeout(None), "3600000");
+        assert_eq!(tool_timeout(Some("7200000")), "7200000");
+        // Shorter, or not a number of milliseconds: an hour.
+        for users in ["60000", "", "an hour", "-1", "1.5"] {
+            assert_eq!(tool_timeout(Some(users)), "3600000", "{users}");
+        }
+        let with_bridge = SessionSpec { bridge: Some(bridge()), ..spec(None, false) };
+        assert_eq!(session_env(&with_bridge, Some(" 7200000 ")), [("MCP_TOOL_TIMEOUT", "7200000".to_string())]);
     }
 
     #[test]

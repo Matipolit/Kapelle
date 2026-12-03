@@ -277,6 +277,8 @@ pub(crate) struct Service {
     usage: usage::Usage,
     /// The `task_wait` calls not answered yet.
     waits: Vec<tasks::Wait>,
+    /// Whether the service listens for the bridges: without, no session is given one.
+    tools_listening: bool,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
     needs_told: HashSet<Id>,
 }
@@ -351,6 +353,7 @@ impl Service {
             usage_fetcher: config.usage,
             waits: Vec::new(),
             needs_told: HashSet::new(),
+            tools_listening: false,
         })
     }
 
@@ -790,12 +793,14 @@ impl Service {
     // ---- The `kapelle` tools: the task tools, and the tools of projects on other machines
 
     /// Listens for the bridges the agents start for the `kapelle` tools (`mcp`). Without them no
-    /// session has those tools: sessions of projects on other machines have no tools at all, and
-    /// no thread can hand a task to another agent; the rest works.
-    fn listen_for_tools(&self) {
+    /// session is given the server, which an agent might fail to start without (Codex is told it is
+    /// required): sessions of projects on other machines have no tools at all, and no thread can
+    /// hand a task to another agent; the rest works.
+    fn listen_for_tools(&mut self) {
         let socket = self.paths.mcp_socket();
         match mcp::listen(&socket) {
             Ok(listener) => {
+                self.tools_listening = true;
                 tokio::spawn(mcp::serve(listener, self.internal.clone()));
             }
             Err(err) => {
