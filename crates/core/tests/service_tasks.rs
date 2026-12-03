@@ -3,7 +3,7 @@
 mod common;
 
 use common::Harness;
-use common::mcp::{Client, thread_in};
+use common::mcp::{connect, thread_in};
 use kapelle_core::protocol::Event;
 use serde_json::{Value, json};
 
@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 fn a_local_thread_is_offered_the_task_tools_only() {
     let h = Harness::new("turn");
     let thread = thread_in(&h, h.project());
-    let mut client = Client::connect(&h, &h.mcp_token(thread));
-    client.initialize();
+    let mut client = connect(&h, thread);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
@@ -39,8 +38,7 @@ fn agents_lists_who_can_be_given_a_task() {
     // The agents' models, as they describe them.
     h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().filter(|p| !p.models.is_empty()).count() == 2));
     let thread = thread_in(&h, h.project());
-    let mut client = Client::connect(&h, &h.mcp_token(thread));
-    client.initialize();
+    let mut client = connect(&h, thread);
     let text = text_of(&client.call(2, "agents", json!({})));
     // The caller's own agent, model and effort first; then each agent's id, name, models and efforts.
     assert!(text.starts_with("You are claude (Claude), model default, effort high."), "{text}");
