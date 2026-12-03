@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
-use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_task_tool, remote};
+use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_kapelle_task_tool, remote};
 use crate::model::{Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::remote::link::LinkHandle;
 use crate::remote::wire::{CallId, Outcome, Reply, Request};
@@ -178,14 +178,14 @@ impl Service {
         true
     }
 
-    /// Answers at once, allowed, what is never asked of the user: a task tool, in any mode; and
-    /// what a session of a project on another machine runs unasked in its permission mode, with
-    /// `input`. Says whether it did.
+    /// Answers at once, allowed, what is never asked of the user: a task tool, by its full name, in
+    /// any mode; and what a session of a project on another machine runs unasked in its permission
+    /// mode, with `input`. Says whether it did.
     pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody, input: &Value) -> bool {
         let ItemBody::Approval { request, tool, .. } = body else { return false };
         let (_, dir) = self.place_of(thread);
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
-        let unasked = is_task_tool(tool) || session.remote && !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir);
+        let unasked = is_kapelle_task_tool(tool) || session.remote && !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir);
         if !unasked {
             return false;
         }
