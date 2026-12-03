@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
-use crate::model::{Id, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource};
+use crate::model::{Id, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
     /// The tools `thread`'s session is offered: the nine if its project is on another machine,
@@ -420,6 +420,18 @@ impl Service {
         }
     }
 
+    /// `item`, a row of `thread`'s, is now `body`: a subagent row whose output is the answer of
+    /// `delegate_task` naming a task of `thread`'s that has no row yet is that task's row. The
+    /// agents' own subagents' rows never answer so.
+    pub(super) fn link_task_item(&mut self, thread: Id, item: Id, body: &ItemBody) {
+        let ItemBody::ToolCall { tool: ToolKind::Subagent, output, .. } = body else { return };
+        let Some(task) = task_named(output) else { return };
+        let unlinked = self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.parent == thread && link.item.is_none());
+        if unlinked {
+            self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.item = Some(item)));
+        }
+    }
+
     /// A task as the task tools report it: its line, and for one that ended what it said last.
     fn task_report(&self, task: Id) -> String {
         let mut report = self.task_line(task);
@@ -522,4 +534,32 @@ impl TaskState {
 /// The tasks a task tool's input names; `None` when it names none.
 fn named(input: &Value) -> Option<&Value> {
     input.get("tasks").filter(|named| !named.is_null())
+}
+
+/// The task a tool's output names if it is `delegate_task`'s answer: `Task <id> started: …`.
+fn task_named(output: &str) -> Option<Id> {
+    let (id, _) = output.trim_start().strip_prefix("Task ")?.split_once(" started:")?;
+    id.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_is_named_by_delegate_tasks_answer_only() {
+        let id = Id::new();
+        let answer = format!("Task {id} started: \"Count files\" (Codex · gpt-6.2-sol). It runs on its own.");
+        assert_eq!(task_named(&answer), Some(id));
+        for output in [
+            String::new(),
+            format!("Task {id} \"Count files\" (Codex · gpt-6.2-sol): done"),
+            format!("Task {id}: started: x"),
+            "Task nonsense started: x".to_string(),
+            format!("The task: Task {id} started: x"),
+            "Found 3 Rust files.".to_string(),
+        ] {
+            assert_eq!(task_named(&output), None, "{output}");
+        }
+    }
 }

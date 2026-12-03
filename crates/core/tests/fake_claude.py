@@ -6,7 +6,8 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
 (used when argv has `--output-format json`). The steps, in order:
 
   {"expect": {...}}    wait for a stdin line whose JSON contains this object
-  {"send": {...}}      print it as one line
+  {"send": {...}}      print it as one line; "$SAID" in its strings stands for
+                       the text of the user message the last "expect" step met
   {"replay": "turns", "skip_to": {...}, "until": {...}}
                        print the next lines of fixtures/claude/turns.ndjson:
                        first move on to the line containing skip_to (if given),
@@ -62,6 +63,16 @@ def emit(text):
     sys.stdout.flush()
 
 
+def said(line):
+    """The text of a user message read from stdin, or ""."""
+    content = line.get("message", {}).get("content") if isinstance(line, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(block.get("text", "") for block in content if isinstance(block, dict))
+    return ""
+
+
 def named(line, session):
     """`line` (JSON text) under `session`, when it names a session."""
     if session is None or '"session_id"' not in line:
@@ -101,7 +112,7 @@ def main():
         lines.put(EOFError)
 
     threading.Thread(target=read, daemon=True).start()
-    fixtures, ignoring, closed = {}, False, False
+    fixtures, ignoring, closed, last_said = {}, False, False, ""
     for step in steps:
         if "expect" in step:
             while not ignoring and not closed:
@@ -109,11 +120,13 @@ def main():
                 if line is EOFError:
                     closed = True
                 elif contains(line, step["expect"]):
+                    last_said = said(line)
                     break
             if closed:
                 break
         elif "send" in step:
-            emit(named(json.dumps(step["send"]), fork) + "\n")
+            text = json.dumps(step["send"]).replace("$SAID", json.dumps(last_said)[1:-1])
+            emit(named(text, fork) + "\n")
         elif "replay" in step:
             name = step["replay"]
             if name not in fixtures:

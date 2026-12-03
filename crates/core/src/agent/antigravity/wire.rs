@@ -381,10 +381,11 @@ impl Translator {
 }
 
 /// Which of the `kapelle` server's task tools a tool call (or a permission request's `toolCall`)
-/// is, by the name agy gives it. Not seen from agy yet, so taken in the usual shapes: prefixed
-/// with the server (`mcp_kapelle_agents`, `mcp__kapelle__agents`, `kapelle/agents`, ...), or bare
-/// with the server in a field beside it. A bare name with no server to tell isn't taken: another
-/// server's tool may have it.
+/// is, by the name agy gives it. agy 1.5.23 names them `mcp_kapelle_<tool>` (`mcp_kapelle_agents`,
+/// kind `other`, title `Run mcp_kapelle_agents`); the other usual shapes are taken too, should a
+/// later agy change: prefixed with the server (`mcp__kapelle__agents`, `kapelle/agents`, ...), or
+/// bare with the server in a field beside it. A bare name with no server to tell isn't taken:
+/// another server's tool may have it.
 fn kapelle_task_tool(call: &Value) -> Option<&str> {
     let name = call["name"].as_str()?;
     let server = ["serverName", "server", "mcpServer"].iter().find_map(|field| call[*field].as_str());
@@ -565,6 +566,12 @@ mod tests {
             let ItemBody::ToolCall { tool, title, output, status, .. } = shown(&mcp_call(name, count.clone(), extra.clone())) else { panic!() };
             assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done), "{name} {extra}");
         }
+        // As agy 1.5.23 reports one: titled by its name, with a summary of its own in the input,
+        // which isn't the task's title.
+        let summed = json!({ "title": "Count files", "task": "count the files", "toolSummary": "Hand the counting to Codex" });
+        let update = mcp_call("mcp_kapelle_delegate_task", summed, json!({ "kind": "other", "title": "Run mcp_kapelle_delegate_task" }));
+        let ItemBody::ToolCall { tool, title, .. } = shown(&update) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Subagent, "Count files"));
         let ItemBody::ToolCall { tool, title, .. } = shown(&mcp_call("mcp_kapelle_task_wait", json!({ "task": "0190" }), json!({}))) else { panic!() };
         assert_eq!((tool, title.as_str()), (ToolKind::Other, "task_wait"));
         // The result as MCP gives it, when agy passes it on whole.

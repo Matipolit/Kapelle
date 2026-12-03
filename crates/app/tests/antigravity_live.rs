@@ -5,7 +5,13 @@
 //!   KAPELLE_LIVE=1 cargo test -p kapelle --test antigravity_live -- --ignored --nocapture
 //!
 //! `RUST_LOG=kapelle_core::agent::antigravity=debug` shows each tool call as agy reports it and
-//! each permission it asks for. What a run on agy 1.5.23 showed: not yet run.
+//! each permission it asks for. What a run on agy 1.5.23 showed: given `mcpServers` on
+//! `session/new`, agy starts the server at once and sends `server/discover` (answered with
+//! method-not-found), `initialize` (protocolVersion `2025-11-25`), `notifications/initialized` and
+//! `tools/list`. It names Kapelle's tools `mcp_kapelle_<tool>`: the call came as `mcp_kapelle_agents`,
+//! kind `other`, title `Run mcp_kapelle_agents`, with a `toolSummary` agy adds to the tool's input
+//! (`rawInput: {"toolSummary": "List available Kapelle agents"}`). It asks permission for the call
+//! (a `tool_call` with `status: pending`), which Kapelle allows at once.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

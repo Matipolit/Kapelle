@@ -784,10 +784,11 @@ impl Service {
         self.emit_settings();
     }
 
-    // ---- The `kapelle` tools, for sessions of projects on other machines
+    // ---- The `kapelle` tools: the task tools, and the tools of projects on other machines
 
-    /// Listens for the bridges Claude Code starts for the `kapelle` tools (`mcp`). Without them,
-    /// sessions of projects on other machines have no tools; the rest works.
+    /// Listens for the bridges the agents start for the `kapelle` tools (`mcp`). Without them no
+    /// session has those tools: sessions of projects on other machines have no tools at all, and
+    /// no thread can hand a task to another agent; the rest works.
     fn listen_for_tools(&self) {
         let socket = self.paths.mcp_socket();
         match mcp::listen(&socket) {
@@ -796,7 +797,7 @@ impl Service {
             }
             Err(err) => {
                 log::error!("couldn't listen on {}: {err}", socket.display());
-                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools: {err}", socket.display()) });
+                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools and no thread can hand off a task: {err}", socket.display()) });
             }
         }
     }
@@ -824,7 +825,7 @@ impl Service {
         let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
         let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
         if !project.is_remote(self.store.machine()) {
-            return Err("This thread's project is on this computer; the kapelle tools are for projects on another machine.".into());
+            return Err("This thread's project is on this computer, where its agent's own tools work; of the kapelle tools, only the task tools are for it.".into());
         }
         let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());
         // It would wait for good.
