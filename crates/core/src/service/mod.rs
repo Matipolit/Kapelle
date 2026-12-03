@@ -9,12 +9,13 @@
 //! none.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
@@ -41,6 +42,7 @@ mod queue;
 mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
+mod tasks;
 pub mod titles;
 mod turns;
 mod usage;
@@ -202,14 +204,18 @@ pub(crate) enum Internal {
     Link { link: u64, event: LinkEvent },
     /// A machine answered a call; `None`: the call was given up.
     Answered { call: CallId, outcome: Option<Outcome> },
-    /// A bridge's connection showed `token`: whether it is a session's.
-    McpHello { token: String, reply: oneshot::Sender<bool> },
+    /// A bridge's connection showed `token`: the tools its session is offered; `None`: no session
+    /// has the token.
+    McpHello { token: String, reply: oneshot::Sender<Option<mcp::Offer>> },
     /// Where the `kapelle` tool calls of the session with `token` go, or why they can't.
     McpRoute { token: String, reply: oneshot::Sender<Result<mcp::Route, String>> },
     /// `Handle::mcp_token`.
     McpToken { thread: Id, reply: oneshot::Sender<String> },
     /// The name of the machine the session with `token` works on, if it is away.
     McpAway { token: String, reply: oneshot::Sender<Option<String>> },
+    /// A call of the task tool `name` by the session with `token`: the text it answers, or an
+    /// error's.
+    TaskTool { token: String, name: String, input: Value, reply: oneshot::Sender<Result<String, String>> },
     /// A `kapelle` tool call of `thread`'s was sent to its machine.
     ToolCallStarted { thread: Id, call: CallId, name: String },
     /// It ended: `outcome` is the machine's answer (`None`: the call was given up), and `delivered`
@@ -269,6 +275,12 @@ pub(crate) struct Service {
     usage_fetcher: Option<crate::usage::Fetcher>,
     /// What the shared usage reading last held, and Codex's limits.
     usage: usage::Usage,
+    /// The `task_wait` calls not answered yet.
+    waits: Vec<tasks::Wait>,
+    /// Whether the service listens for the bridges: without, no session is given one.
+    tools_listening: bool,
+    /// The tasks that need the user whose parents have been told so, until they no longer do.
+    needs_told: HashSet<Id>,
 }
 
 impl Service {
@@ -339,12 +351,16 @@ impl Service {
             waypipe_here: crate::remote::on_path("waypipe"),
             usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
+            waits: Vec::new(),
+            needs_told: HashSet::new(),
+            tools_listening: false,
         })
     }
 
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.restore_pc_jobs();
+        self.restore_tasks();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();
@@ -363,6 +379,10 @@ impl Service {
                 },
                 Some(event) = internal.recv() => self.internal(event),
                 _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => self.on_deadline(),
+            }
+            // Every change of a thread has the sidebar sent: a task may have ended with it.
+            if self.sidebar_dirty {
+                self.settle_tasks();
             }
             if std::mem::take(&mut self.sidebar_dirty) {
                 self.emit_sidebar();
@@ -450,7 +470,7 @@ impl Service {
             Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
             Internal::McpHello { token, reply } => {
-                let _ = reply.send(self.mcp_tokens.contains_key(&token));
+                let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
             }
             Internal::McpRoute { token, reply } => {
                 let _ = reply.send(self.tools_route(&token));
@@ -461,6 +481,7 @@ impl Service {
             Internal::McpAway { token, reply } => {
                 let _ = reply.send(self.machine_away(&token));
             }
+            Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
             Internal::Usage(file) => self.usage_read(file),
@@ -480,6 +501,7 @@ impl Service {
             self.note_deadline(),
             self.ask_deadline(),
             self.link_deadline(),
+            self.wait_deadline(),
         ]
             .into_iter()
             .flatten()
@@ -500,6 +522,8 @@ impl Service {
         self.give_up_asks(now);
         self.close_idle(now);
         self.close_unused_links(now);
+        // Waits that time out, and what a wait dropped unanswered leaves untold.
+        self.settle_tasks();
         self.show_newly_settled();
     }
 
@@ -766,19 +790,22 @@ impl Service {
         self.emit_settings();
     }
 
-    // ---- The `kapelle` tools, for sessions of projects on other machines
+    // ---- The `kapelle` tools: the task tools, and the tools of projects on other machines
 
-    /// Listens for the bridges Claude Code starts for the `kapelle` tools (`mcp`). Without them,
-    /// sessions of projects on other machines have no tools; the rest works.
-    fn listen_for_tools(&self) {
+    /// Listens for the bridges the agents start for the `kapelle` tools (`mcp`). Without them no
+    /// session is given the server, which an agent might fail to start without (Codex is told it is
+    /// required): sessions of projects on other machines have no tools at all, and no thread can
+    /// hand a task to another agent; the rest works.
+    fn listen_for_tools(&mut self) {
         let socket = self.paths.mcp_socket();
         match mcp::listen(&socket) {
             Ok(listener) => {
+                self.tools_listening = true;
                 tokio::spawn(mcp::serve(listener, self.internal.clone()));
             }
             Err(err) => {
                 log::error!("couldn't listen on {}: {err}", socket.display());
-                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools: {err}", socket.display()) });
+                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools and no thread can hand off a task: {err}", socket.display()) });
             }
         }
     }
@@ -802,11 +829,11 @@ impl Service {
     /// Where the tool calls of the session with `token` go: its thread's machine, in its
     /// project's folder there.
     fn tools_route(&mut self, token: &str) -> Result<mcp::Route, String> {
-        let thread = *self.mcp_tokens.get(token).ok_or("This Claude Code session has ended in Kapelle.")?;
+        let thread = *self.mcp_tokens.get(token).ok_or("This session has ended in Kapelle.")?;
         let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
         let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
         if !project.is_remote(self.store.machine()) {
-            return Err("This thread's project is on this computer; the kapelle tools are for projects on another machine.".into());
+            return Err("This thread's project is on this computer, where its agent's own tools work; of the kapelle tools, only the task tools are for it.".into());
         }
         let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());
         // It would wait for good.

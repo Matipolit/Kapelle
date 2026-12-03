@@ -11,7 +11,7 @@ async fn a_turn_and_a_second_one_on_the_same_conversation() {
     let (_, models) = adapter.describe().await.unwrap();
     assert!(!models.is_empty());
     let cwd = std::env::temp_dir();
-    let spec = SessionSpec { cwd, model: String::new(), options: Default::default(), permission_mode: PermissionMode::FullAccess, resume: None, fork: false, new_session: kapelle_core::model::Id::new(), remote: None, usage: None };
+    let spec = SessionSpec { cwd, model: String::new(), options: Default::default(), permission_mode: PermissionMode::FullAccess, resume: None, fork: false, new_session: kapelle_core::model::Id::new(), remote: None, usage: None, bridge: None, tasks: false };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let session = adapter.start(spec, tx).unwrap();
     for text in ["Run `echo kapelle` with your shell tool, then say done.", "What did the command print? One word."] {

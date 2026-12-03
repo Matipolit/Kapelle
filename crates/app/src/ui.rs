@@ -23,7 +23,7 @@ use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
-use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Stripe, UiState};
+use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, UiState};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -45,9 +45,6 @@ pub struct Start {
     /// Then send this message to it (`--send`, for measuring).
     pub send: Option<String>,
 }
-
-/// What assistant messages are headed with. One provider for now.
-const SPEAKER: &str = "Claude";
 
 // ---- The models' rows
 
@@ -950,7 +947,7 @@ impl Ui {
             open_file: RefCell::default(),
             send_first: RefCell::default(),
             opening: Cell::new(None),
-            view: RefCell::new(ChatView::new(SPEAKER)),
+            view: RefCell::new(ChatView::new("")),
             open: Cell::new(None),
             new_in: Cell::new(None),
             scratch: Cell::new(None),
@@ -995,6 +992,8 @@ impl Ui {
                     let mut view = *view;
                     let running = self.threads.borrow().iter().any(|known| known.thread.id == thread && known.turn_running);
                     view.set_running(running);
+                    // Its rows were built without the agents' names.
+                    view.set_speakers(self.speakers());
                     *self.view.borrow_mut() = view;
                     self.reset_chat();
                     if let Some(asked) = self.opening.take() {
@@ -1129,6 +1128,7 @@ impl Ui {
                 }
                 *self.providers.borrow_mut() = providers;
                 self.refresh_read_only();
+                self.refresh_speakers();
             }
             Event::Settings { settings } => {
                 {
@@ -1272,6 +1272,25 @@ impl Ui {
                 session.usage_changed();
             }
         }
+    }
+
+    /// What the open thread's agents are called, each over its own time; a
+    /// new thread's is the one picked for it.
+    fn speakers(&self) -> Speakers {
+        let providers = self.providers.borrow();
+        // One Kapelle doesn't have (an imported chat's) goes by its id.
+        let name = |provider: &str| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone());
+        let open = self.open.get();
+        match self.threads.borrow().iter().find(|view| Some(view.thread.id) == open) {
+            Some(view) => Speakers::of(&view.thread, name),
+            None => Speakers { until: Vec::new(), now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
+        }
+    }
+
+    /// Heads what the agents said with their names, as they are known now.
+    fn refresh_speakers(&self) {
+        let ops = self.view.borrow_mut().set_speakers(self.speakers());
+        self.apply(ops);
     }
 
     /// Whether the open thread can only be read: its provider isn't among
@@ -1527,6 +1546,7 @@ impl Ui {
         let running = known.as_ref().is_some_and(|view| view.turn_running);
         let ops = self.view.borrow_mut().set_running(running);
         self.apply(ops);
+        self.refresh_speakers();
         let context = known.as_ref().and_then(|view| view.thread.context).map_or((0, 0), |context| {
             (context.used.min(i32::MAX as u64) as i32, context.window.min(i32::MAX as u64) as i32)
         });
@@ -1591,7 +1611,7 @@ impl Ui {
         self.opening.set(Some(std::time::Instant::now()));
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
-        *self.view.borrow_mut() = ChatView::new(SPEAKER);
+        *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
         self.refresh_thread();
         self.refresh_background();
@@ -1604,7 +1624,7 @@ impl Ui {
         self.job_outputs.borrow_mut().clear();
         self.refresh_job_outputs();
         self.new_in.set(None);
-        *self.view.borrow_mut() = ChatView::new(SPEAKER);
+        *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
         self.refresh_thread();
         self.send(Command::CloseThread);
@@ -1946,7 +1966,7 @@ impl Default for Backend {
                     // Parsed here, on the service's thread, so that opening a
                     // long thread doesn't hold up the window.
                     Event::ThreadOpened { thread, items, queue } => {
-                        UiEvent::Opened { thread, view: Box::new(ChatView::open(SPEAKER, items, queue)) }
+                        UiEvent::Opened { thread, view: Box::new(ChatView::open("", items, queue)) }
                     }
                     Event::FileOpened { request, path, display, line, markdown, body } => {
                         let rows = match &body {
@@ -2661,7 +2681,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use kapelle_core::model::{PcJob, Thread, TitleSource};
+    use kapelle_core::model::{Item, ItemBody, PcJob, Thread, TitleSource};
 
     use super::*;
 
@@ -2866,6 +2886,7 @@ mod tests {
                 pc_calls: Vec::new(),
                 held: false,
                 switched: Vec::new(),
+                task: None,
             },
             state: ThreadState::Active,
             needs_user,
@@ -2997,6 +3018,7 @@ mod tests {
                 pc_calls: Vec::new(),
                 held: false,
                 switched: Vec::new(),
+                task: None,
             },
             state: ThreadState::Active,
             needs_user: false,
@@ -3025,8 +3047,22 @@ mod tests {
         ui.service_event(Event::Providers { providers: vec![claude_info.clone(), codex_info] });
         ui.open_thread(codex.thread.id);
         assert!(!ui.session.borrow().thread_read_only);
+        // What its agent said is headed with its name, not Claude's.
+        let said = Item {
+            id: Id::new(),
+            thread: codex.thread.id,
+            parent: None,
+            created_at: 1,
+            updated_at: 1,
+            body: ItemBody::AssistantMessage { text: "hi".into(), streaming: false },
+        };
+        ui.handle(UiEvent::Opened { thread: codex.thread.id, view: Box::new(ChatView::open("", vec![said], Vec::new())) });
+        let header = |ui: &Ui| ui.view.borrow().rows().iter().find(|row| row.kind == RowKind::Speaker).map(|row| row.text.clone());
+        assert_eq!(header(&ui).as_deref(), Some("Codex"));
         ui.service_event(Event::Providers { providers: vec![claude_info] });
         assert!(ui.session.borrow().thread_read_only);
+        // An agent Kapelle doesn't have goes by its id.
+        assert_eq!(header(&ui).as_deref(), Some("codex"));
         // Nothing is open: nothing to be read only.
         ui.open.set(None);
         ui.refresh_thread();

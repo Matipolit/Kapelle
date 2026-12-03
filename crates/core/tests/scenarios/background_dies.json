@@ -1,0 +1,7 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "assistant"}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a"}]}},
+  {"replay": "turns", "until": {"type": "result"}},
+  {"sleep_ms": 800}, {"exit": 1, "stderr": "boom"}
+]}

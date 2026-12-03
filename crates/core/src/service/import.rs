@@ -182,6 +182,7 @@ impl Service {
             pc_calls: Vec::new(),
             held: false,
             switched: Vec::new(),
+            task: None,
         };
         let unsaved = |err: crate::store::StoreError| format!("Kapelle couldn't save it: {err}");
         if new {

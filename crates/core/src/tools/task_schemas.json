@@ -1,0 +1,108 @@
+[
+ {
+  "name": "agents",
+  "description": "Lists the agents that can be given a task in this project, with their models and efforts, and this thread's own agent, model and effort. A task runs on its own in this project's folder, with this thread's agent or another one if you ask for it in delegate_task; call this to see which you can ask for.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "delegate_task",
+  "description": "Starts a task and returns its id and title at once. The task runs on its own in this project's folder, as a thread of its own, with this thread's agent, model and effort unless you name others (call agents to see which there are). Write the task as you would for someone who knows nothing of this conversation. Carry on with your own work meanwhile, and call task_wait when you need its result. When a task ends that you weren't waiting for in task_wait, you are told.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "description": "A short title for the task, a few words",
+     "type": "string"
+    },
+    "task": {
+     "description": "What the task is to do, in full: the task's agent sees nothing of this conversation",
+     "type": "string"
+    },
+    "agent": {
+     "description": "The agent to give it to, as agents names it; this thread's own when left out",
+     "type": "string"
+    },
+    "model": {
+     "description": "The agent's model, as agents names it; this thread's own or the agent's default when left out",
+     "type": "string"
+    },
+    "effort": {
+     "description": "The model's effort, as agents names it; this thread's own or the model's default when left out",
+     "type": "string"
+    }
+   },
+   "required": [
+    "title",
+    "task"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "task_status",
+  "description": "Tells how this thread's tasks are doing, without waiting: each one's state (running, needs the user, done, failed or stopped), its last tool, and for one that ended its result.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tasks": {
+     "description": "The tasks' ids, as delegate_task gave them; every task of this thread's when left out",
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "task_wait",
+  "description": "Waits until all the tasks named have ended, or until the timeout passes, and then tells the same as task_status. Use it when you need a task's result to go on; until then, carry on with your own work.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tasks": {
+     "description": "The tasks' ids, as delegate_task gave them",
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "timeout_seconds": {
+     "description": "How long to wait at most, in seconds; 30 minutes when left out",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1800
+    }
+   },
+   "required": [
+    "tasks"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "task_cancel",
+  "description": "Stops the tasks named. A task that has already ended stays as it is.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tasks": {
+     "description": "The tasks' ids, as delegate_task gave them",
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "tasks"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

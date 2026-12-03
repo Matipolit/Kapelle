@@ -10,9 +10,9 @@ use tokio::time::Instant;
 use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
 use super::{Internal, Service, handover};
-use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
+use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, Bridge, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState,
+    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
@@ -216,30 +216,12 @@ impl Service {
             return refuse(self, text, format!("{name} doesn't work in projects on another machine yet; pick a Claude model for this thread."));
         }
         let is_new = !self.threads.contains_key(&thread);
-        self.threads.entry(thread).or_insert_with(|| Thread {
-            id: thread,
-            project: project.id,
+        if is_new {
             // Named by what was written, before the images it shows.
-            title: first_line_title(if written.trim().is_empty() { &text } else { &written }),
-            title_source: TitleSource::FirstLine,
-            provider: model.provider.clone(),
-            session: None,
-            model: model.clone(),
-            permission_mode,
-            created_at: now,
-            last_activity_at: now,
-            settled_at: None,
-            unsettled_at: None,
-            context: None,
-            folder: None,
-            imported: None,
-            fork_session: false,
-            profile: if project.scratch { profile } else { None },
-            pc_jobs: Vec::new(),
-            pc_calls: Vec::new(),
-            held: false,
-            switched: Vec::new(),
-        });
+            let title = first_line_title(if written.trim().is_empty() { &text } else { &written });
+            let made = Thread { profile: if project.scratch { profile } else { None }, ..self.new_thread(thread, &project, title, model.clone(), permission_mode, now) };
+            self.threads.insert(thread, made);
+        }
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
         // Code filed the conversation.
@@ -290,6 +272,34 @@ impl Service {
         }
         if is_new {
             self.request_title(thread, text, false);
+        }
+    }
+
+    /// A thread of `project` as its first message makes it, before anything is stored.
+    pub(super) fn new_thread(&self, id: Id, project: &Project, title: String, model: ModelChoice, permission_mode: PermissionMode, now: Ts) -> Thread {
+        Thread {
+            id,
+            project: project.id,
+            title,
+            title_source: TitleSource::FirstLine,
+            provider: model.provider.clone(),
+            session: None,
+            model,
+            permission_mode,
+            created_at: now,
+            last_activity_at: now,
+            settled_at: None,
+            unsettled_at: None,
+            context: None,
+            folder: None,
+            imported: None,
+            fork_session: false,
+            profile: None,
+            pc_jobs: Vec::new(),
+            pc_calls: Vec::new(),
+            held: false,
+            switched: Vec::new(),
+            task: None,
         }
     }
 
@@ -415,6 +425,7 @@ impl Service {
         live.turn_running = true;
         live.failed = false;
         live.stopping = false;
+        self.task_started(thread);
         // A session that waits to start is handed the message when it does.
         if started {
             self.hand_over(thread, &outgoing, fresh);
@@ -457,8 +468,17 @@ impl Service {
     /// conversation if it has one, with the model, its options and the
     /// permission mode `picked`; the thread's if `None`. For a project on
     /// another machine, `prompt` says where it works and how; the plain one
-    /// if `None`.
+    /// if `None`. A session that doesn't start takes its token with it.
     pub(super) fn start_session(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
+        let started = self.start_process(thread, prompt, picked);
+        if started.is_err() {
+            self.drop_mcp_token(thread);
+        }
+        started
+    }
+
+    /// `start_session`, but for the token.
+    fn start_process(&mut self, thread: Id, prompt: Option<String>, picked: Option<(ModelChoice, PermissionMode)>) -> Result<(), AgentError> {
         let known = &self.threads[&thread];
         let adapter = self
             .adapter(&known.provider)
@@ -474,26 +494,28 @@ impl Service {
             new_session: Id::new(),
             remote: None,
             usage: self.usage_for_agents(),
+            bridge: None,
+            tasks: false,
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // Its folder isn't here: it works in a stand-in, and its tools are
-        // the `kapelle` ones, reached by a bridge that shows its token.
+        // the `kapelle` ones.
         let remote = self.remote_project(known.project);
         if let Some(project) = &remote {
-            spec.remote = Some(self.remote_session(thread, project, prompt)?);
+            spec.remote = Some(self.remote_session(project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);
         }
+        // The `kapelle` server, reached by a bridge that shows the session's token, for a session
+        // offered any of its tools.
+        let offer = self.offer(thread);
+        spec.tasks = offer.tasks;
+        if offer.pc || offer.tasks {
+            let token = self.mcp_token_for(thread);
+            spec.bridge = Some(Bridge::new(&self.bridge_program, &self.paths.mcp_socket(), &token));
+        }
         let (events, mut receiver) = unbounded_channel();
-        let handle = match adapter.start(spec, events) {
-            Ok(handle) => handle,
-            Err(err) => {
-                if remote.is_some() {
-                    self.drop_mcp_token(thread);
-                }
-                return Err(err);
-            }
-        };
+        let handle = adapter.start(spec, events)?;
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let internal = self.internal.clone();
@@ -609,9 +631,11 @@ impl Service {
                     session.active.insert(item.id, item.clone());
                 }
                 let stored = self.store.append_item(&item);
-                if matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. }) {
+                let asks = matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. });
+                if asks {
                     self.sidebar_dirty = true;
                 }
+                self.link_task_item(thread, item.id, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemAdded { item });
                 }
@@ -652,6 +676,7 @@ impl Service {
                     session.active.insert(item.id, item.clone());
                 }
                 let stored = self.store.update_item(&item);
+                self.link_task_item(thread, item.id, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemChanged { item });
                 }
@@ -691,6 +716,11 @@ impl Service {
     /// said if it didn't end well.
     fn finish_turn(&mut self, thread: Id, outcome: TurnOutcome) {
         let completed = outcome == TurnOutcome::Completed;
+        let end = match &outcome {
+            TurnOutcome::Completed => TaskEnd::Done,
+            TurnOutcome::Stopped => TaskEnd::Stopped,
+            TurnOutcome::Failed(_) => TaskEnd::Failed,
+        };
         self.settle_items(thread, completed);
         match outcome {
             TurnOutcome::Completed => {}
@@ -714,6 +744,7 @@ impl Service {
             self.check(stored);
         }
         self.sidebar_dirty = true;
+        self.task_ended(thread, end);
         if completed {
             self.send_next_queued(thread);
         } else {
@@ -801,11 +832,7 @@ impl Service {
     /// message. Another provider's model changes the thread's agent: the next
     /// message starts a session of it, given the thread's history.
     pub(super) fn set_thread_options(&mut self, thread: Id, model: ModelChoice, permission_mode: PermissionMode) {
-        // An agent without the mode picked (Codex has no Accept edits) asks instead.
-        let permission_mode = match self.adapter(&model.provider) {
-            Some(adapter) if !adapter.permission_modes().contains(&permission_mode) => PermissionMode::Ask,
-            _ => permission_mode,
-        };
+        let permission_mode = self.mode_of(&model.provider, permission_mode);
         let Some(known) = self.threads.get(&thread) else { return };
         if known.model == model && known.permission_mode == permission_mode {
             return;
@@ -832,6 +859,15 @@ impl Service {
             known.model = model;
             known.permission_mode = permission_mode;
         });
+    }
+
+    /// The permission mode `provider`'s agent works in when `picked` is: an agent without it
+    /// (Codex has no Accept edits) asks instead.
+    pub(super) fn mode_of(&self, provider: &str, picked: PermissionMode) -> PermissionMode {
+        match self.adapter(provider) {
+            Some(adapter) if !adapter.permission_modes().contains(&picked) => PermissionMode::Ask,
+            _ => picked,
+        }
     }
 
     /// What people call `provider`'s agent: `Claude`.

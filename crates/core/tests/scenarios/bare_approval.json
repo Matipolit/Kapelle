@@ -1,0 +1,7 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "control_request", "request_id": "r-agents", "request": {"subtype": "can_use_tool", "tool_name": "agents", "input": {}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-agents"}}},
+  {"replay": "turns", "until": {"type": "result"}}
+]}

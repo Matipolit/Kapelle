@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use serde_json::json;
 
 use crate::agent::{
-    Adapter, AgentError, AgentEvent, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TextRequest, usage_line,
+    Adapter, AgentError, AgentEvent, Bridge, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TASKS_PROMPT, TextRequest, usage_line,
 };
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
@@ -136,27 +136,37 @@ fn usage_settings(hook: &str) -> String {
     .to_string()
 }
 
+/// `--mcp-config` for the `kapelle` server. Claude Code adds it to the user's own servers.
+fn mcp_config(bridge: &Bridge) -> String {
+    let server = json!({"type": "stdio", "command": bridge.program.to_string_lossy(), "args": bridge.args});
+    json!({"mcpServers": {"kapelle": server}}).to_string()
+}
+
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
     if let Some(usage) = &spec.usage {
         args.extend(["--settings".into(), usage_settings(&usage.hook)]);
     }
-    match &spec.remote {
-        // Its tools are the `kapelle` ones; the user's own MCP servers stay.
-        Some(remote) => args.extend([
-            "--tools".into(),
-            remote.tools.clone(),
-            "--mcp-config".into(),
-            remote.mcp_config.clone(),
-            "--append-system-prompt".into(),
-            format!("{KAPELLE_PROMPT}\n\n{}", remote.prompt),
-        ]),
-        // Only here: elsewhere its file tools work on the other machine, where the path means nothing.
-        None => match &spec.usage {
-            Some(usage) => args.extend(["--append-system-prompt".into(), format!("{KAPELLE_PROMPT}\n\n{}", usage_line(&usage.file, true))]),
-            None => args.extend(["--append-system-prompt".into(), KAPELLE_PROMPT.into()]),
-        },
+    // Elsewhere, its file and shell tools are the `kapelle` ones: its own are left out.
+    if let Some(remote) = &spec.remote {
+        args.extend(["--tools".into(), remote.tools.clone()]);
     }
+    if let Some(bridge) = &spec.bridge {
+        args.extend(["--mcp-config".into(), mcp_config(bridge)]);
+    }
+    // Kapelle's prompt; then where a session elsewhere works, or where the usage is for one here
+    // (elsewhere its file tools work on the other machine, where the path means nothing); then the
+    // task tools. `remote::prompt` keeps the whole within one argument.
+    let mut prompt = vec![KAPELLE_PROMPT.to_string()];
+    match (&spec.remote, &spec.usage) {
+        (Some(remote), _) => prompt.push(remote.prompt.clone()),
+        (None, Some(usage)) => prompt.push(usage_line(&usage.file, true)),
+        (None, None) => {}
+    }
+    if spec.tasks {
+        prompt.push(TASKS_PROMPT.into());
+    }
+    args.extend(["--append-system-prompt".into(), prompt.join("\n\n")]);
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
     if let Some(effort) = spec.options.get("effort") {
@@ -175,15 +185,28 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     args
 }
 
-/// More environment for a session's process. A call of a `kapelle` tool may
-/// wait on the other machine for as long as a foreground command runs, and
-/// Read's cut there is an estimate of tokens that can pass Claude Code's own
-/// limit for MCP output.
-fn session_env(spec: &SessionSpec) -> Vec<(&'static str, &'static str)> {
-    match spec.remote {
-        Some(_) => vec![("MCP_TOOL_TIMEOUT", "3600000"), ("MAX_MCP_OUTPUT_TOKENS", "100000")],
-        None => Vec::new(),
+/// More environment for a session's process, `users_timeout` the user's own
+/// `MCP_TOOL_TIMEOUT` if they set one. A call of a `kapelle` tool may wait on
+/// the other machine for as long as a foreground command runs, or for a task
+/// for up to 30 minutes (`task_wait`), and Read's cut there is an estimate of
+/// tokens that can pass Claude Code's own limit for MCP output.
+fn session_env(spec: &SessionSpec, users_timeout: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut env = Vec::new();
+    if spec.bridge.is_some() {
+        env.push(("MCP_TOOL_TIMEOUT", tool_timeout(users_timeout)));
     }
+    if spec.remote.is_some() {
+        env.push(("MAX_MCP_OUTPUT_TOKENS", "100000".to_string()));
+    }
+    env
+}
+
+/// The `MCP_TOOL_TIMEOUT` of a session with the `kapelle` server: an hour, or
+/// the user's own if it is a longer number of milliseconds.
+fn tool_timeout(users: Option<&str>) -> String {
+    const HOUR: u64 = 3_600_000;
+    let users = users.and_then(|users| users.trim().parse::<u64>().ok());
+    users.map_or(HOUR, |users| users.max(HOUR)).to_string()
 }
 
 impl Adapter for ClaudeAdapter {
@@ -201,7 +224,8 @@ impl Adapter for ClaudeAdapter {
 
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
         let mut command = self.command();
-        command.args(session_args(&spec)).envs(session_env(&spec)).current_dir(&spec.cwd);
+        let users_timeout = std::env::var("MCP_TOOL_TIMEOUT").ok();
+        command.args(session_args(&spec)).envs(session_env(&spec, users_timeout.as_deref())).current_dir(&spec.cwd);
         let child = command.spawn().map_err(|err| self.start_error(err))?;
         let (commands, receiver) = unbounded_channel();
         tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces));
@@ -368,7 +392,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::agent::{UsageForAgents, remote};
+    use crate::agent::{Bridge, TASKS_PROMPT, UsageForAgents, remote};
     use crate::model::Id;
     use crate::remote::wire::{InstructionFile, MachineStatus};
 
@@ -383,6 +407,8 @@ mod tests {
             new_session: Id::new(),
             remote: None,
             usage: None,
+            bridge: None,
+            tasks: false,
         }
     }
 
@@ -434,10 +460,7 @@ Read them with the Read tool before starting."
             )
         );
 
-        let pc = SessionSpec {
-            remote: Some(remote::session(Path::new("/usr/bin/kapelle"), Path::new("/run/user/1000/kapelle/default/mcp.sock"), "t0k3n", prompt.clone())),
-            ..spec(None, false)
-        };
+        let pc = SessionSpec { remote: Some(remote::session(prompt.clone())), bridge: Some(bridge()), ..spec(None, false) };
         let args = session_args(&pc);
         assert_eq!(
             value_of(&args, "--tools"),
@@ -458,7 +481,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{prompt}"));
         // The user's own MCP servers stay.
         assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"), "{args:?}");
-        assert_eq!(session_env(&pc), [("MCP_TOOL_TIMEOUT", "3600000"), ("MAX_MCP_OUTPUT_TOKENS", "100000")]);
+        assert_eq!(session_env(&pc, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string()), ("MAX_MCP_OUTPUT_TOKENS", "100000".to_string())]);
 
         // A session on this computer is started as before.
         let local = spec(None, false);
@@ -471,7 +494,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
             .collect();
         let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
         assert_eq!(session_args(&local), expected);
-        assert!(session_env(&local).is_empty());
+        assert!(session_env(&local, None).is_empty());
     }
 
     fn usage() -> UsageForAgents {
@@ -498,10 +521,61 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn a_session_elsewhere_gets_the_hook_not_the_line() {
-        let remote = remote::session(Path::new("/usr/bin/kapelle"), Path::new("/run/k/mcp.sock"), "t0k3n", "Elsewhere.".into());
-        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote), ..spec(None, false) });
+        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote::session("Elsewhere.".into())), ..spec(None, false) });
         assert!(value_of(&args, "--settings").contains("--usage-hook"));
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere."));
+    }
+
+    fn bridge() -> Bridge {
+        Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/user/1000/kapelle/default/mcp.sock"), "t0k3n")
+    }
+
+    #[test]
+    fn a_session_with_the_bridge_is_given_the_kapelle_server() {
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, ..spec(None, false) });
+        let config: serde_json::Value = serde_json::from_str(value_of(&args, "--mcp-config")).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {"kapelle": {
+                "type": "stdio",
+                "command": "/usr/bin/kapelle",
+                "args": ["--mcp-bridge", "/run/user/1000/kapelle/default/mcp.sock", "t0k3n"],
+            }}})
+        );
+        assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{TASKS_PROMPT}"));
+        // Its own tools are all there, and the user's MCP servers stay.
+        assert!(!args.iter().any(|arg| arg == "--tools" || arg == "--strict-mcp-config"), "{args:?}");
+        // A task_wait may wait 30 minutes.
+        assert_eq!(session_env(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) }, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string())]);
+    }
+
+    #[test]
+    fn the_users_tool_timeout_stays_if_it_is_longer() {
+        assert_eq!(tool_timeout(None), "3600000");
+        assert_eq!(tool_timeout(Some("7200000")), "7200000");
+        // Shorter, or not a number of milliseconds: an hour.
+        for users in ["60000", "", "an hour", "-1", "1.5"] {
+            assert_eq!(tool_timeout(Some(users)), "3600000", "{users}");
+        }
+        let with_bridge = SessionSpec { bridge: Some(bridge()), ..spec(None, false) };
+        assert_eq!(session_env(&with_bridge, Some(" 7200000 ")), [("MCP_TOOL_TIMEOUT", "7200000".to_string())]);
+    }
+
+    #[test]
+    fn the_task_tools_are_said_last() {
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, usage: Some(usage()), ..spec(None, false) });
+        let line = usage_line(Path::new("/run/user/1000/claude-usage/usage.json"), true);
+        assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{line}\n\n{TASKS_PROMPT}"));
+        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(remote::session("Elsewhere.".into())), ..spec(None, false) };
+        assert_eq!(value_of(&session_args(&remote), "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere.\n\n{TASKS_PROMPT}"));
+        // Not offered them, it isn't told of them.
+        let task = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });
+        assert_eq!(value_of(&task, "--append-system-prompt"), KAPELLE_PROMPT);
+    }
+
+    #[test]
+    fn without_the_bridge_there_is_no_server() {
+        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--mcp-config"));
     }
 
     #[test]

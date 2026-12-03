@@ -129,6 +129,10 @@ impl Session {
             tokio::select! {
                 message = from_server.recv() => match message {
                     Some(FromServer::Notification { method, params }) => {
+                        if params["update"]["sessionUpdate"] == "tool_call" {
+                            let update = &params["update"];
+                            log::debug!("antigravity: tool call {} {} {}", update["name"], update["kind"], update["status"]);
+                        }
                         for event in self.translator.notification(&method, &params) {
                             self.send(event);
                         }
@@ -173,7 +177,10 @@ impl Session {
             self.server.respond_error(id, NOT_HANDLED, "Kapelle doesn't handle this request");
             return;
         }
-        if self.permission_mode == PermissionMode::FullAccess {
+        let call = &params["toolCall"];
+        log::debug!("antigravity: asked about {} {} {}", call["name"], call["kind"], call["status"]);
+        // A task tool never asks the user, in any mode.
+        if self.permission_mode == PermissionMode::FullAccess || self.translator.asks_for_task_tool(params) {
             let allow = wire::permission_option_id(params, true);
             self.server.respond(id, wire::permission_result(allow.as_deref()));
             return;
