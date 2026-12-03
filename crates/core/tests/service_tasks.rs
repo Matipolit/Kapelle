@@ -490,6 +490,27 @@ fn task_wait_returns_when_a_task_needs_the_user() {
 }
 
 #[test]
+fn task_wait_tells_once_that_a_task_needs_the_user() {
+    let h = Harness::new("approval");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Probe", "task": "write the probe" }));
+    let needs = format!("Task {task} \"Probe\" (Claude · default): needs the user. The user has been asked in its thread; wait again, or carry on.");
+    assert_eq!(text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()] }))), needs);
+    // Told once: the next wait waits for an end, or its timeout.
+    let started = std::time::Instant::now();
+    let text = text_of(&client.call(4, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 1 })));
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    assert_eq!(text, format!("Waited 1 s; still running: 1.\n{needs}"));
+    // The user answers; the task ends, and a wait gives its result.
+    let item = items_of(&h, task).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the task's approval");
+    h.send(Command::AnswerApproval { thread: task, item: item.id, allow: true });
+    let text = text_of(&client.call(5, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
+    assert!(text.starts_with(&format!("Task {task} \"Probe\" (Claude · default): done")), "{text}");
+}
+
+#[test]
 fn task_wait_on_an_ended_task_returns_at_once() {
     let h = Harness::new("turn");
     models_known(&h, 1);

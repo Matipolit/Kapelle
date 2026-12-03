@@ -173,7 +173,7 @@ impl Service {
     }
 
     /// What `task_status` answers `parent`: the report of each task named, or of all its tasks.
-    /// The parent has been told of those that ended.
+    /// The parent has been told of those that ended, and that those that need the user do.
     fn task_status(&mut self, parent: Id, input: &Value) -> Result<String, String> {
         let tasks = self.tasks_of(parent, named(input))?;
         if tasks.is_empty() {
@@ -183,7 +183,8 @@ impl Service {
     }
 
     /// What `task_wait` does for `parent`: holds `reply` until none of the tasks named, or of all
-    /// its tasks, is running, or until the timeout asked for, 30 minutes if none is.
+    /// its tasks, is running, until one needs the user and the parent hasn't been told so, or until
+    /// the timeout asked for, 30 minutes if none is.
     fn task_wait(&mut self, parent: Id, input: &Value, reply: oneshot::Sender<Result<String, String>>) {
         let asked = self.tasks_of(parent, named(input)).and_then(|tasks| {
             let seconds = match input.get("timeout_seconds").filter(|seconds| !seconds.is_null()) {
@@ -213,9 +214,13 @@ impl Service {
         self.waits.iter().map(|wait| wait.until).min()
     }
 
-    /// Answers each wait none of whose tasks is running any more, or whose time is up at `now`.
-    /// A wait no one listens for any more, or whose thread is gone, is dropped unanswered.
+    /// Answers each wait none of whose tasks is running any more, one of whose tasks needs the
+    /// user and its parent hasn't been told so, or whose time is up at `now`. A wait no one listens
+    /// for any more, or whose thread is gone, is dropped unanswered.
     fn answer_waits(&mut self, now: Instant) {
+        // A task that no longer needs the user is told of anew when it needs the user again.
+        let needs: Vec<Id> = self.needs_told.iter().copied().filter(|task| self.task_state(*task) == TaskState::NeedsUser).collect();
+        self.needs_told = needs.into_iter().collect();
         let mut at = 0;
         while at < self.waits.len() {
             let wait = &self.waits[at];
@@ -223,8 +228,11 @@ impl Service {
                 self.waits.remove(at);
                 continue;
             }
-            let running = wait.tasks.iter().filter(|task| self.task_state(**task) == TaskState::Running).count();
-            if running > 0 && now < wait.until {
+            let states: Vec<TaskState> = wait.tasks.iter().map(|task| self.task_state(*task)).collect();
+            let new_need = wait.tasks.iter().zip(&states).any(|(task, state)| *state == TaskState::NeedsUser && !self.needs_told.contains(task));
+            let going = states.iter().filter(|state| !state.ended()).count();
+            let timed_out = !new_need && going > 0;
+            if timed_out && now < wait.until {
                 at += 1;
                 continue;
             }
@@ -240,8 +248,8 @@ impl Service {
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            if running > 0 {
-                text = format!("Waited {} s; still running: {running}.\n{text}", wait.seconds);
+            if timed_out {
+                text = format!("Waited {} s; still running: {going}.\n{text}", wait.seconds);
             }
             if wait.reply.send(Ok(text)).is_ok() {
                 self.told(&wait.tasks);
@@ -294,16 +302,21 @@ impl Service {
             .collect()
     }
 
-    /// The reports of `tasks`, one after the other. The parent has been told of those that ended.
+    /// The reports of `tasks`, one after the other. The parent has been told of those that ended,
+    /// and that those that need the user do.
     fn reports(&mut self, tasks: &[Id]) -> String {
         let reports: Vec<String> = tasks.iter().map(|task| self.task_report(*task)).collect();
         self.told(tasks);
         reports.join("\n\n")
     }
 
-    /// The parent has been told of those of `tasks` that ended.
+    /// The parent has been told of those of `tasks` that ended, and that those that need the
+    /// user do.
     fn told(&mut self, tasks: &[Id]) {
         for &task in tasks {
+            if self.task_state(task) == TaskState::NeedsUser {
+                self.needs_told.insert(task);
+            }
             let untold = self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| !link.told);
             if untold && self.task_state(task).ended() {
                 self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));

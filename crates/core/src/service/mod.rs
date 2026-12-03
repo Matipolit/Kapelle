@@ -9,7 +9,7 @@
 //! none.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -277,6 +277,8 @@ pub(crate) struct Service {
     usage: usage::Usage,
     /// The `task_wait` calls not answered yet.
     waits: Vec<tasks::Wait>,
+    /// The tasks that need the user whose parents have been told so, until they no longer do.
+    needs_told: HashSet<Id>,
 }
 
 impl Service {
@@ -348,6 +350,7 @@ impl Service {
             usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
             waits: Vec::new(),
+            needs_told: HashSet::new(),
         })
     }
 
