@@ -291,13 +291,12 @@ fn task_status_reports_the_result() {
     let codex = delegate(&mut client, 3, json!({ "title": "Read files", "task": "read the files", "agent": "codex" }));
     assert_eq!(ended(&h, claude).task.unwrap().ended, Some(TaskEnd::Done));
     assert_eq!(ended(&h, codex).task.unwrap().ended, Some(TaskEnd::Done));
-    // The parent is told of both in notes; it can still ask.
+    // The parent is told of both in notes (task_status_tells_the_parent: when it isn't); it can still ask.
     let mut client = told_by_notes(&h, parent, &[claude, codex]);
     // Claude's said what turn.json has it say, and used no tool.
     let text = text_of(&client.call(4, "task_status", json!({ "tasks": [claude.to_string()] })));
     let said = format!("Task {claude} \"Count files\" (Claude · default): done\nResult:\none");
     assert_eq!(text, said);
-    assert!(h.wait_thread(claude, |view| view.thread.task.as_ref().is_some_and(|link| link.told)).thread.task.unwrap().told);
     // Codex's used tools: the line names the last; its result is its last message.
     let items = items_of(&h, codex);
     let tool = items.iter().rev().find_map(|item| match &item.body {
@@ -313,7 +312,6 @@ fn task_status_reports_the_result() {
     // Every task of the thread's when none is named, in the order they were given.
     let text = text_of(&client.call(5, "task_status", json!({})));
     assert_eq!(text, format!("{said}\n\n{codex_said}"));
-    h.wait_thread(codex, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
 }
 
 #[test]
@@ -493,21 +491,53 @@ fn a_task_with_background_work_left_hasnt_ended() {
 }
 
 #[test]
-fn a_process_that_dies_after_its_turn_leaves_how_the_turn_ended() {
-    // Its turn completes with a subagent still running; then the process dies.
+fn a_task_has_ended_when_its_process_dies_after_its_turn() {
+    // Its turn completes with a subagent still running; 800 ms later the process dies. Nothing
+    // records an end then: the turn's stays, and the task has ended because it no longer works.
     let h = Harness::new("background_dies");
     models_known(&h, 1);
     let parent = thread_in(&h, h.project());
     h.wait_thread(parent, |view| view.failed);
     let mut client = connect(&h, parent);
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    // Its turn's end is recorded; it still works.
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Done));
+    let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert_eq!(text, format!("Task {task} \"Count files\" (Claude · default): running"));
+    // A wait is answered when the process dies, not at its timeout.
     let started = std::time::Instant::now();
-    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let text = text_of(&client.call(4, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(text, format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none"));
     // The thread says its process died; the task's end stays as its turn ended.
     let view = h.wait_thread(task, |view| view.failed);
     assert_eq!(view.thread.task.unwrap().ended, Some(TaskEnd::Done));
+}
+
+#[test]
+fn task_status_tells_the_parent() {
+    // A wait on both tasks keeps the one that ends from being told of in a note.
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    let claude = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
+    let codex = delegate(&mut client, 3, json!({ "title": "Read files", "task": "read the files", "agent": "codex" }));
+    client.write(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "task_wait", "arguments": { "tasks": [claude.to_string(), codex.to_string()] } } }));
+    assert_eq!(ended(&h, claude).task.unwrap().ended, Some(TaskEnd::Done));
+    h.settle(Duration::from_millis(300));
+    assert!(!h.thread(claude).task.unwrap().told);
+    let mut asking = connect(&h, parent);
+    let text = text_of(&asking.call(2, "task_status", json!({ "tasks": [claude.to_string()] })));
+    assert_eq!(text, format!("Task {claude} \"Count files\" (Claude · default): done\nResult:\none"));
+    h.wait_thread(claude, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+    // The other is cancelled: the wait is answered, and no note was sent.
+    text_of(&asking.call(3, "task_cancel", json!({ "tasks": [codex.to_string()] })));
+    let answer = client.read();
+    assert!(text_of(&answer["result"]).contains(&format!("Task {codex} \"Read files\" (Codex · gpt-6.2-sol): stopped")), "{answer}");
+    h.wait_thread(codex, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
+    let (items, queue) = opened(&h, parent);
+    assert_eq!((notes(&items), queue), (Vec::new(), Vec::new()));
 }
 
 /// The items and the queue of `thread`, as opening it shows them.
