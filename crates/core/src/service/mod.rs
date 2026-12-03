@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
@@ -41,6 +42,7 @@ mod queue;
 mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
+mod tasks;
 pub mod titles;
 mod turns;
 mod usage;
@@ -202,14 +204,18 @@ pub(crate) enum Internal {
     Link { link: u64, event: LinkEvent },
     /// A machine answered a call; `None`: the call was given up.
     Answered { call: CallId, outcome: Option<Outcome> },
-    /// A bridge's connection showed `token`: whether it is a session's.
-    McpHello { token: String, reply: oneshot::Sender<bool> },
+    /// A bridge's connection showed `token`: the tools its session is offered; `None`: no session
+    /// has the token.
+    McpHello { token: String, reply: oneshot::Sender<Option<mcp::Offer>> },
     /// Where the `kapelle` tool calls of the session with `token` go, or why they can't.
     McpRoute { token: String, reply: oneshot::Sender<Result<mcp::Route, String>> },
     /// `Handle::mcp_token`.
     McpToken { thread: Id, reply: oneshot::Sender<String> },
     /// The name of the machine the session with `token` works on, if it is away.
     McpAway { token: String, reply: oneshot::Sender<Option<String>> },
+    /// A call of the task tool `name` by the session with `token`: the text it answers, or an
+    /// error's.
+    TaskTool { token: String, name: String, input: Value, reply: oneshot::Sender<Result<String, String>> },
     /// A `kapelle` tool call of `thread`'s was sent to its machine.
     ToolCallStarted { thread: Id, call: CallId, name: String },
     /// It ended: `outcome` is the machine's answer (`None`: the call was given up), and `delivered`
@@ -450,7 +456,7 @@ impl Service {
             Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
             Internal::McpHello { token, reply } => {
-                let _ = reply.send(self.mcp_tokens.contains_key(&token));
+                let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
             }
             Internal::McpRoute { token, reply } => {
                 let _ = reply.send(self.tools_route(&token));
@@ -461,6 +467,7 @@ impl Service {
             Internal::McpAway { token, reply } => {
                 let _ = reply.send(self.machine_away(&token));
             }
+            Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
             Internal::Usage(file) => self.usage_read(file),
