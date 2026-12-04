@@ -226,6 +226,12 @@ impl Adapter for CodexAdapter {
         true
     }
 
+    /// It is told to approve the `kapelle` tools itself (`default_tools_approval_mode`): it can't
+    /// say which of them it would ask about.
+    fn asks_about_tools(&self) -> bool {
+        false
+    }
+
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         if spec.remote.is_none() {
