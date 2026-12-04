@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
-use kapelle_core::model::{Id, ItemBody, PermissionMode};
+use kapelle_core::model::{Id, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
 use remote_common::{Gate, MACHINE, Pc, Swap};
 use serde_json::{Value, json};
@@ -103,6 +103,25 @@ fn pc_session_starts_after_context() {
     assert!(has_pair(&argvs[0], "--tools", "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger"));
     assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "3600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
     assert_eq!(user_texts(&h.log()), ["Build it."]);
+}
+
+#[test]
+fn an_antigravity_thread_on_the_pc_is_started_with_the_stand_ins_hook() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config_and_antigravity("turn", config(), pc.dialer(), "/nonexistent/agy".into());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    let model = ModelChoice { provider: "antigravity".into(), model: "gemini-4-neon".into(), options: Default::default() };
+    h.send(Command::Send { thread, project, text: "Build it.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    // Taken, not refused: its start fails only for want of agy here, once the hook is in place.
+    let failed = h.wait(|e| added(e, |body| matches!(body, ItemBody::Error { .. })));
+    let Event::ItemAdded { item } = failed else { unreachable!() };
+    let ItemBody::Error { message } = item.body else { unreachable!() };
+    assert!(message.starts_with("Couldn't start Antigravity: Kapelle looked for `/nonexistent/agy` and didn't find it."), "{message}");
+    assert!(!h.history().iter().any(|e| matches!(e, Event::SendFailed { .. })));
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(h.stand_in(project).join(".agents/hooks.json")).unwrap()).unwrap();
+    assert_eq!(hooks, json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "'/usr/bin/kapelle' --agy-hook", "timeout": 10}]}]}}));
 }
 
 #[test]

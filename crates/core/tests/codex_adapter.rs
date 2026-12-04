@@ -292,7 +292,7 @@ async fn an_unknown_request_is_refused_with_an_error() {
 
 /// A session in a project on another machine.
 fn pc_spec(cwd: &Path) -> SessionSpec {
-    let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into() };
+    let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
     SessionSpec { remote: Some(remote), ..spec(cwd) }
 }
 

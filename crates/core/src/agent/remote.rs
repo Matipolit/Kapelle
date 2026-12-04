@@ -32,9 +32,9 @@ const MAX_APPENDED: usize = 120_000;
 const OTHER_PROMPTS: usize = KAPELLE_PROMPT.len() + 2 + TASKS_PROMPT.len() + 2;
 
 /// The session, its tools reached through the bridge (`SessionSpec::bridge`); `prompt` is
-/// `prompt` or `fallback_prompt`.
-pub fn session(prompt: String) -> RemoteSession {
-    RemoteSession { tools: TOOLS.into(), prompt }
+/// `prompt` or `fallback_prompt`, `hook` Antigravity's hook command (`antigravity::hook::command`).
+pub fn session(prompt: String, hook: String) -> RemoteSession {
+    RemoteSession { tools: TOOLS.into(), prompt, hook }
 }
 
 /// Where the session works: the folder `dir` on `machine`. `status` is what

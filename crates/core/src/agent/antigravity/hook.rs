@@ -1,9 +1,34 @@
 //! `kapelle --agy-hook`: the `PreToolUse` hook Antigravity runs in the stand-in folder of a
 //! project on another machine. agy's own tools would work on this computer, in the stand-in, so
 //! every one of them is denied, with the reason naming the `kapelle` tools that reach the project;
-//! MCP tools go on to agy's usual permission request. Pure, but for reading stdin.
+//! MCP tools go on to agy's usual permission request. Pure, but for reading stdin, and for
+//! `install`, which writes the hook into the stand-in.
+
+use std::path::Path;
 
 use serde_json::{Value, json};
+
+use crate::agent::AgentError;
+
+/// The hook's shell command, which agy runs with `sh -c`: `program --agy-hook`, the program's path
+/// quoted for the shell.
+pub fn command(program: &Path) -> String {
+    format!("'{}' --agy-hook", program.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// agy's `.agents/hooks.json` for a stand-in: `command` before every tool call.
+pub fn hooks_file(command: &str) -> Value {
+    json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 10}]}]}})
+}
+
+/// Writes the hooks of `command` into the stand-in `folder` (`.agents/hooks.json`), over whatever
+/// is there: the stand-in is Kapelle's, and a hook edited away there would let agy's own tools work
+/// on this computer.
+pub fn install(folder: &Path, command: &str) -> Result<(), AgentError> {
+    let file = folder.join(".agents").join("hooks.json");
+    let written = std::fs::create_dir_all(folder.join(".agents")).and_then(|()| std::fs::write(&file, hooks_file(command).to_string()));
+    written.map_err(|err| AgentError(format!("Kapelle couldn't write {}: {err}", file.display())))
+}
 
 /// What the hook answers a call it denies: the same for every call, as the hook doesn't know the
 /// machine's name.
@@ -66,6 +91,40 @@ mod tests {
         assert!(DENY_REASON.contains("stand-in"), "{DENY_REASON}");
         assert!(DENY_REASON.contains("another machine"), "{DENY_REASON}");
         assert!(DENY_REASON.contains("every file and command"), "{DENY_REASON}");
+    }
+
+    #[test]
+    fn the_command_quotes_the_program_for_the_shell() {
+        assert_eq!(command(Path::new("/usr/bin/kapelle")), "'/usr/bin/kapelle' --agy-hook");
+        assert_eq!(command(Path::new("/opt/my apps/it's/kapelle")), r"'/opt/my apps/it'\''s/kapelle' --agy-hook");
+        // As agy runs it: `sh -c`, the path whole.
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("my apps").join("it's");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\necho \"ran with $1\"\n").unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let ran = std::process::Command::new("sh").arg("-c").arg(command(&program)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "ran with --agy-hook\n", "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    fn the_hooks_file_runs_the_hook_before_every_tool() {
+        let want = json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "'/usr/bin/kapelle' --agy-hook", "timeout": 10}]}]}});
+        assert_eq!(hooks_file("'/usr/bin/kapelle' --agy-hook"), want);
+    }
+
+    #[test]
+    fn install_writes_the_stand_ins_hooks_over_any_there() {
+        let stand_in = tempfile::tempdir().unwrap();
+        let file = stand_in.path().join(".agents/hooks.json");
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        install(stand_in.path(), "'/usr/bin/kapelle' --agy-hook").unwrap();
+        assert_eq!(read(), hooks_file("'/usr/bin/kapelle' --agy-hook"));
+        // One edited, or left by another Kapelle, longer than ours: replaced whole.
+        let old = json!({"mine": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "true", "timeout": 30}]}]}, "padding": "x".repeat(500)});
+        std::fs::write(&file, old.to_string()).unwrap();
+        install(stand_in.path(), "'/opt/kapelle' --agy-hook").unwrap();
+        assert_eq!(read(), hooks_file("'/opt/kapelle' --agy-hook"));
     }
 
     #[test]

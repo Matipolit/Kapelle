@@ -109,6 +109,9 @@ pub struct RemoteSession {
     /// Said after Kapelle's own prompt: where it works, and the project's
     /// instructions.
     pub prompt: String,
+    /// The shell command of the hook that keeps the agent's own tools off the stand-in, for an
+    /// agent whose own tools only a hook keeps off (Antigravity's `PreToolUse`): `'kapelle' --agy-hook`.
+    pub hook: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

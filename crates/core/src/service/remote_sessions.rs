@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
+use crate::agent::antigravity::hook as agy_hook;
 use crate::agent::claude::wire::approval_summary;
 use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_kapelle_task_tool, remote};
 use crate::model::{ApprovalState, Id, ItemBody, ModelChoice, PermissionMode, Project};
@@ -124,7 +125,8 @@ impl Service {
 
     /// The session of a thread of `project` on another machine, with its folder here made;
     /// `prompt` is said after Kapelle's own. Every start through `begin_session` gives one;
-    /// without, it is the first paragraph alone.
+    /// without, it is the first paragraph alone. Antigravity's hook is Kapelle itself, the program
+    /// the bridge runs; its adapter writes the hook into the folder, in agy's own format.
     pub(super) fn remote_session(&self, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
         let stand_in = self.paths.stand_in(project.id);
         std::fs::create_dir_all(&stand_in).map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", stand_in.display())))?;
@@ -132,7 +134,7 @@ impl Service {
             let machine = self.machine_name(project.machine);
             remote::prompt(&machine, &project.path.to_string_lossy(), self.machine_status(&machine), &[])
         });
-        Ok(remote::session(prompt))
+        Ok(remote::session(prompt, agy_hook::command(&self.bridge_program)))
     }
 
     /// The machine answered, or not, what `thread`'s project's instructions are.
