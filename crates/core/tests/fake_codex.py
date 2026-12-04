@@ -31,8 +31,9 @@ request named, or a new "turn-<n>" for each turn/start). Replayed lines get them
 recording's thread and turn ids. Unknown methods are answered -32601.
 
 Started as `codex debug models` it prints the scenario's "debug_models" (any
-JSON; a catalog of two models with `apply_patch_tool_type` if there is none)
-and ends, as the real one prints its model catalog.
+JSON; a catalog of two models with `apply_patch_tool_type` if there is none),
+or the file $FAKE_CODEX_MODELS names if set, and ends, as the real one prints
+its model catalog.
 
 With $FAKE_CODEX_LOG set it appends JSON lines there: {"argv", "cwd"} at the
 start, {"in": <the line, parsed>} for each line read, {"eof": true} when
@@ -182,7 +183,11 @@ def main():
         loaded = json.load(scenario)
     if sys.argv[1:3] == ["debug", "models"]:
         log({"debug": sys.argv[1:]})
-        print(json.dumps(loaded.get("debug_models", CATALOG)))
+        if os.environ.get("FAKE_CODEX_MODELS"):
+            with open(os.environ["FAKE_CODEX_MODELS"]) as models:
+                print(models.read())
+        else:
+            print(json.dumps(loaded.get("debug_models", CATALOG)))
         return
     log({"argv": sys.argv[1:], "cwd": os.getcwd()})
     rules = loaded["on"]

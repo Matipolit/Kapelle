@@ -38,9 +38,9 @@ pub struct CodexAdapter {
     version: String,
     /// The shared process, once started.
     server: Arc<Mutex<Option<Server>>>,
-    /// The shared process for projects on another machine, once started; held while it starts,
-    /// as its catalog is written first.
-    pc_server: Arc<tokio::sync::Mutex<Option<Server>>>,
+    /// The shared process for projects on another machine, once started, and the models of the
+    /// catalog it was started with; held while it starts, as its catalog is written first.
+    pc_server: Arc<tokio::sync::Mutex<Option<(Server, Vec<String>)>>>,
     /// Where that process's model catalog is written.
     catalog: PathBuf,
     /// Codex's limits, as its process last said them; they outlive the process.
@@ -120,18 +120,41 @@ impl CodexAdapter {
         Ok(server)
     }
 
-    /// The shared process for projects on another machine: as `server`'s, but started with a model
-    /// catalog that leaves `apply_patch` out, written first from `codex debug models`. A thread's
-    /// `config` can switch off Codex's other tools of this computer, but not that one.
-    pub async fn pc_server(&self) -> Result<Server, AgentError> {
+    /// The shared process for projects on another machine, for a thread with `model`: as
+    /// `server`'s, but started with a model catalog that leaves `apply_patch` out, written first
+    /// from `codex debug models`. A thread's `config` can switch off Codex's other tools of this
+    /// computer, but not that one.
+    ///
+    /// A model missing from the running process's catalog would run there on Codex's fallback
+    /// metadata, with `apply_patch`: Codex is asked for its catalog again, and if it lists the
+    /// model now, the process is started anew with it, or, while threads are on the running one,
+    /// the thread is refused until they have ended. A model it still doesn't list goes on the
+    /// running process, as a new one wouldn't know it either.
+    pub async fn pc_server(&self, model: &str) -> Result<Server, AgentError> {
         let mut shared = self.pc_server.lock().await;
-        if let Some(server) = shared.as_ref().filter(|server| server.is_alive()) {
+        let running = shared.as_ref().filter(|(server, _)| server.is_alive()).cloned();
+        if let Some((server, models)) = &running
+            && (model.is_empty() || models.iter().any(|known| known == model))
+        {
             return Ok(server.clone());
         }
-        self.write_catalog().await?;
+        let catalog = self.list_catalog().await?;
+        let models: Vec<String> = catalog["models"].as_array().into_iter().flatten().filter_map(|listed| listed["slug"].as_str()).map(String::from).collect();
+        if let Some((server, _)) = running {
+            if !models.iter().any(|listed| listed == model) {
+                return Ok(server);
+            }
+            if server.is_busy() {
+                return Err(AgentError(format!(
+                    "Codex can't start a thread with `{model}` in a project on another machine yet: Codex's process for those projects was started before it listed that model, \
+and other Codex threads on another machine are on it. Kapelle will pick the model up once they have ended."
+                )));
+            }
+        }
+        self.write_catalog(&catalog)?;
         // The value is TOML: the path as a string, which JSON's quoting is for any path.
         let server = self.spawn(&["-c".into(), format!("model_catalog_json={}", json!(self.catalog.to_string_lossy()))])?;
-        *shared = Some(server.clone());
+        *shared = Some((server.clone(), models));
         Ok(server)
     }
 
@@ -145,9 +168,9 @@ impl CodexAdapter {
         Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces, self.limits.clone()).map_err(|err| self.start_error(err))
     }
 
-    /// Codex's model catalog without `apply_patch`, written to `catalog`; given as long as the
-    /// process is to answer when it starts.
-    async fn write_catalog(&self) -> Result<(), AgentError> {
+    /// Codex's model catalog without `apply_patch`, from `codex debug models`; given as long as
+    /// the process is to answer when it starts.
+    async fn list_catalog(&self) -> Result<Value, AgentError> {
         let mut command = Command::new(&self.program);
         command.args(["debug", "models"]).envs(self.env.iter().map(|(key, value)| (key, value))).stdin(std::process::Stdio::null()).kill_on_drop(true);
         if let Ok(folder) = self.scratch_folder() {
@@ -167,13 +190,18 @@ impl CodexAdapter {
 so Kapelle can't take its `apply_patch` tool away ({why})."
             ))
         })?;
+        Ok(catalog)
+    }
+
+    /// `catalog` written to `catalog`.
+    fn write_catalog(&self, catalog: &Value) -> Result<(), AgentError> {
         let unwritten = |err: std::io::Error| AgentError(format!("Kapelle couldn't write Codex's model catalog to {}: {err}", self.catalog.display()));
         if let Some(folder) = self.catalog.parent() {
             std::fs::create_dir_all(folder).map_err(unwritten)?;
         }
         // Written aside and moved in place: a process starting meanwhile never reads half of it.
         let aside = self.catalog.with_extension(format!("json.{}", std::process::id()));
-        std::fs::write(&aside, serde_json::to_vec(&catalog).expect("JSON")).map_err(unwritten)?;
+        std::fs::write(&aside, serde_json::to_vec(catalog).expect("JSON")).map_err(unwritten)?;
         std::fs::rename(&aside, &self.catalog).map_err(unwritten)?;
         Ok(())
     }
@@ -243,7 +271,7 @@ impl Adapter for CodexAdapter {
         // wait meanwhile, and a process that can't be had ends the session, saying why.
         let adapter = self.clone();
         tokio::spawn(async move {
-            match adapter.pc_server().await {
+            match adapter.pc_server(&spec.model).await {
                 Ok(server) => session::spawn(server, spec, receiver, events, adapter.graces),
                 Err(err) => {
                     let _ = events.send(AgentEvent::Exited { detail: err.0 });
