@@ -179,8 +179,8 @@ impl Session {
         }
         let call = &params["toolCall"];
         log::debug!("antigravity: asked about {} {} {}", call["name"], call["kind"], call["status"]);
-        // A task tool never asks the user, in any mode.
-        if self.permission_mode == PermissionMode::FullAccess || self.translator.asks_for_task_tool(params) {
+        // A task tool never asks the user, in any mode; nothing does in Full access.
+        if self.translator.allows_at_once(self.permission_mode, params) {
             let allow = wire::permission_option_id(params, true);
             self.server.respond(id, wire::permission_result(allow.as_deref()));
             return;

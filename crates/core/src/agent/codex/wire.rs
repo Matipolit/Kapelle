@@ -727,7 +727,7 @@ mod tests {
     #[test]
     fn thread_params_for_a_project_on_another_machine() {
         let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
-        let remote = crate::agent::RemoteSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into() };
+        let remote = crate::agent::RemoteSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
         let pc = SessionSpec { cwd: "/stand-in".into(), remote: Some(remote), bridge: Some(bridge), usage: Some(usage), tasks: true, ..spec(None, false, None) };
         let params = thread_params(&pc);

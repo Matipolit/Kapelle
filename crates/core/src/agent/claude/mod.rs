@@ -460,7 +460,7 @@ Read them with the Read tool before starting."
             )
         );
 
-        let pc = SessionSpec { remote: Some(remote::session(prompt.clone())), bridge: Some(bridge()), ..spec(None, false) };
+        let pc = SessionSpec { remote: Some(remote::session(prompt.clone(), String::new())), bridge: Some(bridge()), ..spec(None, false) };
         let args = session_args(&pc);
         assert_eq!(
             value_of(&args, "--tools"),
@@ -521,7 +521,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn a_session_elsewhere_gets_the_hook_not_the_line() {
-        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote::session("Elsewhere.".into())), ..spec(None, false) });
+        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) });
         assert!(value_of(&args, "--settings").contains("--usage-hook"));
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere."));
     }
@@ -566,7 +566,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, usage: Some(usage()), ..spec(None, false) });
         let line = usage_line(Path::new("/run/user/1000/claude-usage/usage.json"), true);
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{line}\n\n{TASKS_PROMPT}"));
-        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(remote::session("Elsewhere.".into())), ..spec(None, false) };
+        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
         assert_eq!(value_of(&session_args(&remote), "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere.\n\n{TASKS_PROMPT}"));
         // Not offered them, it isn't told of them.
         let task = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });
