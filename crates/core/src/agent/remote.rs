@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::claude::KAPELLE_PROMPT;
 use super::{RemoteSession, TASKS_PROMPT};
-use crate::model::PermissionMode;
+use crate::model::{PermissionMode, ToolKind};
 use crate::remote::wire::{InstructionFile, MachineStatus};
 use crate::tools::resolve;
 
@@ -161,6 +161,62 @@ fn inside(dir: &str, path: &str) -> bool {
     }
     let dir = resolve(Path::new("/"), dir);
     resolve(&dir, path).starts_with(&dir)
+}
+
+/// What a call of one of the nine tools of another machine (`Read`, as the `kapelle` server names
+/// it, bare) shows as, whichever agent made it: as Claude Code's own tool of that name, by the file,
+/// pattern or command's first line it is about, or by the tool's name when that's empty.
+pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
+    let field = |key: &str| input[key].as_str().unwrap_or("");
+    let (kind, title) = match tool {
+        "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
+        "JobOutput" | "JobStop" => (ToolKind::Command, field("job_id")),
+        "Jobs" => (ToolKind::Command, "jobs"),
+        "Read" => (ToolKind::FileRead, field("file_path")),
+        "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
+        "Grep" | "Glob" => (ToolKind::Search, field("pattern")),
+        _ => (ToolKind::Other, ""),
+    };
+    let title = title.trim();
+    (kind, if title.is_empty() { tool.to_string() } else { title.to_string() })
+}
+
+/// What a file change of the `kapelle` tools changes, as far as its input says: no agent reports a
+/// patch for an MCP tool's call.
+pub enum Change {
+    /// Lines added and removed.
+    Edit(u32, u32),
+    /// The lines written.
+    Write(u32),
+}
+
+impl Change {
+    /// For a call of `tool` (bare, as [`row`] takes it) that changes a file, what it changes. All
+    /// occurrences replaced: not known how many.
+    pub fn of(tool: &str, input: &Value) -> Option<Change> {
+        match tool {
+            "Edit" if input["replace_all"].as_bool() != Some(true) => {
+                let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+                let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+                // The lines at either end that it kept as they were aren't changes.
+                let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+                let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+                Some(Change::Edit((new.len() - start - end) as u32, (old.len() - start - end) as u32))
+            }
+            "Write" => Some(Change::Write(input["content"].as_str()?.lines().count() as u32)),
+            _ => None,
+        }
+    }
+
+    /// Lines added and removed, once the call succeeded with `output`. A file written over had
+    /// lines that aren't known here.
+    pub fn counts(&self, output: &str) -> (Option<u32>, Option<u32>) {
+        match *self {
+            Change::Edit(added, removed) => (Some(added), Some(removed)),
+            Change::Write(lines) if output.starts_with("File created successfully") => (Some(lines), Some(0)),
+            Change::Write(_) => (None, None),
+        }
+    }
 }
 
 #[cfg(test)]

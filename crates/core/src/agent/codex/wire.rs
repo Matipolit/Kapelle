@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
+use crate::agent::remote::{self, Change};
 use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TextRequest, TurnOutcome, is_task_tool};
+use crate::mcp::is_pc_tool;
 use crate::usage::Limit;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
@@ -486,17 +488,36 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
                 None => result_text(&item["result"]["content"]),
             };
             let title = format!("{}.{}", text("server"), text("tool"));
+            let arguments = &item["arguments"];
             // Codex names the tool bare, by its server: only the `kapelle` server's are the task
-            // tools. A task handed to another agent shows as a subagent, by its title.
-            let (kind, title) = match (item["server"].as_str(), item["tool"].as_str()) {
+            // tools and those of another machine. A task handed to another agent shows as a
+            // subagent, by its title; a call on another machine as Claude's would.
+            let (kind, title, change) = match (item["server"].as_str(), item["tool"].as_str()) {
                 (Some("kapelle"), Some("delegate_task")) => {
-                    let named = item["arguments"]["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
-                    (ToolKind::Subagent, named.map_or(title, String::from))
+                    let named = arguments["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
+                    (ToolKind::Subagent, named.map_or(title, String::from), None)
                 }
-                (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string()),
-                _ => (ToolKind::Other, title),
+                (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string(), None),
+                (Some("kapelle"), Some(tool)) if is_pc_tool(tool) => {
+                    let (kind, title) = remote::row(tool, arguments);
+                    (kind, title, Change::of(tool, arguments))
+                }
+                _ => (ToolKind::Other, title, None),
             };
-            call(kind, title, pretty(&item["arguments"]), output, status(item, done))
+            let status = status(item, done);
+            let (added, removed) = match change {
+                Some(change) if status == ToolStatus::Done => change.counts(&output),
+                _ => (None, None),
+            };
+            ItemBody::ToolCall {
+                tool: kind,
+                title,
+                input: cut(pretty(arguments), MAX_OUTPUT_BYTES),
+                output: cut(output, MAX_OUTPUT_BYTES),
+                status,
+                added,
+                removed,
+            }
         }
         "dynamicToolCall" => {
             let title = format!("{}.{}", text("namespace"), text("tool"));
@@ -752,11 +773,49 @@ mod tests {
     }
 
     fn mcp_call(server: &str, tool: &str, arguments: Value) -> ItemBody {
+        mcp_result(server, tool, arguments, "Task 0190 started: Count files", "completed")
+    }
+
+    /// A finished call of `server`'s `tool` that answered `text`, its `status` `completed` or `failed`.
+    fn mcp_result(server: &str, tool: &str, arguments: Value, text: &str, status: &str) -> ItemBody {
         let item = json!({
-            "type": "mcpToolCall", "id": "call_1", "server": server, "tool": tool, "arguments": arguments, "status": "completed",
-            "result": { "content": [{ "type": "text", "text": "Task 0190 started: Count files" }], "structuredContent": null }, "error": null,
+            "type": "mcpToolCall", "id": "call_1", "server": server, "tool": tool, "arguments": arguments, "status": status,
+            "result": { "content": [{ "type": "text", "text": text }], "structuredContent": null }, "error": null,
         });
         body(&item, true).unwrap()
+    }
+
+    #[test]
+    fn calls_on_another_machine_look_like_claudes() {
+        let row = |body: ItemBody| match body {
+            ItemBody::ToolCall { tool, title, output, status, added, removed, .. } => (tool, title, output, status, added, removed),
+            other => panic!("{other:?}"),
+        };
+        let read = mcp_result("kapelle", "Read", json!({ "file_path": "/srv/app/src/main.rs" }), "1\tfn main() {}", "completed");
+        assert_eq!(row(read), (ToolKind::FileRead, "/srv/app/src/main.rs".into(), "1\tfn main() {}".into(), ToolStatus::Done, None, None));
+        // The lines an edit changes, from what it replaced.
+        let edit = json!({ "file_path": "/srv/app/src/c.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc", "replace_all": false });
+        let updated = "The file /srv/app/src/c.rs has been updated successfully.";
+        assert_eq!(row(mcp_result("kapelle", "Edit", edit.clone(), updated, "completed")),
+            (ToolKind::FileChange, "/srv/app/src/c.rs".into(), updated.into(), ToolStatus::Done, Some(2), Some(1)));
+        let missing = "String to replace not found in file.";
+        assert_eq!(row(mcp_result("kapelle", "Edit", edit, missing, "failed")),
+            (ToolKind::FileChange, "/srv/app/src/c.rs".into(), missing.into(), ToolStatus::Failed, None, None));
+        // A new file is all added; a file written over, not known.
+        let write = json!({ "file_path": "/srv/app/new.txt", "content": "one\ntwo\n" });
+        let created = "File created successfully at: /srv/app/new.txt (file state is current in your context — no need to Read it back)";
+        assert_eq!(row(mcp_result("kapelle", "Write", write.clone(), created, "completed")),
+            (ToolKind::FileChange, "/srv/app/new.txt".into(), created.into(), ToolStatus::Done, Some(2), Some(0)));
+        let overwritten = "The file /srv/app/new.txt has been updated successfully.";
+        assert_eq!(row(mcp_result("kapelle", "Write", write, overwritten, "completed")),
+            (ToolKind::FileChange, "/srv/app/new.txt".into(), overwritten.into(), ToolStatus::Done, None, None));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("kapelle", "Bash", json!({ "command": "cargo build\necho x" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Command, "cargo build"));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("kapelle", "Grep", json!({ "pattern": "fn main" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Search, "fn main"));
+        // Another server's tool of the same name is its own.
+        let ItemBody::ToolCall { tool, title, added, .. } = mcp_call("other", "Read", json!({ "file_path": "/x" })) else { panic!() };
+        assert_eq!((tool, title.as_str(), added), (ToolKind::Other, "other.Read", None));
     }
 
     #[test]

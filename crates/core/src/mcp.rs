@@ -76,6 +76,11 @@ impl Offer {
     }
 }
 
+/// Whether `name` is one of the nine tools of a project on another machine.
+pub(crate) fn is_pc_tool(name: &str) -> bool {
+    TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
+}
+
 /// Whether `name` is one of the task tools, which the service answers itself.
 pub(crate) fn is_task_tool(name: &str) -> bool {
     TASK_TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
