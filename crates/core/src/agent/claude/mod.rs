@@ -429,7 +429,7 @@ mod tests {
             waypipe: None,
         };
         let first = "You are working on the machine `rtx` (Fedora Linux 43, RTX 4090, RTX 3060, 16 CPUs), in the folder `/home/u/work`. \
-Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
         let files = [
             InstructionFile { path: "/home/u/CLAUDE.md".into(), text: "Be brief.".into() },
             InstructionFile { path: "/home/u/work/CLAUDE.md".into(), text: "Use tabs.\n".into() },
@@ -446,17 +446,17 @@ Contents of /home/u/work/CLAUDE.md:\n\nUse tabs.\n"
         assert_eq!(
             remote::prompt("rtx", "/w", Some(&status(&[])), &[]),
             "You are working on the machine `rtx` (Fedora Linux 43, no GPU found, 16 CPUs), in the folder `/w`. \
-Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it."
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it."
         );
         // What the machine is, not known: the parenthesis is left out.
         let plain = "You are working on the machine `rtx`, in the folder `/w`. \
-Your file and shell tools are the `kapelle` tools; every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
         assert_eq!(remote::prompt("rtx", "/w", None, &[]), plain);
         assert_eq!(
             remote::fallback_prompt("rtx", "/w", "it didn't answer in time"),
             format!(
                 "{plain}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `rtx`: it didn't answer in time. \
-Read them with the Read tool before starting."
+Read them with the `kapelle` Read tool before starting."
             )
         );
 
