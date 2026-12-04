@@ -84,7 +84,7 @@ pub struct ChatRow {
     /// The item's (or queued message's) id.
     pub item: String,
     pub kind: RowKind,
-    /// 0, or deeper inside an opened subagent.
+    /// 0: a subagent's work is in a view of its own, not under its row.
     pub depth: u32,
     /// Speaker: the name. Text: HTML. Code and Detail: plain text. Diff:
     /// each line `+`, `-` or ` ` and the line (an imported one may have a
@@ -118,8 +118,9 @@ pub struct ChatRow {
     /// The last row of a message that is still arriving.
     pub streaming: bool,
     /// Question: `{questions, answers}`. Diff: the lines it took out and
-    /// put in, as `[{first, count, added}]` (`change::runs`). Otherwise
-    /// null.
+    /// put in, as `[{first, count, added}]` (`change::runs`). A subagent's
+    /// Tool row: `{subagent: true}`, for the window to open its view.
+    /// Otherwise null.
     pub data: Value,
     pub stripe: Stripe,
     pub panel: Panel,
@@ -185,6 +186,11 @@ impl Speakers {
 /// group; a change re-renders the one group it touches and compares it
 /// with what was there, so the cost of a change doesn't grow with the
 /// thread.
+///
+/// It can be focused on one subagent's call: the rows are then that
+/// subagent's, its prompt and then its work, as if they were a thread of
+/// their own. Every item is kept either way, so what happens out of sight
+/// is there when the focus moves.
 pub struct ChatView {
     speakers: Speakers,
     items: Vec<Item>,
@@ -192,8 +198,15 @@ pub struct ChatView {
     index: HashMap<Id, usize>,
     /// A tool call's children, in order.
     children: HashMap<Id, Vec<usize>>,
-    /// The top-level items, in order.
+    /// The thread's top-level items, in order.
+    roots: Vec<usize>,
+    /// The call whose subagent is shown, if one is.
+    focus: Option<Id>,
+    /// The items shown at the top level, in order: the thread's, or the
+    /// focused call's children.
     tops: Vec<usize>,
+    /// How many rows the focused subagent's prompt has (0 in the thread).
+    prelude: usize,
     /// How many rows each top-level item's group has.
     counts: Vec<usize>,
     /// How each top-level item's group is laid out.
@@ -201,7 +214,8 @@ pub struct ChatView {
     /// The last turn is still running: its answer isn't known yet.
     running: bool,
     queue: Vec<QueuedMessage>,
-    /// Every row: the groups', then the queue's.
+    /// Every row: the prompt's, the groups', then the queue's (in the
+    /// thread only).
     rows: Vec<ChatRow>,
     /// Tool calls and reasoning the user opened.
     opened: HashSet<Id>,
@@ -221,7 +235,10 @@ impl ChatView {
             items: Vec::with_capacity(items.len()),
             index: HashMap::new(),
             children: HashMap::new(),
+            roots: Vec::new(),
+            focus: None,
             tops: Vec::new(),
+            prelude: 0,
             counts: Vec::new(),
             layouts: Vec::new(),
             running: false,
@@ -233,21 +250,126 @@ impl ChatView {
         for item in items {
             view.place(item);
         }
+        view.queue = queue;
+        view.build();
+        view
+    }
+
+    /// Lays out and renders every row anew, from `tops`.
+    fn build(&mut self) {
+        self.layouts = vec![Layout::default(); self.tops.len()];
         let mut group = 0;
-        while group < view.tops.len() {
-            let turn = view.turn_of(group);
-            let layouts = view.lay_out(turn.clone());
-            view.layouts[turn.clone()].copy_from_slice(&layouts);
+        while group < self.tops.len() {
+            let turn = self.turn_of(group);
+            let layouts = self.lay_out(turn.clone());
+            self.layouts[turn.clone()].copy_from_slice(&layouts);
             group = turn.end;
         }
-        for group in 0..view.tops.len() {
-            let rows = view.render_group(group);
-            view.counts.push(rows.len());
-            view.rows.extend(rows);
+        self.rows = self.render_prompt();
+        self.prelude = self.rows.len();
+        self.counts.clear();
+        for group in 0..self.tops.len() {
+            let rows = self.render_group(group);
+            self.counts.push(rows.len());
+            self.rows.extend(rows);
         }
-        view.rows.extend(queue.iter().map(queued_row));
-        view.queue = queue;
-        view
+        if self.focus.is_none() {
+            self.rows.extend(self.queue.iter().map(queued_row));
+        }
+    }
+
+    /// Shows one subagent's view, `focus` being the call that started it,
+    /// or with `None` the thread's. Anything but a call is no subagent:
+    /// nothing changes.
+    pub fn set_focus(&mut self, focus: Option<Id>) -> Vec<RowOp> {
+        if focus == self.focus {
+            return Vec::new();
+        }
+        if let Some(call) = focus {
+            let Some(&at) = self.index.get(&call) else { return Vec::new() };
+            if !matches!(self.items[at].body, ItemBody::ToolCall { .. }) {
+                return Vec::new();
+            }
+        }
+        self.focus = focus;
+        self.tops = match focus {
+            Some(call) => self.children.get(&call).cloned().unwrap_or_default(),
+            None => self.roots.clone(),
+        };
+        let old = std::mem::take(&mut self.rows);
+        self.build();
+        diff(&old, &self.rows, 0)
+    }
+
+    /// The call whose subagent is shown, if one is.
+    pub fn focus(&self) -> Option<Id> {
+        self.focus
+    }
+
+    /// The focused call.
+    fn focused(&self) -> Option<&Item> {
+        self.focus.and_then(|call| self.index.get(&call)).map(|at| &self.items[*at])
+    }
+
+    /// Whether what is shown is still running: the thread's last turn, or
+    /// the focused subagent.
+    fn shown_running(&self) -> bool {
+        match self.focused().map(|call| &call.body) {
+            Some(ItemBody::ToolCall { status, .. }) => *status == ToolStatus::Running,
+            Some(_) => false,
+            None => self.running,
+        }
+    }
+
+    /// Who is named over the agent's output said at `at`: the thread's
+    /// agent then, or the focused subagent, by its call's title.
+    fn speaker_at(&self, at: Ts) -> &str {
+        match self.focused().map(|call| &call.body) {
+            Some(ItemBody::ToolCall { title, .. }) => title,
+            _ => self.speakers.at(at),
+        }
+    }
+
+    /// The focused subagent's prompt, as its first message, headed by the
+    /// agent that gave it; none in the thread, or for an empty prompt.
+    fn render_prompt(&self) -> Vec<ChatRow> {
+        let Some(call) = self.focused() else { return Vec::new() };
+        let ItemBody::ToolCall { input, .. } = &call.body else { return Vec::new() };
+        let prompt = prompt_of(input);
+        if prompt.trim().is_empty() {
+            return Vec::new();
+        }
+        let id = call.id.to_string();
+        let row = |part: &str, kind: RowKind| ChatRow {
+            id: format!("{id}:p{part}"),
+            item: id.clone(),
+            kind,
+            added: -1,
+            removed: -1,
+            stripe: Stripe::User,
+            ..ChatRow::default()
+        };
+        let mut rows = vec![ChatRow { text: self.speakers.at(call.created_at).into(), ..row("s", RowKind::Speaker) }];
+        markdown_rows(&prompt, false, &row, &mut rows);
+        rows
+    }
+
+    /// The focused call itself changed: its prompt, its title over its
+    /// subagent's output, and whether it still runs.
+    fn focused_changed(&mut self) -> Vec<RowOp> {
+        let new = self.render_prompt();
+        let mut ops = diff(&self.rows[..self.prelude], &new, 0);
+        self.rows.splice(..self.prelude, new.iter().cloned());
+        self.prelude = new.len();
+        let Some(last) = self.tops.len().checked_sub(1) else { return ops };
+        let mut groups = self.relayout(last);
+        groups.push(0);
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
+            ops.extend(self.rerender_group(group));
+        }
+        ops
     }
 
     pub fn rows(&self) -> Vec<ChatRow> {
@@ -284,6 +406,10 @@ impl ChatView {
             return Vec::new();
         }
         self.speakers = speakers;
+        if self.focus.is_some() {
+            // Only the prompt's header is the thread's agent's.
+            return self.focused_changed();
+        }
         (0..self.tops.len()).flat_map(|group| self.rerender_group(group)).collect()
     }
 
@@ -294,6 +420,11 @@ impl ChatView {
             return Vec::new();
         }
         self.running = running;
+        // A subagent's view goes by its call; the thread's is laid out
+        // anew when it is shown again.
+        if self.focus.is_some() {
+            return Vec::new();
+        }
         let Some(last) = self.tops.len().checked_sub(1) else { return Vec::new() };
         let changed = self.relayout(last);
         changed.into_iter().flat_map(|group| self.rerender_group(group)).collect()
@@ -319,7 +450,7 @@ impl ChatView {
     /// whatever came after it.
     fn lay_out(&self, turn: std::ops::Range<usize>) -> Vec<Layout> {
         let body = |group: usize| &self.items[self.tops[group]].body;
-        let ended = turn.end < self.tops.len() || !self.running;
+        let ended = turn.end < self.tops.len() || !self.shown_running();
         let last_text = turn.clone().rev().find(|group| matches!(body(*group), ItemBody::AssistantMessage { .. }));
         let mut roles = vec![Role::Other; turn.len()];
         let mut work_after = false;
@@ -378,6 +509,11 @@ impl ChatView {
     }
 
     pub fn queue_changed(&mut self, queue: Vec<QueuedMessage>) -> Vec<RowOp> {
+        // The queue is the thread's: not shown in a subagent's view.
+        if self.focus.is_some() {
+            self.queue = queue;
+            return Vec::new();
+        }
         let start = self.rows.len() - self.queue.len();
         let new: Vec<ChatRow> = queue.iter().map(queued_row).collect();
         let ops = diff(&self.rows[start..], &new, start);
@@ -387,7 +523,9 @@ impl ChatView {
         ops
     }
 
-    /// Opens or closes a tool call, reasoning or a job note.
+    /// Opens or closes a tool call, reasoning or a job note. One out of
+    /// sight is opened or closed all the same, and shown so when it is
+    /// in sight; so with `expand` and `show_all`.
     pub fn toggle(&mut self, item: Id) -> Vec<RowOp> {
         let Some(&at) = self.index.get(&item) else { return Vec::new() };
         if !self.openable(at) {
@@ -433,34 +571,44 @@ impl ChatView {
     fn place(&mut self, item: Item) -> usize {
         let at = self.items.len();
         self.index.insert(item.id, at);
-        match item.parent.filter(|parent| self.index.contains_key(parent)) {
+        let parent = item.parent.filter(|parent| self.index.contains_key(parent));
+        match parent {
             Some(parent) => self.children.entry(parent).or_default().push(at),
-            None => {
-                self.tops.push(at);
-                self.layouts.push(Layout::default());
-            }
+            None => self.roots.push(at),
+        }
+        if parent == self.focus {
+            self.tops.push(at);
+            self.layouts.push(Layout::default());
         }
         self.items.push(item);
         at
     }
 
-    /// The top-level item an item is under: itself, if it is one.
-    fn top_of(&self, mut at: usize) -> usize {
-        while let Some(parent) = self.items[at].parent.and_then(|parent| self.index.get(&parent)) {
-            at = *parent;
+    /// The item shown at the top level that an item is under: itself, if
+    /// it is one; none when it is out of sight.
+    fn top_of(&self, mut at: usize) -> Option<usize> {
+        loop {
+            let parent = self.items[at].parent.filter(|parent| self.index.contains_key(parent));
+            if parent == self.focus {
+                return Some(at);
+            }
+            at = self.index[&parent?];
         }
-        at
     }
 
     /// Renders anew the group the item at `at` is in, and says what that
     /// changes in the rows.
     fn rerender(&mut self, at: usize) -> Vec<RowOp> {
-        let Ok(group) = self.tops.binary_search(&self.top_of(at)) else { return Vec::new() };
+        if self.focus == Some(self.items[at].id) {
+            return self.focused_changed();
+        }
+        let Some(top) = self.top_of(at) else { return Vec::new() };
+        let Ok(group) = self.tops.binary_search(&top) else { return Vec::new() };
         self.rerender_group(group)
     }
 
     fn rerender_group(&mut self, group: usize) -> Vec<RowOp> {
-        let start: usize = self.counts[..group].iter().sum();
+        let start: usize = self.prelude + self.counts[..group].iter().sum::<usize>();
         let new = self.render_group(group);
         let old = start..start + self.counts[group];
         let ops = diff(&self.rows[old.clone()], &new, start);
@@ -486,7 +634,7 @@ impl ChatView {
             });
         }
         let before = group.checked_sub(1).map(|before| self.tops[before]);
-        self.render(self.tops[group], 0, before, &mut rows);
+        self.render(self.tops[group], before, &mut rows);
         let stripe = match &top.body {
             ItemBody::UserMessage { .. } => Stripe::User,
             ItemBody::AssistantMessage { .. }
@@ -518,41 +666,37 @@ impl ChatView {
         rows
     }
 
-    /// Whether there is anything under a row to open.
+    /// Whether there is anything under a row to open: a subagent's work
+    /// isn't, it is in its own view.
     fn openable(&self, at: usize) -> bool {
-        let item = &self.items[at];
-        match &item.body {
+        match &self.items[at].body {
             ItemBody::Reasoning { text, .. } | ItemBody::JobNote { text, .. } => !text.is_empty(),
-            ItemBody::ToolCall { input, output, .. } => {
-                !input.is_empty() || !output.is_empty() || self.children.get(&item.id).is_some_and(|children| !children.is_empty())
-            }
+            ItemBody::ToolCall { input, output, .. } => !input.is_empty() || !output.is_empty(),
             _ => false,
         }
     }
 
-    /// An item's rows, and under an opened tool call its children's.
-    /// `before`: the item before it among its siblings.
-    fn render(&self, at: usize, depth: u32, before: Option<usize>, rows: &mut Vec<ChatRow>) {
+    /// An item's rows. `before`: the item before it among its siblings.
+    fn render(&self, at: usize, before: Option<usize>, rows: &mut Vec<ChatRow>) {
         let item = &self.items[at];
         let id = item.id.to_string();
         let row = |part: &str, kind: RowKind| ChatRow {
             id: format!("{id}:{part}"),
             item: id.clone(),
             kind,
-            depth,
             added: -1,
             removed: -1,
             ..ChatRow::default()
         };
         // One header for a run of the agent's output (its questions
-        // included); inside a subagent, none.
+        // included).
         let speaks = |body: &ItemBody| is_agents(body) || matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. });
         let speaker = match &item.body {
             ItemBody::UserMessage { .. } => Some("You"),
-            body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speakers.at(item.created_at)),
+            body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speaker_at(item.created_at)),
             _ => None,
         };
-        if let Some(name) = speaker.filter(|_| depth == 0) {
+        if let Some(name) = speaker {
             rows.push(ChatRow { text: name.into(), ..row("s", RowKind::Speaker) });
         }
         let (openable, open) = (self.openable(at), self.openable(at) && self.opened.contains(&item.id));
@@ -588,6 +732,7 @@ impl ChatView {
                     removed: removed.map_or(-1, |n| n as i32),
                     openable,
                     open,
+                    data: if *tool == ToolKind::Subagent { json!({"subagent": true}) } else { Value::Null },
                     ..row("t", RowKind::Tool)
                 });
                 if !open {
@@ -620,10 +765,6 @@ impl ChatView {
                         ChatRow { title: "Output".into(), text, hidden_lines, ..row("out", RowKind::Detail) }
                     };
                     rows.push(row);
-                }
-                let children = self.children.get(&item.id).map_or(&[][..], Vec::as_slice);
-                for (n, child) in children.iter().enumerate() {
-                    self.render(*child, depth + 1, n.checked_sub(1).map(|before| children[before]), rows);
                 }
             }
             ItemBody::Question { questions, state, answers, .. } => rows.push(ChatRow {
@@ -662,6 +803,13 @@ impl ChatView {
             }
         }
     }
+}
+
+/// A subagent's prompt from its call's input: Claude's is the `prompt` of
+/// a JSON object (Antigravity's `Prompt`), Codex's the input itself.
+fn prompt_of(input: &str) -> String {
+    let field = |value: &Value| ["prompt", "Prompt"].iter().find_map(|key| value[*key].as_str().map(String::from));
+    serde_json::from_str::<Value>(input).ok().filter(Value::is_object).and_then(|value| field(&value)).unwrap_or_else(|| input.to_string())
 }
 
 /// What a turn begins with: the user's message, Kapelle's note that jobs
@@ -1203,8 +1351,16 @@ mod tests {
         check(&view, &mut rows, ops, "showing all the output");
         let ops = view.queue_changed(vec![queued("next", false)]);
         check(&view, &mut rows, ops, "a queued message");
+        let ops = view.set_focus(Some(agent.id));
+        check(&view, &mut rows, ops, "focusing the subagent");
+        let ops = view.toggle(inner.id);
+        check(&view, &mut rows, ops, "opening the subagent's command");
+        let ops = view.item_added(child(&agent, assistant("more", true).body));
+        check(&view, &mut rows, ops, "a child while focused");
         let ops = view.item_added(reply.clone());
-        check(&view, &mut rows, ops, "a reply beginning, above the queue");
+        check(&view, &mut rows, ops, "a reply beginning in the parent, while focused");
+        let ops = view.set_focus(None);
+        check(&view, &mut rows, ops, "back to the parent");
         let ops = view.text_appended(reply.id, "# Head\n\ntext");
         check(&view, &mut rows, ops, "text");
         let ops = view.text_appended(reply.id, " more\n\n- a\n- b\n\n```sh\nls");
@@ -1227,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_row_opens_to_input_output_and_children() {
+    fn a_tool_row_opens_to_input_and_output() {
         let output: String = (1..=100).map(|n| format!("line {n}\n")).collect();
         let agent = item(tool(ToolKind::Subagent, "Find it", "{\"prompt\": \"x\"}", &output));
         let children = vec![child(&agent, tool(ToolKind::Command, "grep x", "", "")), child(&agent, assistant("found it", false).body)];
@@ -1238,14 +1394,13 @@ mod tests {
 
         view.toggle(agent.id);
         let rows = view.rows();
-        assert_eq!(kinds(&rows), [Speaker, Tool, Detail, Detail, Tool, Text]);
+        // The subagent's own doings are in its own view, not under its row.
+        assert_eq!(kinds(&rows), [Speaker, Tool, Detail, Detail]);
         assert!(rows[1].open);
         assert_eq!((rows[2].title.as_str(), rows[2].text.as_str(), rows[2].hidden_lines), ("Input", "{\"prompt\": \"x\"}", 0));
         assert_eq!((rows[3].title.as_str(), rows[3].text.lines().count(), rows[3].hidden_lines), ("Output", 40, 60));
         assert!(rows[3].text.starts_with("line 1\n") && rows[3].text.ends_with("line 40"));
-        // The subagent's own doings, one step in, under one header of their own... none: they follow their tool row.
-        assert_eq!((rows[4].depth, rows[5].depth, rows[2].depth), (1, 1, 0));
-        assert!(!rows[4].openable);
+        assert!(rows.iter().all(|row| row.depth == 0));
 
         view.show_all(agent.id);
         let rows = view.rows();
@@ -1256,6 +1411,133 @@ mod tests {
         // Opened again, the output is still shown whole.
         view.toggle(agent.id);
         assert_eq!(view.rows()[3].hidden_lines, 0);
+    }
+
+    /// A Claude subagent with three children, after the user's message.
+    fn subagent() -> (Item, Vec<Item>) {
+        let call = Item {
+            created_at: 1_000,
+            ..item(tool(ToolKind::Subagent, "Find it", "{\n  \"description\": \"Find it\",\n  \"prompt\": \"Find the **bug**.\"\n}", "It is in a.rs."))
+        };
+        let children = vec![
+            child(&call, ItemBody::Reasoning { text: String::new(), streaming: false }),
+            child(&call, tool(ToolKind::Search, "bug", "", "")),
+            child(&call, assistant("It is in a.rs.", false).body),
+        ];
+        let items = [vec![user("go"), call.clone()], children, vec![assistant("Found it.", false)]].concat();
+        (call, items)
+    }
+
+    #[test]
+    fn a_subagent_is_one_row_in_its_parent() {
+        let (call, items) = subagent();
+        let view = ChatView::open("Claude", items, vec![]);
+        let rows = view.rows();
+        use RowKind::*;
+        assert_eq!(kinds(&rows), [Speaker, Text, Speaker, Tool, Text]);
+        assert_eq!((rows[3].item.clone(), rows[3].tool.as_str()), (call.id.to_string(), "subagent"));
+        assert_eq!(rows[3].data, json!({"subagent": true}));
+        // Other tools carry nothing.
+        let (_, _, rows) = opened(tool(ToolKind::Command, "ls", "ls", "a"));
+        assert_eq!(rows[1].data, Value::Null);
+    }
+
+    #[test]
+    fn a_focused_view_is_the_subagents_prompt_then_its_work() {
+        let (call, items) = subagent();
+        let mut view = ChatView::open("Claude", items.clone(), vec![queued("next", false)]);
+        let mut rows = view.rows();
+        let ops = view.set_focus(Some(call.id));
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        assert_eq!(view.focus(), Some(call.id));
+        use RowKind::*;
+        let shown: Vec<(RowKind, &str)> = rows.iter().map(|row| (row.kind, row.text.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                (Speaker, "Claude"),
+                (Text, "<p>Find the <b>bug</b>.</p>"),
+                (Speaker, "Find it"),
+                (Thinking, ""),
+                (Tool, ""),
+                (Text, "<p>It is in a.rs.</p>"),
+            ]
+        );
+        // Laid out as a thread's turn: the work in a panel, the answer outside it.
+        assert_eq!(
+            panels(&rows),
+            [
+                (Speaker, Panel::None),
+                (Text, Panel::None),
+                (Speaker, Panel::None),
+                (Thinking, Panel::Top),
+                (Tool, Panel::Bottom),
+                (Text, Panel::None),
+            ]
+        );
+        assert_eq!((rows[1].stripe, rows[3].stripe), (Stripe::User, Stripe::Agent));
+        assert!(rows.iter().all(|row| row.depth == 0));
+        assert_eq!(view.row_of(items[1].id), Some(0));
+        assert_eq!(view.row_of(items[0].id), None);
+
+        // A child is one row more; what happens elsewhere, nothing.
+        let ops = view.item_added(child(&call, assistant("And in b.rs.", false).body));
+        assert!(matches!(ops.as_slice(), [RowOp::Insert(6, row)] if row.text == "<p>And in b.rs.</p>"), "{ops:?}");
+        apply(&mut rows, ops);
+        let elsewhere = assistant("Fixed.", false);
+        assert!(view.item_added(elsewhere.clone()).is_empty());
+        assert!(view.queue_changed(vec![]).is_empty());
+        assert!(view.set_running(true).is_empty());
+        assert_eq!(rows, view.rows());
+
+        // Back in the parent: the same rows as opening it anew.
+        let ops = view.set_focus(None);
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        let mut all = items;
+        all.insert(5, child(&call, assistant("And in b.rs.", false).body));
+        all.push(elsewhere);
+        let mut fresh = ChatView::open("Claude", all, vec![]);
+        fresh.set_running(true);
+        assert_eq!(view.rows(), fresh.rows());
+        assert_eq!(view.focus(), None);
+    }
+
+    #[test]
+    fn a_focused_view_follows_its_call() {
+        // Codex's and Antigravity's prompt is the input itself.
+        let call = item(ItemBody::ToolCall {
+            tool: ToolKind::Subagent,
+            title: "Count files".into(),
+            input: "Count the files.".into(),
+            output: String::new(),
+            status: ToolStatus::Running,
+            added: None,
+            removed: None,
+        });
+        let said = child(&call, assistant("Looking.", false).body);
+        let work = child(&call, tool(ToolKind::Command, "ls", "", ""));
+        let mut view = ChatView::open("Codex", vec![user("go"), call.clone(), said, work], vec![]);
+        // Focusing on what isn't a call does nothing.
+        assert!(view.set_focus(Some(Id::new())).is_empty());
+        let mut rows = view.rows();
+        apply(&mut rows, view.set_focus(Some(call.id)));
+        use RowKind::*;
+        assert_eq!((rows[0].text.as_str(), rows[1].text.as_str()), ("Codex", "<p>Count the files.</p>"));
+        // While the subagent runs, its last text may still be work.
+        assert_eq!(panels(&rows)[3..], [(Text, Panel::Top), (Tool, Panel::Bottom)]);
+        // It ends: its answer is known.
+        let done = Item { body: tool(ToolKind::Subagent, "Count files", "Count the files.", "Three."), ..call };
+        let ops = view.item_changed(done);
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        assert_eq!(panels(&rows)[3..], [(Text, Panel::None), (Tool, Panel::Only)]);
+        // The thread's agent was Claude when it asked.
+        let ops = view.set_speakers(Speakers { until: vec![(1_000, "Claude".into())], now: "Codex".into() });
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        assert_eq!(rows[0].text, "Claude");
     }
 
     /// The rows of one tool call, opened.
