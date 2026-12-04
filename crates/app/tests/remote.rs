@@ -301,7 +301,7 @@ fn agy_hook_answers_on_stdout() {
     let call = |name: &str| format!(r#"{{"toolCall": {{"id": "c1", "name": "{name}", "args": {{}}}}, "cwd": "/tmp/stand-in", "conversationId": "v1", "hookEventName": "PreToolUse"}}"#);
     let (status, answer) = agy_hook(&call("mcp_kapelle_Read"));
     assert!(status.success(), "{status}");
-    assert_eq!(answer, serde_json::json!({"decision": "ask"}));
+    assert_eq!(answer, serde_json::json!({"decision": "force_ask"}));
     for input in [call("run_command"), "not json".to_owned()] {
         let (status, answer) = agy_hook(&input);
         assert!(status.success(), "{status}");
