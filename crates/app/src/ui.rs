@@ -1494,8 +1494,10 @@ impl Ui {
                 session.profiles_changed();
             }
         }
-        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
-        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
+        // A task is counted through its parent, which works and waits while it does.
+        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working && !view::is_task(view)).count() as i32;
+        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view::is_task(view)).count() as i32;
+        // A task working is still work quitting stops: it is counted here.
         let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
@@ -1700,6 +1702,17 @@ impl Ui {
         profiles::of_thread(&self.profiles(), &view.thread, projects.iter().find(|project| project.id == view.thread.project))
     }
 
+    /// `thread`, or if it is a task its parent: a task isn't opened from the
+    /// sidebar's memory, which has no row for it. `None` when the parent is
+    /// gone.
+    fn outside_tasks(&self, thread: Id) -> Option<Id> {
+        let threads = self.threads.borrow();
+        match threads.iter().find(|view| view.thread.id == thread).and_then(|view| view.thread.task.as_ref()) {
+            Some(task) => threads.iter().any(|view| view.thread.id == task.parent).then_some(task.parent),
+            None => Some(thread),
+        }
+    }
+
     /// The profile a new thread, not sent to yet, will be in: its project's,
     /// or for a scratch chat the one shown.
     fn profile_of_unsent(&self, project: Id) -> Option<Id> {
@@ -1743,7 +1756,8 @@ impl Ui {
         self.save_state();
         if open.is_none() || open_in != Some(profile) {
             let unsent = self.unsent_open.borrow_mut().remove(&profile);
-            let known = self.state.borrow().open_threads.get(&profile).copied().filter(|thread| self.profile_of_thread(*thread) == Some(profile));
+            let remembered = self.state.borrow().open_threads.get(&profile).copied();
+            let known = remembered.and_then(|thread| self.outside_tasks(thread)).filter(|thread| self.profile_of_thread(*thread) == Some(profile));
             match (unsent, known) {
                 (Some((thread, project)), _) => {
                     self.open_thread(thread);
@@ -2681,7 +2695,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use kapelle_core::model::{Item, ItemBody, PcJob, Thread, TitleSource};
+    use kapelle_core::model::{Item, ItemBody, PcJob, TaskLink, Thread, TitleSource};
 
     use super::*;
 
@@ -2990,6 +3004,39 @@ mod tests {
         assert_eq!(ui.open.get(), None);
         ui.show_profile(home.id);
         assert_eq!((ui.open.get(), ui.new_in.get()), (Some(fresh), Some(garden.id)));
+    }
+
+    #[test]
+    fn a_remembered_task_opens_its_parent_and_tasks_are_not_counted() {
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let garden = project("Garden", Some(home.id));
+        // The parent works and waits while its task does.
+        let parent = ThreadView { state: ThreadState::Working, ..profile_thread(&garden, "Plan the beds", true) };
+        let mut task = ThreadView { state: ThreadState::Working, ..profile_thread(&garden, "Count the seeds", true) };
+        task.thread.task = Some(TaskLink { parent: parent.thread.id, title: "Count the seeds".into(), item: None, ended: None, told: false });
+        let start = |threads: &[&ThreadView]| {
+            let ui = bare_ui();
+            {
+                let mut state = ui.state.borrow_mut();
+                state.profile = Some(work.id);
+                state.open_threads = [(home.id, task.thread.id)].into();
+            }
+            *ui.activity.borrow_mut() = Some("act-p".into());
+            ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+            ui.service_event(sidebar_with(&[&garden], threads));
+            ui
+        };
+        let ui = start(&[&parent, &task]);
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(ui.open.get(), Some(parent.thread.id));
+        let session = ui.session.borrow();
+        assert_eq!((session.working_count, session.waiting_count), (1, 1));
+        assert_eq!(session.profiles[1]["waiting"], 1);
+        drop(session);
+        // Its parent is gone: nothing is opened.
+        let ui = start(&[&task]);
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(ui.open.get(), None);
     }
 
     #[test]

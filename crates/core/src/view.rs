@@ -834,6 +834,12 @@ pub struct UiState {
     pub open_threads: BTreeMap<Id, Id>,
 }
 
+/// Whether `view` is another thread's task: it has no row of its own in the
+/// sidebar, and is counted through its parent.
+pub fn is_task(view: &ThreadView) -> bool {
+    view.thread.task.is_some()
+}
+
 /// The projects and threads of profile `shown` (`crate::profiles::resolve`
 /// gives it): all of them while there are no profiles. Scratch is kept,
 /// with only the profile's chats.
@@ -855,10 +861,11 @@ pub fn in_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Prof
 }
 
 /// How many threads wait for the user (a question, a permission prompt) in
-/// each profile that has any.
+/// each profile that has any. A task is counted through its parent, which
+/// waits while it does.
 pub fn waiting_by_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Profile]) -> BTreeMap<Id, u32> {
     let mut waiting = BTreeMap::new();
-    for view in threads.iter().filter(|view| view.needs_user) {
+    for view in threads.iter().filter(|view| view.needs_user && !is_task(view)) {
         let project = projects.iter().find(|project| project.id == view.thread.project);
         if let Some(profile) = profiles::of_thread(profiles, &view.thread, project) {
             *waiting.entry(profile).or_insert(0) += 1;
@@ -877,7 +884,8 @@ pub fn machine_away(machine: &MachineView) -> bool {
 /// What to ask before quitting; "" when nothing would be lost. Quitting
 /// stops the threads that work, but not one whose only work is its jobs on
 /// another machine; the commands running on other machines, jobs or calls
-/// waited for, run on, and are named by machine.
+/// waited for, run on, and are named by machine. A task working is counted
+/// as any thread: quitting stops it too.
 pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
     let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
     let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view)).count();
@@ -909,25 +917,26 @@ pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String
 /// With words in `filter`, only the threads whose title or project's title
 /// holds every one of them (in any case) are listed, every group with one
 /// open whatever is folded, and projects without one left out.
+///
+/// Tasks have no rows: each is shown in its parent, which works and waits
+/// for the user while it does.
 pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let filtering = !words.is_empty();
-    let kept: Vec<ThreadView>;
-    let threads: &[ThreadView] = if filtering {
-        kept = threads
-            .iter()
-            .filter(|view| {
-                let project = projects.iter().find(|project| project.id == view.thread.project);
-                let title = view.thread.title.to_lowercase();
-                let project_title = project.map(|project| project.title.to_lowercase()).unwrap_or_default();
-                words.iter().all(|word| title.contains(word.as_str()) || project_title.contains(word.as_str()))
-            })
-            .cloned()
-            .collect();
-        &kept
-    } else {
-        threads
-    };
+    // Tasks are shown in their parents, not here.
+    let threads: Vec<&ThreadView> = threads
+        .iter()
+        .filter(|view| !is_task(view))
+        .filter(|view| {
+            if !filtering {
+                return true;
+            }
+            let project = projects.iter().find(|project| project.id == view.thread.project);
+            let title = view.thread.title.to_lowercase();
+            let project_title = project.map(|project| project.title.to_lowercase()).unwrap_or_default();
+            words.iter().all(|word| title.contains(word.as_str()) || project_title.contains(word.as_str()))
+        })
+        .collect();
     // The machine a project is on, if it is another: this computer is none
     // of `machines`.
     let machine_of = |project: &Project| machines.iter().find(|machine| machine.id == Some(project.machine));
@@ -978,6 +987,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
 
     let mut working: Vec<&ThreadView> = threads
         .iter()
+        .copied()
         .filter(|view| view.state == ThreadState::Working && projects.iter().any(|project| project.id == view.thread.project))
         .collect();
     if !working.is_empty() {
@@ -1011,7 +1021,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
         }
         let of = |state: ThreadState| -> Vec<&ThreadView> {
             let mut list: Vec<&ThreadView> =
-                threads.iter().filter(|view| view.thread.project == project.id && view.state == state).collect();
+                threads.iter().copied().filter(|view| view.thread.project == project.id && view.state == state).collect();
             newest_first(&mut list);
             list
         };
@@ -1791,6 +1801,29 @@ mod tests {
         // A thread whose project is gone isn't shown.
         let stray = thread(&project("gone", 1), "x", 1, ThreadState::Active, false);
         assert_eq!(shape(&sidebar(&[a], &[stray], &[], &Folds::default(), "")), [(SideKind::Project, "A")]);
+    }
+
+    #[test]
+    fn a_task_is_no_row_and_counts_through_its_parent() {
+        let work = Profile { id: Id::new(), name: "Work".into(), activity: None };
+        let a = project("A", 1);
+        // The parent works and waits for the user while its task does (task 1).
+        let parent = thread(&a, "parent", 2, ThreadState::Working, true);
+        let as_task = |title: &str, state: ThreadState| {
+            let mut view = thread(&a, title, 3, state, state == ThreadState::Working);
+            view.thread.task = Some(crate::model::TaskLink { parent: parent.thread.id, title: title.into(), item: None, ended: None, told: false });
+            view
+        };
+        let threads = [parent.clone(), as_task("asks", ThreadState::Working), as_task("rests", ThreadState::Active), as_task("done", ThreadState::Settled)];
+        assert!(is_task(&threads[1]) && !is_task(&parent));
+        use SideKind::*;
+        let rows = sidebar(&[a.clone()], &threads, &[], &Folds::default(), "");
+        assert_eq!(shape(&rows), [(WorkingHeader, "Working"), (Working, "parent"), (Project, "A")]);
+        assert_eq!(rows[0].count, 1);
+        // Nor does a filter find it.
+        assert_eq!(shape(&sidebar(&[a.clone()], &threads, &[], &Folds::default(), "asks")), []);
+        // Only the parent waits.
+        assert_eq!(waiting_by_profile(&[a], &threads, &[work.clone()]), [(work.id, 1)].into());
     }
 
     fn machine(name: &str, id: Id) -> MachineView {
