@@ -481,6 +481,10 @@ pub struct BackgroundTask {
     /// The tool it used last; empty until it used one.
     pub last_tool: String,
     pub started_at: Ts,
+    /// How it is: `running`, or for a task `needs the user` (as a subagent's
+    /// row says it, `view::SubagentState`); empty from a Kapelle before it.
+    #[serde(default)]
+    pub state: String,
 }
 
 /// Something to pick for a model, such as its effort.

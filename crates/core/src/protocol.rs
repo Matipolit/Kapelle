@@ -585,6 +585,7 @@ mod tests {
                     item: Some(id()),
                     last_tool: "Grep".into(),
                     started_at: 4,
+                    state: "running".into(),
                 }],
             },
             Event::T3Chats {

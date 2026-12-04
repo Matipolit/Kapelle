@@ -924,6 +924,7 @@ fn a_parent_works_while_its_task_does_and_lists_it() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
     assert_eq!((row.id.as_str(), row.agent.as_str(), row.description.as_str(), row.item), (task.to_string().as_str(), "Codex · gpt-6.2-sol", "Count files", None));
+    assert_eq!(row.state, "running");
     // Once it ends, the strip drops it.
     text_of(&client.call(3, "task_cancel", json!({ "tasks": [task.to_string()] })));
     h.wait(|e| task_rows(e, parent).is_some_and(|rows| rows.is_empty()));
@@ -945,8 +946,8 @@ fn a_parent_needs_the_user_while_its_task_does() {
     h.wait_thread(task, |view| view.needs_user);
     let view = h.wait_thread(parent, |view| view.needs_user);
     assert_eq!((view.state, view.turn_running), (ThreadState::Working, false));
-    // Its strip lists the task that waits.
-    let event = h.seen_or_wait(|e| task_rows(e, parent).is_some_and(|rows| !rows.is_empty()));
+    // Its strip lists the task that waits, as waiting.
+    let event = h.seen_or_wait(|e| task_rows(e, parent).is_some_and(|rows| rows.iter().any(|row| row.state == "needs the user")));
     assert_eq!(task_rows(&event, parent).unwrap()[0].id, task.to_string());
 }
 

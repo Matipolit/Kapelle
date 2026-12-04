@@ -117,6 +117,8 @@ fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[Backgro
         description: task.description,
         last_tool: task.last_tool,
         started_at,
+        // What the agent runs in the background runs; the window sees whether its subagent waits.
+        state: "running".into(),
         id: task.id,
     }
 }

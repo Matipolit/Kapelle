@@ -576,6 +576,7 @@ impl Service {
                 last_tool: self.live.get(&known.id).and_then(|live| live.last_tool.clone()).unwrap_or_default(),
                 // Its last message came then if it began to run before Kapelle could note when.
                 started_at: self.live.get(&known.id).and_then(|live| live.since).unwrap_or(known.last_activity_at),
+                state: self.task_state(known.id).word().into(),
             })
             .collect()
     }
