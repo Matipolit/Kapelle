@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle"
-version = "0.6.7"
+version = "0.7.0"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-core"
-version = "0.6.7"
+version = "0.7.0"
 dependencies = [
  "dirs",
  "futures-core",
