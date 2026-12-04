@@ -372,6 +372,74 @@ async fn a_project_on_another_machine_has_a_process_of_its_own() {
     drop(here);
 }
 
+/// Codex's model catalog of the models `slugs`, as `codex debug models` prints it.
+fn models(slugs: &[&str]) -> String {
+    let models: Vec<Value> = slugs.iter().map(|slug| json!({ "slug": slug, "display_name": slug, "apply_patch_tool_type": "freeform" })).collect();
+    json!({ "models": models }).to_string()
+}
+
+/// A PC session with `model`, its events, once it has started.
+async fn pc_thread(adapter: &kapelle_core::agent::codex::CodexAdapter, cwd: &Path, model: &str) -> (kapelle_core::agent::SessionHandle, tokio::sync::mpsc::UnboundedReceiver<AgentEvent>) {
+    let (tx, mut rx) = unbounded_channel();
+    let session = adapter.start(SessionSpec { model: model.into(), ..pc_spec(cwd) }, tx).unwrap();
+    collect(&mut rx, |event| matches!(event, AgentEvent::SessionStarted { .. })).await;
+    (session, rx)
+}
+
+/// The slugs in the catalog the PC process was given.
+fn catalog_slugs(log: &Path) -> Vec<String> {
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(log.with_file_name("codex-models.json")).unwrap()).unwrap();
+    written["models"].as_array().unwrap().iter().map(|model| model["slug"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_pc_thread_with_a_model_new_to_codex_waits_for_the_pc_process_to_be_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let listed = dir.path().join("listed.json");
+    std::fs::write(&listed, models(&["gpt-6-luna"])).unwrap();
+    // A long idle: the PC process doesn't end on its own while the test runs.
+    let adapter = fake_codex_adapter("service", &log).env("FAKE_CODEX_MODELS", listed.to_str().unwrap()).idle(Duration::from_secs(60));
+    let (first, mut first_events) = pc_thread(&adapter, dir.path(), "gpt-6-luna").await;
+    assert_eq!(catalog_slugs(&log), ["gpt-6-luna"]);
+
+    // A model Codex lists now, but the running process's catalog doesn't: with a thread on that
+    // process, the start is refused.
+    std::fs::write(&listed, models(&["gpt-6-luna", "gpt-7-sol"])).unwrap();
+    let (tx, mut rx) = unbounded_channel();
+    let _refused = adapter.start(SessionSpec { model: "gpt-7-sol".into(), ..pc_spec(dir.path()) }, tx).unwrap();
+    let events = collect(&mut rx, exited).await;
+    let Some(AgentEvent::Exited { detail }) = events.last() else { unreachable!() };
+    assert_eq!(
+        detail,
+        "Codex can't start a thread with `gpt-7-sol` in a project on another machine yet: Codex's process for those projects was started before it listed that model, \
+and other Codex threads on another machine are on it. Kapelle will pick the model up once they have ended."
+    );
+    assert_eq!(codex_processes(&log), 1);
+    assert_eq!(catalog_slugs(&log), ["gpt-6-luna"]);
+
+    // A model Codex doesn't list at all: a new process wouldn't know it either, so the thread goes
+    // on the running one.
+    let (_unknown, _) = pc_thread(&adapter, dir.path(), "gpt-unlisted").await;
+    assert_eq!(codex_processes(&log), 1);
+    drop(_unknown);
+
+    // Once the threads on it have gone, the new model starts a process anew, with the new catalog.
+    first.send(SessionCommand::Close);
+    collect(&mut first_events, exited).await;
+    let [pid] = pids(&log)[..] else { panic!() };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sent_to(&log, pid, "thread/unsubscribe").len() < 2 {
+        assert!(Instant::now() < deadline, "the threads weren't let go");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (_second, _) = pc_thread(&adapter, dir.path(), "gpt-7-sol").await;
+    let [_, new] = pids(&log)[..] else { panic!("{:?}", argvs(&log)) };
+    assert_eq!(catalog_slugs(&log), ["gpt-6-luna", "gpt-7-sol"]);
+    assert_eq!(sent_to(&log, new, "thread/start")[0]["params"]["model"], "gpt-7-sol");
+}
+
 #[tokio::test]
 async fn a_catalog_kapelle_doesnt_know_starts_no_pc_thread() {
     let dir = tempfile::tempdir().unwrap();
