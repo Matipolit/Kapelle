@@ -1345,9 +1345,15 @@ impl Ui {
         // One Kapelle doesn't have (an imported chat's) goes by its id.
         let name = |provider: &str| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone());
         let open = self.open.get();
-        match self.threads.borrow().iter().find(|view| Some(view.thread.id) == open) {
-            Some(view) => Speakers::of(&view.thread, name),
-            None => Speakers { until: Vec::new(), now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
+        let threads = self.threads.borrow();
+        match threads.iter().find(|view| Some(view.thread.id) == open) {
+            Some(view) => {
+                // A task's text was written by its parent's agent, the one it had then.
+                let parent = view.thread.task.as_ref().and_then(|task| threads.iter().find(|known| known.thread.id == task.parent));
+                let first_message = parent.map(|parent| Speakers::of(&parent.thread, &name).at(view.thread.created_at).to_string());
+                Speakers { first_message, ..Speakers::of(&view.thread, &name) }
+            }
+            None => Speakers { until: Vec::new(), first_message: None, now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
         }
     }
 
@@ -3339,6 +3345,27 @@ mod tests {
         let items = vec![task_item, native, inner];
         rows_in(&ui, parent.thread.id, &items);
         Subagents { ui, garden, parent, task, task_call, native_call, inner_call, items }
+    }
+
+    #[test]
+    fn a_tasks_text_is_headed_by_its_parents_agent() {
+        let ui = bare_ui();
+        ui.service_event(Event::Providers { providers: vec![provider("claude", "Claude"), provider("codex", "Codex")] });
+        let garden = project("Garden", None);
+        // The parent was Codex's when it gave the task, Claude's since.
+        let mut parent = profile_thread(&garden, "Plan the beds", false);
+        parent.thread.switched = vec![kapelle_core::model::AgentSwitch { at: 5_000, from: "codex".into(), handed: true, session: None, fork_session: false }];
+        let mut task = profile_thread(&garden, "Count the seeds", false);
+        task.thread.created_at = 1_000;
+        task.thread.task = Some(TaskLink { parent: parent.thread.id, title: "Count the seeds".into(), item: None, ended: None, told: false });
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.open_thread(task.thread.id);
+        let message = |text: &str, at: i64| Item { id: Id::new(), thread: task.thread.id, parent: None, created_at: at, updated_at: at, body: ItemBody::UserMessage { text: text.into() } };
+        let answer = |text: &str, at: i64| Item { body: ItemBody::AssistantMessage { text: text.into(), streaming: false }, ..message("", at) };
+        let items = vec![message("Count the seeds.", 1_000), answer("Twelve.", 1_100), message("And the beans?", 6_000), answer("Eight.", 6_100)];
+        rows_in(&ui, task.thread.id, &items);
+        let speakers: Vec<String> = ui.view.borrow().rows().into_iter().filter(|row| row.kind == RowKind::Speaker).map(|row| row.text).collect();
+        assert_eq!(speakers, ["Codex", "Claude", "You", "Claude"]);
     }
 
     #[test]

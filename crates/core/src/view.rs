@@ -165,12 +165,15 @@ pub struct Speakers {
     pub until: Vec<(Ts, String)>,
     /// The one it has now.
     pub now: String,
+    /// Who wrote the thread's first message, when it wasn't the user: a
+    /// task's text is its parent's agent's.
+    pub first_message: Option<String>,
 }
 
 impl Speakers {
     /// `thread`'s; `name`: what a provider's agent is called.
     pub fn of(thread: &Thread, name: impl Fn(&str) -> String) -> Speakers {
-        Speakers { until: thread.switched.iter().map(|switch| (switch.at, name(&switch.from))).collect(), now: name(&thread.provider) }
+        Speakers { until: thread.switched.iter().map(|switch| (switch.at, name(&switch.from))).collect(), now: name(&thread.provider), first_message: None }
     }
 
     /// The agent that spoke at `at`: what was said in a change's
@@ -231,7 +234,7 @@ impl ChatView {
 
     pub fn open(speaker: &str, items: Vec<Item>, queue: Vec<QueuedMessage>) -> ChatView {
         let mut view = ChatView {
-            speakers: Speakers { until: Vec::new(), now: speaker.into() },
+            speakers: Speakers { now: speaker.into(), ..Speakers::default() },
             items: Vec::with_capacity(items.len()),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -328,6 +331,14 @@ impl ChatView {
             Some(ItemBody::ToolCall { title, .. }) => title,
             _ => self.speakers.at(at),
         }
+    }
+
+    /// Who is named over the user message at `at`: the user, but for the
+    /// thread's first when someone else wrote it.
+    fn sender_of(&self, at: usize) -> &str {
+        let Some(name) = &self.speakers.first_message else { return "You" };
+        let first = self.roots.iter().find(|root| matches!(self.items[**root].body, ItemBody::UserMessage { .. }));
+        if first == Some(&at) { name } else { "You" }
     }
 
     /// The focused subagent's prompt, as its first message, headed by the
@@ -692,7 +703,7 @@ impl ChatView {
         // included).
         let speaks = |body: &ItemBody| is_agents(body) || matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. });
         let speaker = match &item.body {
-            ItemBody::UserMessage { .. } => Some("You"),
+            ItemBody::UserMessage { .. } => Some(self.sender_of(at)),
             body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speaker_at(item.created_at)),
             _ => None,
         };
@@ -1534,7 +1545,7 @@ mod tests {
         assert_eq!(rows, view.rows());
         assert_eq!(panels(&rows)[3..], [(Text, Panel::None), (Tool, Panel::Only)]);
         // The thread's agent was Claude when it asked.
-        let ops = view.set_speakers(Speakers { until: vec![(1_000, "Claude".into())], now: "Codex".into() });
+        let ops = view.set_speakers(Speakers { until: vec![(1_000, "Claude".into())], now: "Codex".into(), first_message: None });
         apply(&mut rows, ops);
         assert_eq!(rows, view.rows());
         assert_eq!(rows[0].text, "Claude");
@@ -1716,13 +1727,29 @@ mod tests {
         };
         assert_eq!(speakers(&rows), ["You", "Codex", "You", "Codex"]);
         // The thread was Claude's until 1500: what was said by then is Claude's.
-        let ops = view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into() });
+        let ops = view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into(), first_message: None });
         assert_eq!(ops.len(), 1);
         apply(&mut rows, ops);
         assert_eq!(rows, view.rows());
         assert_eq!(speakers(&rows), ["You", "Claude", "You", "Codex"]);
         // Nothing changed: nothing to do.
-        assert!(view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into() }).is_empty());
+        assert!(view.set_speakers(Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into(), first_message: None }).is_empty());
+    }
+
+    #[test]
+    fn a_tasks_first_message_is_its_parents() {
+        let note = item(ItemBody::JobNote { title: "job `train` ended".into(), text: "ended".into() });
+        let items = vec![note, user("count the seeds"), assistant("twelve", false), user("and the beans?"), assistant("eight", false)];
+        let mut view = ChatView::open("Codex", items, vec![]);
+        let mut rows = view.rows();
+        let speakers = |rows: &[ChatRow]| -> Vec<String> {
+            rows.iter().filter(|row| row.kind == RowKind::Speaker).map(|row| row.text.clone()).collect()
+        };
+        // The task's text was the parent agent's; what the user wrote later is theirs.
+        let ops = view.set_speakers(Speakers { until: Vec::new(), now: "Codex".into(), first_message: Some("Claude".into()) });
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+        assert_eq!(speakers(&rows), ["Claude", "Codex", "You", "Codex"]);
     }
 
     #[test]
