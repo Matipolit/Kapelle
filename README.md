@@ -124,9 +124,12 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   Beside Send, how full the model's context is.
 - **Subagents:** every subagent is one row in its parent's thread, whether
   it is the agent's own (Claude's Agent tool, Codex's subagents,
-  Antigravity's) or a task one agent handed to another through Kapelle. A
-  click opens its own view: its prompt, then its work, laid out as a
-  thread, with ← back to the parent above it. Tasks handed between agents
+  Antigravity's) or a task one agent handed to another through Kapelle.
+  The row says how it is (running, waiting for you, done, failed or
+  stopped), its agent and the tool it used last; what an agent's own
+  subagent asks you is asked under its row too. A click opens its own
+  view: its prompt, then its work, laid out as a thread, then its answer,
+  with ← back to the parent above it. Tasks handed between agents
   are threads of their own but are not listed in the sidebar; their parent
   shows as working, or waiting for you, while they are. The subagents and
   tasks still running are listed above the composer until they end; a
@@ -135,6 +138,11 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   thread you can write in. What the view shows depends on the agent:
   Claude's and Codex's subagents show their steps, Antigravity's only the
   prompt, as agy reports nothing more (their answer is in its reply).
+  Seen live so far: Codex 0.173 starting a subagent and its steps under
+  the row, and the shape of agy 1.5.23's subagent calls. The window
+  itself (the views, the strip, back and stop) and Claude's and
+  Antigravity's subagent views have been checked only by Kapelle's tests,
+  not yet in the running app.
 - **Pasting images:** Ctrl+V with an image on the clipboard adds it to
   the message, shown above the text until it is sent (× takes it out).
   Claude sees it as an image, and the thread keeps it; the files are kept
