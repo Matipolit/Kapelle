@@ -69,7 +69,7 @@ fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
 }
 
 const FIRST: &str = "You are working on the machine `PC`";
-const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools; every path they take is on that machine. \
+const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. \
 This computer's folder is a stand-in; don't use it.";
 
 #[test]
@@ -184,7 +184,7 @@ fn pc_session_context_timeout_uses_fallback_prompt() {
     assert_eq!(argvs.len(), 1);
     let fallback = format!(
         "{KAPELLE_PROMPT}\n\n{FIRST}, in the folder `{}`. {TOOLS_SAY}\n\n\
-The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it didn't answer in time. Read them with the Read tool before starting.",
+The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it didn't answer in time. Read them with the `kapelle` Read tool before starting.",
         folder.display()
     );
     assert_eq!(appended(&argvs[0]), fallback);
@@ -358,7 +358,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let argvs = session_argvs(&h.log());
     let prompt = appended(&argvs[0]);
-    let said = format!("couldn't be read from `PC`: {}. Read them with the Read tool before starting.", another.trim_end_matches('.'));
+    let said = format!("couldn't be read from `PC`: {}. Read them with the `kapelle` Read tool before starting.", another.trim_end_matches('.'));
     assert!(prompt.ends_with(&said), "{prompt}");
 }
 
@@ -375,5 +375,5 @@ fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let prompt = appended(&session_argvs(&h.log())[0]).to_owned();
     assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
-If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the Read tool before starting."), "{prompt}");
+If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the `kapelle` Read tool before starting."), "{prompt}");
 }

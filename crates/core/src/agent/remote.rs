@@ -1,7 +1,7 @@
-//! A session of a project on another machine. Claude Code runs on this
+//! A session of a project on another machine. The agent runs on this
 //! computer, in a stand-in folder, with its own file and shell tools left
 //! out and the `kapelle` ones (`crate::mcp`) in their place, which run on the
-//! machine; its prompt says so.
+//! machine; its prompt says so, in words that fit every agent.
 
 use std::path::Path;
 
@@ -48,7 +48,8 @@ fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> Stri
         None => String::new(),
     };
     format!(
-        "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools; \
+        "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); \
 every path they take is on that machine. This computer's folder is a stand-in; don't use it."
     )
 }
@@ -110,7 +111,7 @@ fn left_out(dropped: &[&str], cut: Option<&str>) -> String {
     };
     format!(
         "\n\nThe project's instructions were too long to pass whole, so Kapelle left out {what}. \
-Read what was left out with the Read tool before starting."
+Read what was left out with the `kapelle` Read tool before starting."
     )
 }
 
@@ -119,7 +120,7 @@ Read what was left out with the Read tool before starting."
 pub fn fallback_prompt(machine: &str, dir: &str, reason: &str) -> String {
     format!(
         "{}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `{machine}`: {reason}. \
-Read them with the Read tool before starting.",
+Read them with the `kapelle` Read tool before starting.",
         whereabouts(machine, dir, None)
     )
 }
@@ -316,7 +317,7 @@ mod tests {
             assert!(!said.contains(&format!("Contents of {path}:")), "{path}");
         }
         let note = "\n\nThe project's instructions were too long to pass whole, so Kapelle left out `/CLAUDE.md`, `/home/CLAUDE.md`, \
-`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the Read tool before starting.";
+`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the `kapelle` Read tool before starting.";
         assert!(said.ends_with(note), "{}", &said[said.len() - 400..]);
     }
 
@@ -326,6 +327,6 @@ mod tests {
         let said = prompt("PC", "/w", None, &files);
         assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
         assert!(said.contains(&format!("Contents of /w/CLAUDE.md:\n\n{}", "x".repeat(100_000))));
-        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the Read tool before starting."), "{}", &said[said.len() - 300..]);
+        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the `kapelle` Read tool before starting."), "{}", &said[said.len() - 300..]);
     }
 }

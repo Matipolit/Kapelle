@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
-use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, Project, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
+use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
 use remote_common::{MACHINE, Pc};
@@ -311,18 +311,107 @@ fn the_parents_row_of_delegate_task_is_its_tasks() {
 #[test]
 fn delegate_task_in_a_project_on_another_machine_hands_codex_the_task() {
     let pc = Pc::start(MACHINE);
-    let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service");
+    // The task's turn hangs, so its session lives on with the token it was started with.
+    let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service_hang");
     h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
-    let project: &Project = projects.iter().find(|p| p.id != h.project()).unwrap();
-    let parent = thread_in(&h, project.id);
-    let mut client = connect(&h, parent);
-    // Codex works there now, on a process of its own.
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
     models_known(&h, 2);
-    let task = delegate(&mut client, 2, json!({ "title": "t", "task": "x", "agent": "codex" }));
+    // A parent in Ask mode, whose mode the task takes.
+    let parent = send_asking(&h, project, "Work.");
+    h.wait_thread(parent, |view| view.turn_running);
+    let mut client = connect(&h, parent);
+    // Codex is offered there, as it works there now.
+    let text = text_of(&client.call(2, "agents", json!({})));
+    assert!(text.contains("- codex (Codex):"), "{text}");
+    let task = delegate(&mut client, 3, json!({ "title": "t", "task": "x", "agent": "codex" }));
     let started = h.thread(task);
-    assert_eq!((started.provider.as_str(), started.project), ("codex", project.id));
+    assert_eq!((started.provider.as_str(), started.project, started.permission_mode), ("codex", project, PermissionMode::Ask));
+
+    // Its thread is started in the stand-in, its own shell left out, the `kapelle` server in its
+    // place with the task's token, and Codex asking as Ask does.
+    let start = || codex_requests(&h.codex_log()).into_iter().find(|request| request["method"] == "thread/start");
+    eventually("the task's thread is started", || start().is_some());
+    let params = start().unwrap()["params"].clone();
+    assert_eq!(params["cwd"].as_str(), h.stand_in(project).to_str());
+    assert_eq!(params["config"]["features"]["shell_tool"], false, "{params}");
+    assert_eq!(params["config"]["mcp_servers"]["kapelle"]["args"][2], h.mcp_token(task).as_str());
+    assert_eq!(params["approvalPolicy"], "untrusted");
+    // It is told where it works, and not of the task tools.
+    let said = params["developerInstructions"].as_str().unwrap();
+    assert!(said.contains("You are working on the machine `PC`") && !said.contains(TASKS_PROMPT), "{said}");
+
+    // Its session is offered the PC tools and no task tools.
+    let mut client = connect(&h, task);
+    let listed = client.request(2, "tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+    assert_eq!(client.request(3, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "t", "task": "x" } }))["error"]["code"], -32602);
+}
+
+/// A stand-in for `agy acp` that knows one model, logs what it is asked to `log` as one JSON line
+/// each, and never ends a prompt's turn.
+const FAKE_AGY: &str = r#"import json, sys
+log = open(sys.argv[1], "a")
+sessions = 0
+for line in sys.stdin:
+    message = json.loads(line)
+    log.write(json.dumps(message) + "\n")
+    log.flush()
+    if "id" not in message or "method" not in message or message["method"] == "session/prompt":
+        continue
+    result = {}
+    if message["method"] == "session/new":
+        sessions += 1
+        result = { "sessionId": "s-%d" % sessions, "models": { "availableModels": [{ "modelId": "gemini-4-neon", "name": "Gemini 4 Neon" }] } }
+    print(json.dumps({ "jsonrpc": "2.0", "id": message["id"], "result": result }), flush=True)
+"#;
+
+#[test]
+fn delegate_task_in_a_project_on_another_machine_hands_antigravity_the_task() {
+    let fake = tempfile::tempdir().unwrap();
+    let (program, log) = (fake.path().join("agy"), fake.path().join("log"));
+    std::fs::write(fake.path().join("agy.py"), FAKE_AGY).unwrap();
+    // Started as `agy acp`, it runs the fake with its log.
+    std::fs::write(&program, format!("#!/bin/sh\nexec python3 '{}' '{}'\n", fake.path().join("agy.py").display(), log.display())).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config_and_antigravity("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), program);
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    models_known(&h, 2);
+    let parent = send_asking(&h, project, "Work.");
+    h.wait_thread(parent, |view| view.turn_running);
+    let mut client = connect(&h, parent);
+    let text = text_of(&client.call(2, "agents", json!({})));
+    assert!(text.contains("- antigravity (Antigravity):"), "{text}");
+    let task = delegate(&mut client, 3, json!({ "title": "t", "task": "x", "agent": "antigravity" }));
+    let started = h.thread(task);
+    assert_eq!((started.provider.as_str(), started.project, started.permission_mode), ("antigravity", project, PermissionMode::Ask));
+
+    // Its session is opened in the stand-in, with the `kapelle` server and the task's token, its
+    // own tools kept off by the stand-in's hook.
+    let opened = || {
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        // A line read while it is written is left for the next look.
+        lines.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "session/new" && line["params"]["mcpServers"] != json!([]))
+    };
+    eventually("the task's session is opened", || opened().is_some());
+    let params = opened().unwrap()["params"].clone();
+    assert_eq!(params["cwd"].as_str(), h.stand_in(project).to_str());
+    assert_eq!(params["mcpServers"][0]["args"][2], h.mcp_token(task).as_str());
+    assert!(h.stand_in(project).join(".agents/hooks.json").is_file());
+    let said = params["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
+    assert!(said.contains("You are working on the machine `PC`") && !said.contains(TASKS_PROMPT), "{said}");
+
+    // Its session is offered the PC tools and no task tools.
+    let mut client = connect(&h, task);
+    let listed = client.request(2, "tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
 }
 
 /// Delegates a task for the client's thread and returns its id.
