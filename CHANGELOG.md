@@ -3,6 +3,21 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.0 — 2026-12-04
+
+Subagents across providers are done (stage 4 of the core design).
+
+- Every subagent — a task one agent hands another, or Claude's, Codex's
+  or Antigravity's own — is one row in its parent's thread: its agent,
+  its state (running, waiting for you, done, failed, stopped) and its
+  last tool. Clicking it opens the subagent's own view, with ← back.
+- Tasks are no longer listed in the sidebar; their parent shows as
+  working or waiting while they are, and the running-work strip lists
+  them, with a stop button for tasks.
+- A question or approval of a subagent shows in its parent, answerable
+  there. Codex's own subagents are seen (their steps and approvals), as
+  Codex 0.173 reports them.
+
 ## 0.6.7 — 2026-12-04
 
 - Codex and Antigravity work in projects on another machine, as a
