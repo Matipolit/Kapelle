@@ -353,11 +353,8 @@ Kirigami.ScrollablePage {
             RowLayout {
                 spacing: Kirigami.Units.smallSpacing
 
-                QQC2.BusyIndicator {
+                Spinner {
                     visible: page.importing
-                    running: visible
-                    implicitWidth: Kirigami.Units.iconSizes.small
-                    implicitHeight: Kirigami.Units.iconSizes.small
                 }
 
                 QQC2.Label {
