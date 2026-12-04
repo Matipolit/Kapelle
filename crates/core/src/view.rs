@@ -884,11 +884,12 @@ pub fn machine_away(machine: &MachineView) -> bool {
 /// What to ask before quitting; "" when nothing would be lost. Quitting
 /// stops the threads that work, but not one whose only work is its jobs on
 /// another machine; the commands running on other machines, jobs or calls
-/// waited for, run on, and are named by machine. A task working is counted
-/// as any thread: quitting stops it too.
+/// waited for, run on, and are named by machine. Only the threads the
+/// sidebar shows are counted: a working task's parent works while it does,
+/// and stands for it.
 pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
     let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
-    let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view)).count();
+    let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view) && !is_task(view)).count();
     let mut sentences = Vec::new();
     match stopped {
         0 => {}
@@ -1823,7 +1824,14 @@ mod tests {
         // Nor does a filter find it.
         assert_eq!(shape(&sidebar(&[a.clone()], &threads, &[], &Folds::default(), "asks")), []);
         // Only the parent waits.
-        assert_eq!(waiting_by_profile(&[a], &threads, &[work.clone()]), [(work.id, 1)].into());
+        assert_eq!(waiting_by_profile(&[a.clone()], &threads, &[work.clone()]), [(work.id, 1)].into());
+        // Quitting stops the one thread the user sees.
+        assert_eq!(quit_question(&threads, &[]), "A thread is still working. Quitting stops it; you can continue it later.");
+        // A Scratch holding only a task stays hidden.
+        let scratch = crate::model::Project { scratch: true, ..project("Scratch", 5) };
+        let mut chat = as_task("in scratch", ThreadState::Active);
+        chat.thread.project = scratch.id;
+        assert_eq!(shape(&sidebar(&[a, scratch], &[chat], &[], &Folds::default(), "")), [(Project, "A")]);
     }
 
     fn machine(name: &str, id: Id) -> MachineView {
