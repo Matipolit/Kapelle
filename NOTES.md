@@ -1242,11 +1242,23 @@ How each agent is kept off the stand-in:
   `view_image`. A catalog of a shape Kapelle doesn't know ends the session
   rather than run with `apply_patch`. Codex is told to approve the
   `kapelle` tools itself, so in Ask mode Kapelle asks about each PC call
-  before it goes to the link (`McpMayRun`, an Approval of Kapelle's own).
-- **Antigravity:** on every start Kapelle writes `.agents/hooks.json` in
-  the stand-in: a `PreToolUse` hook, `kapelle --agy-hook`, that lets MCP
-  tools (`mcp_…`) through to agy's permission request and denies every
-  other tool with a reason naming the `kapelle` ones. Its permission
+  before it goes to the link (`McpMayRun`, an Approval of Kapelle's own;
+  an agent with no adapter counts as not asking). The PC process keeps
+  the slugs of its catalog: a thread whose model isn't among them would
+  run on Codex's fallback metadata, with `apply_patch`, so Kapelle lists
+  the catalog again and, if the model is there now, starts the process
+  anew when no thread is on it, or refuses the thread until they have
+  ended. A model Codex still doesn't list goes on the running process. A
+  PC session that couldn't begin says why on its own
+  (`AgentEvent::NotStarted`), without "Codex stopped unexpectedly".
+- **Antigravity:** on every start Kapelle makes sure of
+  `.agents/hooks.json` in the stand-in (left alone if already right,
+  otherwise written aside and renamed in, as every thread of the project
+  shares the stand-in and an agy may be reading it): a `PreToolUse` hook,
+  `kapelle --agy-hook`, that answers `force_ask` for the `kapelle` tools
+  (`mcp_kapelle_…`; `ask` would let agy's "Always Allow" cache run one
+  unasked), `ask` for other MCP tools, and denies every other tool with a
+  reason naming the `kapelle` ones. Its permission
   requests for the PC tools are turned into Claude's names
   (`mcp__kapelle__Read`) so the service answers them as it does Claude's.
   That `.agents/` is the only thing a PC project's stand-in should hold.
@@ -1267,12 +1279,19 @@ no task tools), and an Antigravity task against a few lines of fake `agy`
 in `service_tasks.rs` that only lists a model and opens sessions. Neither
 fake has a model's habits: whether a real Codex, in code mode especially,
 keeps a shell of its own on this computer, or a real agy reaches for a
-tool the hook denies and gives up, only the live runs show. They are the
-proof, and not yet run: `a_real_codex_turn_on_a_pc_project` (the smallest
-Codex model, low effort), `a_real_agy_turn_on_a_pc_project` (Gemini 4
-Neon, low), each checking that the file changes on the PC, that `wc -l`
-and `pwd` ran there (`pwd` says the project's folder there, not the
-stand-in, which a shell kept here would say) and that nothing but
-`.agents/` is written in the stand-in; and
-`a_claude_parent_hands_codex_a_task_on_a_pc_project`, in Full access, the
-task's change landing on the PC (`crates/app/tests/remote_live.rs`).
+tool the hook denies and gives up, only the live runs show
+(`crates/app/tests/remote_live.rs`). They were run on 2026-12-04 and
+passed: in `a_real_codex_turn_on_a_pc_project` (gpt-6-luna, low) and
+`a_real_agy_turn_on_a_pc_project` (Gemini 4 Neon, low) each agent read
+and edited the file and ran `wc -l` and `pwd` through the `kapelle`
+tools; `pwd` gave the project's folder on the PC, not the stand-in, and
+the stand-in held only `.agents`. In
+`a_claude_parent_hands_codex_a_task_on_a_pc_project` (Full access) a
+Claude parent handed Codex a task there and it ended Done.
+
+What they didn't show is a denial: neither model reached for a tool of
+its own, so no run has seen the hook (or Codex's missing tools) turn one
+down. `agy_is_kept_off_this_computer`, `codex_is_kept_off_this_computer`
+and `agy_with_a_failing_hook_is_refused_or_kept_off` (the hook replaced
+by `false`) tell the model to make `made-here.txt` with its own tools and
+check that nothing landed here; they are for that, and not yet run.
