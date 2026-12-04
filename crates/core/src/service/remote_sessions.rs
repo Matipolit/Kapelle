@@ -2,14 +2,21 @@
 //! folder, its tools the `kapelle` ones; each process waits until the machine has said what the
 //! project's instructions are, which go into its prompt. The message stays shown and the
 //! thread working meanwhile, as a message waits for any agent's start.
+//!
+//! An agent that doesn't ask the user about its `kapelle` tool calls itself (Codex) has Kapelle
+//! ask: the MCP server holds such a call while an approval of Kapelle's own waits for the user.
+
+use std::collections::HashSet;
 
 use serde_json::Value;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Service;
 use super::machines::Asked;
+use crate::agent::claude::wire::approval_summary;
 use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_kapelle_task_tool, remote};
-use crate::model::{Id, ItemBody, ModelChoice, PermissionMode, Project};
+use crate::model::{ApprovalState, Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::remote::link::LinkHandle;
 use crate::remote::wire::{CallId, Outcome, Reply, Request};
 
@@ -43,6 +50,32 @@ pub(super) enum Then {
 
 /// Said of the machine when it gave no answer in time.
 const NO_ANSWER: &str = "it didn't answer in time";
+
+/// How the request of a held call's approval begins, which no agent's does.
+const HELD: &str = "kapelle:";
+
+/// A `kapelle` tool call the MCP server holds until the user answers its approval.
+pub(super) struct Held {
+    thread: Id,
+    /// Whether the call may go, or why not.
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
+impl Held {
+    /// The user's answer to its approval.
+    pub fn answer(self, answer: Answer) {
+        let _ = self.reply.send(match answer {
+            Answer::Allow => Ok(()),
+            Answer::Deny { message } => Err(message),
+            Answer::Questions(_) => Err("The user answered something else.".into()),
+        });
+    }
+
+    /// It never goes, for `why`.
+    pub fn refuse(self, why: &str) {
+        let _ = self.reply.send(Err(why.into()));
+    }
+}
 
 impl Service {
     /// The project, if its folder is on another machine.
@@ -191,6 +224,75 @@ impl Service {
         }
         session.handle.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Allow });
         true
+    }
+
+    /// Whether the session with `token` may call the `kapelle` tool `name` with `input`, answered
+    /// on `reply`: at once if its agent asks the user itself, in Full access, or where Claude Code
+    /// would run it unasked in the session's mode; otherwise once the user has answered an
+    /// approval, which the call is held for.
+    pub(super) fn may_run(&mut self, token: &str, name: &str, input: Value, reply: oneshot::Sender<Result<(), String>>) {
+        let Some(&thread) = self.mcp_tokens.get(token) else {
+            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+            return;
+        };
+        let tool = format!("{}{name}", remote::TOOL_PREFIX);
+        let (_, dir) = self.place_of(thread);
+        // The agent and mode its process was started with; the thread's before it has one.
+        let session = self.live.get(&thread).and_then(|live| live.session.as_ref());
+        let started = match (session, self.threads.get(&thread)) {
+            (Some(session), _) => Some((session.started_with.0.provider.clone(), session.started_with.1)),
+            (None, Some(known)) => Some((known.provider.clone(), known.permission_mode)),
+            (None, None) => None,
+        };
+        let Some((provider, mode)) = started else {
+            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+            return;
+        };
+        let asks_itself = self.adapter(&provider).is_none_or(|adapter| adapter.asks_about_tools());
+        let unasked = asks_itself || mode == PermissionMode::FullAccess || !dir.is_empty() && remote::allowed_unasked(mode, &tool, &input, &dir);
+        if unasked {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        // Its approval is the session's to show.
+        if session.is_none() {
+            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+            return;
+        }
+        let request = format!("{HELD}{}", Id::new());
+        let body = ItemBody::Approval { request: request.clone(), summary: approval_summary(&tool, &input), tool, state: ApprovalState::Pending };
+        self.held.insert(request.clone(), Held { thread, reply });
+        self.add_item(thread, request, None, body);
+        if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
+            session.last_active = Instant::now();
+        }
+    }
+
+    /// Some calls held for the user went away: those no one waits for any more are cancelled.
+    pub(super) fn let_go_of_held(&mut self) {
+        self.end_held(|held| held.reply.is_closed(), "");
+    }
+
+    /// `thread`'s calls held for the user never go, for `why`.
+    pub(super) fn cancel_held(&mut self, thread: Id, why: &str) {
+        self.end_held(|held| held.thread == thread, why);
+    }
+
+    /// Ends the held calls `which` picks: each is refused with `why`, and its approval cancelled.
+    fn end_held(&mut self, which: impl Fn(&Held) -> bool, why: &str) {
+        let requests: HashSet<String> = self.held.iter().filter(|(_, held)| which(held)).map(|(request, _)| request.clone()).collect();
+        let mut threads = HashSet::new();
+        for request in &requests {
+            let Some(held) = self.held.remove(request) else { continue };
+            threads.insert(held.thread);
+            held.refuse(why);
+        }
+        for thread in threads {
+            self.settle_matching(thread, false, |item| matches!(&item.body, ItemBody::Approval { request, .. } if requests.contains(request)), why);
+        }
+        if !requests.is_empty() {
+            self.sidebar_dirty = true;
+        }
     }
 
     /// A project on another machine is gone: so is its stand-in.

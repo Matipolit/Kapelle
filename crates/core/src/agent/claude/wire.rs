@@ -528,7 +528,7 @@ fn result_text(content: &Value) -> String {
 /// What an approval says the tool wants to do: all of it, since it is what
 /// the user says yes or no to. A command in full; for anything else what
 /// it is called with.
-fn approval_summary(name: &str, input: &Value) -> String {
+pub(crate) fn approval_summary(name: &str, input: &Value) -> String {
     let all = match (name.strip_prefix(TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
         ("Bash", Some(command)) => command.to_string(),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),

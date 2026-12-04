@@ -616,31 +616,7 @@ impl Service {
                     self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent: None, body });
                 }
             }
-            AgentEvent::ItemStarted { key, parent, body } => {
-                let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
-                let item = Item {
-                    id: Id::new(),
-                    thread,
-                    parent: parent.and_then(|parent| session.keys.get(&parent).copied()),
-                    created_at: now,
-                    updated_at: now,
-                    body,
-                };
-                session.keys.insert(key, item.id);
-                if changeable(&item.body) {
-                    session.active.insert(item.id, item.clone());
-                }
-                let stored = self.store.append_item(&item);
-                let asks = matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. });
-                if asks {
-                    self.sidebar_dirty = true;
-                }
-                self.link_task_item(thread, item.id, &item.body);
-                if is_open {
-                    (self.sink)(Event::ItemAdded { item });
-                }
-                self.check(stored);
-            }
+            AgentEvent::ItemStarted { key, parent, body } => self.add_item(thread, key, parent, body),
             AgentEvent::TextDelta { key, delta } => {
                 let Some(item) = session.keys.get(&key).and_then(|id| session.active.get_mut(id)) else { return };
                 let (ItemBody::AssistantMessage { text, .. } | ItemBody::Reasoning { text, .. }) = &mut item.body else {
@@ -712,6 +688,35 @@ impl Service {
         }
     }
 
+    /// An item `thread`'s session started, by its key there, under the item keyed `parent`.
+    pub(super) fn add_item(&mut self, thread: Id, key: String, parent: Option<String>, body: ItemBody) {
+        let is_open = self.open == Some(thread);
+        let now = self.clock.now();
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
+        let item = Item {
+            id: Id::new(),
+            thread,
+            parent: parent.and_then(|parent| session.keys.get(&parent).copied()),
+            created_at: now,
+            updated_at: now,
+            body,
+        };
+        session.keys.insert(key, item.id);
+        if changeable(&item.body) {
+            session.active.insert(item.id, item.clone());
+        }
+        let stored = self.store.append_item(&item);
+        let asks = matches!(item.body, ItemBody::Question { .. } | ItemBody::Approval { .. });
+        if asks {
+            self.sidebar_dirty = true;
+        }
+        self.link_task_item(thread, item.id, &item.body);
+        if is_open {
+            (self.sink)(Event::ItemAdded { item });
+        }
+        self.check(stored);
+    }
+
     /// A turn is over: what was still open is closed, and how it ended is
     /// said if it didn't end well.
     fn finish_turn(&mut self, thread: Id, outcome: TurnOutcome) {
@@ -756,12 +761,18 @@ impl Service {
     /// completed, what belongs to a subagent is left alone: it may still be
     /// at work in the background. Otherwise everything stops where it is.
     pub(super) fn settle_items(&mut self, thread: Id, completed: bool) {
+        self.settle_matching(thread, completed, |item| !(completed && item.parent.is_some()), "The call was cancelled before the user answered.");
+    }
+
+    /// Brings those of a thread's unfinished items to rest that `which` picks. A call held for the
+    /// user's answer to an approval brought to rest is refused with `why`.
+    pub(super) fn settle_matching(&mut self, thread: Id, completed: bool, which: impl Fn(&Item) -> bool, why: &str) {
         let is_open = self.open == Some(thread);
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let mut settled = Vec::new();
         for item in session.active.values_mut() {
-            if completed && item.parent.is_some() {
+            if !which(item) {
                 continue;
             }
             if bring_to_rest(&mut item.body, completed) {
@@ -773,6 +784,11 @@ impl Service {
             session.active.remove(&item.id);
             session.pending.retain(|(id, _)| *id != item.id);
             session.dirty.remove(&item.id);
+            if let ItemBody::Approval { request, .. } = &item.body
+                && let Some(held) = self.held.remove(request)
+            {
+                held.refuse(why);
+            }
             let stored = self.store.update_item(&item);
             if is_open {
                 (self.sink)(Event::ItemChanged { item });
@@ -819,7 +835,11 @@ impl Service {
         let answered = waiting.clone();
         session.active.remove(&item);
         session.last_active = Instant::now();
-        session.handle.send(SessionCommand::Answer { request, answer });
+        // A call Kapelle held for the user's answer goes, or is refused; the agent wasn't asked.
+        match self.held.remove(&request) {
+            Some(held) => held.answer(answer),
+            None => session.handle.send(SessionCommand::Answer { request, answer }),
+        }
         let stored = self.store.update_item(&answered);
         if is_open {
             (self.sink)(Event::ItemChanged { item: answered });

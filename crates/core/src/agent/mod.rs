@@ -250,6 +250,11 @@ pub trait Adapter: Send + Sync {
     fn works_on_other_machines(&self) -> bool {
         true
     }
+    /// Whether it asks the user about its `kapelle` tool calls itself, in its permission mode. One
+    /// that doesn't is asked about by Kapelle, which holds each call until the user answers.
+    fn asks_about_tools(&self) -> bool {
+        true
+    }
     /// Starts a session's process. Must be called inside a tokio runtime.
     /// Whatever happens after, `events` ends with exactly one `Exited`.
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError>;

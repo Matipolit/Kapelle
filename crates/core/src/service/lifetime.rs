@@ -68,8 +68,10 @@ impl Service {
         if !live.working() {
             return;
         }
-        // Its commands on another machine die with what it was doing; its jobs there go on.
+        // Its commands on another machine die with what it was doing; its jobs there go on. Those
+        // held for the user never go.
         self.stop_pc_calls(thread);
+        self.cancel_held(thread, "The user stopped the thread.");
         // A session waiting to start never does; the message stays as sent.
         if self.stop_starting(thread) {
             return self.end_stopped(thread);
