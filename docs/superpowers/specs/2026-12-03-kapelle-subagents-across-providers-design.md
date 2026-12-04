@@ -140,21 +140,25 @@ through.
   that leaves `apply_patch` out, each thread's `config` switching off
   the shell tools and `view_image`, the remote prompt in
   `developerInstructions`, and the approvals held in Kapelle's server.
-- **Antigravity**: **not known yet how.** Nothing seen so far puts its
-  own tools aside: `agy acp` has no flag for it, and Kapelle declares
-  no client capabilities. Three ways to look into, in this order:
-  1. ACP's own way: Kapelle declares `fs.readTextFile`,
-     `fs.writeTextFile` and `terminal`, and agy asks Kapelle to read,
-     write and run, which Kapelle does on the other machine. Whether
-     agy uses them for all its file and shell work is only shown by a
-     real turn.
-  2. Its settings (`--settings`, an agent definition): the binary has
-     `disabledTools` / `excludeTools` keys; whether they reach the
-     built-in tools is unverified.
-  3. If neither: Antigravity stays refused in projects on another
-     machine, said plainly, and the user decides.
-  This is a research note first (`docs/research/`), as Codex had,
-  needing a few short real turns on the user's account.
+- **Antigravity** (seen, `docs/research/antigravity-1.5.23-other-
+  machines.md`): agy ignores ACP's client file and terminal capabilities,
+  but runs a `PreToolUse` hook from `.agents/hooks.json` in its workspace,
+  trusted or not. Kapelle writes that file into the stand-in; the hook is
+  Kapelle itself (`kapelle --agy-hook`, as `--usage-hook` is for Claude):
+  it denies every tool not named `mcp_…` with a reason saying the
+  `kapelle` tools stand in for them, and lets the `kapelle` tools go on
+  to agy's permission request. The remote prompt goes where Kapelle's
+  prompt goes; the `kapelle` server is the bridge every session has.
+  Web search and agy's other non-MCP tools are lost there *(my call: a
+  deny list of agy's tool names would let a new file tool through)*.
+
+Who asks the user about the nine tools *(my call)*: Claude and Antigravity
+ask through their own permission requests, which Kapelle already answers
+by `remote::allowed_unasked`. Codex is told to approve the `kapelle` tools
+(as it must be, for the task tools), so for Codex Kapelle asks itself: in
+Ask and Accept edits a PC tool call that `allowed_unasked` wouldn't let
+through is held in Kapelle's server while an Approval item asks the user,
+as the Codex design says. In Full access nobody is asked.
 
 ### Order of building
 
@@ -169,8 +173,8 @@ through.
 5. Antigravity there: the research note, then the build it allows.
 
 1 and 2 are one plan (`plans/2026-12-03-kapelle-subagents-1-core-and-
-agents.md`); 3, 4 and 5 each get a plan of their own. 4 and 5 don't
-depend on 1–3 and can go first.
+agents.md`, done); 4 and 5 are one plan (`plans/2026-12-04-kapelle-
+subagents-2-other-machines.md`); 3 gets its own.
 
 ## Left to the builder
 
