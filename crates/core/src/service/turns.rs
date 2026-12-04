@@ -38,6 +38,8 @@ pub(super) struct Live {
     pub pc_jobs: u32,
     /// A note that some of them ended is being put together, or is owed from before a restart.
     pub noting: bool,
+    /// A task's: the title of the tool it used last, empty if it used none; `None` until looked up.
+    pub last_tool: Option<String>,
 }
 
 impl Live {
@@ -656,6 +658,7 @@ impl Service {
                 }
                 let stored = self.store.update_item(&item);
                 self.link_task_item(thread, item.id, &item.body);
+                self.task_tool_used(thread, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemChanged { item });
                 }
@@ -715,6 +718,7 @@ impl Service {
             self.sidebar_dirty = true;
         }
         self.link_task_item(thread, item.id, &item.body);
+        self.task_tool_used(thread, &item.body);
         if is_open {
             (self.sink)(Event::ItemAdded { item });
         }
@@ -956,10 +960,12 @@ impl Service {
         self.emit_background(thread);
     }
 
-    /// Tells the window what a thread's agent runs in the background now.
+    /// Tells the window what a thread's agent runs in the background now, and which of its
+    /// Kapelle tasks run or wait.
     pub(super) fn emit_background(&self, thread: Id) {
-        let tasks = self.live.get(&thread).and_then(|live| live.session.as_ref()).map(|session| session.tasks.clone());
-        self.emit(Event::Background { thread, tasks: tasks.unwrap_or_default() });
+        let mut tasks = self.live.get(&thread).and_then(|live| live.session.as_ref()).map(|session| session.tasks.clone()).unwrap_or_default();
+        tasks.extend(self.task_rows(thread));
+        self.emit(Event::Background { thread, tasks });
     }
 
     pub(super) fn close_thread(&mut self) {

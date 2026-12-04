@@ -2,6 +2,7 @@
 //! (`agents`, `delegate_task`, `task_status`, `task_wait`, `task_cancel`). A task is a thread of
 //! the parent's project with a link to its parent; tasks get no task tools of their own.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -10,7 +11,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
-use crate::model::{Id, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
+use crate::model::{BackgroundTask, Id, Item, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
     /// The tools `thread`'s session is offered: the nine if its project is on another machine,
@@ -437,6 +438,15 @@ impl Service {
     /// A turn started in `task`: it runs again, whatever it had ended as, and its parent is told
     /// again when it ends again.
     pub(super) fn task_started(&mut self, task: Id) {
+        // The tool it used last, for its parent's strip, looked up once.
+        let unknown = self.live.get(&task).is_some_and(|live| live.last_tool.is_none());
+        if unknown && self.threads.get(&task).is_some_and(|known| known.task.is_some()) {
+            let items = self.store.items(task).unwrap_or_default();
+            let used = last_tool(&items).cloned().unwrap_or_default();
+            if let Some(live) = self.live.get_mut(&task) {
+                live.last_tool = Some(used);
+            }
+        }
         if self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some() || link.told) {
             self.change_thread(task, |known| {
                 known.task.iter_mut().for_each(|link| {
@@ -496,11 +506,7 @@ impl Service {
         }
         let mut line = format!("{}: {}", self.task_name(task), self.task_state(task).word());
         let items = self.store.items(task).unwrap_or_default();
-        let last_tool = items.iter().rev().find_map(|item| match &item.body {
-            ItemBody::ToolCall { title, .. } => Some(title),
-            _ => None,
-        });
-        if let Some(tool) = last_tool {
+        if let Some(tool) = last_tool(&items) {
             line.push_str(&format!("; last tool: {tool}"));
         }
         line
@@ -513,6 +519,88 @@ impl Service {
         };
         let title = known.task.as_ref().map_or(&known.title, |link| &link.title);
         format!("Task {task} \"{title}\" ({} · {})", self.agent_name(&known.provider), known.model.model)
+    }
+
+    /// `thread`'s item is now `body`: a tool call of a task's is the tool it used last, which its
+    /// parent's strip shows.
+    pub(super) fn task_tool_used(&mut self, thread: Id, body: &ItemBody) {
+        let ItemBody::ToolCall { title, .. } = body else { return };
+        if self.threads.get(&thread).is_none_or(|known| known.task.is_none()) {
+            return;
+        }
+        let Some(live) = self.live.get_mut(&thread) else { return };
+        if live.last_tool.as_ref() != Some(title) {
+            live.last_tool = Some(title.clone());
+            self.tasks_dirty = true;
+        }
+    }
+
+    /// For each parent with a task that runs or needs the user: whether one does, and whether
+    /// one needs the user.
+    pub(super) fn parents_by_tasks(&self) -> HashMap<Id, (bool, bool)> {
+        let mut parents: HashMap<Id, (bool, bool)> = HashMap::new();
+        for known in self.threads.values() {
+            let Some(link) = &known.task else { continue };
+            match self.task_state(known.id) {
+                TaskState::Running => parents.entry(link.parent).or_default().0 = true,
+                TaskState::NeedsUser => *parents.entry(link.parent).or_default() = (true, true),
+                _ => {}
+            }
+        }
+        parents
+    }
+
+    /// `parent`'s tasks that run or need the user, oldest first, as rows of its strip.
+    pub(super) fn task_rows(&self, parent: Id) -> Vec<BackgroundTask> {
+        let mut going: Vec<&Thread> = self
+            .threads
+            .values()
+            .filter(|known| known.task.as_ref().is_some_and(|link| link.parent == parent) && !self.task_state(known.id).ended())
+            .collect();
+        going.sort_by_key(|known| (known.created_at, known.id));
+        going
+            .into_iter()
+            .map(|known| BackgroundTask {
+                id: known.id.to_string(),
+                kind: "task".into(),
+                agent: format!("{} · {}", self.agent_name(&known.provider), known.model.model),
+                description: known.task.as_ref().map_or_else(String::new, |link| link.title.clone()),
+                item: known.task.as_ref().and_then(|link| link.item),
+                last_tool: self.live.get(&known.id).and_then(|live| live.last_tool.clone()).unwrap_or_default(),
+                // Its last message came then, or its last turn ended: since then it is at work.
+                started_at: known.last_activity_at,
+            })
+            .collect()
+    }
+
+    /// Sends the strip of each parent whose tasks' rows changed since it was last sent: a task
+    /// started, ended, changed state or used a tool.
+    pub(super) fn follow_task_strips(&mut self) {
+        let mut parents: Vec<Id> = self.task_strips.keys().copied().collect();
+        for known in self.threads.values() {
+            if let Some(link) = &known.task
+                && !parents.contains(&link.parent)
+                && !self.task_state(known.id).ended()
+            {
+                parents.push(link.parent);
+            }
+        }
+        for parent in parents {
+            if !self.threads.contains_key(&parent) {
+                self.task_strips.remove(&parent);
+                continue;
+            }
+            let rows = self.task_rows(parent);
+            if self.task_strips.get(&parent).map_or(rows.is_empty(), |sent| *sent == rows) {
+                continue;
+            }
+            if rows.is_empty() {
+                self.task_strips.remove(&parent);
+            } else {
+                self.task_strips.insert(parent, rows);
+            }
+            self.emit_background(parent);
+        }
     }
 
     /// Whether the agent `provider` can work in `project`, and why not when it can't.
@@ -567,6 +655,14 @@ impl TaskState {
     pub(super) fn ended(self) -> bool {
         matches!(self, TaskState::Done | TaskState::Failed | TaskState::Stopped)
     }
+}
+
+/// The title of the last tool call among `items`.
+fn last_tool(items: &[Item]) -> Option<&String> {
+    items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::ToolCall { title, .. } => Some(title),
+        _ => None,
+    })
 }
 
 /// The tasks a task tool's input names; `None` when it names none.

@@ -23,7 +23,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::{Adapter, AgentError, AgentEvent};
 use crate::config::{Config, Paths};
 use crate::model::{
-    Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
+    BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
 };
 use crate::files;
 use crate::mcp;
@@ -288,6 +288,10 @@ pub(crate) struct Service {
     needs_told: HashSet<Id>,
     /// The `kapelle` tool calls held until the user answers, by their approval's request.
     held: HashMap<String, remote_sessions::Held>,
+    /// The rows of its running or waiting tasks each parent's strip was last sent with.
+    task_strips: HashMap<Id, Vec<BackgroundTask>>,
+    /// A task used a tool: its parent's strip may show another.
+    tasks_dirty: bool,
 }
 
 impl Service {
@@ -362,6 +366,8 @@ impl Service {
             needs_told: HashSet::new(),
             held: HashMap::new(),
             tools_listening: false,
+            task_strips: HashMap::new(),
+            tasks_dirty: false,
         })
     }
 
@@ -391,6 +397,11 @@ impl Service {
             // Every change of a thread has the sidebar sent: a task may have ended with it.
             if self.sidebar_dirty {
                 self.settle_tasks();
+            }
+            // A task's state can only have changed with a thread; its last tool, with `tasks_dirty`.
+            let tools_used = std::mem::take(&mut self.tasks_dirty);
+            if self.sidebar_dirty || tools_used {
+                self.follow_task_strips();
             }
             if std::mem::take(&mut self.sidebar_dirty) {
                 self.emit_sidebar();
@@ -962,14 +973,17 @@ impl Service {
 
     fn emit_sidebar(&self) {
         let now = self.clock.now();
+        let tasks = self.parents_by_tasks();
         let mut threads: Vec<ThreadView> = self
             .threads
             .values()
             .map(|thread| {
                 let live = self.live.get(&thread.id);
+                // A parent works while its tasks do, and needs the user while one does.
+                let (tasks_working, tasks_need_user) = tasks.get(&thread.id).copied().unwrap_or_default();
                 ThreadView {
-                    state: thread_state(thread, live.is_some_and(Live::working), now, self.config.auto_settle_days),
-                    needs_user: live.is_some_and(Live::needs_user),
+                    state: thread_state(thread, live.is_some_and(Live::working) || tasks_working, now, self.config.auto_settle_days),
+                    needs_user: live.is_some_and(Live::needs_user) || tasks_need_user,
                     failed: live.is_some_and(|live| live.failed),
                     turn_running: live.is_some_and(|live| live.turn_running),
                     jobs_running: live.map_or(0, |live| live.pc_jobs),
