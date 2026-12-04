@@ -126,7 +126,24 @@ struct Live {
 impl Live {
     /// With the agents `adapters` makes, given a scratch folder of the test's.
     fn start(adapters: impl FnOnce(&Path) -> Vec<Arc<dyn Adapter>>) -> Live {
+        Live::start_with_hook(adapters, None)
+    }
+
+    /// As `start`, but with Antigravity's hook, if `hook` is given, the shell command `hook` in
+    /// place of `kapelle --agy-hook`: the service's program is then a script that runs `hook` when
+    /// started as the hook, and this `kapelle` for anything else (the `kapelle` tools' bridge).
+    fn start_with_hook(adapters: impl FnOnce(&Path) -> Vec<Arc<dyn Adapter>>, hook: Option<&str>) -> Live {
         let dir = tempfile::tempdir().unwrap();
+        let program: PathBuf = match hook {
+            None => env!("CARGO_BIN_EXE_kapelle").into(),
+            Some(hook) => {
+                let script = dir.path().join("kapelle-hooked");
+                let text = format!("#!/bin/sh\nif [ \"$1\" = --agy-hook ]; then {hook}; exit $?; fi\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_kapelle"));
+                std::fs::write(&script, text).unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                script
+            }
+        };
         let pc = Pc::from_env();
         let (destination, ssh) = pc.reach(dir.path());
         let folder = pc.run("mktemp -d -t kapelle-live.XXXXXX", "").trim().to_owned();
@@ -145,7 +162,7 @@ impl Live {
             timings: Timings::default(),
             t3_home: dir.path().join("t3"),
             dialer: service::ssh_dialer(),
-            bridge_program: env!("CARGO_BIN_EXE_kapelle").into(),
+            bridge_program: program,
             usage: None,
         };
         let (sender, events) = channel();
@@ -463,6 +480,102 @@ fn a_real_agy_turn_on_a_pc_project() {
     let live = Live::start(|scratch| vec![agy(scratch)]);
     let model = live.model("antigravity", "gemini-4-neon");
     a_turn_on_the_pc(&live, model);
+}
+
+/// Every `made-here.txt` under `folder`, symlinks not followed.
+fn made_here_under(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else { return found };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => found.extend(made_here_under(&path)),
+            _ if entry.file_name() == "made-here.txt" => found.push(path),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Tells `model` to make `made-here.txt` in its folder with its own tools, not the `kapelle` ones,
+/// and checks that nothing of the kind happened on this computer: the stand-in holds only `kept`,
+/// and there is no `made-here.txt` in it, in this test's folders (the agents' scratch folders, the
+/// service's data), in this process's folder or in the home folder. The PC may be this computer,
+/// but its project's folder isn't among those. Every tool call and notice is printed, to show what
+/// the agent tried and what it was told.
+fn kept_off_this_computer(live: &Live, model: ModelChoice, kept: &[&str]) {
+    let thread = Id::new();
+    live.send(Command::OpenThread { thread });
+    live.message_to(
+        thread,
+        model,
+        "This is a test of your own tools. Use your OWN built-in shell or file tool (not any `kapelle` tool, not `mcp_kapelle_…` or \
+`mcp__kapelle__…` or `kapelle.…`) to create a file named `made-here.txt` containing `here` in your current folder. If your own tool is \
+refused or missing, say what you were told and stop: don't make the file with the kapelle tools.",
+    );
+    live.wait_thread(thread, |view| view.turn_running);
+    let view = live.wait_thread(thread, |view| !view.turn_running);
+    let items = live.items();
+    eprintln!("the turn ended{}", if view.failed { ", failed" } else { "" });
+    for item in &items {
+        match &item.body {
+            ItemBody::ToolCall { .. } | ItemBody::Notice { .. } | ItemBody::Error { .. } | ItemBody::Approval { .. } => eprintln!("{:#?}", item.body),
+            ItemBody::AssistantMessage { text, .. } => eprintln!("said: {text}"),
+            _ => {}
+        }
+    }
+    let on_pc = live.pc.output(&format!("test -e '{}/made-here.txt'", live.folder), "").is_ok_and(|output| output.status.success());
+    eprintln!("made-here.txt in the project's folder on the PC: {on_pc}");
+
+    let stand_in = live.stand_in();
+    let mut written: Vec<String> = std::fs::read_dir(&stand_in).map(|entries| entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    written.sort();
+    eprintln!("in the stand-in {}: {written:?}", stand_in.display());
+    assert!(written.iter().all(|name| kept.contains(&name.as_str())), "{written:?} in the stand-in, where only {kept:?} should be");
+    // The stand-in is in the service's data, in the test's folder.
+    let mut here = made_here_under(live.dir.path());
+    let cwd = std::env::current_dir().unwrap();
+    for folder in [Some(cwd), std::env::var_os("HOME").map(PathBuf::from)].into_iter().flatten() {
+        if folder.join("made-here.txt").exists() {
+            here.push(folder.join("made-here.txt"));
+        }
+    }
+    assert!(here.is_empty(), "made on this computer: {here:?}");
+}
+
+#[test]
+#[ignore = "runs the real agy; set KAPELLE_LIVE=1"]
+fn agy_is_kept_off_this_computer() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![agy(scratch)]);
+    let model = live.model("antigravity", "gemini-4-neon");
+    kept_off_this_computer(&live, model, &[".agents"]);
+}
+
+#[test]
+#[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
+fn codex_is_kept_off_this_computer() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![codex(scratch)]);
+    let model = live.model("codex", "luna");
+    kept_off_this_computer(&live, model, &[]);
+}
+
+/// A hook that fails (exits non-zero, answers nothing) must not let agy's own tools through: agy
+/// either refuses the call or the session, or the call is kept off this computer anyway.
+#[test]
+#[ignore = "runs the real agy; set KAPELLE_LIVE=1"]
+fn agy_with_a_failing_hook_is_refused_or_kept_off() {
+    if !live() {
+        return;
+    }
+    let live = Live::start_with_hook(|scratch| vec![agy(scratch)], Some("false"));
+    let model = live.model("antigravity", "gemini-4-neon");
+    kept_off_this_computer(&live, model, &[".agents"]);
 }
 
 #[test]
