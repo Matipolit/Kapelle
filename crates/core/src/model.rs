@@ -471,7 +471,7 @@ pub struct SlashCommand {
 pub struct BackgroundTask {
     /// The provider's name for it.
     pub id: String,
-    /// `subagent` or `command`.
+    /// `subagent`, `command`, or `task`: a Kapelle task of the thread's, whose id is its thread's.
     pub kind: String,
     /// A subagent's type (`Explore`); empty when there is none.
     pub agent: String,

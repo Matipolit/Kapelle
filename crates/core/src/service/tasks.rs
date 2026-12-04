@@ -447,6 +447,13 @@ impl Service {
                 live.last_tool = Some(used);
             }
         }
+        // Running from now, unless it was already.
+        let now = self.clock.now();
+        if self.threads.get(&task).is_some_and(|known| known.task.is_some())
+            && let Some(live) = self.live.get_mut(&task).filter(|live| live.since.is_none())
+        {
+            live.since = Some(now);
+        }
         if self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| link.ended.is_some() || link.told) {
             self.change_thread(task, |known| {
                 known.task.iter_mut().for_each(|link| {
@@ -567,8 +574,8 @@ impl Service {
                 description: known.task.as_ref().map_or_else(String::new, |link| link.title.clone()),
                 item: known.task.as_ref().and_then(|link| link.item),
                 last_tool: self.live.get(&known.id).and_then(|live| live.last_tool.clone()).unwrap_or_default(),
-                // Its last message came then, or its last turn ended: since then it is at work.
-                started_at: known.last_activity_at,
+                // Its last message came then if it began to run before Kapelle could note when.
+                started_at: self.live.get(&known.id).and_then(|live| live.since).unwrap_or(known.last_activity_at),
             })
             .collect()
     }
@@ -576,6 +583,11 @@ impl Service {
     /// Sends the strip of each parent whose tasks' rows changed since it was last sent: a task
     /// started, ended, changed state or used a tool.
     pub(super) fn follow_task_strips(&mut self) {
+        // A task that ended runs from its next start.
+        let ended: Vec<Id> = self.live.iter().filter(|(task, live)| live.since.is_some() && self.task_state(**task).ended()).map(|(task, _)| *task).collect();
+        for task in ended {
+            self.live.get_mut(&task).into_iter().for_each(|live| live.since = None);
+        }
         let mut parents: Vec<Id> = self.task_strips.keys().copied().collect();
         for known in self.threads.values() {
             if let Some(link) = &known.task
