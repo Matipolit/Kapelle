@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.6.7 — 2026-12-04
+
+- Codex and Antigravity work in projects on another machine, as a
+  thread's agent and as a task handed to them by any agent. Codex runs
+  those threads on an app-server of its own without its shell and patch
+  tools, and Kapelle asks about its calls there; Antigravity is kept to
+  the `kapelle` tools by a hook Kapelle puts in the stand-in folder.
+
 ## 0.6.6 — 2026-12-03
 
 - Subagents across providers: any agent (Claude, Codex, Antigravity) can
