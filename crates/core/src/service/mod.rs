@@ -213,6 +213,11 @@ pub(crate) enum Internal {
     McpToken { thread: Id, reply: oneshot::Sender<String> },
     /// The name of the machine the session with `token` works on, if it is away.
     McpAway { token: String, reply: oneshot::Sender<Option<String>> },
+    /// Whether the call of `name`, with `input`, by the session with `token` may go to its machine:
+    /// at once, or once the user has answered; or why not.
+    McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<Result<(), String>> },
+    /// A call held for the user went away: the held calls no one waits for any more are cancelled.
+    McpLetGo,
     /// A call of the task tool `name` by the session with `token`: the text it answers, or an
     /// error's.
     TaskTool { token: String, name: String, input: Value, reply: oneshot::Sender<Result<String, String>> },
@@ -281,6 +286,8 @@ pub(crate) struct Service {
     tools_listening: bool,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
     needs_told: HashSet<Id>,
+    /// The `kapelle` tool calls held until the user answers, by their approval's request.
+    held: HashMap<String, remote_sessions::Held>,
 }
 
 impl Service {
@@ -353,6 +360,7 @@ impl Service {
             usage_fetcher: config.usage,
             waits: Vec::new(),
             needs_told: HashSet::new(),
+            held: HashMap::new(),
             tools_listening: false,
         })
     }
@@ -481,6 +489,8 @@ impl Service {
             Internal::McpAway { token, reply } => {
                 let _ = reply.send(self.machine_away(&token));
             }
+            Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
+            Internal::McpLetGo => self.let_go_of_held(),
             Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
@@ -661,6 +671,7 @@ impl Service {
 
     /// Drops what is held in memory for a thread; its agent is closed.
     fn forget_thread(&mut self, thread: Id) {
+        self.cancel_held(thread, "The thread was deleted.");
         if let Some(starting) = self.live.remove(&thread).and_then(|live| live.starting) {
             starting.give_up();
         }

@@ -109,6 +109,9 @@ pub struct RemoteSession {
     /// Said after Kapelle's own prompt: where it works, and the project's
     /// instructions.
     pub prompt: String,
+    /// The shell command of the hook that keeps the agent's own tools off the stand-in, for an
+    /// agent whose own tools only a hook keeps off (Antigravity's `PreToolUse`): `'kapelle' --agy-hook`.
+    pub hook: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +145,8 @@ pub enum AgentEvent {
     TurnFinished { outcome: TurnOutcome },
     /// The conversation asked for with `resume` isn't there any more.
     SessionMissing,
+    /// The session couldn't begin, for `reason`, which says all of it; an `Exited` follows.
+    NotStarted { reason: String },
     /// The process is gone; always the last event.
     Exited { detail: String },
 }
@@ -248,6 +253,11 @@ pub trait Adapter: Send + Sync {
     /// Whether it can work in a project on another machine, with Kapelle's tools in place of its
     /// own (`SessionSpec::remote`).
     fn works_on_other_machines(&self) -> bool {
+        true
+    }
+    /// Whether it asks the user about its `kapelle` tool calls itself, in its permission mode. One
+    /// that doesn't is asked about by Kapelle, which holds each call until the user answers.
+    fn asks_about_tools(&self) -> bool {
         true
     }
     /// Starts a session's process. Must be called inside a tokio runtime.

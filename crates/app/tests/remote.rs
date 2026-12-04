@@ -1,5 +1,5 @@
 //! The binary's remote modes, end to end: `--check-machine` through a fake ssh that runs
-//! `kapelle --serve` here, which starts `kapelle --remote-service`; and `--mcp-bridge`.
+//! `kapelle --serve` here, which starts `kapelle --remote-service`; `--mcp-bridge`; and `--agy-hook`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -284,4 +284,28 @@ fn mcp_bridge_without_kapelle_says_so() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains(&format!("Kapelle's tools at {}: ", socket.display())), "{stderr}");
+}
+
+/// `--agy-hook` with `input` on stdin: its exit status and its stdout, which must be the answer alone.
+fn agy_hook(input: &str) -> (std::process::ExitStatus, serde_json::Value) {
+    let env = Env::new();
+    let mut child = env.kapelle(&["--agy-hook"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let answer = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {:?} (stderr {:?})", stdout(&output), String::from_utf8_lossy(&output.stderr)));
+    (output.status, answer)
+}
+
+#[test]
+fn agy_hook_answers_on_stdout() {
+    let call = |name: &str| format!(r#"{{"toolCall": {{"id": "c1", "name": "{name}", "args": {{}}}}, "cwd": "/tmp/stand-in", "conversationId": "v1", "hookEventName": "PreToolUse"}}"#);
+    let (status, answer) = agy_hook(&call("mcp_kapelle_Read"));
+    assert!(status.success(), "{status}");
+    assert_eq!(answer, serde_json::json!({"decision": "force_ask"}));
+    for input in [call("run_command"), "not json".to_owned()] {
+        let (status, answer) = agy_hook(&input);
+        assert!(status.success(), "{status}");
+        assert_eq!(answer["decision"], "deny", "{answer}");
+        assert_eq!(answer["reason"], kapelle_core::agent::antigravity::hook::DENY_REASON, "{answer}");
+    }
 }

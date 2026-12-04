@@ -75,13 +75,16 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   runs one `codex app-server` for all of them, closed once none has been
   used for the idle time. Its models and efforts are Codex's own; it gets
   the project's `CLAUDE.md` when there is no `AGENTS.md`; Full access and
-  Ask are its permission modes. Sign in with `codex login` first. Not in
-  projects on another machine yet: those take Claude only. A thread can
+  Ask are its permission modes. Sign in with `codex login` first. In a
+  project on another machine it runs on an `app-server` of its own, its
+  shell left out, with the `kapelle` tools in its place. A thread can
   change agent in the model picker at any time; the next message gives the
   new one the thread's history.
 - **Antigravity** (`agy`) threads too, under Antigravity in the picker:
   Kapelle runs one `agy acp` for all of them, as for Codex, with Ask,
-  Accept edits and Full access. Not in projects on another machine yet.
+  Accept edits and Full access. In a project on another machine, a hook
+  Kapelle puts in the stand-in folder (`kapelle --agy-hook`) turns its own
+  file and shell tools down, so it uses the `kapelle` ones.
 - **Tasks across agents:** an agent can hand a task to another agent, or
   to its own with another model or effort, through the `kapelle` tools
   Kapelle gives every session (`agents`, `delegate_task`, `task_status`,
@@ -89,11 +92,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   same project and folder, in the same permission mode; it runs by itself
   while the agent that gave it works on, and that agent is told when it
   ends, with its result; Kapelle ties that agent's row of the call to the
-  task. In
-  projects on this computer any agent can hand a task to any agent; in
-  projects on another machine only Claude works yet, as a thread's agent or
-  a task's. Until the window has its part, a task shows in the sidebar as a
-  thread of its project.
+  task. Any agent can hand a task to any agent, in projects on this
+  computer and on another machine alike. Until the window has its part, a
+  task shows in the sidebar as a thread of its project.
 - **Usage**: a meter at the foot of the sidebar shows how much of the
   Claude plan's 5-hour and weekly limits is used, every limit on hover
   (Codex's too, once it said them). It turns amber at 90% and red at 97%.
@@ -167,8 +168,7 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 Not there yet: attachments, a full-screen composer, secret requests,
 remote access; the design lists them among stages 2 to 6. For tasks
 across agents, the window's part is to come (a task's row in its parent
-opening the task's thread, a strip of the work still running), and Codex
-and Antigravity in projects on another machine.
+opening the task's thread, a strip of the work still running).
 
 ## Settings without a screen
 
@@ -204,9 +204,12 @@ The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
 ## Another machine
 
-A project can live on another machine. Claude Code still runs here, but
-its file and shell tools are Kapelle's `kapelle` tools, which read, edit,
-search and run commands on that machine. A command that runs long goes on
+A project can live on another machine. Its agent, Claude Code, Codex or
+Antigravity, still runs here, but its file and shell tools are Kapelle's
+`kapelle` tools, which read, edit, search and run commands on that
+machine. Every agent there is given the project's `CLAUDE.md` files (and
+`CLAUDE.local.md`), read from that machine, and only those: an `AGENTS.md`
+there isn't read, not even by Codex. A command that runs long goes on
 there as a job, with its own row in the thread (its output, a Stop), and
 when it ends the agent is told and carries on, even if Kapelle was closed
 meanwhile.

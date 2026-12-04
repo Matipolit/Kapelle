@@ -1217,5 +1217,81 @@ What was seen of each agent:
 
 Left for part 2 (the window): a task's row in its parent opening the
 task's thread (the reason `TaskLink.item` is kept), a strip of the work
-still running; and Codex and Antigravity in projects on another machine.
-Until then a task shows in the sidebar as a thread of its project.
+still running. Until then a task shows in the sidebar as a thread of its
+project. (Codex and Antigravity in projects on another machine came in
+subagents plan 2, below.)
+
+## Every agent on another machine (subagents plan 2, 2026-12-04)
+
+Codex and Antigravity work in projects on another machine as Claude
+does: the agent runs here, in the project's stand-in folder, its own file
+and shell tools kept off, and the nine `kapelle` PC tools in their place,
+which run on the machine. Tasks follow: any agent hands a task to any
+agent there, the task getting the PC tools and no task tools, in its
+parent's mode. The research is `docs/research/codex-0.172.0-app-server.md`
+and `docs/research/antigravity-1.5.23-other-machines.md`.
+
+How each agent is kept off the stand-in:
+
+- **Claude Code:** its own tools are left out by `--tools`
+  (`remote::TOOLS`), as before.
+- **Codex:** a PC thread runs on a second shared `codex app-server`,
+  started with `-c model_catalog_json=<file>`: the catalog `codex debug
+  models` prints, every model's `apply_patch_tool_type` cleared, so it has
+  no `apply_patch`; its `thread/start` switches off `shell_tool` and
+  `view_image`. A catalog of a shape Kapelle doesn't know ends the session
+  rather than run with `apply_patch`. Codex is told to approve the
+  `kapelle` tools itself, so in Ask mode Kapelle asks about each PC call
+  before it goes to the link (`McpMayRun`, an Approval of Kapelle's own;
+  an agent with no adapter counts as not asking). The PC process keeps
+  the slugs of its catalog: a thread whose model isn't among them would
+  run on Codex's fallback metadata, with `apply_patch`, so Kapelle lists
+  the catalog again and, if the model is there now, starts the process
+  anew when no thread is on it, or refuses the thread until they have
+  ended. A model Codex still doesn't list goes on the running process. A
+  PC session that couldn't begin says why on its own
+  (`AgentEvent::NotStarted`), without "Codex stopped unexpectedly".
+- **Antigravity:** on every start Kapelle makes sure of
+  `.agents/hooks.json` in the stand-in (left alone if already right,
+  otherwise written aside and renamed in, as every thread of the project
+  shares the stand-in and an agy may be reading it): a `PreToolUse` hook,
+  `kapelle --agy-hook`, that answers `force_ask` for the `kapelle` tools
+  (`mcp_kapelle_…`; `ask` would let agy's "Always Allow" cache run one
+  unasked), `ask` for other MCP tools, and denies every other tool with a
+  reason naming the `kapelle` ones. Its permission
+  requests for the PC tools are turned into Claude's names
+  (`mcp__kapelle__Read`) so the service answers them as it does Claude's.
+  That `.agents/` is the only thing a PC project's stand-in should hold.
+
+Calls of the PC tools make the same rows from every agent
+(`remote::row`, `remote::Change`). The remote prompt names the tools
+without any agent's prefix ("the `kapelle` tools (Read, Edit, …)", "the
+`kapelle` Read tool"), since each sees them under another name:
+`mcp__kapelle__Read` (Claude), `mcp__kapelle.Read` (Codex),
+`mcp_kapelle_Read` (agy). The refusals "… doesn't work in projects on
+another machine" stay behind `Adapter::works_on_other_machines`, which
+every adapter now answers yes, for an agent that might not.
+
+What the tests show and what they don't: the service tests start a Codex
+task in a PC project against the fake `codex` (stand-in cwd,
+`shell_tool` off, the task's token, the parent's mode, the PC tools and
+no task tools), and an Antigravity task against a few lines of fake `agy`
+in `service_tasks.rs` that only lists a model and opens sessions. Neither
+fake has a model's habits: whether a real Codex, in code mode especially,
+keeps a shell of its own on this computer, or a real agy reaches for a
+tool the hook denies and gives up, only the live runs show
+(`crates/app/tests/remote_live.rs`). They were run on 2026-12-04 and
+passed: in `a_real_codex_turn_on_a_pc_project` (gpt-6-luna, low) and
+`a_real_agy_turn_on_a_pc_project` (Gemini 4 Neon, low) each agent read
+and edited the file and ran `wc -l` and `pwd` through the `kapelle`
+tools; `pwd` gave the project's folder on the PC, not the stand-in, and
+the stand-in held only `.agents`. In
+`a_claude_parent_hands_codex_a_task_on_a_pc_project` (Full access) a
+Claude parent handed Codex a task there and it ended Done.
+
+What they didn't show is a denial: neither model reached for a tool of
+its own, so no run has seen the hook (or Codex's missing tools) turn one
+down. `agy_is_kept_off_this_computer`, `codex_is_kept_off_this_computer`
+and `agy_with_a_failing_hook_is_refused_or_kept_off` (the hook replaced
+by `false`) tell the model to make `made-here.txt` with its own tools and
+check that nothing landed here; they are for that, and not yet run.

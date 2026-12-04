@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
+use crate::agent::remote::{self, Change};
 use crate::agent::{AgentError, AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TextRequest, TurnOutcome, is_task_tool};
+use crate::mcp::is_pc_tool;
 use crate::usage::Limit;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
@@ -52,9 +54,18 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
             "omit_tools_from": ["deferred"],
         } });
     }
+    // On another machine its own shell and image tools would work in the empty stand-in, on this
+    // computer: the `kapelle` tools stand in for them. Its `apply_patch` is left out by the
+    // process's model catalog (`catalog_without_apply_patch`); no thread's `config` can.
+    if spec.remote.is_some() {
+        config["features"] = json!({ "shell_tool": false, "view_image": false });
+    }
+    // The remote prompt says where it works; the usage file is on this computer, not there.
     let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
-    if let Some(usage) = &spec.usage {
-        prompt.push(crate::agent::usage_line(&usage.file, false));
+    match (&spec.remote, &spec.usage) {
+        (Some(remote), _) => prompt.push(remote.prompt.clone()),
+        (None, Some(usage)) => prompt.push(crate::agent::usage_line(&usage.file, false)),
+        (None, None) => {}
     }
     if spec.tasks {
         prompt.push(TASKS_PROMPT.into());
@@ -72,6 +83,28 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
         params["excludeTurns"] = json!(true);
     }
     params
+}
+
+/// Codex's model catalog as `codex debug models` prints it, with `apply_patch` taken from every
+/// model (`apply_patch_tool_type: null`): what the process for projects on another machine is
+/// started with. An error says what Kapelle didn't find of the shape it knows: a catalog that has
+/// changed might keep `apply_patch` under another name.
+pub fn catalog_without_apply_patch(listed: &Value) -> Result<Value, String> {
+    let mut catalog = listed.clone();
+    let models = catalog.get_mut("models").and_then(Value::as_array_mut).ok_or("it has no `models` list")?;
+    if models.is_empty() {
+        return Err("it lists no models".into());
+    }
+    for (at, model) in models.iter_mut().enumerate() {
+        let name = model["slug"].as_str().map_or_else(|| (at + 1).to_string(), |slug| format!("`{slug}`"));
+        match model.as_object_mut() {
+            Some(fields) if fields.contains_key("apply_patch_tool_type") => {
+                fields.insert("apply_patch_tool_type".into(), Value::Null);
+            }
+            _ => return Err(format!("its model {name} has no `apply_patch_tool_type`")),
+        }
+    }
+    Ok(catalog)
 }
 
 /// Codex's limits from `account/rateLimits/updated`: its primary and secondary windows, those it
@@ -455,17 +488,36 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
                 None => result_text(&item["result"]["content"]),
             };
             let title = format!("{}.{}", text("server"), text("tool"));
+            let arguments = &item["arguments"];
             // Codex names the tool bare, by its server: only the `kapelle` server's are the task
-            // tools. A task handed to another agent shows as a subagent, by its title.
-            let (kind, title) = match (item["server"].as_str(), item["tool"].as_str()) {
+            // tools and those of another machine. A task handed to another agent shows as a
+            // subagent, by its title; a call on another machine as Claude's would.
+            let (kind, title, change) = match (item["server"].as_str(), item["tool"].as_str()) {
                 (Some("kapelle"), Some("delegate_task")) => {
-                    let named = item["arguments"]["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
-                    (ToolKind::Subagent, named.map_or(title, String::from))
+                    let named = arguments["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
+                    (ToolKind::Subagent, named.map_or(title, String::from), None)
                 }
-                (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string()),
-                _ => (ToolKind::Other, title),
+                (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string(), None),
+                (Some("kapelle"), Some(tool)) if is_pc_tool(tool) => {
+                    let (kind, title) = remote::row(tool, arguments);
+                    (kind, title, Change::of(tool, arguments))
+                }
+                _ => (ToolKind::Other, title, None),
             };
-            call(kind, title, pretty(&item["arguments"]), output, status(item, done))
+            let status = status(item, done);
+            let (added, removed) = match change {
+                Some(change) if status == ToolStatus::Done => change.counts(&output),
+                _ => (None, None),
+            };
+            ItemBody::ToolCall {
+                tool: kind,
+                title,
+                input: cut(pretty(arguments), MAX_OUTPUT_BYTES),
+                output: cut(output, MAX_OUTPUT_BYTES),
+                status,
+                added,
+                removed,
+            }
         }
         "dynamicToolCall" => {
             let title = format!("{}.{}", text("namespace"), text("tool"));
@@ -672,12 +724,98 @@ mod tests {
         assert_eq!(params["developerInstructions"], KAPELLE_PROMPT);
     }
 
+    #[test]
+    fn thread_params_for_a_project_on_another_machine() {
+        let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
+        let remote = crate::agent::RemoteSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
+        let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
+        let pc = SessionSpec { cwd: "/stand-in".into(), remote: Some(remote), bridge: Some(bridge), usage: Some(usage), tasks: true, ..spec(None, false, None) };
+        let params = thread_params(&pc);
+        assert_eq!(params["cwd"], "/stand-in");
+        assert_eq!(params["config"]["features"], json!({ "shell_tool": false, "view_image": false }));
+        assert_eq!(params["config"]["mcp_servers"]["kapelle"]["args"], json!(["--mcp-bridge", "/run/mcp.sock", "tok-1"]));
+        assert_eq!(params["config"]["mcp_servers"]["kapelle"]["default_tools_approval_mode"], "approve");
+        // Web search stays, as Claude's does.
+        assert!(params["config"].get("web_search").is_none());
+        // The remote prompt in place of the usage line, which names a file on this computer.
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`.\n\n{TASKS_PROMPT}"));
+        let without_tasks = thread_params(&SessionSpec { tasks: false, ..pc });
+        assert_eq!(without_tasks["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`."));
+        // A local thread keeps its own tools.
+        assert!(thread_params(&spec(None, false, None))["config"].get("features").is_none());
+    }
+
+    #[test]
+    fn the_catalog_leaves_apply_patch_out() {
+        let listed = json!({ "models": [
+            { "slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "apply_patch_tool_type": "freeform", "tool_mode": "code_mode_only", "context_window": 272000 },
+            { "slug": "gpt-5.5", "display_name": "GPT-5.5", "apply_patch_tool_type": "freeform", "tool_mode": null },
+        ] });
+        let catalog = catalog_without_apply_patch(&listed).unwrap();
+        let mut expected = listed.clone();
+        expected["models"][0]["apply_patch_tool_type"] = Value::Null;
+        expected["models"][1]["apply_patch_tool_type"] = Value::Null;
+        // Nothing else of it changes.
+        assert_eq!(catalog, expected);
+        // One already without it stays so.
+        assert_eq!(catalog_without_apply_patch(&catalog).unwrap(), catalog);
+    }
+
+    #[test]
+    fn a_catalog_of_another_shape_is_refused() {
+        assert_eq!(catalog_without_apply_patch(&json!({ "data": [] })), Err("it has no `models` list".into()));
+        assert_eq!(catalog_without_apply_patch(&json!({ "models": [] })), Err("it lists no models".into()));
+        assert_eq!(catalog_without_apply_patch(&json!([])), Err("it has no `models` list".into()));
+        // A model without the field may have it under another name now: `apply_patch` could stay.
+        let renamed = json!({ "models": [{ "slug": "gpt-5.5", "apply_patch_tool_type": "freeform" }, { "slug": "gpt-7", "apply_patch_tool": "freeform" }] });
+        assert_eq!(catalog_without_apply_patch(&renamed), Err("its model `gpt-7` has no `apply_patch_tool_type`".into()));
+        assert_eq!(catalog_without_apply_patch(&json!({ "models": ["gpt-5.5"] })), Err("its model 1 has no `apply_patch_tool_type`".into()));
+    }
+
     fn mcp_call(server: &str, tool: &str, arguments: Value) -> ItemBody {
+        mcp_result(server, tool, arguments, "Task 0190 started: Count files", "completed")
+    }
+
+    /// A finished call of `server`'s `tool` that answered `text`, its `status` `completed` or `failed`.
+    fn mcp_result(server: &str, tool: &str, arguments: Value, text: &str, status: &str) -> ItemBody {
         let item = json!({
-            "type": "mcpToolCall", "id": "call_1", "server": server, "tool": tool, "arguments": arguments, "status": "completed",
-            "result": { "content": [{ "type": "text", "text": "Task 0190 started: Count files" }], "structuredContent": null }, "error": null,
+            "type": "mcpToolCall", "id": "call_1", "server": server, "tool": tool, "arguments": arguments, "status": status,
+            "result": { "content": [{ "type": "text", "text": text }], "structuredContent": null }, "error": null,
         });
         body(&item, true).unwrap()
+    }
+
+    #[test]
+    fn calls_on_another_machine_look_like_claudes() {
+        let row = |body: ItemBody| match body {
+            ItemBody::ToolCall { tool, title, output, status, added, removed, .. } => (tool, title, output, status, added, removed),
+            other => panic!("{other:?}"),
+        };
+        let read = mcp_result("kapelle", "Read", json!({ "file_path": "/srv/app/src/main.rs" }), "1\tfn main() {}", "completed");
+        assert_eq!(row(read), (ToolKind::FileRead, "/srv/app/src/main.rs".into(), "1\tfn main() {}".into(), ToolStatus::Done, None, None));
+        // The lines an edit changes, from what it replaced.
+        let edit = json!({ "file_path": "/srv/app/src/c.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc", "replace_all": false });
+        let updated = "The file /srv/app/src/c.rs has been updated successfully.";
+        assert_eq!(row(mcp_result("kapelle", "Edit", edit.clone(), updated, "completed")),
+            (ToolKind::FileChange, "/srv/app/src/c.rs".into(), updated.into(), ToolStatus::Done, Some(2), Some(1)));
+        let missing = "String to replace not found in file.";
+        assert_eq!(row(mcp_result("kapelle", "Edit", edit, missing, "failed")),
+            (ToolKind::FileChange, "/srv/app/src/c.rs".into(), missing.into(), ToolStatus::Failed, None, None));
+        // A new file is all added; a file written over, not known.
+        let write = json!({ "file_path": "/srv/app/new.txt", "content": "one\ntwo\n" });
+        let created = "File created successfully at: /srv/app/new.txt (file state is current in your context — no need to Read it back)";
+        assert_eq!(row(mcp_result("kapelle", "Write", write.clone(), created, "completed")),
+            (ToolKind::FileChange, "/srv/app/new.txt".into(), created.into(), ToolStatus::Done, Some(2), Some(0)));
+        let overwritten = "The file /srv/app/new.txt has been updated successfully.";
+        assert_eq!(row(mcp_result("kapelle", "Write", write, overwritten, "completed")),
+            (ToolKind::FileChange, "/srv/app/new.txt".into(), overwritten.into(), ToolStatus::Done, None, None));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("kapelle", "Bash", json!({ "command": "cargo build\necho x" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Command, "cargo build"));
+        let ItemBody::ToolCall { tool, title, .. } = mcp_call("kapelle", "Grep", json!({ "pattern": "fn main" })) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Search, "fn main"));
+        // Another server's tool of the same name is its own.
+        let ItemBody::ToolCall { tool, title, added, .. } = mcp_call("other", "Read", json!({ "file_path": "/x" })) else { panic!() };
+        assert_eq!((tool, title.as_str(), added), (ToolKind::Other, "other.Read", None));
     }
 
     #[test]

@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 
 use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
-use crate::agent::claude::wire::cut;
+use crate::agent::claude::wire::{approval_summary, cut};
+use crate::agent::remote::{self, Change, TOOL_PREFIX};
 use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome};
+use crate::mcp::is_pc_tool;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
 /// Known effort levels in display order.
@@ -36,9 +38,12 @@ pub fn open_method(spec: &SessionSpec) -> &'static str {
 
 /// Params for `session/new` or `session/resume`.
 pub fn open_params(spec: &SessionSpec) -> Value {
+    // The remote prompt says where it works; the usage file is on this computer, not there.
     let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
-    if let Some(usage) = &spec.usage {
-        prompt.push(crate::agent::usage_line(&usage.file, false));
+    match (&spec.remote, &spec.usage) {
+        (Some(remote), _) => prompt.push(remote.prompt.clone()),
+        (None, Some(usage)) => prompt.push(crate::agent::usage_line(&usage.file, false)),
+        (None, None) => {}
     }
     if spec.tasks {
         prompt.push(TASKS_PROMPT.into());
@@ -210,9 +215,10 @@ struct Asked {
     deny_option: Option<String>,
 }
 
-/// A call of one of the `kapelle` server's task tools, as far as agy has reported it.
+/// A call of one of the `kapelle` server's task tools or those of another machine, as far as agy
+/// has reported it.
 #[derive(Clone, Debug)]
-struct TaskCall {
+struct KapelleCall {
     /// The tool's bare name.
     tool: String,
     /// The input, kept for the updates that don't repeat it (the result's).
@@ -231,8 +237,8 @@ pub struct Translator {
     reasoning: Option<(String, String)>,
     /// Tool calls already started, by `toolCallId`.
     tools: HashSet<String>,
-    /// Those of them that are the `kapelle` server's task tools, by `toolCallId`.
-    task_calls: HashMap<String, TaskCall>,
+    /// Those of them that are the `kapelle` server's, by `toolCallId`.
+    kapelle_calls: HashMap<String, KapelleCall>,
     /// Approvals waiting for the user, by request id string.
     asked: HashMap<String, Asked>,
 }
@@ -317,14 +323,14 @@ impl Translator {
                 self.finish_message(&mut out);
                 let Some(call_id) = update["toolCallId"].as_str() else { return out };
                 let key = format!("{}-tool-{call_id}", self.prefix);
-                let body = match self.task_call(call_id, update) {
+                let body = match self.kapelle_call(call_id, update) {
                     // An update without the input (the result's) shows the one reported before.
-                    Some(TaskCall { tool, input }) if update["rawInput"].is_null() && update["args"].is_null() => {
+                    Some(KapelleCall { tool, input }) if update["rawInput"].is_null() && update["args"].is_null() => {
                         let mut update = update.clone();
                         update["rawInput"] = input.clone();
                         tool_body(&update, Some(tool.as_str()))
                     }
-                    Some(TaskCall { tool, .. }) => tool_body(update, Some(tool.as_str())),
+                    Some(KapelleCall { tool, .. }) => tool_body(update, Some(tool.as_str())),
                     None => tool_body(update, None),
                 };
                 if self.tools.insert(call_id.to_string()) {
@@ -352,7 +358,10 @@ impl Translator {
         out
     }
 
-    /// Translates a `session/request_permission` request into an `ApprovalAsked` event.
+    /// Translates a `session/request_permission` request into an `ApprovalAsked` event. A call of
+    /// one of the tools of another machine is named as Claude Code names it
+    /// (`mcp__kapelle__Read`), with its input as the `kapelle` server takes it, so that Kapelle
+    /// answers it as it answers Claude's (`remote::allowed_unasked`).
     pub fn permission_request(&mut self, id: &Value, params: &Value) -> Vec<AgentEvent> {
         let mut out = Vec::new();
         self.finish_reasoning(&mut out);
@@ -361,14 +370,25 @@ impl Translator {
         let tool_call = &params["toolCall"];
         let name = tool_call["name"].as_str().unwrap_or("tool");
         let input = if !tool_call["rawInput"].is_null() { &tool_call["rawInput"] } else { &tool_call["args"] };
-        let summary = tool_call["title"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| tool_title(name, input));
+        let (tool, summary, input) = match self.pc_call(tool_call) {
+            Some((bare, reported)) => {
+                let tool = format!("{TOOL_PREFIX}{bare}");
+                let input = without_summary(if input.is_null() { reported } else { input });
+                let summary = approval_summary(&tool, &input);
+                (tool, summary, input)
+            }
+            None => {
+                let summary = tool_call["title"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| tool_title(name, input));
+                (name.to_string(), summary, input.clone())
+            }
+        };
         let key = format!("{}-approval-{request}", self.prefix);
-        let body = ItemBody::Approval { request: request.clone(), tool: name.to_string(), summary, state: ApprovalState::Pending };
+        let body = ItemBody::Approval { request: request.clone(), tool, summary, state: ApprovalState::Pending };
         self.asked.insert(
             request,
             Asked { id: id.clone(), allow_option: permission_option_id(params, true), deny_option: permission_option_id(params, false) },
         );
-        out.push(AgentEvent::ApprovalAsked { key, body, input: input.clone() });
+        out.push(AgentEvent::ApprovalAsked { key, body, input });
         out
     }
 
@@ -382,13 +402,13 @@ impl Translator {
         Some(Reply { id, result: permission_result(option) })
     }
 
-    /// The task tool call `update` is part of, if it is one: by its name, or by the call agy
+    /// The `kapelle` tool call `update` is part of, if it is one: by its name, or by the call agy
     /// reported before it. Keeps the input `update` carries.
-    fn task_call(&mut self, call_id: &str, update: &Value) -> Option<&TaskCall> {
-        if let Some(tool) = kapelle_task_tool(update) {
-            self.task_calls.entry(call_id.to_string()).or_insert_with(|| TaskCall { tool: tool.to_string(), input: Value::Null });
+    fn kapelle_call(&mut self, call_id: &str, update: &Value) -> Option<&KapelleCall> {
+        if let Some(tool) = kapelle_tool(update) {
+            self.kapelle_calls.entry(call_id.to_string()).or_insert_with(|| KapelleCall { tool: tool.to_string(), input: Value::Null });
         }
-        let call = self.task_calls.get_mut(call_id)?;
+        let call = self.kapelle_calls.get_mut(call_id)?;
         let input = if !update["rawInput"].is_null() { &update["rawInput"] } else { &update["args"] };
         if !input.is_null() {
             call.input = input.clone();
@@ -396,11 +416,32 @@ impl Translator {
         Some(call)
     }
 
+    /// The bare name of the `kapelle` tool a `session/request_permission` request's `toolCall` is
+    /// for, if it is one: by its name, or by the call agy reported before it; and the input agy
+    /// reported with that call.
+    fn asked_for(&self, call: &Value) -> Option<(String, &Value)> {
+        let reported = call["toolCallId"].as_str().and_then(|id| self.kapelle_calls.get(id));
+        let tool = kapelle_tool(call).or(reported.map(|known| known.tool.as_str()))?;
+        Some((tool.to_string(), reported.map_or(&Value::Null, |known| &known.input)))
+    }
+
+    /// The call of a tool of another machine a permission request's `toolCall` is for: its bare
+    /// name, and the input agy reported with the call before.
+    fn pc_call(&self, call: &Value) -> Option<(String, &Value)> {
+        self.asked_for(call).filter(|(tool, _)| is_pc_tool(tool))
+    }
+
     /// Whether a `session/request_permission` request is for one of the `kapelle` server's task
     /// tools, which never ask the user: by its name, or by the call agy reported before it.
     pub fn asks_for_task_tool(&self, params: &Value) -> bool {
-        let call = &params["toolCall"];
-        kapelle_task_tool(call).is_some() || call["toolCallId"].as_str().is_some_and(|id| self.task_calls.contains_key(id))
+        self.asked_for(&params["toolCall"]).is_some_and(|(tool, _)| crate::mcp::is_task_tool(&tool))
+    }
+
+    /// Whether a `session/request_permission` request is allowed at once, without an approval: a
+    /// task tool's in any mode, and anything in Full access. The rest is Kapelle's to answer, or
+    /// the user's.
+    pub fn allows_at_once(&self, mode: PermissionMode, params: &Value) -> bool {
+        mode == PermissionMode::FullAccess || self.asks_for_task_tool(params)
     }
 
     /// Cancels all pending approvals (e.g. when the turn stops).
@@ -409,20 +450,31 @@ impl Translator {
     }
 }
 
-/// Which of the `kapelle` server's task tools a tool call (or a permission request's `toolCall`)
-/// is, by the name agy gives it: agy 1.5.23 names them `mcp_kapelle_<tool>` (`mcp_kapelle_agents`,
-/// kind `other`, title `Run mcp_kapelle_agents`). No other shape is taken, as each is allowed
-/// without asking: a bare name may be another server's tool.
-fn kapelle_task_tool(call: &Value) -> Option<&str> {
+/// Which of the `kapelle` server's task tools, or tools of another machine, a tool call (or a
+/// permission request's `toolCall`) is, by the name agy gives it: agy 1.5.23 names them
+/// `mcp_kapelle_<tool>` (`mcp_kapelle_agents`, kind `other`, title `Run mcp_kapelle_agents`). No
+/// other shape is taken, as a task tool is allowed without asking and a tool of another machine is
+/// answered as Claude's is: a bare name may be another server's tool.
+fn kapelle_tool(call: &Value) -> Option<&str> {
     let bare = call["name"].as_str()?.strip_prefix(PREFIX)?;
-    crate::mcp::is_task_tool(bare).then_some(bare)
+    (crate::mcp::is_task_tool(bare) || is_pc_tool(bare)).then_some(bare)
+}
+
+/// A `kapelle` tool's input without the `toolSummary` agy adds to it: the input as the server
+/// takes it.
+fn without_summary(input: &Value) -> Value {
+    let mut input = input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("toolSummary");
+    }
+    input
 }
 
 /// How agy names the `kapelle` server's tools.
 const PREFIX: &str = "mcp_kapelle_";
 
-/// A tool call's row; `task`: the `kapelle` task tool it is, if it is one.
-fn tool_body(update: &Value, task: Option<&str>) -> ItemBody {
+/// A tool call's row; `ours`: the `kapelle` tool it is, bare, if it is one.
+fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     let name = update["name"].as_str().unwrap_or("tool");
     let raw_input = if !update["rawInput"].is_null() { &update["rawInput"] } else { &update["args"] };
     let tool = match update["kind"].as_str() {
@@ -435,23 +487,32 @@ fn tool_body(update: &Value, task: Option<&str>) -> ItemBody {
     };
     let title = update["title"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| tool_title(name, raw_input));
     // A task handed to another agent shows as a subagent, by its title; the other task tools by
-    // their bare names.
-    let (tool, title) = match task {
+    // their bare names; a call on another machine as Claude's would, with its input as the
+    // `kapelle` server takes it.
+    let (tool, title, change, shown) = match ours {
         Some("delegate_task") => {
             let named = raw_input["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
-            (ToolKind::Subagent, named.map_or(title, String::from))
+            (ToolKind::Subagent, named.map_or(title, String::from), None, raw_input.clone())
         }
-        Some(task) => (ToolKind::Other, task.to_string()),
-        None => (tool, title),
+        Some(pc) if is_pc_tool(pc) => {
+            let (tool, title) = remote::row(pc, raw_input);
+            (tool, title, Change::of(pc, raw_input), without_summary(raw_input))
+        }
+        Some(task) => (ToolKind::Other, task.to_string(), None, raw_input.clone()),
+        None => (tool, title, None, raw_input.clone()),
     };
-    let input = if raw_input.is_null() { String::new() } else { serde_json::to_string_pretty(raw_input).unwrap_or_default() };
-    let output = cut(extract_output(update), MAX_OUTPUT_BYTES);
+    let input = if shown.is_null() { String::new() } else { serde_json::to_string_pretty(&shown).unwrap_or_default() };
+    let output = extract_output(update);
     let status = match update["status"].as_str() {
         Some("completed") => ToolStatus::Done,
         Some("failed" | "cancelled" | "error") => ToolStatus::Failed,
         _ => ToolStatus::Running,
     };
-    ItemBody::ToolCall { tool, title, input, output, status, added: None, removed: None }
+    let (added, removed) = match change {
+        Some(change) if status == ToolStatus::Done => change.counts(&output),
+        _ => (None, None),
+    };
+    ItemBody::ToolCall { tool, title, input, output: cut(output, MAX_OUTPUT_BYTES), status, added, removed }
 }
 
 fn extract_output(update: &Value) -> String {
@@ -511,7 +572,8 @@ fn tool_title(tool: &str, parameters: &Value) -> String {
 mod tests {
     use super::*;
     use std::path::Path;
-    use crate::agent::Bridge;
+    use crate::agent::claude::wire::approval_summary;
+    use crate::agent::{Bridge, RemoteSession};
     use crate::model::Id;
 
     fn spec(resume: Option<&str>) -> SessionSpec {
@@ -571,7 +633,7 @@ mod tests {
     }
 
     fn shown(update: &Value) -> ItemBody {
-        tool_body(update, kapelle_task_tool(update))
+        tool_body(update, kapelle_tool(update))
     }
 
     #[test]
@@ -662,6 +724,112 @@ mod tests {
         tr.notification("session/update", &json!({ "update": mcp_call("mcp_kapelle_agents", json!({}), json!({ "toolCallId": "c5", "status": "pending" })) }));
         assert!(tr.asks_for_task_tool(&json!({ "toolCall": { "toolCallId": "c5" }, "options": [] })));
         assert!(!tr.asks_for_task_tool(&json!({ "toolCall": { "toolCallId": "c6" }, "options": [] })));
+    }
+
+    #[test]
+    fn open_params_on_another_machine_work_in_the_stand_in() {
+        let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
+        let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
+        let pc = SessionSpec { cwd: "/data/remote/p1".into(), remote: Some(remote), usage: Some(usage), bridge: Some(bridge), tasks: true, ..spec(None) };
+        let params = open_params(&pc);
+        assert_eq!(params["cwd"], "/data/remote/p1");
+        let server = json!([{ "name": "kapelle", "command": "/usr/bin/kapelle", "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"], "env": [] }]);
+        assert_eq!(params["mcpServers"], server);
+        // Where it works, in the usage line's place: that file is on this computer, its tools there.
+        assert_eq!(appended(&params), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`.\n\n{TASKS_PROMPT}"));
+        let params = open_params(&SessionSpec { tasks: false, ..pc.clone() });
+        assert_eq!(appended(&params), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`."));
+        let params = open_params(&SessionSpec { resume: Some("s-9".into()), ..pc });
+        assert_eq!((params["sessionId"].as_str(), params["cwd"].as_str()), (Some("s-9"), Some("/data/remote/p1")));
+    }
+
+    /// agy's `session/request_permission` for its call `call` of `name` with `input`.
+    fn asked(call: &str, name: &str, input: Value) -> Value {
+        json!({ "sessionId": "s1", "toolCall": {
+            "toolCallId": call, "name": name, "kind": "other", "title": format!("Run {name}"), "rawInput": input, "status": "pending",
+        }, "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "reject", "name": "Reject", "kind": "reject_once" }] })
+    }
+
+    fn approval(events: Vec<AgentEvent>) -> (String, ItemBody, Value) {
+        match &events[..] {
+            [AgentEvent::ApprovalAsked { key, body, input }] => (key.clone(), body.clone(), input.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_on_another_machine_is_asked_about_by_kapelles_name() {
+        let mut tr = Translator::new("t1".into());
+        let (key, body, input) = approval(tr.permission_request(&json!(4), &asked("c1", "mcp_kapelle_Read", json!({ "file_path": "notes.txt", "toolSummary": "Read the notes" }))));
+        assert_eq!(key, "t1-approval-4");
+        assert_eq!(input, json!({ "file_path": "notes.txt" }));
+        let summary = approval_summary("mcp__kapelle__Read", &input);
+        assert_eq!(body, ItemBody::Approval { request: "4".into(), tool: "mcp__kapelle__Read".into(), summary, state: ApprovalState::Pending });
+        let (_, body, input) = approval(tr.permission_request(&json!(5), &asked("c2", "mcp_kapelle_Bash", json!({ "command": "cargo build", "toolSummary": "Build it" }))));
+        assert_eq!(input, json!({ "command": "cargo build" }));
+        assert_eq!(body, ItemBody::Approval { request: "5".into(), tool: "mcp__kapelle__Bash".into(), summary: "cargo build".into(), state: ApprovalState::Pending });
+        // The user's answer picks agy's option.
+        assert_eq!(tr.answer("4", &Answer::Allow), Some(Reply { id: json!(4), result: permission_result(Some("allow")) }));
+        assert_eq!(tr.answer("5", &Answer::Deny { message: String::new() }), Some(Reply { id: json!(5), result: permission_result(Some("reject")) }));
+        // Another server's tool of the same name is its own, asked about as agy names it.
+        let other = json!({ "file_path": "notes.txt", "toolSummary": "Read the notes" });
+        let (_, body, input) = approval(tr.permission_request(&json!(6), &asked("c3", "mcp_other_Read", other.clone())));
+        assert_eq!(input, other);
+        assert_eq!(body, ItemBody::Approval { request: "6".into(), tool: "mcp_other_Read".into(), summary: "Run mcp_other_Read".into(), state: ApprovalState::Pending });
+        // A request naming only the call: by the call agy reported before it.
+        tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "mcp_kapelle_Write", "kind": "other", "title": "Run mcp_kapelle_Write",
+            "rawInput": { "file_path": "done.txt", "content": "done\n", "toolSummary": "Write it" }, "status": "pending",
+        } }));
+        let (_, body, input) = approval(tr.permission_request(&json!(7), &json!({ "toolCall": { "toolCallId": "c4" }, "options": [] })));
+        assert_eq!(input, json!({ "file_path": "done.txt", "content": "done\n" }));
+        assert!(matches!(body, ItemBody::Approval { tool, .. } if tool == "mcp__kapelle__Write"));
+    }
+
+    #[test]
+    fn what_is_allowed_at_once() {
+        let tr = Translator::new("t1".into());
+        let pc = asked("c1", "mcp_kapelle_Edit", json!({ "file_path": "a.rs", "toolSummary": "Edit" }));
+        let other = asked("c2", "mcp_other_Read", json!({}));
+        let task = asked("c3", "mcp_kapelle_agents", json!({}));
+        // Kapelle answers the rest, or the user: `allowed_unasked` takes the call by its name.
+        for mode in [PermissionMode::Ask, PermissionMode::AcceptEdits] {
+            assert!(!tr.allows_at_once(mode, &pc) && !tr.allows_at_once(mode, &other) && tr.allows_at_once(mode, &task), "{mode:?}");
+        }
+        assert!(tr.allows_at_once(PermissionMode::FullAccess, &pc) && tr.allows_at_once(PermissionMode::FullAccess, &other));
+    }
+
+    #[test]
+    fn calls_on_another_machine_look_like_claudes() {
+        let mut tr = Translator::new("t1".into());
+        let row = |events: Vec<AgentEvent>| match events.into_iter().last() {
+            Some(AgentEvent::ItemStarted { body: ItemBody::ToolCall { tool, title, input, output, status, added, removed }, .. })
+            | Some(AgentEvent::ItemUpdated { body: ItemBody::ToolCall { tool, title, input, output, status, added, removed }, .. }) => {
+                (tool, title, serde_json::from_str::<Value>(&input).unwrap_or(Value::Null), output, status, added, removed)
+            }
+            other => panic!("{other:?}"),
+        };
+        let edit = json!({ "file_path": "src/c.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc", "toolSummary": "Fix c" });
+        let shown_input = json!({ "file_path": "src/c.rs", "old_string": "a\nb\nc", "new_string": "a\nB\nB2\nc" });
+        let started = row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "mcp_kapelle_Edit", "kind": "other", "title": "Run mcp_kapelle_Edit", "rawInput": edit, "status": "in_progress",
+        } })));
+        assert_eq!(started, (ToolKind::FileChange, "src/c.rs".into(), shown_input.clone(), String::new(), ToolStatus::Running, None, None));
+        // The result alone keeps the row, with the lines it changed.
+        let updated = "The file src/c.rs has been updated successfully.";
+        let done = row(tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": updated } }],
+        } })));
+        assert_eq!(done, (ToolKind::FileChange, "src/c.rs".into(), shown_input, updated.into(), ToolStatus::Done, Some(2), Some(1)));
+        let bash = row(tr.notification("session/update", &json!({ "update": mcp_call("mcp_kapelle_Bash", json!({ "command": "cargo build\necho x", "toolSummary": "Build" }), json!({ "toolCallId": "c2", "kind": "other" })) })));
+        assert_eq!((bash.0, bash.1.as_str()), (ToolKind::Command, "cargo build"));
+        let read = row(tr.notification("session/update", &json!({ "update": mcp_call("mcp_kapelle_Read", json!({ "file_path": "notes.txt" }), json!({ "toolCallId": "c3" })) })));
+        assert_eq!((read.0, read.1.as_str()), (ToolKind::FileRead, "notes.txt"));
+        // Another server's tool of the same name is its own.
+        let other = row(tr.notification("session/update", &json!({ "update": mcp_call("mcp_other_Read", json!({ "file_path": "notes.txt" }), json!({ "toolCallId": "c4", "title": "Run mcp_other_Read" })) })));
+        assert_eq!((other.0, other.1.as_str(), other.5), (ToolKind::Other, "Run mcp_other_Read", None));
     }
 
     #[test]

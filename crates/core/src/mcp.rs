@@ -9,8 +9,9 @@
 //! tools the connection is offered. `initialize`, `ping` and `tools/list` are answered at once;
 //! each `tools/call` gets a task of its own too, so a long call holds nothing else up. A call of
 //! one of the nine goes to the thread's machine over the service's link: the service is asked
-//! only where the session's calls go, and hears when each starts and ends. A call of a task tool
-//! is the service's to answer.
+//! where the session's calls go and whether each may go (for an agent that doesn't ask the user
+//! itself, it may hold the call until the user answers), and hears when each starts and ends. A
+//! call of a task tool is the service's to answer.
 
 use std::collections::HashMap;
 use std::io;
@@ -73,6 +74,11 @@ impl Offer {
     fn offers(self, name: &str) -> bool {
         self.tools().any(|tool| tool["name"] == *name)
     }
+}
+
+/// Whether `name` is one of the nine tools of a project on another machine.
+pub(crate) fn is_pc_tool(name: &str) -> bool {
+    TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
 }
 
 /// Whether `name` is one of the task tools, which the service answers itself.
@@ -172,7 +178,10 @@ struct Connection {
 
 /// A call still to be answered.
 enum Waiting {
-    /// A call of one of the nine, to the thread's machine.
+    /// A call of one of the nine, not sent yet: the service is asked whether it may go. Dropped,
+    /// it lets go of the service's answer, which the service sees.
+    Held { _let_go: oneshot::Sender<()> },
+    /// A call of one of the nine, sent to the thread's machine.
     Pc,
     /// A task tool's call. Dropped, it lets go of the service's answer, which the service sees.
     Task { _let_go: oneshot::Sender<()> },
@@ -201,7 +210,8 @@ async fn connection(stream: UnixStream, service: UnboundedSender<Internal>) {
             }
         }
     }
-    // Calls still running can't be answered any more; the service's answers to task tools are let go of.
+    // Calls still running can't be answered any more; the service's answers to task tools and held
+    // calls are let go of.
     connection.waiting.lock().unwrap().clear();
     let _ = connection.writer.lock().await.shutdown().await;
 }
@@ -272,8 +282,9 @@ impl Connection {
             self.waiting.lock().unwrap().insert(key.clone(), Waiting::Task { _let_go: let_go });
             tokio::spawn(self.clone().run_task_tool(id.clone(), key, name.to_owned(), input, gone));
         } else {
-            self.waiting.lock().unwrap().insert(key.clone(), Waiting::Pc);
-            tokio::spawn(self.clone().run_call(id.clone(), key, name.to_owned(), input.to_string()));
+            let (let_go, gone) = oneshot::channel();
+            self.waiting.lock().unwrap().insert(key.clone(), Waiting::Held { _let_go: let_go });
+            tokio::spawn(self.clone().run_call(id.clone(), key, name.to_owned(), input, gone));
         }
     }
 
@@ -292,10 +303,11 @@ impl Connection {
         self.answer_call(&id, &key, result).await;
     }
 
-    /// Asks the service where the call goes, makes it there and answers with its outcome if the
-    /// request is still waiting. Calls that went away keep waiting for their outcome, which the
-    /// service is told of.
-    async fn run_call(self: Arc<Self>, id: Value, key: String, name: String, input: String) {
+    /// Asks the service where the call goes and whether it may go, makes it there and answers with
+    /// its outcome if the request is still waiting. Until the service says it may go, the request
+    /// going away (`gone`) ends it, and the service is told to look; once sent, calls that went
+    /// away keep waiting for their outcome, which the service is told of.
+    async fn run_call(self: Arc<Self>, id: Value, key: String, name: String, input: Value, gone: oneshot::Receiver<()>) {
         let route = ask(&self.service, |reply| Internal::McpRoute { token: self.token.clone(), reply }).await;
         let Route { thread, link, dir } = match route.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
             Ok(route) => route,
@@ -304,24 +316,43 @@ impl Connection {
                 return;
             }
         };
-        let (call, outcome) = link.call(Request::Tool { session: thread, dir, name: name.clone(), input });
+        let asked = ask(&self.service, |reply| Internal::McpMayRun { token: self.token.clone(), name: name.clone(), input: input.clone(), reply });
+        // The question is dropped with the select: the service's answer is let go of before it looks.
+        let may = tokio::select! {
+            may = asked => Some(may),
+            _ = gone => None,
+        };
+        let Some(may) = may else {
+            let _ = self.service.send(Internal::McpLetGo);
+            return;
+        };
+        if let Err(message) = may.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
+            self.answer_call(&id, &key, tool_error(&message)).await;
+            return;
+        }
+        // It goes: from here on it waits for its outcome. A request gone meanwhile isn't sent.
+        match self.waiting.lock().unwrap().get_mut(&key) {
+            Some(waiting) => *waiting = Waiting::Pc,
+            None => return,
+        }
+        let (call, outcome) = link.call(Request::Tool { session: thread, dir, name: name.clone(), input: input.to_string() });
         let _ = self.service.send(Internal::ToolCallStarted { thread, call, name });
         let outcome = outcome.await.ok();
         let delivered = self.answer_call(&id, &key, call_result(outcome.as_ref())).await;
         let _ = self.service.send(Internal::ToolCallEnded { thread, call, outcome, delivered });
     }
 
-    /// The agent gave up on a call: its answer isn't wanted any more. A task tool's call lets go
-    /// of the service's answer, which drops what it held for it. A call to the thread's machine
-    /// goes on, and its end is still heard of; if it waits for a machine that is away, the agent
-    /// is told so, in case it still listens.
+    /// The agent gave up on a call: its answer isn't wanted any more. A task tool's call, and a
+    /// call held for the user, let go of the service's answer, which drops what it held for it. A
+    /// call sent to the thread's machine goes on, and its end is still heard of; if it waits for a
+    /// machine that is away, the agent is told so, in case it still listens.
     async fn cancelled(&self, request: &Value) {
         let key = request.to_string();
         {
             let mut waiting = self.waiting.lock().unwrap();
             match waiting.get(&key) {
                 None => return,
-                Some(Waiting::Task { .. }) => {
+                Some(Waiting::Task { .. } | Waiting::Held { .. }) => {
                     waiting.remove(&key);
                     return;
                 }
@@ -563,6 +594,13 @@ mod tests {
                     Internal::McpAway { reply, .. } => {
                         let _ = reply.send(away.map(str::to_owned));
                     }
+                    // A command is the test's to allow or refuse; anything else runs unasked.
+                    Internal::McpMayRun { token, name, input, reply } if name == "Bash" => {
+                        let _ = told.send(Internal::McpMayRun { token, name, input, reply });
+                    }
+                    Internal::McpMayRun { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
                     other => {
                         let _ = told.send(other);
                     }
@@ -703,6 +741,76 @@ mod tests {
         timeout(Duration::from_secs(5), reply.closed()).await.expect("the answer let go of in time");
         // Nothing came for the call: the next line is this ping's.
         client.ping(2).await;
+    }
+
+    impl Client {
+        async fn call_bash(&mut self, id: u64) {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "Bash", "arguments": { "command": "ls" } } })).await;
+        }
+    }
+
+    /// The service asked whether the session's `Bash` call may run: its reply.
+    async fn may_run(heard: &mut UnboundedReceiver<Internal>) -> oneshot::Sender<Result<(), String>> {
+        match heard.recv().await {
+            Some(Internal::McpMayRun { token, name, input, reply }) => {
+                assert_eq!((token.as_str(), name.as_str(), input), ("good", "Bash", json!({ "command": "ls" })));
+                reply
+            }
+            _ => panic!("not the call's question"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_held_for_the_user_goes_once_allowed() {
+        let (link, mut pc) = link().await;
+        let (service, mut heard) = service(Some(link));
+        let mut client = Client::connect(service).await;
+        client.call_bash(1).await;
+        let reply = may_run(&mut heard).await;
+        // Answered while the call is held; nothing has gone to the machine.
+        client.ping(2).await;
+        assert!(heard.try_recv().is_err());
+        reply.send(Ok(())).unwrap();
+        let (call, request) = pc.call().await;
+        assert_eq!(request, Request::Tool { session: THREAD, dir: "/w".into(), name: "Bash".into(), input: r#"{"command":"ls"}"#.into() });
+        pc.answer(call, "a").await;
+        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "a" }], "isError": false } });
+        assert_eq!(client.read().await, Some(answer));
+    }
+
+    #[tokio::test]
+    async fn a_call_the_user_refused_goes_nowhere() {
+        let (link, _pc) = link().await;
+        let (service, mut heard) = service(Some(link));
+        let mut client = Client::connect(service).await;
+        client.call_bash(1).await;
+        may_run(&mut heard).await.send(Err("The user said no.".into())).unwrap();
+        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "The user said no." }], "isError": true } });
+        assert_eq!(client.read().await, Some(answer));
+        client.ping(2).await;
+        // It never started.
+        assert!(heard.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_held_call_given_up_on_lets_go_of_its_wait() {
+        let (link, _pc) = link().await;
+        let (service, mut heard) = service(Some(link));
+        let mut client = Client::connect(service).await;
+        client.call_bash(1).await;
+        let mut reply = may_run(&mut heard).await;
+        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "gave up" } })).await;
+        // The service sees no one waits for its answer, and is told to look.
+        timeout(Duration::from_secs(5), reply.closed()).await.expect("the wait let go of in time");
+        assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
+        // Nothing came for the call: the next line is this ping's.
+        client.ping(2).await;
+        // The same with the connection's end.
+        client.call_bash(3).await;
+        let mut reply = may_run(&mut heard).await;
+        client.writer.shutdown().await.unwrap();
+        timeout(Duration::from_secs(5), reply.closed()).await.expect("the wait let go of in time");
+        assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
     }
 
     #[tokio::test]
