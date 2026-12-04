@@ -207,9 +207,12 @@ The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 A project can live on another machine. Its agent, Claude Code, Codex or
 Antigravity, still runs here, but its file and shell tools are Kapelle's
 `kapelle` tools, which read, edit, search and run commands on that
-machine. A command that runs long goes on there as a job, with its own row
-in the thread (its output, a Stop), and when it ends the agent is told and
-carries on, even if Kapelle was closed meanwhile.
+machine. Every agent there is given the project's `CLAUDE.md` files (and
+`CLAUDE.local.md`), read from that machine, and only those: an `AGENTS.md`
+there isn't read, not even by Codex. A command that runs long goes on
+there as a job, with its own row in the thread (its output, a Stop), and
+when it ends the agent is told and carries on, even if Kapelle was closed
+meanwhile.
 
 Settings → Machines adds the machine: a name, its ssh destination (a host
 from `~/.ssh/config`, or `user@host`), and which data to use there. Test
