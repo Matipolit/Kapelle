@@ -1494,10 +1494,9 @@ impl Ui {
                 session.profiles_changed();
             }
         }
-        // A task is counted through its parent, which works and waits while it does.
+        // A task is counted through its parent, which works and waits while it does (here and in the quit question).
         let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working && !view::is_task(view)).count() as i32;
         let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view::is_task(view)).count() as i32;
-        // A task working is still work quitting stops: it is counted here.
         let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
