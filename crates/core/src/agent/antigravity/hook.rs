@@ -1,8 +1,8 @@
 //! `kapelle --agy-hook`: the `PreToolUse` hook Antigravity runs in the stand-in folder of a
 //! project on another machine. agy's own tools would work on this computer, in the stand-in, so
 //! every one of them is denied, with the reason naming the `kapelle` tools that reach the project;
-//! MCP tools go on to agy's usual permission request. Pure, but for reading stdin, and for
-//! `install`, which writes the hook into the stand-in.
+//! MCP tools go on to agy's usual permission request, the `kapelle` ones every time. Pure, but for
+//! reading stdin, and for `install`, which writes the hook into the stand-in.
 
 use std::path::Path;
 
@@ -23,10 +23,21 @@ pub fn hooks_file(command: &str) -> Value {
 
 /// Writes the hooks of `command` into the stand-in `folder` (`.agents/hooks.json`), over whatever
 /// is there: the stand-in is Kapelle's, and a hook edited away there would let agy's own tools work
-/// on this computer.
+/// on this computer. Every thread of the project shares the stand-in, so an agy may be reading the
+/// file meanwhile: one already as it should be is left alone, and any other is written aside and
+/// moved in place, so it is never read half-written, with no hooks.
 pub fn install(folder: &Path, command: &str) -> Result<(), AgentError> {
+    static ASIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let file = folder.join(".agents").join("hooks.json");
-    let written = std::fs::create_dir_all(folder.join(".agents")).and_then(|()| std::fs::write(&file, hooks_file(command).to_string()));
+    let content = hooks_file(command).to_string();
+    if std::fs::read(&file).is_ok_and(|there| there == content.as_bytes()) {
+        return Ok(());
+    }
+    let aside = file.with_extension(format!("json.{}.{}", std::process::id(), ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let written = std::fs::create_dir_all(folder.join(".agents"))
+        .and_then(|()| std::fs::write(&aside, &content))
+        .and_then(|()| std::fs::rename(&aside, &file))
+        .inspect_err(|_| _ = std::fs::remove_file(&aside));
     written.map_err(|err| AgentError(format!("Kapelle couldn't write {}: {err}", file.display())))
 }
 
@@ -34,11 +45,14 @@ pub fn install(folder: &Path, command: &str) -> Result<(), AgentError> {
 /// machine's name.
 pub const DENY_REASON: &str = "This folder is only a stand-in: the project is on another machine, and its folder is reached only through the kapelle tools (mcp_kapelle_Read, mcp_kapelle_Edit, mcp_kapelle_Write, mcp_kapelle_Glob, mcp_kapelle_Grep, mcp_kapelle_Bash). Use them for every file and command; the paths they take are on the other machine.";
 
-/// agy's `PreToolUse` input (`{"toolCall": {"id", "name", "args"}, "cwd", …}`) to the answer: `ask`
-/// for an MCP tool (`mcp_…`), `deny` with `DENY_REASON` for any other, and for input with no tool
-/// name. Never `{}`: agy takes it for a denial.
+/// agy's `PreToolUse` input (`{"toolCall": {"id", "name", "args"}, "cwd", …}`) to the answer:
+/// `force_ask` for a `kapelle` tool (`mcp_kapelle_…`), as agy's "Always Allow" lets an `ask` through
+/// unasked and Kapelle must be asked about every call on the other machine; `ask` for another MCP
+/// tool (`mcp_…`); `deny` with `DENY_REASON` for any other, and for input with no tool name. Never
+/// `{}`: agy takes it for a denial.
 pub fn agy_hook_answer(input: &Value) -> Value {
     match input["toolCall"]["name"].as_str() {
+        Some(name) if name.starts_with("mcp_kapelle_") => json!({"decision": "force_ask"}),
         Some(name) if name.starts_with("mcp_") => json!({"decision": "ask"}),
         _ => json!({"decision": "deny", "reason": DENY_REASON}),
     }
@@ -63,8 +77,17 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tools_go_on_to_the_permission_request() {
-        for name in ["mcp_kapelle_Read", "mcp_kapelle_Bash", "mcp_kapelle_delegate_task", "mcp_other_tool"] {
+    fn kapelles_tools_always_go_on_to_the_permission_request() {
+        // `force_ask`, not `ask`: agy's "Always Allow" would let `ask` through unasked, and Kapelle
+        // must be asked about each of these, which do their work on the other machine.
+        for name in ["mcp_kapelle_Read", "mcp_kapelle_Bash", "mcp_kapelle_delegate_task"] {
+            assert_eq!(agy_hook_answer(&call(name)), json!({"decision": "force_ask"}), "{name}");
+        }
+    }
+
+    #[test]
+    fn other_mcp_tools_go_on_to_the_permission_request() {
+        for name in ["mcp_other_tool", "mcp_kapellex_Bash", "mcp_kapelle"] {
             assert_eq!(agy_hook_answer(&call(name)), json!({"decision": "ask"}), "{name}");
         }
     }
@@ -128,9 +151,39 @@ mod tests {
     }
 
     #[test]
+    fn install_leaves_hooks_already_as_they_should_be_untouched() {
+        use std::os::unix::fs::MetadataExt;
+        let stand_in = tempfile::tempdir().unwrap();
+        let file = stand_in.path().join(".agents/hooks.json");
+        install(stand_in.path(), "'/usr/bin/kapelle' --agy-hook").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let before = std::fs::metadata(&file).unwrap();
+        install(stand_in.path(), "'/usr/bin/kapelle' --agy-hook").unwrap();
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.ino(), after.modified().unwrap()), (before.ino(), old), "rewritten");
+    }
+
+    #[test]
+    fn install_moves_new_hooks_in_whole() {
+        use std::os::unix::fs::MetadataExt;
+        let stand_in = tempfile::tempdir().unwrap();
+        let file = stand_in.path().join(".agents/hooks.json");
+        install(stand_in.path(), "'/usr/bin/kapelle' --agy-hook").unwrap();
+        let before = std::fs::metadata(&file).unwrap().ino();
+        // An agy reading the file meanwhile reads the old one or the new one, never a truncated
+        // one: the new one is another file, renamed over it.
+        install(stand_in.path(), "'/opt/kapelle' --agy-hook").unwrap();
+        assert_ne!(std::fs::metadata(&file).unwrap().ino(), before);
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), hooks_file("'/opt/kapelle' --agy-hook"));
+        let left: Vec<_> = std::fs::read_dir(stand_in.path().join(".agents")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["hooks.json"]);
+    }
+
+    #[test]
     fn respond_prints_one_line_of_json() {
         let said = respond(&call("mcp_kapelle_Grep").to_string());
-        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({"decision": "ask"}));
+        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({"decision": "force_ask"}));
         assert!(!said.contains('\n'), "{said}");
         for input in ["", "not json", "{\"toolCall\": "] {
             denied(&serde_json::from_str(&respond(input)).unwrap());
