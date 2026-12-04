@@ -5,7 +5,8 @@ import org.kde.kirigami as Kirigami
 import kapelle
 
 // Something the agent did: a command, a file read or changed, a search, a
-// subagent. Opens to what went in and what came out.
+// subagent. Opens to what went in and what came out; a subagent opens its
+// own view instead.
 ChatRow {
     id: row
 
@@ -20,15 +21,22 @@ ChatRow {
     })
     readonly property int added: row.extra && row.extra.added !== undefined ? row.extra.added : -1
     readonly property int removed: row.extra && row.extra.removed !== undefined ? row.extra.removed : -1
+    readonly property bool subagent: row.extra && row.extra.subagent === true
 
     verticalPadding: 0
 
     QQC2.ItemDelegate {
         width: parent.width
         onClicked: {
-            if (row.openable)
+            if (row.subagent)
+                Backend.openSubagent(row.item)
+            else if (row.openable)
                 Backend.toggleRow(row.item)
         }
+
+        QQC2.ToolTip.text: "Show what the subagent did"
+        QQC2.ToolTip.visible: row.subagent && hovered
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
 
         // No fill of its own, so the panel shows through; a tint when hovered.
         background: Rectangle {
@@ -40,7 +48,7 @@ ChatRow {
             spacing: Kirigami.Units.smallSpacing
 
             Kirigami.Icon {
-                opacity: row.openable ? 1 : 0
+                opacity: row.openable && !row.subagent ? 1 : 0
                 source: row.open ? "arrow-down" : "arrow-right"
                 implicitWidth: Kirigami.Units.iconSizes.small
                 implicitHeight: Kirigami.Units.iconSizes.small
@@ -108,6 +116,13 @@ ChatRow {
             Kirigami.Icon {
                 visible: row.status !== "running"
                 source: row.status === "failed" ? "dialog-error" : "checkmark"
+                implicitWidth: Kirigami.Units.iconSizes.small
+                implicitHeight: Kirigami.Units.iconSizes.small
+            }
+
+            Kirigami.Icon {
+                visible: row.subagent
+                source: "go-next"
                 implicitWidth: Kirigami.Units.iconSizes.small
                 implicitHeight: Kirigami.Units.iconSizes.small
             }
