@@ -130,3 +130,28 @@ machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
   Of it, about 0.25 ms is the bridge's extra process and socket; the rest is
   the service routing the call and the PC running `Read`. The whole call,
   link included, is 2.6 ms, under the target by itself.
+
+## The spinner, 2026-12-04
+
+command: the release build, with the 500-item demo thread of the baseline
+  and the fake `claude` on `hang.json` (a turn that stays under way), run in
+  a headless KWin (`kwin_wayland --virtual`, 2200x1400 at scale 2, 60 Hz) so
+  that the window is always in front; frames counted from
+  `QSG_RENDER_TIMING=1` and the GPU's render engine time read from Kapelle's
+  DRM `fdinfo` (`drm-engine-render`), over 8 s after 8 s. The composer's
+  focus was taken away after 4 s by a timer added for the measure only, so
+  that its blinking cursor (see the baseline) didn't draw frames too.
+machine: as the baseline (Iris Xe).
+
+| what | frames/s | GPU render % |
+|---|---|---|
+| no turn under way, before and after | 0 | 0.00 |
+| a turn under way, the style's `BusyIndicator` | 60 | 3.47 |
+| a turn under way, `Spinner.qml` | 12 | 0.71 |
+
+The style's indicator turns with a `RotationAnimator` that never ends, so
+the window is drawn whole at every frame of the screen while anything is
+under way. On the laptop's 100 Hz screen, a large window of the installed
+Kapelle took 17% of the render engine for it. `Spinner.qml` turns the same
+gear in steps of 15° (it has 8 teeth: a third of a tooth), 12 a second, set
+by the clock so that all spinners step in the same frame.

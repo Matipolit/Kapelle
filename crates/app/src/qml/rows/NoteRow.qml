@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import ".."
 
 // Something Kapelle says of the thread itself: an error, or a notice such
 // as "Stopped." A notice of something under way (compacting) turns while
@@ -23,12 +24,9 @@ ChatRow {
             implicitHeight: Kirigami.Units.iconSizes.small
         }
 
-        QQC2.BusyIndicator {
+        Spinner {
             Layout.alignment: Qt.AlignTop
             visible: row.streaming
-            running: visible
-            implicitWidth: Kirigami.Units.iconSizes.small
-            implicitHeight: Kirigami.Units.iconSizes.small
         }
 
         QQC2.Label {

@@ -469,11 +469,8 @@ ColumnLayout {
                                 }
                             }
 
-                            QQC2.BusyIndicator {
+                            Spinner {
                                 visible: threadRow.working && !threadRow.needs_user
-                                running: visible
-                                implicitWidth: Kirigami.Units.iconSizes.small
-                                implicitHeight: Kirigami.Units.iconSizes.small
                             }
                         }
 

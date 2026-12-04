@@ -1,6 +1,6 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import ".."
 
 // How something the agent runs is, as one small mark: a spinner while it
 // runs; a question mark while it waits for the user, as the sidebar's;
@@ -19,7 +19,8 @@ Item {
     implicitWidth: Kirigami.Units.iconSizes.small
     implicitHeight: Kirigami.Units.iconSizes.small
 
-    QQC2.BusyIndicator {
+    // Turned in steps, not by the style's animator: see Spinner.qml.
+    Spinner {
         id: spinner
 
         anchors.fill: parent
