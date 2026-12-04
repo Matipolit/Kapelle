@@ -506,10 +506,14 @@ async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client
     }
 }
 
-/// A message of a thread's in a line, for the debug log: an item's type, id and status, a turn's
-/// status, or the start of the rest.
+/// A message of a thread's in a line, for the debug log: an item's type, id and status (the
+/// whole of a subagent's activity or a collab call, whose fields only a live run shows), a
+/// turn's status, or the start of the rest.
 fn summary(params: &Value) -> String {
     let item = &params["item"];
+    if matches!(item["type"].as_str(), Some("subAgentActivity" | "collabAgentToolCall")) {
+        return params.to_string();
+    }
     if item.is_object() {
         return format!("{} {} {}", item["type"].as_str().unwrap_or("?"), item["id"].as_str().unwrap_or("?"), item["status"].as_str().unwrap_or(""));
     }

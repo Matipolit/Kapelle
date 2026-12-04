@@ -222,8 +222,8 @@ fn codex_runs_a_subagent() {
     h.send(Command::Send {
         thread: t,
         project: h.project(),
-        text: "Spawn a subagent (a collab agent of your own) and have it read notes.txt and tell you its first line. \
-               Don't read the file yourself. Then reply with that line."
+        text: "Use your own built-in collab tool (spawn_agent) to spawn a subagent, not the kapelle delegate_task tool, \
+               and have it read notes.txt and tell you its first line. Don't read the file yourself. Then reply with that line."
             .into(),
         images: Vec::new(),
         model: ModelChoice { provider: "codex".into(), model, options: [("effort".into(), "medium".into())].into() },

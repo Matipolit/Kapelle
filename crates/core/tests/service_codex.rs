@@ -388,3 +388,17 @@ fn a_codex_subagent_working_on_after_its_parents_turn_is_heard_to_the_end() {
     let command = items.iter().find(|item| item.parent == Some(call.id)).expect("the subagent's command");
     assert!(matches!(&command.body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Done, output, .. } if output == "3"), "{:?}", command.body);
 }
+
+#[test]
+fn a_codex_0_173_subagent_is_a_row_with_its_work_under_it() {
+    // A live run's subagent (Codex 0.173.0): started by a `subAgentActivity`, not a `spawnAgent` call.
+    let h = Harness::with_codex("turn", "subagent_0173");
+    let t = Id::new();
+    turn(&h, t, "have a subagent read the notes");
+    let items = items(&h, t);
+    let rows: Vec<&Item> = items.iter().filter(|item| matches!(&item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. })).collect();
+    let [row] = rows[..] else { panic!("{items:#?}") };
+    assert!(matches!(&row.body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Done, output, .. } if output == "the owl flies at noon"), "{:?}", row.body);
+    let under: Vec<&ItemBody> = items.iter().filter(|item| item.parent == Some(row.id)).map(|item| &item.body).collect();
+    assert!(matches!(under[..], [ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::FileRead, .. }, ItemBody::AssistantMessage { .. }]), "{under:#?}");
+}

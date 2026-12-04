@@ -217,6 +217,11 @@ struct Child {
     running: bool,
     /// The title of the last tool it called.
     last_tool: String,
+    /// Its row, when the row is a `subAgentActivity` of Kapelle's making (Codex 0.173 starts a
+    /// subagent with one, not with a `spawnAgent` call): as last said.
+    row: Option<ItemBody>,
+    /// What it said last, its row's output.
+    said: String,
 }
 
 /// One session's messages from Codex, as events. Its subagents' threads come with them: their
@@ -318,9 +323,8 @@ impl Translator {
         Some(AgentEvent::Tasks { tasks })
     }
 
-    /// What a collab call or a subagent's activity says of the subagents: which call each is of,
-    /// and whether it runs.
-    fn subagents(&mut self, item: &Value, key: &str, from: Option<&str>) {
+    /// What a collab call says of the subagents: which call each is of, and whether it runs.
+    fn subagents(&mut self, item: &Value, key: &str) {
         match item["type"].as_str() {
             Some("collabAgentToolCall") => {
                 let spawn = item["tool"].as_str().is_none_or(|tool| tool == "spawnAgent");
@@ -350,21 +354,70 @@ impl Translator {
                     }
                 }
             }
-            Some("subAgentActivity") => {
-                // The thread it is in, the session's own, or the root are no subagent of its.
-                let Some(thread) = item["agentThreadId"].as_str() else { return };
-                if Some(thread) == from || Some(thread) == self.thread.as_deref() || subagent_threads(item).is_empty() {
-                    return;
-                }
-                self.call_of(thread);
-                match item["kind"].as_str() {
-                    Some("started" | "interacted") => self.child(thread).running = true,
-                    Some("interrupted" | "completed") => self.child(thread).running = false,
-                    _ => {}
-                }
-            }
             _ => {}
         }
+    }
+
+    /// A `subAgentActivity`, in the thread `from` (`None`: the session's own). The first naming a
+    /// subagent with no call yet is its Subagent row, keyed `key`; later ones about it (another
+    /// item each) update that row rather than add one, and say whether it runs.
+    fn activity(&mut self, item: &Value, key: &str, from: Option<&str>) -> Vec<AgentEvent> {
+        // The thread it is in, the session's own, or the root are no subagent of its.
+        let Some(agent) = item["agentThreadId"].as_str() else { return Vec::new() };
+        if Some(agent) == from || Some(agent) == self.thread.as_deref() || subagent_threads(item).is_empty() {
+            return Vec::new();
+        }
+        let parent = from.and_then(|from| self.call_of(from));
+        let (status, running) = match item["kind"].as_str() {
+            Some("completed") => (ToolStatus::Done, false),
+            Some("interrupted") => (ToolStatus::Failed, false),
+            _ => (ToolStatus::Running, true),
+        };
+        let mut out = Vec::new();
+        let child = self.child(agent);
+        child.running = running;
+        match (&child.call, &mut child.row) {
+            (None, _) => {
+                let text = |field: &str| item[field].as_str().map(str::trim).filter(|text| !text.is_empty());
+                let path = text("agentPath").and_then(|path| path.rsplit('/').find(|part| !part.is_empty()));
+                let title = text("agentNickname").or(text("agentRole")).or(path).unwrap_or("Subagent").to_string();
+                let input = text("prompt").unwrap_or_default().to_string();
+                let body = call(ToolKind::Subagent, title.clone(), input, child.said.clone(), status);
+                child.call = Some(key.to_string());
+                child.row = Some(body.clone());
+                if child.description.is_empty() {
+                    child.description = title;
+                }
+                out.push(AgentEvent::ItemStarted { key: key.to_string(), parent, body });
+            }
+            // Its row ends once; a row at rest isn't woken.
+            (Some(call), Some(ItemBody::ToolCall { status: was, output, .. })) if *was == ToolStatus::Running && status != ToolStatus::Running => {
+                *was = status;
+                *output = cut(child.said.clone(), MAX_OUTPUT_BYTES);
+                out.push(AgentEvent::ItemUpdated { key: call.clone(), body: child.row.clone().expect("a row") });
+            }
+            // Started by a `spawnAgent` call, which is its row; or nothing new.
+            _ => {}
+        }
+        out.extend(self.tasks_changed());
+        out
+    }
+
+    /// The Subagent rows of `subagents` that still run, at rest: their subagent is done for now
+    /// and its parent's turn is over.
+    fn rest_rows(&mut self, subagents: Vec<String>) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        for thread in subagents {
+            let Some(child) = self.children.get_mut(&thread) else { continue };
+            if let (Some(call), Some(ItemBody::ToolCall { status, output, .. })) = (&child.call, &mut child.row)
+                && *status == ToolStatus::Running
+            {
+                *status = ToolStatus::Done;
+                *output = cut(child.said.clone(), MAX_OUTPUT_BYTES);
+                out.push(AgentEvent::ItemUpdated { key: call.clone(), body: child.row.clone().expect("a row") });
+            }
+        }
+        out
     }
 
     /// A subagent's thread began.
@@ -393,7 +446,10 @@ impl Translator {
                 let child = self.child(thread);
                 child.turn = None;
                 child.running = false;
-                self.tasks_changed().into_iter().collect()
+                // With its parent's turn over too, it is done.
+                let mut out = if self.turn.is_none() { self.rest_rows(vec![thread.to_string()]) } else { Vec::new() };
+                out.extend(self.tasks_changed());
+                out
             }
             "item/started" => self.item(&params["item"], false, Some(thread)),
             "item/completed" => self.item(&params["item"], true, Some(thread)),
@@ -434,7 +490,9 @@ impl Translator {
                 for child in self.children.values_mut() {
                     child.running &= child.turn.is_some();
                 }
-                let mut out: Vec<AgentEvent> = self.tasks_changed().into_iter().collect();
+                let idle: Vec<String> = self.order.iter().filter(|thread| self.children.get(*thread).is_some_and(|child| child.turn.is_none())).cloned().collect();
+                let mut out = self.rest_rows(idle);
+                out.extend(self.tasks_changed());
                 out.push(AgentEvent::TurnFinished { outcome });
                 out
             }
@@ -507,12 +565,17 @@ impl Translator {
             let paths = item["changes"].as_array().into_iter().flatten().filter_map(|change| change["path"].as_str()).map(String::from).collect();
             self.paths.insert(key.clone(), paths);
         }
-        self.subagents(item, &key, thread);
+        if item["type"] == "subAgentActivity" {
+            return self.activity(item, &key, thread);
+        }
+        self.subagents(item, &key);
         let parent = thread.and_then(|thread| self.call_of(thread));
         let mut out = Vec::new();
         if let Some(body) = body(item, done) {
-            if let (Some(thread), ItemBody::ToolCall { title, .. }) = (thread, &body) {
-                self.child(thread).last_tool = title.clone();
+            match (thread, &body) {
+                (Some(thread), ItemBody::ToolCall { title, .. }) => self.child(thread).last_tool = title.clone(),
+                (Some(thread), ItemBody::AssistantMessage { text, .. }) if done => self.child(thread).said = text.clone(),
+                _ => {}
             }
             let first = self.started.insert(key.clone());
             if first {
@@ -886,6 +949,7 @@ mod tests {
             "interrupt" => include_str!("../../../tests/fixtures/codex/interrupt.jsonl"),
             "missing" => include_str!("../../../tests/fixtures/codex/missing.jsonl"),
             "live-code-mode" => include_str!("../../../tests/fixtures/codex/live-code-mode.jsonl"),
+            "live-subagent-0173" => include_str!("../../../tests/fixtures/codex/live-subagent-0173.jsonl"),
             _ => unreachable!(),
         };
         text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
@@ -1520,5 +1584,79 @@ mod tests {
         // A thread not named yet goes under the call still waiting for its subagent.
         let events = translator.notification("item/started", &json!({ "threadId": "child-2", "item": { "id": "m", "type": "agentMessage", "text": "" } }));
         assert!(matches!(&events[..], [AgentEvent::ItemStarted { parent: Some(parent), .. }, ..] if parent == "call-2"), "{events:#?}");
+    }
+
+    #[test]
+    fn a_subagent_started_by_its_activity_as_codex_0_173_does() {
+        // The subagent's lines are a live run's (Codex 0.173.0); the parent's activities and
+        // its `wait` are written from the schema, as that run logged only their ids.
+        let parent = "01a2408f-823f-70b0-936e-d2fbc131847d";
+        let child = "01a2408f-8c50-7231-b48d-fba052ab9a37";
+        let spawn = "call_27d1574f4ebf4a528b3dcafe702ee301";
+        let mut translator = Translator::of(parent);
+        let mut events = Vec::new();
+        for message in fixture("live-subagent-0173") {
+            events.extend(translator.notification(message["method"].as_str().unwrap(), &message["params"]));
+        }
+        let placed: Vec<(String, Option<&str>)> = events
+            .iter()
+            .filter_map(|event| if let AgentEvent::ItemStarted { key, parent, .. } = event { Some((key.clone(), parent.as_deref())) } else { None })
+            .collect();
+        let exec = format!("{child}/exec-fab74b0d-5a1c-48a4-a7db-d105c1e8358e");
+        let message = format!("{child}/msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a");
+        assert_eq!(
+            placed,
+            [
+                (spawn.to_string(), None),
+                ("call_3c5c61b6491243cba3b3156a44f92271".into(), None),
+                (exec, Some(spawn)),
+                (message, Some(spawn)),
+                ("msg_0ffbfbaff096d843016b12935b959c87d2b4bdbb16d0fb2058".into(), None),
+            ]
+        );
+        // One Subagent row, the activity's; the wait is a call of its own.
+        let rows: Vec<&ItemBody> = started(&events).into_iter().filter(|body| matches!(body, ItemBody::ToolCall { tool: ToolKind::Subagent, .. })).collect();
+        assert_eq!(rows, [&call(ToolKind::Subagent, "Subagent".into(), String::new(), String::new(), ToolStatus::Running)]);
+        assert!(matches!(started(&events)[1], ItemBody::ToolCall { tool: ToolKind::Other, title, .. } if title == "wait"));
+        // Its row ends when the activity says it completed, with what it said.
+        let ended: Vec<&ItemBody> = events.iter().filter_map(|event| if let AgentEvent::ItemUpdated { key, body } = event { (key == spawn).then_some(body) } else { None }).collect();
+        assert_eq!(ended, [&call(ToolKind::Subagent, "Subagent".into(), String::new(), "the owl flies at noon".into(), ToolStatus::Done)]);
+        // It ran under its row, and nothing runs once the turn is over.
+        let Some(AgentEvent::Tasks { tasks }) = events.iter().find(|event| matches!(event, AgentEvent::Tasks { .. })) else { panic!("{events:#?}") };
+        assert_eq!((tasks[0].id.as_str(), tasks[0].key.as_deref()), (child, Some(spawn)));
+        assert_eq!(translator.tasks, Vec::new());
+        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
+    }
+
+    #[test]
+    fn a_subagents_activities_name_it_and_update_its_one_row() {
+        let mut translator = Translator::of("thr-1");
+        let activity = |id: &str, kind: &str| json!({ "threadId": "thr-1", "item": { "id": id, "type": "subAgentActivity", "kind": kind, "agentThreadId": "child-1", "agentPath": "/root/notes_reader", "prompt": "Read the notes" } });
+        let events = translator.notification("item/started", &activity("a-1", "started"));
+        let [AgentEvent::ItemStarted { key, parent: None, body: ItemBody::ToolCall { tool: ToolKind::Subagent, title, input, status: ToolStatus::Running, .. } }, AgentEvent::Tasks { .. }] = &events[..] else { panic!("{events:#?}") };
+        assert_eq!((key.as_str(), title.as_str(), input.as_str()), ("a-1", "notes_reader", "Read the notes"));
+        // Talking to it again adds no row, and changes nothing while it runs.
+        assert!(translator.notification("item/completed", &activity("a-2", "interacted")).is_empty());
+        let events = translator.notification("item/completed", &activity("a-3", "interrupted"));
+        assert!(matches!(&events[..], [AgentEvent::ItemUpdated { key, body: ItemBody::ToolCall { status: ToolStatus::Failed, .. } }, AgentEvent::Tasks { .. }] if key == "a-1"), "{events:#?}");
+        // A row at rest stays so.
+        assert!(translator.notification("item/completed", &activity("a-4", "completed")).is_empty());
+        // A nickname names it over its path.
+        let mut translator = Translator::of("thr-1");
+        let named = json!({ "threadId": "thr-1", "item": { "id": "a-1", "type": "subAgentActivity", "kind": "started", "agentThreadId": "child-1", "agentNickname": "Ada", "agentPath": "/root/x" } });
+        assert!(matches!(started(&translator.notification("item/started", &named))[..], [ItemBody::ToolCall { title, .. }] if title == "Ada"));
+    }
+
+    #[test]
+    fn an_activity_row_rests_when_its_subagent_and_the_turn_are_done() {
+        // No activity says it completed: it is done once its turn and its parent's are over.
+        let mut translator = Translator::of("thr-1");
+        translator.notification("turn/started", &json!({ "threadId": "thr-1", "turn": { "id": "turn-1" } }));
+        translator.notification("item/started", &json!({ "threadId": "thr-1", "item": { "id": "a-1", "type": "subAgentActivity", "kind": "started", "agentThreadId": "child-1" } }));
+        translator.notification("turn/started", &json!({ "threadId": "child-1", "turn": { "id": "turn-c" } }));
+        let events = translator.notification("turn/completed", &json!({ "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } }));
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::ItemUpdated { .. })), "{events:#?}");
+        let events = translator.notification("turn/completed", &json!({ "threadId": "child-1", "turn": { "id": "turn-c", "status": "completed" } }));
+        assert!(matches!(&events[..], [AgentEvent::ItemUpdated { key, body: ItemBody::ToolCall { status: ToolStatus::Done, .. } }, AgentEvent::Tasks { tasks }] if key == "a-1" && tasks.is_empty()), "{events:#?}");
     }
 }

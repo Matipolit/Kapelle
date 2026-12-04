@@ -141,6 +141,8 @@ async fn approval_deny_steers_the_message() {
     assert_eq!(tool, "Bash");
     session.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Deny { message: "use the other file".into() } });
     collect(&mut rx, finished).await;
+    // The fake logs what it reads on its own time.
+    eventually_sent(&log, "turn/steer").await;
     let lines = codex_lines(&log);
     let answer = lines.iter().position(|line| line["id"] == 0 && line.get("method").is_none()).expect("the request was answered");
     assert_eq!(lines[answer]["result"], json!({ "decision": "decline" }));
