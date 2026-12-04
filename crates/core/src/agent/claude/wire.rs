@@ -36,6 +36,9 @@ pub struct Translator {
     changes: HashMap<String, Change>,
     /// The ids of calls to `ASK_TOOL`.
     asks: HashSet<String>,
+    /// The subagent's call each of a subagent's tool uses is under, by tool use id, until its
+    /// result: a request for one of them hangs there too.
+    parents: HashMap<String, String>,
     /// Requests waiting for the user, by request id: the tool's input.
     requests: HashMap<String, Value>,
     /// For the keys of blocks that weren't streamed first.
@@ -73,6 +76,7 @@ impl Translator {
             tools: HashMap::new(),
             changes: HashMap::new(),
             asks: HashSet::new(),
+            parents: HashMap::new(),
             requests: HashMap::new(),
             unstreamed: 0,
             tasks: Vec::new(),
@@ -288,6 +292,9 @@ impl Translator {
                 }
                 Some("tool_use") => {
                     let (Some(call), Some(name)) = (block["id"].as_str(), block["name"].as_str()) else { continue };
+                    if let Some(parent) = &parent {
+                        self.parents.insert(call.to_string(), parent.clone());
+                    }
                     if name == ASK_TOOL {
                         self.asks.insert(call.to_string());
                         continue;
@@ -356,6 +363,7 @@ impl Translator {
                 continue;
             }
             let Some(call) = block["tool_use_id"].as_str() else { continue };
+            self.parents.remove(call);
             if self.asks.remove(call) {
                 continue;
             }
@@ -394,6 +402,8 @@ impl Translator {
         let input = &request["input"];
         self.requests.insert(id.to_string(), input.clone());
         let key = format!("req:{id}");
+        // A subagent's request names the tool use it is for, which hangs under the subagent's call.
+        let parent = request["tool_use_id"].as_str().and_then(|call| self.parents.get(call)).cloned();
         if name == ASK_TOOL {
             let body = ItemBody::Question {
                 request: id.to_string(),
@@ -401,7 +411,7 @@ impl Translator {
                 state: RequestState::Pending,
                 answers: Default::default(),
             };
-            return vec![AgentEvent::ItemStarted { key, parent: None, body }];
+            return vec![AgentEvent::ItemStarted { key, parent, body }];
         }
         let body = ItemBody::Approval {
             request: id.to_string(),
@@ -409,7 +419,7 @@ impl Translator {
             summary: approval_summary(name, input),
             state: ApprovalState::Pending,
         };
-        vec![AgentEvent::ApprovalAsked { key, body, input: input.clone() }]
+        vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone() }]
     }
 
     /// The end of a turn.
@@ -690,7 +700,7 @@ mod tests {
     fn started(events: &[AgentEvent]) -> impl Iterator<Item = (&str, Option<&str>, &ItemBody)> {
         events.iter().filter_map(|e| match e {
             AgentEvent::ItemStarted { key, parent, body } => Some((key.as_str(), parent.as_deref(), body)),
-            AgentEvent::ApprovalAsked { key, body, .. } => Some((key.as_str(), None, body)),
+            AgentEvent::ApprovalAsked { key, parent, body, .. } => Some((key.as_str(), parent.as_deref(), body)),
             _ => None,
         })
     }
@@ -1077,6 +1087,30 @@ mod tests {
         assert!(output.len() <= MAX_OUTPUT_BYTES + 20, "{}", output.len());
         assert!(output.len() > MAX_OUTPUT_BYTES - 8);
         assert!(output.ends_with("\n… (truncated)"));
+    }
+
+    /// A subagent's approval and question hang under its call, found by the tool use they are
+    /// for; the thread's own under nothing.
+    #[test]
+    fn a_subagents_requests_are_under_its_call() {
+        let mut t = Translator::new(false);
+        let uses = |parent: Value, id: &str, name: &str| json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": format!("m-{id}"),
+            "content": [{"type": "tool_use", "id": id, "name": name, "input": {"command": "rm x"}}]}});
+        let asks = |request: &str, tool: &str, tool_use: &str| json!({"type": "control_request", "request_id": request,
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": {"command": "rm x", "questions": []}, "tool_use_id": tool_use}});
+        t.feed(&uses(Value::Null, "toolu_task", "Task").to_string());
+        t.feed(&uses(json!("toolu_task"), "toolu_bash", "Bash").to_string());
+        t.feed(&uses(json!("toolu_task"), "toolu_ask", ASK_TOOL).to_string());
+        t.feed(&uses(Value::Null, "toolu_own", "Bash").to_string());
+        let parent_of = |events: Vec<AgentEvent>| match events.as_slice() {
+            [AgentEvent::ApprovalAsked { parent, .. } | AgentEvent::ItemStarted { parent, .. }] => parent.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(parent_of(t.feed(&asks("r1", "Bash", "toolu_bash").to_string())), Some("toolu_task".into()));
+        assert_eq!(parent_of(t.feed(&asks("r2", ASK_TOOL, "toolu_ask").to_string())), Some("toolu_task".into()));
+        assert_eq!(parent_of(t.feed(&asks("r3", "Bash", "toolu_own").to_string())), None);
+        // A request that names no tool use, as older Claude Codes sent them.
+        assert_eq!(parent_of(t.feed(&asks("r4", "Bash", "").to_string().replace(",\"tool_use_id\":\"\"", ""))), None);
     }
 
     /// A `can_use_tool` request for a tool with this input, as an approval's summary.

@@ -1,0 +1,468 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "call_27d1574f4ebf4a528b3dcafe702ee301",
+        "type": "subAgentActivity",
+        "kind": "started",
+        "agentThreadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+        "agentPath": null,
+        "model": "gpt-6-luna"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/status/changed",
+      "params": {
+       "status": {
+        "type": "idle"
+       },
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "call_27d1574f4ebf4a528b3dcafe702ee301",
+        "type": "subAgentActivity",
+        "kind": "started",
+        "agentThreadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+        "agentPath": null,
+        "model": "gpt-6-luna"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/status/changed",
+      "params": {
+       "status": {
+        "activeFlags": [],
+        "type": "active"
+       },
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turn": {
+        "completedAt": null,
+        "durationMs": null,
+        "error": null,
+        "id": "01a2408f-8c54-7dc0-847d-a52942f65e9e",
+        "items": [],
+        "itemsView": "notLoaded",
+        "rootTurnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+        "startedAt": 1796379479,
+        "status": "inProgress"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "call_3c5c61b6491243cba3b3156a44f92271",
+        "type": "collabAgentToolCall",
+        "tool": "wait",
+        "status": "inProgress",
+        "senderThreadId": "$THREAD",
+        "receiverThreadIds": [
+         "01a2408f-8c50-7231-b48d-fba052ab9a37"
+        ],
+        "prompt": null,
+        "model": null,
+        "reasoningEffort": null,
+        "agentsStates": {}
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "item": {
+        "aggregatedOutput": null,
+        "command": "/bin/bash -lc 'head -n 1 notes.txt'",
+        "commandActions": [
+         {
+          "command": "head -n 1 notes.txt",
+          "name": "notes.txt",
+          "path": "/tmp/.tmpbuUccC/project/notes.txt",
+          "type": "read"
+         }
+        ],
+        "completedAtMs": null,
+        "cwd": "/tmp/.tmpbuUccC/project",
+        "durationMs": null,
+        "exitCode": null,
+        "id": "exec-fab74b0d-5a1c-48a4-a7db-d105c1e8358e",
+        "pluginId": null,
+        "processId": "35832",
+        "scriptPath": null,
+        "source": "unifiedExecStartup",
+        "startedAtMs": 1796379482041,
+        "status": "inProgress",
+        "type": "commandExecution"
+       },
+       "startedAtMs": 1796379482041,
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "completedAtMs": 1796379482042,
+       "contentTokenCount": null,
+       "item": {
+        "aggregatedOutput": "the owl flies at noon\n",
+        "command": "/bin/bash -lc 'head -n 1 notes.txt'",
+        "commandActions": [
+         {
+          "command": "head -n 1 notes.txt",
+          "name": "notes.txt",
+          "path": "/tmp/.tmpbuUccC/project/notes.txt",
+          "type": "read"
+         }
+        ],
+        "completedAtMs": 1796379482042,
+        "cwd": "/tmp/.tmpbuUccC/project",
+        "durationMs": 0,
+        "exitCode": 0,
+        "id": "exec-fab74b0d-5a1c-48a4-a7db-d105c1e8358e",
+        "pluginId": null,
+        "processId": "35832",
+        "scriptPath": null,
+        "source": "unifiedExecStartup",
+        "startedAtMs": 1796379482041,
+        "status": "completed",
+        "type": "commandExecution"
+       },
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "item": {
+        "completedAtMs": null,
+        "delivery": null,
+        "id": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+        "memoryCitation": null,
+        "moderation": null,
+        "phase": "final_answer",
+        "questions": null,
+        "startedAtMs": 1796379482966,
+        "text": "",
+        "type": "agentMessage"
+       },
+       "startedAtMs": 1796379482966,
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "the",
+       "itemId": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": " owl",
+       "itemId": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": " flies",
+       "itemId": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": " at",
+       "itemId": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": " noon",
+       "itemId": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "completedAtMs": 1796379483017,
+       "contentTokenCount": 6,
+       "item": {
+        "completedAtMs": 1796379483017,
+        "delivery": null,
+        "id": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+        "memoryCitation": null,
+        "moderation": null,
+        "phase": "final_answer",
+        "questions": null,
+        "startedAtMs": 1796379482966,
+        "text": "the owl flies at noon",
+        "type": "agentMessage"
+       },
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turnId": "01a2408f-8c54-7dc0-847d-a52942f65e9e"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "subagent-completed-01a2408f-8c54-7dc0-847d-a52942f65e9e",
+        "type": "subAgentActivity",
+        "kind": "completed",
+        "agentThreadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+        "agentPath": null,
+        "model": "gpt-6-luna"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/status/changed",
+      "params": {
+       "status": {
+        "type": "idle"
+       },
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+       "turn": {
+        "completedAt": 1796379483,
+        "durationMs": 3907,
+        "error": null,
+        "id": "01a2408f-8c54-7dc0-847d-a52942f65e9e",
+        "items": [
+         {
+          "completedAtMs": 1796379483017,
+          "delivery": null,
+          "id": "msg_00d5bbb1d3bee2c6016b12935ad35887d2b747730bf1cf400a",
+          "memoryCitation": null,
+          "moderation": null,
+          "phase": "final_answer",
+          "questions": null,
+          "startedAtMs": 1796379482966,
+          "text": "the owl flies at noon",
+          "type": "agentMessage"
+         }
+        ],
+        "itemsView": "summary",
+        "rootTurnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+        "startedAt": 1796379479,
+        "status": "completed"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "subagent-completed-01a2408f-8c54-7dc0-847d-a52942f65e9e",
+        "type": "subAgentActivity",
+        "kind": "completed",
+        "agentThreadId": "01a2408f-8c50-7231-b48d-fba052ab9a37",
+        "agentPath": null,
+        "model": "gpt-6-luna"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "call_3c5c61b6491243cba3b3156a44f92271",
+        "type": "collabAgentToolCall",
+        "tool": "wait",
+        "status": "completed",
+        "senderThreadId": "$THREAD",
+        "receiverThreadIds": [
+         "01a2408f-8c50-7231-b48d-fba052ab9a37"
+        ],
+        "prompt": null,
+        "model": null,
+        "reasoningEffort": null,
+        "agentsStates": {
+         "01a2408f-8c50-7231-b48d-fba052ab9a37": {
+          "status": "completed",
+          "message": "the owl flies at noon"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+       "item": {
+        "id": "msg_0ffbfbaff096d843016b12935b959c87d2b4bdbb16d0fb2058",
+        "type": "agentMessage",
+        "text": "the owl flies at noon",
+        "phase": "final_answer"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "01a2408f-8265-7ce0-9b61-bf45cec09be7",
+        "status": "completed",
+        "items": []
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/steer",
+   "times": 99,
+   "result": {
+    "turnId": "$TURN"
+   }
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

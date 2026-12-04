@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::{HashMap, VecDeque};
 
-use kapelle_core::model::{BackgroundTask, Id, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
+use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
-use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, UiState};
+use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, SubagentState, UiState};
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -168,7 +168,13 @@ impl From<ChatRow> for ChatItem {
             streaming: row.streaming,
             extra: {
                 let mut extra = match row.kind {
-                    RowKind::Tool => json!({"added": row.added, "removed": row.removed}),
+                    // A subagent's row says so (`subagent`).
+                    RowKind::Tool => {
+                        let mut extra = row.data.as_object().cloned().unwrap_or_default();
+                        extra.insert("added".into(), json!(row.added));
+                        extra.insert("removed".into(), json!(row.removed));
+                        Value::Object(extra)
+                    }
                     RowKind::Detail => json!({"hiddenLines": row.hidden_lines}),
                     RowKind::Diff => json!({"hiddenLines": row.hidden_lines, "runs": row.data}),
                     _ if row.data.is_object() => row.data,
@@ -438,6 +444,17 @@ pub struct Session {
     /// The open thread's provider isn't one Kapelle has (an imported Codex
     /// chat): it can be read, not sent to.
     thread_read_only: bool,
+    /// In a subagent's view: the title of the thread it is a subagent of;
+    /// empty elsewhere.
+    subagent_of: String,
+    /// The subagent's agent, as the user knows it (`Codex`).
+    subagent_agent: String,
+    /// The subagent is the agent's own (not a Kapelle task): it belongs to
+    /// the parent's conversation, and nothing can be sent to it.
+    subagent_read_only: bool,
+    /// Why nothing can be sent, said in the composer's place; empty when
+    /// something can.
+    read_only_reason: String,
     /// T3 Code's chats to import from (`ChatInfo[]`), newest first.
     t3_chats: Value,
     /// Why T3 Code's chats can't be read; empty when they can.
@@ -521,6 +538,10 @@ impl Session {
     qproperty!("background", Member = background, Notify = background_changed);
     qproperty!("filtering", Member = filtering, Notify = filter_changed);
     qproperty!("threadReadOnly", Member = thread_read_only, Notify = thread_changed);
+    qproperty!("subagentOf", Member = subagent_of, Notify = thread_changed);
+    qproperty!("subagentAgent", Member = subagent_agent, Notify = thread_changed);
+    qproperty!("subagentReadOnly", Member = subagent_read_only, Notify = thread_changed);
+    qproperty!("readOnlyReason", Member = read_only_reason, Notify = thread_changed);
     qproperty!("t3Chats", Member = t3_chats, Notify = t3_changed);
     qproperty!("t3Problem", Member = t3_problem, Notify = t3_changed);
     qproperty!("t3Importing", Member = t3_importing, Notify = t3_changed);
@@ -651,6 +672,10 @@ struct Ui {
     /// The open thread as rows.
     view: RefCell<ChatView>,
     open: Cell<Option<Id>>,
+    /// Where going back from a subagent's view leads; one step only.
+    back: Cell<Option<Back>>,
+    /// The subagent to show once the thread being opened has its rows.
+    focus_when_open: Cell<Option<Id>>,
     /// The project of the open thread while it is new.
     new_in: Cell<Option<Id>>,
     /// The project kept for scratch chats, made or not.
@@ -685,6 +710,9 @@ struct Ui {
     slash_asked: RefCell<std::collections::HashSet<Id>>,
     /// What each thread's agent runs in the background.
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
+    /// The tool each task used last, as its parent's strip said while it
+    /// ran: its row in its parent says so after.
+    task_tools: RefCell<HashMap<Id, String>>,
     images: RefCell<Images>,
     /// T3 Code's chats as last listed, for naming those an import failed.
     t3_chats: RefCell<Vec<ChatInfo>>,
@@ -698,6 +726,14 @@ struct Ui {
     /// The output of the open thread's jobs shown, by job: see the
     /// session's `job_outputs`.
     job_outputs: RefCell<HashMap<Id, String>>,
+}
+
+/// A place in the window going back from a subagent's view returns to: a
+/// thread, and the subagent shown in it, if one was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Back {
+    thread: Id,
+    focus: Option<Id>,
 }
 
 /// Where an image is looked for: a project, and a thread of it that has a
@@ -949,6 +985,8 @@ impl Ui {
             opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             open: Cell::new(None),
+            back: Cell::new(None),
+            focus_when_open: Cell::new(None),
             new_in: Cell::new(None),
             scratch: Cell::new(None),
             new_threads: RefCell::default(),
@@ -969,6 +1007,7 @@ impl Ui {
             slash: RefCell::default(),
             slash_asked: RefCell::default(),
             background: RefCell::default(),
+            task_tools: RefCell::default(),
             images: RefCell::default(),
             t3_chats: RefCell::default(),
             machines: RefCell::default(),
@@ -992,10 +1031,20 @@ impl Ui {
                     let mut view = *view;
                     let running = self.threads.borrow().iter().any(|known| known.thread.id == thread && known.turn_running);
                     view.set_running(running);
-                    // Its rows were built without the agents' names.
+                    // Its rows were built without the agents' names, or how its tasks are.
                     view.set_speakers(self.speakers());
+                    view.set_tasks(self.task_states());
+                    // Back to a subagent's view in it.
+                    let focus = self.focus_when_open.take();
+                    if focus.is_some() {
+                        view.set_focus(focus);
+                    }
                     *self.view.borrow_mut() = view;
                     self.reset_chat();
+                    if focus.is_some() {
+                        self.refresh_thread();
+                    }
+                    self.refresh_background();
                     if let Some(asked) = self.opening.take() {
                         log::debug!("thread opened: {} rows in {:?}", self.view.borrow().rows().len(), asked.elapsed());
                     }
@@ -1068,6 +1117,8 @@ impl Ui {
         let open = self.open.get();
         match event {
             Event::Sidebar { projects, threads, scratch } => {
+                // The open thread's parent, if it is a task.
+                let parent = open.and_then(|open| self.threads.borrow().iter().find(|view| view.thread.id == open)?.thread.task.as_ref().map(|task| task.parent));
                 self.scratch.set(scratch);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
@@ -1076,6 +1127,20 @@ impl Ui {
                 self.refresh_machines();
                 self.apply_start_activity();
                 self.refresh_sidebar();
+                self.refresh_tasks();
+                // The task shown was deleted: its parent is shown, or with that
+                // gone too nothing, never a view of nothing.
+                if let (Some(open), Some(parent)) = (open, parent)
+                    && !self.exists(open)
+                {
+                    if self.exists(parent) {
+                        self.open_thread(parent);
+                    } else {
+                        self.close_thread();
+                        self.forget_open();
+                    }
+                    return;
+                }
                 if self.open_newest.take() {
                     let newest = self.threads.borrow().iter().max_by_key(|view| view.thread.last_activity_at).map(|view| view.thread.id);
                     if let Some(newest) = newest {
@@ -1104,12 +1169,26 @@ impl Ui {
             // Its rows were built on the service's thread: see `Opened`.
             Event::ThreadOpened { .. } => {}
             Event::ItemAdded { item } if Some(item.thread) == open => {
+                let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_added(item);
                 self.apply(ops);
+                // A subagent of the agent's own may wait for the user now.
+                if asks {
+                    self.refresh_background();
+                }
             }
             Event::ItemChanged { item } if Some(item.thread) == open => {
+                // The subagent shown is titled by its call.
+                let focused = self.view.borrow().focus() == Some(item.id);
+                let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_changed(item);
                 self.apply(ops);
+                if focused {
+                    self.refresh_thread();
+                }
+                if asks {
+                    self.refresh_background();
+                }
             }
             Event::TextAppended { thread, item, delta } if Some(thread) == open => {
                 let ops = self.view.borrow_mut().text_appended(item, &delta);
@@ -1128,7 +1207,9 @@ impl Ui {
                 }
                 *self.providers.borrow_mut() = providers;
                 self.refresh_read_only();
+                self.refresh_subagent();
                 self.refresh_speakers();
+                self.refresh_tasks();
             }
             Event::Settings { settings } => {
                 {
@@ -1186,12 +1267,21 @@ impl Ui {
                 self.refresh_commands();
             }
             Event::Background { thread, tasks } => {
+                {
+                    let mut tools = self.task_tools.borrow_mut();
+                    for task in tasks.iter().filter(|task| task.kind == "task" && !task.last_tool.is_empty()) {
+                        if let Some(task_thread) = id(&task.id) {
+                            tools.insert(task_thread, task.last_tool.clone());
+                        }
+                    }
+                }
                 if tasks.is_empty() {
                     self.background.borrow_mut().remove(&thread);
                 } else {
                     self.background.borrow_mut().insert(thread, tasks);
                 }
                 if open == Some(thread) {
+                    self.refresh_tasks();
                     self.refresh_background();
                 }
             }
@@ -1281,9 +1371,15 @@ impl Ui {
         // One Kapelle doesn't have (an imported chat's) goes by its id.
         let name = |provider: &str| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone());
         let open = self.open.get();
-        match self.threads.borrow().iter().find(|view| Some(view.thread.id) == open) {
-            Some(view) => Speakers::of(&view.thread, name),
-            None => Speakers { until: Vec::new(), now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
+        let threads = self.threads.borrow();
+        match threads.iter().find(|view| Some(view.thread.id) == open) {
+            Some(view) => {
+                // A task's text was written by its parent's agent, the one it had then.
+                let parent = view.thread.task.as_ref().and_then(|task| threads.iter().find(|known| known.thread.id == task.parent));
+                let first_message = parent.map(|parent| Speakers::of(&parent.thread, &name).at(view.thread.created_at).to_string());
+                Speakers { first_message, ..Speakers::of(&view.thread, &name) }
+            }
+            None => Speakers { until: Vec::new(), first_message: None, now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
         }
     }
 
@@ -1304,6 +1400,91 @@ impl Ui {
             session.thread_read_only = read_only;
             session.thread_changed();
         }
+    }
+
+    /// What the session says of the subagent shown, if one is: a task's
+    /// thread, or the agent's own subagent in the open thread (`focus`).
+    fn refresh_subagent(&self) {
+        let open = self.open.get();
+        let (of, agent, read_only) = {
+            let threads = self.threads.borrow();
+            let view = self.view.borrow();
+            let known = |thread: Id| threads.iter().find(|known| known.thread.id == thread);
+            let providers = self.providers.borrow();
+            let name = |provider: &str| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone());
+            match (view.focused(), open.and_then(known)) {
+                (Some(call), Some(thread)) => (thread.thread.title.clone(), self.speakers().at(call.created_at).to_string(), true),
+                (None, Some(thread)) => match thread.thread.task.as_ref() {
+                    Some(task) => (known(task.parent).map(|parent| parent.thread.title.clone()).unwrap_or_default(), name(&thread.thread.provider), false),
+                    None => (String::new(), String::new(), false),
+                },
+                _ => (String::new(), String::new(), false),
+            }
+        };
+        let mut session = self.session.borrow_mut();
+        let reason = if read_only {
+            format!("This subagent belongs to {agent}'s conversation; write to {of} instead.")
+        } else if session.thread_read_only {
+            "Imported from T3 Code; Kapelle can't carry on Codex chats yet".to_string()
+        } else {
+            String::new()
+        };
+        if (&session.subagent_of, &session.subagent_agent, session.subagent_read_only, &session.read_only_reason) != (&of, &agent, read_only, &reason) {
+            session.subagent_of = of;
+            session.subagent_agent = agent;
+            session.subagent_read_only = read_only;
+            session.read_only_reason = reason;
+            session.thread_changed();
+        }
+    }
+
+    /// How the open thread's tasks are, by the call that started each, for
+    /// their rows in it.
+    fn task_states(&self) -> HashMap<Id, SubagentState> {
+        let Some(open) = self.open.get() else { return HashMap::new() };
+        let providers = self.providers.borrow();
+        let name = |provider: &str| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone());
+        let tools = self.task_tools.borrow();
+        self.threads
+            .borrow()
+            .iter()
+            .filter_map(|view| {
+                let link = view.thread.task.as_ref().filter(|link| link.parent == open)?;
+                let state = if view.needs_user {
+                    "needs the user"
+                } else if view.state == ThreadState::Working {
+                    "running"
+                } else {
+                    match link.ended {
+                        Some(TaskEnd::Done) => "done",
+                        Some(TaskEnd::Failed) => "failed",
+                        Some(TaskEnd::Stopped) | None => "stopped",
+                    }
+                };
+                let model = &view.thread.model.model;
+                let agent = if model.is_empty() { name(&view.thread.provider) } else { format!("{} · {model}", name(&view.thread.provider)) };
+                let last_tool = tools.get(&view.thread.id).cloned().unwrap_or_default();
+                Some((link.item?, SubagentState { state: state.into(), agent, last_tool }))
+            })
+            .collect()
+    }
+
+    /// The rows of the open thread's tasks follow how they are.
+    fn refresh_tasks(&self) {
+        let tasks = self.task_states();
+        let ops = self.view.borrow_mut().set_tasks(tasks);
+        self.apply(ops);
+    }
+
+    /// How many threads of `project` the sidebar shows: its tasks go with
+    /// their parents.
+    fn threads_shown_in(&self, project: Id) -> usize {
+        self.threads.borrow().iter().filter(|view| view.thread.project == project && !view::is_task(view)).count()
+    }
+
+    /// Whether the service knows `thread`.
+    fn exists(&self, thread: Id) -> bool {
+        self.threads.borrow().iter().any(|view| view.thread.id == thread)
     }
 
     /// The open thread's project, made or not.
@@ -1339,8 +1520,20 @@ impl Ui {
         }
     }
 
+    /// The open thread's strip of running work. In a view of the agent's own
+    /// subagent, that subagent isn't listed; a subagent that waits for the
+    /// user says so.
     fn refresh_background(&self) {
-        let tasks = self.open.get().and_then(|thread| self.background.borrow().get(&thread).cloned()).unwrap_or_default();
+        let mut tasks = self.open.get().and_then(|thread| self.background.borrow().get(&thread).cloned()).unwrap_or_default();
+        {
+            let view = self.view.borrow();
+            tasks.retain(|task| task.kind != "subagent" || task.item.is_none() || task.item != view.focus());
+            for task in tasks.iter_mut().filter(|task| task.kind == "subagent") {
+                if let Some(state) = task.item.and_then(|call| view.subagent(call)).filter(|state| state.state == "needs the user") {
+                    task.state = state.state;
+                }
+            }
+        }
         let value = serde_json::to_value(tasks).unwrap_or_default();
         let mut session = self.session.borrow_mut();
         if session.background != value {
@@ -1494,8 +1687,9 @@ impl Ui {
                 session.profiles_changed();
             }
         }
-        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working).count() as i32;
-        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user).count() as i32;
+        // A task is counted through its parent, which works and waits while it does (here and in the quit question).
+        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working && !view::is_task(view)).count() as i32;
+        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view::is_task(view)).count() as i32;
         let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
@@ -1520,10 +1714,15 @@ impl Ui {
                     ThreadState::Active => "active",
                     ThreadState::Settled => "settled",
                 };
+                // A subagent of its own shown is titled by its call.
+                let title = match self.view.borrow().focused().map(|call| &call.body) {
+                    Some(ItemBody::ToolCall { title, .. }) => title.clone(),
+                    _ => view.thread.title.clone(),
+                };
                 (
                     (
                         view.thread.id.to_string(),
-                        view.thread.title.clone(),
+                        title,
                         state,
                         view.thread.project.to_string(),
                         view.needs_user,
@@ -1559,6 +1758,7 @@ impl Ui {
         }
         self.refresh_commands();
         self.refresh_read_only();
+        self.refresh_subagent();
         self.refresh_thread_machine();
         self.refresh_pc_jobs();
         let mut session = self.session.borrow_mut();
@@ -1609,6 +1809,8 @@ impl Ui {
             self.refresh_job_outputs();
         }
         self.opening.set(Some(std::time::Instant::now()));
+        self.back.set(None);
+        self.focus_when_open.set(None);
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
         *self.view.borrow_mut() = ChatView::new("");
@@ -1618,9 +1820,111 @@ impl Ui {
         self.send(Command::OpenThread { thread });
     }
 
+    /// The user picked `thread` (in the sidebar): it is shown itself, not
+    /// one of its subagents, and no way back is kept.
+    fn pick_thread(&self, thread: Id) {
+        if self.open.get() != Some(thread) {
+            return self.open_thread(thread);
+        }
+        self.back.set(None);
+        if self.view.borrow_mut().set_focus(None) {
+            self.focus_changed();
+        }
+    }
+
+    /// The view shows another subagent, or the thread: its rows are taken
+    /// whole, in one reset of the chat's model.
+    fn focus_changed(&self) {
+        self.reset_chat();
+        self.refresh_thread();
+        self.refresh_background();
+    }
+
+    /// What is shown now, to come back to.
+    fn shown_place(&self) -> Option<Back> {
+        Some(Back { thread: self.open.get()?, focus: self.view.borrow().focus() })
+    }
+
+    /// Shows the subagent the open thread's call `item` started: the task's
+    /// thread if it was a Kapelle task, else its view in the thread. Back
+    /// leads to what is shown now.
+    fn open_subagent(&self, item: Id) {
+        let Some(here) = self.shown_place() else { return };
+        let task = self
+            .threads
+            .borrow()
+            .iter()
+            .find(|view| view.thread.task.as_ref().is_some_and(|task| task.parent == here.thread && task.item == Some(item)))
+            .map(|view| view.thread.id);
+        if let Some(task) = task {
+            return self.open_task(task);
+        }
+        if here.focus == Some(item) {
+            return;
+        }
+        // Nothing of the thread's started a subagent so.
+        if !self.view.borrow_mut().set_focus(Some(item)) {
+            return;
+        }
+        self.back.set(Some(here));
+        self.focus_changed();
+    }
+
+    /// Shows the open thread's task `task`; back leads to what is shown now.
+    fn open_task(&self, task: Id) {
+        let Some(here) = self.shown_place() else { return };
+        let ours = self.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread));
+        if ours {
+            self.open_thread(task);
+            self.back.set(Some(here));
+        }
+    }
+
+    /// Leaves a subagent's view: for the place kept, if it is still there,
+    /// else for the thread the subagent is of. Gives the subagent left when
+    /// its thread stays shown, for showing its row there.
+    fn go_back(&self) -> Option<Id> {
+        let here = self.shown_place()?;
+        let kept = self.back.take().filter(|back| back.thread == here.thread || self.exists(back.thread));
+        let parent = || {
+            let threads = self.threads.borrow();
+            let task = threads.iter().find(|view| view.thread.id == here.thread)?.thread.task.as_ref()?;
+            self.exists(task.parent).then_some(Back { thread: task.parent, focus: None })
+        };
+        let back = kept.or_else(|| here.focus.map(|_| Back { thread: here.thread, focus: None })).or_else(parent)?;
+        if back.thread != here.thread {
+            self.open_thread(back.thread);
+            self.focus_when_open.set(back.focus);
+            return None;
+        }
+        if self.view.borrow_mut().set_focus(back.focus) {
+            self.focus_changed();
+        }
+        here.focus
+    }
+
+    /// Shows `item`'s row, opened: in the thread's view or a subagent's of
+    /// it, wherever it is. A command in the strip of running work may be
+    /// a subagent's or the thread's whatever is shown; to show it, the view
+    /// it is in is shown, and back leads to what is shown now.
+    fn reveal(&self, item: Id) {
+        let place = if self.view.borrow().row_of(item).is_some() { None } else { self.view.borrow().focus_of(item) };
+        if let Some(place) = place {
+            let here = self.shown_place();
+            if self.view.borrow_mut().set_focus(place) {
+                self.back.set(if place.is_some() { here } else { None });
+                self.focus_changed();
+            }
+        }
+        let ops = self.view.borrow_mut().expand(item);
+        self.apply(ops);
+    }
+
     /// Shows no thread.
     fn close_thread(&self) {
         self.open.set(None);
+        self.back.set(None);
+        self.focus_when_open.set(None);
         self.job_outputs.borrow_mut().clear();
         self.refresh_job_outputs();
         self.new_in.set(None);
@@ -1700,6 +2004,17 @@ impl Ui {
         profiles::of_thread(&self.profiles(), &view.thread, projects.iter().find(|project| project.id == view.thread.project))
     }
 
+    /// `thread`, or if it is a task its parent: a task isn't opened from the
+    /// sidebar's memory, which has no row for it. `None` when the parent is
+    /// gone.
+    fn outside_tasks(&self, thread: Id) -> Option<Id> {
+        let threads = self.threads.borrow();
+        match threads.iter().find(|view| view.thread.id == thread).and_then(|view| view.thread.task.as_ref()) {
+            Some(task) => threads.iter().any(|view| view.thread.id == task.parent).then_some(task.parent),
+            None => Some(thread),
+        }
+    }
+
     /// The profile a new thread, not sent to yet, will be in: its project's,
     /// or for a scratch chat the one shown.
     fn profile_of_unsent(&self, project: Id) -> Option<Id> {
@@ -1743,7 +2058,8 @@ impl Ui {
         self.save_state();
         if open.is_none() || open_in != Some(profile) {
             let unsent = self.unsent_open.borrow_mut().remove(&profile);
-            let known = self.state.borrow().open_threads.get(&profile).copied().filter(|thread| self.profile_of_thread(*thread) == Some(profile));
+            let remembered = self.state.borrow().open_threads.get(&profile).copied();
+            let known = remembered.and_then(|thread| self.outside_tasks(thread)).filter(|thread| self.profile_of_thread(*thread) == Some(profile));
             match (unsent, known) {
                 (Some((thread, project)), _) => {
                     self.open_thread(thread);
@@ -1827,6 +2143,11 @@ impl Ui {
 
 fn load_state(path: &Path) -> UiState {
     std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+}
+
+/// Whether an item asks the user something: a question or an approval.
+fn asks(body: &ItemBody) -> bool {
+    matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. })
 }
 
 fn id(text: &str) -> Option<Id> {
@@ -2032,11 +2353,11 @@ impl Backend {
         }
     }
 
-    /// How many threads a project has, for the question before removing it.
+    /// How many threads a project has, for the question before removing it:
+    /// those the sidebar shows, its tasks going with their parents.
     #[qslot]
     fn thread_count(&self, project: String) -> i32 {
-        let project = id(&project);
-        self.ui.threads.borrow().iter().filter(|view| Some(view.thread.project) == project).count() as i32
+        id(&project).map_or(0, |project| self.ui.threads_shown_in(project) as i32)
     }
 
     /// Narrows the sidebar to the threads whose title or project's title
@@ -2231,13 +2552,47 @@ impl Backend {
 
     // -- Threads
 
+    /// The user picked a thread: it is shown itself, not one of its subagents.
     #[qslot]
     fn open_thread(&self, thread: String) {
-        if let Some(thread) = id(&thread)
-            && self.ui.open.get() != Some(thread)
-        {
-            self.ui.open_thread(thread);
+        if let Some(thread) = id(&thread) {
+            self.ui.pick_thread(thread);
         }
+    }
+
+    /// Shows the subagent the open thread's call `item` started, in a view
+    /// of its own: see `Ui::open_subagent`.
+    #[qslot]
+    fn open_subagent(&self, item: String) {
+        if let Some(item) = id(&item) {
+            self.ui.open_subagent(item);
+        }
+    }
+
+    /// Shows the open thread's task `thread` (a line of the running-work strip).
+    #[qslot]
+    fn open_task(&self, thread: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.open_task(thread);
+        }
+    }
+
+    /// Stops the open thread's task `thread`.
+    #[qslot]
+    fn stop_task(&self, thread: String) {
+        let Some(task) = id(&thread) else { return };
+        let open = self.ui.open.get();
+        let ours = self.ui.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| Some(link.parent) == open));
+        if ours {
+            self.ui.send(Command::Stop { thread: task });
+        }
+    }
+
+    /// Leaves a subagent's view. Gives the item of the subagent left when
+    /// its thread stays shown, for showing its row; empty otherwise.
+    #[qslot]
+    fn go_back(&self) -> String {
+        self.ui.go_back().map(|item| item.to_string()).unwrap_or_default()
     }
 
     /// An empty chat in a project; the thread is made by its first message.
@@ -2280,6 +2635,11 @@ impl Backend {
     fn send(&self, text: String, images: Value) {
         let Some(thread) = self.ui.open.get() else { return };
         let images = pasted_images(images);
+        // An agent's own subagent shown: it is the thread's, and takes nothing.
+        if self.ui.view.borrow().focus().is_some() {
+            let reason = self.session.borrow().read_only_reason.clone();
+            return self.session.borrow_mut().send_failed(text, reason, held_images(&images));
+        }
         if let Some(local) = local_command(&text) {
             if !images.is_empty() {
                 let command = text.split_whitespace().next().unwrap_or_default().to_string();
@@ -2378,12 +2738,11 @@ impl Backend {
         }
     }
 
-    /// Opens a tool call, if it isn't open.
+    /// Shows a tool call's row, opened, wherever it is (`Ui::reveal`).
     #[qslot]
     fn expand_row(&self, item: String) {
         if let Some(item) = id(&item) {
-            let ops = self.ui.view.borrow_mut().expand(item);
-            self.ui.apply(ops);
+            self.ui.reveal(item);
         }
     }
 
@@ -2681,7 +3040,7 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
-    use kapelle_core::model::{Item, ItemBody, PcJob, Thread, TitleSource};
+    use kapelle_core::model::{Item, ItemBody, PcJob, TaskLink, Thread, TitleSource, ToolKind, ToolStatus};
 
     use super::*;
 
@@ -2993,6 +3352,356 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_task_opens_its_parent_and_tasks_are_not_counted() {
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let garden = project("Garden", Some(home.id));
+        // The parent works and waits while its task does.
+        let parent = ThreadView { state: ThreadState::Working, ..profile_thread(&garden, "Plan the beds", true) };
+        let mut task = ThreadView { state: ThreadState::Working, ..profile_thread(&garden, "Count the seeds", true) };
+        task.thread.task = Some(TaskLink { parent: parent.thread.id, title: "Count the seeds".into(), item: None, ended: None, told: false });
+        let start = |threads: &[&ThreadView]| {
+            let ui = bare_ui();
+            {
+                let mut state = ui.state.borrow_mut();
+                state.profile = Some(work.id);
+                state.open_threads = [(home.id, task.thread.id)].into();
+            }
+            *ui.activity.borrow_mut() = Some("act-p".into());
+            ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+            ui.service_event(sidebar_with(&[&garden], threads));
+            ui
+        };
+        let ui = start(&[&parent, &task]);
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(ui.open.get(), Some(parent.thread.id));
+        let session = ui.session.borrow();
+        assert_eq!((session.working_count, session.waiting_count), (1, 1));
+        assert_eq!(session.profiles[1]["waiting"], 1);
+        drop(session);
+        // Its parent is gone: nothing is opened.
+        let ui = start(&[&task]);
+        assert_eq!(ui.session.borrow().profile, home.id.to_string());
+        assert_eq!(ui.open.get(), None);
+    }
+
+    fn provider(id: &str, name: &str) -> ProviderInfo {
+        ProviderInfo {
+            id: id.into(),
+            name: name.into(),
+            account: String::new(),
+            available: true,
+            problem: String::new(),
+            models: Vec::new(),
+            permission_modes: Vec::new(),
+        }
+    }
+
+    fn subagent_call(thread: Id, parent: Option<Id>, title: &str, at: i64) -> Item {
+        Item {
+            id: Id::new(),
+            thread,
+            parent,
+            created_at: at,
+            updated_at: at,
+            body: ItemBody::ToolCall {
+                tool: ToolKind::Subagent,
+                title: title.into(),
+                input: "{\"prompt\": \"Look.\"}".into(),
+                output: String::new(),
+                status: ToolStatus::Running,
+                added: None,
+                removed: None,
+            },
+        }
+    }
+
+    /// A Claude thread with two subagents: one a Codex task, one Claude's
+    /// own; the thread open, its rows in.
+    struct Subagents {
+        ui: Ui,
+        garden: Project,
+        parent: ThreadView,
+        task: ThreadView,
+        task_call: Id,
+        native_call: Id,
+        /// The native subagent's own subagent, linked to no task.
+        inner_call: Id,
+        /// The parent's items.
+        items: Vec<Item>,
+    }
+
+    /// The parent's rows come in, as the service sends them on opening it.
+    fn rows_in(ui: &Ui, thread: Id, items: &[Item]) {
+        ui.handle(UiEvent::Opened { thread, view: Box::new(ChatView::open("", items.to_vec(), Vec::new())) });
+    }
+
+    fn subagents() -> Subagents {
+        let ui = bare_ui();
+        ui.service_event(Event::Providers { providers: vec![provider("claude", "Claude"), provider("codex", "Codex")] });
+        let garden = project("Garden", None);
+        let parent = profile_thread(&garden, "Plan the beds", false);
+        let task_item = subagent_call(parent.thread.id, None, "Count the seeds", 1);
+        let native = subagent_call(parent.thread.id, None, "Explore the shed", 2);
+        let inner = subagent_call(parent.thread.id, Some(native.id), "Look under the bench", 3);
+        let mut task = profile_thread(&garden, "Count the seeds", false);
+        task.thread.provider = "codex".into();
+        task.thread.task = Some(TaskLink { parent: parent.thread.id, title: "Count the seeds".into(), item: Some(task_item.id), ended: None, told: false });
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.open_thread(parent.thread.id);
+        let (task_call, native_call, inner_call) = (task_item.id, native.id, inner.id);
+        let items = vec![task_item, native, inner];
+        rows_in(&ui, parent.thread.id, &items);
+        Subagents { ui, garden, parent, task, task_call, native_call, inner_call, items }
+    }
+
+    #[test]
+    fn a_tasks_text_is_headed_by_its_parents_agent() {
+        let ui = bare_ui();
+        ui.service_event(Event::Providers { providers: vec![provider("claude", "Claude"), provider("codex", "Codex")] });
+        let garden = project("Garden", None);
+        // The parent was Codex's when it gave the task, Claude's since.
+        let mut parent = profile_thread(&garden, "Plan the beds", false);
+        parent.thread.switched = vec![kapelle_core::model::AgentSwitch { at: 5_000, from: "codex".into(), handed: true, session: None, fork_session: false }];
+        let mut task = profile_thread(&garden, "Count the seeds", false);
+        task.thread.created_at = 1_000;
+        task.thread.task = Some(TaskLink { parent: parent.thread.id, title: "Count the seeds".into(), item: None, ended: None, told: false });
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.open_thread(task.thread.id);
+        let message = |text: &str, at: i64| Item { id: Id::new(), thread: task.thread.id, parent: None, created_at: at, updated_at: at, body: ItemBody::UserMessage { text: text.into() } };
+        let answer = |text: &str, at: i64| Item { body: ItemBody::AssistantMessage { text: text.into(), streaming: false }, ..message("", at) };
+        let items = vec![message("Count the seeds.", 1_000), answer("Twelve.", 1_100), message("And the beans?", 6_000), answer("Eight.", 6_100)];
+        rows_in(&ui, task.thread.id, &items);
+        let speakers: Vec<String> = ui.view.borrow().rows().into_iter().filter(|row| row.kind == RowKind::Speaker).map(|row| row.text).collect();
+        assert_eq!(speakers, ["Codex", "Claude", "You", "Claude"]);
+    }
+
+    #[test]
+    fn a_subagents_view_opens_and_goes_back() {
+        let Subagents { ui, parent, task, task_call, native_call, inner_call, items, .. } = subagents();
+        let at = |ui: &Ui| (ui.open.get(), ui.view.borrow().focus(), ui.back.get());
+        let shown = |ui: &Ui| {
+            let session = ui.session.borrow();
+            (session.thread_title.clone(), session.subagent_of.clone(), session.subagent_agent.clone(), session.subagent_read_only, session.read_only_reason.clone())
+        };
+        let (p, t) = (parent.thread.id, task.thread.id);
+        assert_eq!(shown(&ui), ("Plan the beds".into(), String::new(), String::new(), false, String::new()));
+
+        // The task's row opens the task's thread; back is the parent.
+        ui.open_subagent(task_call);
+        assert_eq!(at(&ui), (Some(t), None, Some(Back { thread: p, focus: None })));
+        assert_eq!(shown(&ui), ("Count the seeds".into(), "Plan the beds".into(), "Codex".into(), false, String::new()));
+        assert_eq!(ui.session.borrow().thread_id, t.to_string());
+        ui.go_back();
+        assert_eq!(at(&ui), (Some(p), None, None));
+        assert_eq!(shown(&ui), ("Plan the beds".into(), String::new(), String::new(), false, String::new()));
+        rows_in(&ui, p, &items);
+
+        // Claude's own subagent is shown in the thread, read only; the thread
+        // is still the parent's, for Settle and Stop.
+        ui.open_subagent(native_call);
+        assert_eq!(at(&ui), (Some(p), Some(native_call), Some(Back { thread: p, focus: None })));
+        assert_eq!(
+            shown(&ui),
+            (
+                "Explore the shed".into(),
+                "Plan the beds".into(),
+                "Claude".into(),
+                true,
+                "This subagent belongs to Claude's conversation; write to Plan the beds instead.".into()
+            )
+        );
+        assert_eq!(ui.session.borrow().thread_id, p.to_string());
+        assert!(ui.chat.borrow().items() == ui.view.borrow().rows().into_iter().rev().map(ChatItem::from).collect::<Vec<_>>());
+        // One step back only: its own subagent's view goes back to it.
+        ui.open_subagent(inner_call);
+        assert_eq!(at(&ui), (Some(p), Some(inner_call), Some(Back { thread: p, focus: Some(native_call) })));
+        assert_eq!(ui.go_back(), Some(inner_call));
+        assert_eq!(at(&ui), (Some(p), Some(native_call), None));
+        // With no step kept, back still leads out of the subagent.
+        assert_eq!(ui.go_back(), Some(native_call));
+        assert_eq!(at(&ui), (Some(p), None, None));
+        assert_eq!(shown(&ui), ("Plan the beds".into(), String::new(), String::new(), false, String::new()));
+        assert!(ui.chat.borrow().items() == ui.view.borrow().rows().into_iter().rev().map(ChatItem::from).collect::<Vec<_>>());
+
+        // A task opened from a subagent's view goes back to that view, once
+        // the parent's rows are in again.
+        ui.open_subagent(native_call);
+        ui.open_task(t);
+        assert_eq!(at(&ui), (Some(t), None, Some(Back { thread: p, focus: Some(native_call) })));
+        assert_eq!(ui.go_back(), None);
+        rows_in(&ui, p, &items);
+        assert_eq!(at(&ui), (Some(p), Some(native_call), None));
+        assert!(ui.session.borrow().subagent_read_only);
+
+        // Something not a call of the thread's opens nothing.
+        ui.go_back();
+        ui.open_subagent(Id::new());
+        assert_eq!(at(&ui), (Some(p), None, None));
+    }
+
+    /// The row of the call `call` in the open view, as the chat has it.
+    fn chat_row(ui: &Ui, call: Id) -> ChatItem {
+        assert!(ui.chat.borrow().items() == ui.view.borrow().rows().into_iter().rev().map(ChatItem::from).collect::<Vec<_>>());
+        ui.view.borrow().rows().into_iter().find(|row| row.item == call.to_string() && row.kind == RowKind::Tool).map(ChatItem::from).unwrap()
+    }
+
+    #[test]
+    fn a_tasks_row_follows_its_task() {
+        let Subagents { ui, garden, parent, mut task, task_call, items, .. } = subagents();
+        let said = |ui: &Ui| {
+            let row = chat_row(ui, task_call);
+            assert_eq!(row.extra["subagent"], true);
+            (row.extra["state"].as_str().unwrap().to_string(), row.extra["agent"].as_str().unwrap().to_string(), row.extra["lastTool"].as_str().unwrap().to_string())
+        };
+        let run = |state: &str, tool: &str| (state.to_string(), "Codex · default".to_string(), tool.to_string());
+        let link = |task: &mut ThreadView, ended: Option<TaskEnd>| task.thread.task.as_mut().unwrap().ended = ended;
+        task.state = ThreadState::Working;
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        assert_eq!(said(&ui), run("running", ""));
+        // The strip says what it used last.
+        let strip = |tool: &str, state: &str| Event::Background {
+            thread: parent.thread.id,
+            tasks: vec![BackgroundTask {
+                id: task.thread.id.to_string(),
+                kind: "task".into(),
+                agent: "Codex · default".into(),
+                description: "Count the seeds".into(),
+                item: Some(task_call),
+                last_tool: tool.into(),
+                started_at: 0,
+                state: state.into(),
+            }],
+        };
+        ui.service_event(strip("ls", "running"));
+        assert_eq!(said(&ui), run("running", "ls"));
+        task.needs_user = true;
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.service_event(strip("ls", "needs the user"));
+        assert_eq!(said(&ui), run("needs the user", "ls"));
+        assert_eq!(ui.session.borrow().background[0]["state"], "needs the user");
+        // It ends; the strip drops it, its row keeps what it used last.
+        task.needs_user = false;
+        task.state = ThreadState::Active;
+        link(&mut task, Some(TaskEnd::Done));
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.service_event(Event::Background { thread: parent.thread.id, tasks: vec![] });
+        assert_eq!(said(&ui), run("done", "ls"));
+        for (end, word) in [(TaskEnd::Failed, "failed"), (TaskEnd::Stopped, "stopped")] {
+            link(&mut task, Some(end));
+            ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+            assert_eq!(said(&ui).0, word);
+        }
+        // Opened anew, the thread's rows say so from the start.
+        rows_in(&ui, parent.thread.id, &items);
+        assert_eq!(said(&ui).0, "stopped");
+    }
+
+    #[test]
+    fn the_strip_and_the_window_around_an_agents_own_subagent() {
+        let Subagents { ui, garden, parent, task, native_call, inner_call, items, .. } = subagents();
+        let p = parent.thread.id;
+        // Its own subagent's command, in the strip with the subagent.
+        let command = Item {
+            parent: Some(native_call),
+            body: ItemBody::ToolCall {
+                tool: ToolKind::Command,
+                title: "sleep 60".into(),
+                input: "sleep 60".into(),
+                output: String::new(),
+                status: ToolStatus::Running,
+                added: None,
+                removed: None,
+            },
+            ..subagent_call(p, None, "", 4)
+        };
+        let items = [items, vec![command.clone()]].concat();
+        rows_in(&ui, p, &items);
+        let line = |kind: &str, item: Id| BackgroundTask {
+            id: item.to_string(),
+            kind: kind.into(),
+            agent: String::new(),
+            description: String::new(),
+            item: Some(item),
+            last_tool: String::new(),
+            started_at: 0,
+            state: "running".into(),
+        };
+        ui.service_event(Event::Background { thread: p, tasks: vec![line("subagent", native_call), line("command", command.id)] });
+        let listed = |ui: &Ui| ui.session.borrow().background.as_array().unwrap().iter().map(|task| (task["kind"].as_str().unwrap().to_string(), task["state"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let line_of = |kind: &str, state: &str| (kind.to_string(), state.to_string());
+        assert_eq!(listed(&ui), [line_of("subagent", "running"), line_of("command", "running")]);
+        // The subagent asks: its line says it waits.
+        let ask = Item {
+            parent: Some(inner_call),
+            body: ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: kapelle_core::model::ApprovalState::Pending },
+            ..subagent_call(p, None, "", 5)
+        };
+        ui.service_event(Event::ItemAdded { item: ask.clone() });
+        assert_eq!(listed(&ui), [line_of("subagent", "needs the user"), line_of("command", "running")]);
+        // Asked in the thread too, under the subagent's row.
+        let rows = ui.view.borrow().rows();
+        let at = rows.iter().position(|row| row.item == native_call.to_string() && row.kind == RowKind::Tool).unwrap();
+        assert_eq!((rows[at + 1].kind, rows[at + 1].item.clone()), (RowKind::Approval, ask.id.to_string()));
+        assert_eq!(chat_row(&ui, native_call).extra["state"], "needs the user");
+
+        // In the subagent's view, the strip doesn't list it.
+        ui.open_subagent(native_call);
+        assert_eq!(listed(&ui), [line_of("command", "running")]);
+        // Its command is shown there; the thread's own view shows a command
+        // that isn't, and back leads to the subagent.
+        ui.reveal(command.id);
+        assert_eq!((ui.view.borrow().focus(), ui.view.borrow().rows().iter().any(|row| row.item == command.id.to_string() && row.open)), (Some(native_call), true));
+        let other = Item { parent: None, ..command.clone() };
+        let other = Item { id: Id::new(), ..other };
+        ui.service_event(Event::ItemAdded { item: other.clone() });
+        ui.reveal(other.id);
+        assert_eq!((ui.view.borrow().focus(), ui.back.get()), (None, None));
+        assert!(ui.view.borrow().row_of(other.id).is_some());
+        assert_eq!(listed(&ui).len(), 2);
+        ui.open_subagent(native_call);
+        ui.go_back();
+        assert!(ui.chat.borrow().items() == ui.view.borrow().rows().into_iter().rev().map(ChatItem::from).collect::<Vec<_>>());
+
+        // Removing the project counts the threads the sidebar shows.
+        assert_eq!(ui.threads_shown_in(garden.id), 1);
+        let _ = task;
+    }
+
+    #[test]
+    fn the_sidebar_leaves_a_subagents_view() {
+        let Subagents { ui, parent, task_call, native_call, items, .. } = subagents();
+        let p = parent.thread.id;
+        ui.open_subagent(task_call);
+        // The parent picked in the sidebar: no way back is kept.
+        ui.pick_thread(p);
+        assert_eq!((ui.open.get(), ui.back.get()), (Some(p), None));
+        // Picked while its own subagent is shown: the thread itself again.
+        rows_in(&ui, p, &items);
+        ui.open_subagent(native_call);
+        ui.pick_thread(p);
+        assert_eq!((ui.open.get(), ui.view.borrow().focus(), ui.back.get()), (Some(p), None, None));
+        assert!(!ui.session.borrow().subagent_read_only);
+    }
+
+    #[test]
+    fn a_task_deleted_while_shown_gives_way_to_its_parent() {
+        let Subagents { ui, garden, parent, task, task_call, .. } = subagents();
+        let (p, t) = (parent.thread.id, task.thread.id);
+        ui.open_subagent(task_call);
+        assert_eq!(ui.open.get(), Some(t));
+        ui.service_event(sidebar_with(&[&garden], &[&parent]));
+        assert_eq!((ui.open.get(), ui.back.get()), (Some(p), None));
+        assert_eq!(ui.session.borrow().subagent_of, "");
+        // With its parent gone too, nothing is shown.
+        ui.service_event(sidebar_with(&[&garden], &[&parent, &task]));
+        ui.open_task(t);
+        assert_eq!(ui.open.get(), Some(t));
+        ui.service_event(sidebar_with(&[&garden], &[]));
+        assert_eq!(ui.open.get(), None);
+        assert_eq!(ui.session.borrow().thread_id, "");
+    }
+
+    #[test]
     fn a_codex_chat_from_t3_is_read_only() {
         let ui = bare_ui();
         let thread = |provider: &str| ThreadView {
@@ -3076,6 +3785,9 @@ mod tests {
             (item.kind.as_str(), item.depth, &item.extra),
             ("tool", 2, &json!({"added": 12, "removed": -1, "stripe": "", "panel": ""}))
         );
+        // A subagent's row says so, beside what every tool row has.
+        let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: -1, removed: -1, data: json!({"subagent": true}), ..ChatRow::default() });
+        assert_eq!(item.extra, json!({"added": -1, "removed": -1, "subagent": true, "stripe": "", "panel": ""}));
         let item = ChatItem::from(ChatRow {
             kind: RowKind::Detail,
             hidden_lines: 60,

@@ -1,0 +1,142 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "match": {
+    "case": "children"
+   },
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "thread/started",
+      "params": {
+       "thread": {
+        "id": "child-b",
+        "parentThreadId": "$THREAD"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/status/changed",
+      "params": {
+       "threadId": "child-b",
+       "status": {
+        "type": "active"
+       }
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "threadId": "child-x",
+       "turnId": "t",
+       "itemId": "i",
+       "command": "ls"
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "threadId": "child-b",
+       "turnId": "t",
+       "itemId": "i",
+       "command": "ls"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/start",
+   "match": {
+    "case": "resumed"
+   },
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "thread/started",
+      "params": {
+       "thread": {
+        "id": "$THREAD",
+        "parentThreadId": "thr-1"
+       }
+      }
+     }
+    },
+    {
+     "sleep_ms": 150
+    },
+    {
+     "send": {
+      "method": "thread/status/changed",
+      "params": {
+       "threadId": "$THREAD",
+       "status": {
+        "type": "active"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/steer",
+   "times": 99,
+   "result": {
+    "turnId": "$TURN"
+   }
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}

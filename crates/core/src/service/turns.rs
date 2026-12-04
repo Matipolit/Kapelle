@@ -38,6 +38,11 @@ pub(super) struct Live {
     pub pc_jobs: u32,
     /// A note that some of them ended is being put together, or is owed from before a restart.
     pub noting: bool,
+    /// A task's: the title of the tool it used last, empty if it used none; `None` until looked up.
+    pub last_tool: Option<String>,
+    /// A task's: when it began to run, kept while it runs or needs the user, whatever turns end
+    /// or messages come meanwhile; `None` once it has ended.
+    pub since: Option<Ts>,
 }
 
 impl Live {
@@ -112,6 +117,8 @@ fn background_task(task: AgentTask, keys: &HashMap<String, Id>, known: &[Backgro
         description: task.description,
         last_tool: task.last_tool,
         started_at,
+        // What the agent runs in the background runs; the window sees whether its subagent waits.
+        state: "running".into(),
         id: task.id,
     }
 }
@@ -614,9 +621,9 @@ impl Service {
                     self.append_note(thread, ItemBody::TurnStart);
                 }
             }
-            AgentEvent::ApprovalAsked { key, body, input } => {
+            AgentEvent::ApprovalAsked { key, parent, body, input } => {
                 if !self.allow_unasked(thread, &body, &input) {
-                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent: None, body });
+                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent, body });
                 }
             }
             AgentEvent::ItemStarted { key, parent, body } => self.add_item(thread, key, parent, body),
@@ -656,6 +663,7 @@ impl Service {
                 }
                 let stored = self.store.update_item(&item);
                 self.link_task_item(thread, item.id, &item.body);
+                self.task_tool_used(thread, &item.body);
                 if is_open {
                     (self.sink)(Event::ItemChanged { item });
                 }
@@ -715,6 +723,7 @@ impl Service {
             self.sidebar_dirty = true;
         }
         self.link_task_item(thread, item.id, &item.body);
+        self.task_tool_used(thread, &item.body);
         if is_open {
             (self.sink)(Event::ItemAdded { item });
         }
@@ -956,10 +965,12 @@ impl Service {
         self.emit_background(thread);
     }
 
-    /// Tells the window what a thread's agent runs in the background now.
+    /// Tells the window what a thread's agent runs in the background now, and which of its
+    /// Kapelle tasks run or wait.
     pub(super) fn emit_background(&self, thread: Id) {
-        let tasks = self.live.get(&thread).and_then(|live| live.session.as_ref()).map(|session| session.tasks.clone());
-        self.emit(Event::Background { thread, tasks: tasks.unwrap_or_default() });
+        let mut tasks = self.live.get(&thread).and_then(|live| live.session.as_ref()).map(|session| session.tasks.clone()).unwrap_or_default();
+        tasks.extend(self.task_rows(thread));
+        self.emit(Event::Background { thread, tasks });
     }
 
     pub(super) fn close_thread(&mut self) {
