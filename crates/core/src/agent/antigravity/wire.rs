@@ -9,7 +9,7 @@ use super::server::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::{approval_summary, cut};
 use crate::agent::remote::{self, Change, TOOL_PREFIX};
-use crate::agent::{AgentEvent, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome};
+use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome};
 use crate::mcp::is_pc_tool;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
@@ -239,6 +239,11 @@ pub struct Translator {
     tools: HashSet<String>,
     /// Those of them that are the `kapelle` server's, by `toolCallId`.
     kapelle_calls: HashMap<String, KapelleCall>,
+    /// agy's own subagents' calls (`invoke_subagent`), by `toolCallId`: the input, kept for the
+    /// updates that don't repeat it, and whether their view was told agy says no more of them.
+    subagents: HashMap<String, (Value, bool)>,
+    /// Those of them still running, as the strip of running work lists them, oldest first.
+    running: Vec<AgentTask>,
     /// Approvals waiting for the user, by request id string.
     asked: HashMap<String, Asked>,
 }
@@ -270,6 +275,11 @@ impl Translator {
         let mut out = Vec::new();
         self.finish_reasoning(&mut out);
         self.finish_message(&mut out);
+        // agy's subagents run within its turn: none outlives it.
+        if !self.running.is_empty() {
+            self.running.clear();
+            out.push(AgentEvent::Tasks { tasks: Vec::new() });
+        }
         out.push(AgentEvent::TurnFinished { outcome });
         out
     }
@@ -331,12 +341,27 @@ impl Translator {
                         tool_body(&update, Some(tool.as_str()))
                     }
                     Some(KapelleCall { tool, .. }) => tool_body(update, Some(tool.as_str())),
-                    None => tool_body(update, None),
+                    None => match self.subagent(call_id, update) {
+                        Some(update) => tool_body(&update, None),
+                        None => tool_body(update, None),
+                    },
                 };
+                // Once agy's own subagent ends, its view says why it shows only the prompt.
+                let ended = matches!(body, ItemBody::ToolCall { tool: ToolKind::Subagent, status: ToolStatus::Done | ToolStatus::Failed, .. })
+                    && self.subagents.get_mut(call_id).is_some_and(|(_, told)| !std::mem::replace(told, true));
+                let tasks = self.subagent_runs(call_id, &key, &body);
                 if self.tools.insert(call_id.to_string()) {
-                    out.push(AgentEvent::ItemStarted { key, parent: None, body });
+                    out.push(AgentEvent::ItemStarted { key: key.clone(), parent: None, body });
                 } else {
-                    out.push(AgentEvent::ItemUpdated { key, body });
+                    out.push(AgentEvent::ItemUpdated { key: key.clone(), body });
+                }
+                // Told after its call, whose key it names.
+                if let Some(tasks) = tasks {
+                    out.push(AgentEvent::Tasks { tasks });
+                }
+                if ended {
+                    let notice = ItemBody::Notice { text: SUBAGENT_NOTICE.into(), working: false };
+                    out.push(AgentEvent::ItemStarted { key: format!("{key}-notice"), parent: Some(key), body: notice });
                 }
             }
             Some("usage_update") => {
@@ -388,7 +413,7 @@ impl Translator {
             request,
             Asked { id: id.clone(), allow_option: permission_option_id(params, true), deny_option: permission_option_id(params, false) },
         );
-        out.push(AgentEvent::ApprovalAsked { key, body, input });
+        out.push(AgentEvent::ApprovalAsked { key, parent: None, body, input });
         out
     }
 
@@ -414,6 +439,46 @@ impl Translator {
             call.input = input.clone();
         }
         Some(call)
+    }
+
+    /// What runs in the background now, if `body`, the call `call_id` (keyed `key`), changed it:
+    /// agy's own subagent is listed while it runs.
+    fn subagent_runs(&mut self, call_id: &str, key: &str, body: &ItemBody) -> Option<Vec<AgentTask>> {
+        let (input, _) = self.subagents.get(call_id)?;
+        let ItemBody::ToolCall { title, status, .. } = body else { return None };
+        let listed = self.running.iter().position(|task| task.id == call_id);
+        match (*status == ToolStatus::Running, listed) {
+            (true, None) => self.running.push(AgentTask {
+                id: call_id.to_string(),
+                subagent: true,
+                agent: input["TypeName"].as_str().unwrap_or_default().to_string(),
+                description: title.clone(),
+                key: Some(key.to_string()),
+                last_tool: String::new(),
+            }),
+            (false, Some(at)) => {
+                self.running.remove(at);
+            }
+            _ => return None,
+        }
+        Some(self.running.clone())
+    }
+
+    /// `update` as a call of agy's own subagent, if it is one: by its name, or by the call agy
+    /// reported before it, with the name and input it reported then when it doesn't repeat them.
+    fn subagent(&mut self, call_id: &str, update: &Value) -> Option<Value> {
+        if update["name"] == SUBAGENT_TOOL {
+            self.subagents.entry(call_id.to_string()).or_insert((Value::Null, false));
+        }
+        let (input, _) = self.subagents.get_mut(call_id)?;
+        let given = if !update["rawInput"].is_null() { &update["rawInput"] } else { &update["args"] };
+        if !given.is_null() {
+            *input = given.clone();
+        }
+        let mut update = update.clone();
+        update["name"] = SUBAGENT_TOOL.into();
+        update["rawInput"] = input.clone();
+        Some(update)
     }
 
     /// The bare name of the `kapelle` tool a `session/request_permission` request's `toolCall` is
@@ -473,6 +538,13 @@ fn without_summary(input: &Value) -> Value {
 /// How agy names the `kapelle` server's tools.
 const PREFIX: &str = "mcp_kapelle_";
 
+/// The tool agy starts a subagent of its own with.
+const SUBAGENT_TOOL: &str = "invoke_subagent";
+
+/// What a subagent of agy's own shows in its view once it ends, under its prompt: agy reports
+/// nothing of what it does.
+pub const SUBAGENT_NOTICE: &str = "Antigravity doesn't report what its subagents do; their answer is in Antigravity's reply.";
+
 /// A tool call's row; `ours`: the `kapelle` tool it is, bare, if it is one.
 fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     let name = update["name"].as_str().unwrap_or("tool");
@@ -489,19 +561,25 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     // A task handed to another agent shows as a subagent, by its title; the other task tools by
     // their bare names; a call on another machine as Claude's would, with its input as the
     // `kapelle` server takes it.
-    let (tool, title, change, shown) = match ours {
+    let pretty = |shown: &Value| if shown.is_null() { String::new() } else { serde_json::to_string_pretty(shown).unwrap_or_default() };
+    let (tool, title, change, input) = match ours {
         Some("delegate_task") => {
             let named = raw_input["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
-            (ToolKind::Subagent, named.map_or(title, String::from), None, raw_input.clone())
+            (ToolKind::Subagent, named.map_or(title, String::from), None, pretty(raw_input))
         }
         Some(pc) if is_pc_tool(pc) => {
             let (tool, title) = remote::row(pc, raw_input);
-            (tool, title, Change::of(pc, raw_input), without_summary(raw_input))
+            (tool, title, Change::of(pc, raw_input), pretty(&without_summary(raw_input)))
         }
-        Some(task) => (ToolKind::Other, task.to_string(), None, raw_input.clone()),
-        None => (tool, title, None, raw_input.clone()),
+        Some(task) => (ToolKind::Other, task.to_string(), None, pretty(raw_input)),
+        // agy's own subagent, by its role or else its type, with its prompt as the input, as text.
+        None if name == SUBAGENT_TOOL => {
+            let named = ["Role", "TypeName"].iter().find_map(|field| raw_input[*field].as_str().map(str::trim).filter(|named| !named.is_empty()));
+            let prompt = raw_input["Prompt"].as_str().map_or_else(|| pretty(&raw_input["Prompt"]), String::from);
+            (ToolKind::Subagent, named.unwrap_or("Subagent").to_string(), None, prompt)
+        }
+        None => (tool, title, None, pretty(raw_input)),
     };
-    let input = if shown.is_null() { String::new() } else { serde_json::to_string_pretty(&shown).unwrap_or_default() };
     let output = extract_output(update);
     let status = match update["status"].as_str() {
         Some("completed") => ToolStatus::Done,
@@ -712,6 +790,86 @@ mod tests {
         assert!(input.contains("count the files"), "{input}");
     }
 
+    /// A subagent of agy's own as agy 1.5.23 reported one: `invoke_subagent`, its update repeating
+    /// the call and giving no content. Its view gets the prompt and, once it ends, a notice that
+    /// agy says no more of it.
+    #[test]
+    fn agys_own_subagents_are_subagents() {
+        let mut tr = Translator::new("t1".into());
+        let args = json!({ "Prompt": "Read a.txt and report it back.", "Role": "File Reader", "TypeName": "research" });
+        let call = |status: &str, update: &str| json!({ "update": {
+            "sessionUpdate": update, "toolCallId": "call_6909927698153349388", "name": "invoke_subagent", "args": args,
+            "status": status, "kind": "other", "title": "Run invoke_subagent", "rawInput": args,
+        } });
+        // Its lines in the strip of running work are seen in `agys_own_subagent_runs_in_the_strip`.
+        let items = |events: Vec<AgentEvent>| events.into_iter().filter(|event| !matches!(event, AgentEvent::Tasks { .. })).collect::<Vec<_>>();
+        let started = items(tr.notification("session/update", &call("in_progress", "tool_call")));
+        let [AgentEvent::ItemStarted { key, parent: None, body }] = &started[..] else { panic!("{started:?}") };
+        let ItemBody::ToolCall { tool, title, input, status, .. } = body else { panic!() };
+        assert_eq!((*tool, title.as_str(), input.as_str(), *status), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back.", ToolStatus::Running));
+        let done = items(tr.notification("session/update", &call("completed", "tool_call_update")));
+        let [AgentEvent::ItemUpdated { key: updated, body }, AgentEvent::ItemStarted { parent: Some(parent), body: notice, .. }] = &done[..] else { panic!("{done:?}") };
+        assert_eq!((updated, parent), (key, key));
+        let ItemBody::ToolCall { tool, title, input, status, .. } = body else { panic!() };
+        assert_eq!((*tool, title.as_str(), input.as_str(), *status), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back.", ToolStatus::Done));
+        assert_eq!(*notice, ItemBody::Notice { text: SUBAGENT_NOTICE.into(), working: false });
+        // Said once; an update that repeats nothing still shows the subagent.
+        let again = tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "call_6909927698153349388", "status": "completed",
+        } }));
+        let [AgentEvent::ItemUpdated { body: ItemBody::ToolCall { tool, title, input, .. }, .. }] = &again[..] else { panic!("{again:?}") };
+        assert_eq!((*tool, title.as_str(), input.as_str()), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back."));
+        // Named by its type without a role, and plainly without either.
+        for (args, named) in [(json!({ "Prompt": "p", "TypeName": "research" }), "research"), (json!({ "Prompt": "p", "Role": " " }), "Subagent")] {
+            let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "name": "invoke_subagent", "kind": "other", "title": "Run invoke_subagent", "rawInput": args });
+            let ItemBody::ToolCall { title, .. } = shown(&update) else { panic!() };
+            assert_eq!(title, named);
+        }
+    }
+
+    /// Only agy's own subagent takes its input as text: another tool's input that is a string
+    /// shows as the JSON it is.
+    #[test]
+    fn only_a_subagents_input_is_taken_as_text() {
+        let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "name": "run_command", "kind": "execute", "title": "ls", "rawInput": "ls -la" });
+        let ItemBody::ToolCall { input, .. } = shown(&update) else { panic!() };
+        assert_eq!(input, "\"ls -la\"");
+        let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "name": "invoke_subagent", "kind": "other", "rawInput": { "Prompt": "Look." } });
+        let ItemBody::ToolCall { input, .. } = shown(&update) else { panic!() };
+        assert_eq!(input, "Look.");
+    }
+
+    /// agy's own subagent is in the strip of running work while it runs, under its call.
+    #[test]
+    fn agys_own_subagent_runs_in_the_strip() {
+        let mut tr = Translator::new("t1".into());
+        let args = json!({ "Prompt": "Read a.txt.", "Role": "File Reader", "TypeName": "research" });
+        let call = |id: &str, status: &str, update: &str| json!({ "update": {
+            "sessionUpdate": update, "toolCallId": id, "name": "invoke_subagent", "status": status, "kind": "other", "rawInput": args,
+        } });
+        let tasks = |events: &[AgentEvent]| events.iter().filter_map(|event| match event {
+            AgentEvent::Tasks { tasks } => Some(tasks.iter().map(|task| (task.id.clone(), task.key.clone(), task.subagent, task.description.clone(), task.agent.clone())).collect::<Vec<_>>()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let started = tr.notification("session/update", &call("c1", "in_progress", "tool_call"));
+        // Told after its call, whose key it names.
+        assert!(matches!(started.last(), Some(AgentEvent::Tasks { .. })), "{started:?}");
+        assert_eq!(tasks(&started), [vec![("c1".to_string(), Some("t1-tool-c1".to_string()), true, "File Reader".to_string(), "research".to_string())]]);
+        // An update that changes nothing of it says nothing; a second one joins it.
+        assert!(tasks(&tr.notification("session/update", &call("c1", "in_progress", "tool_call_update"))).is_empty());
+        assert_eq!(tasks(&tr.notification("session/update", &call("c2", "in_progress", "tool_call")))[0].len(), 2);
+        // Ended, it leaves.
+        let done = tr.notification("session/update", &call("c1", "completed", "tool_call_update"));
+        assert_eq!(tasks(&done)[0].iter().map(|task| task.0.as_str()).collect::<Vec<_>>(), ["c2"]);
+        // The turn's end leaves nothing running.
+        let end = tr.finish_turn(TurnOutcome::Completed);
+        assert_eq!(tasks(&end), [vec![]]);
+        assert!(matches!(end.last(), Some(AgentEvent::TurnFinished { .. })));
+        // Other tools are never in it.
+        let other = json!({ "update": { "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "run_command", "kind": "execute", "status": "in_progress" } });
+        assert!(tasks(&tr.notification("session/update", &other)).is_empty());
+    }
+
     #[test]
     fn a_task_tool_is_known_when_agy_asks_for_it() {
         let mut tr = Translator::new("t1".into());
@@ -753,7 +911,7 @@ mod tests {
 
     fn approval(events: Vec<AgentEvent>) -> (String, ItemBody, Value) {
         match &events[..] {
-            [AgentEvent::ApprovalAsked { key, body, input }] => (key.clone(), body.clone(), input.clone()),
+            [AgentEvent::ApprovalAsked { key, body, input, .. }] => (key.clone(), body.clone(), input.clone()),
             other => panic!("{other:?}"),
         }
     }

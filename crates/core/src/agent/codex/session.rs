@@ -66,11 +66,11 @@ async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<
     let (done_tx, done) = unbounded_channel::<Done>();
     let mut session = Session {
         server,
-        thread,
+        thread: thread.clone(),
         token,
         events,
         graces,
-        translator: Translator::new(),
+        translator: Translator::of(&thread),
         done_tx,
         stop_by: None,
         starting: 0,
@@ -213,14 +213,20 @@ impl Session {
             Some(SessionCommand::Answer { request, answer }) => {
                 if let Some(reply) = self.translator.answer(&request, &answer) {
                     self.server.respond(reply.id, reply.result);
-                    if let (Some(message), Some(turn)) = (reply.steer, self.translator.turn()) {
+                    // A subagent's approval steers the subagent's turn.
+                    if let (Some(message), Some(turn)) = (reply.steer, self.translator.turn_of(reply.thread.as_deref())) {
                         let input = json!([{ "type": "text", "text": message, "text_elements": [] }]);
-                        self.server.send("turn/steer", json!({ "threadId": self.thread, "input": input, "expectedTurnId": turn }));
+                        let thread = reply.thread.as_deref().unwrap_or(&self.thread);
+                        self.server.send("turn/steer", json!({ "threadId": thread, "input": input, "expectedTurnId": turn }));
                     }
                 }
             }
             Some(SessionCommand::Close) | None => {
-                // Its turn ends with it, as a Claude Code process's does.
+                // Its turn ends with it, as a Claude Code process's does. Its subagents may
+                // outlive it: what they still ask nobody will answer.
+                for reply in self.translator.withdraw_subagents() {
+                    self.server.respond(reply.id, reply.result);
+                }
                 self.interrupt();
                 self.server.drop_thread(&self.thread, self.token);
                 return Some(String::new());

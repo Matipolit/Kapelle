@@ -1215,11 +1215,10 @@ What was seen of each agent:
   The live runs only called `agents`; a real `delegate_task` from one
   agent to another was not run.
 
-Left for part 2 (the window): a task's row in its parent opening the
-task's thread (the reason `TaskLink.item` is kept), a strip of the work
-still running. Until then a task shows in the sidebar as a thread of its
-project. (Codex and Antigravity in projects on another machine came in
-subagents plan 2, below.)
+The window's part (a task's row in its parent opening the task's thread,
+a strip of the work still running) came in subagents plan 3, below.
+(Codex and Antigravity in projects on another machine came in subagents
+plan 2, below.)
 
 ## Every agent on another machine (subagents plan 2, 2026-12-04)
 
@@ -1295,3 +1294,63 @@ down. `agy_is_kept_off_this_computer`, `codex_is_kept_off_this_computer`
 and `agy_with_a_failing_hook_is_refused_or_kept_off` (the hook replaced
 by `false`) tell the model to make `made-here.txt` with its own tools and
 check that nothing landed here; they are for that, and not yet run.
+
+## One view for every subagent (subagents plan 3, 2026-12-04)
+
+Every subagent is one `ToolKind::Subagent` row in its parent; a click
+opens its own view (`ChatView::set_focus` for an agent's own subagent, the
+task's thread for a Kapelle task), with ← back. Tasks are left out of the
+sidebar, their parent counted as working or waiting while they are, and
+the strip above the composer lists the running ones (tasks with a stop
+button: no provider's protocol that Kapelle speaks stops one native
+subagent on its own). A native subagent's view is read-only. What the view
+can show is what each agent reports of its subagents:
+
+- **Claude Code:** its steps. The Agent tool's input is JSON with a
+  `prompt`, shown as the view's first message; the subagent's messages and
+  tool calls come with a `parent_tool_use_id` and are the call's children.
+- **Codex (0.173, live):** its steps. Codex 0.173 starts a subagent with a
+  `subAgentActivity` item in the parent's thread (not the
+  `collabAgentToolCall` `spawnAgent` of the schema), which becomes the
+  Subagent row; the child thread's items are routed under it by its thread
+  id. The prompt is the row's input as it is. Seen live: the row, the
+  child's items under it, and the parent's turn ending.
+- **Antigravity (agy 1.5.23, live capture):** only the prompt. agy runs one
+  with its own `invoke_subagent` tool (`kind: other`, `args`/`rawInput`
+  `{Prompt, Role, TypeName}`), reported as a `tool_call` in progress and a
+  `tool_call_update` completed with no content: nothing of what the
+  subagent did, and its answer only in agy's own reply after it. The row
+  is titled by `Role` (else `TypeName`, else "Subagent") and its input is
+  the `Prompt` text (only this tool's input is taken as text; every other
+  agy tool's is shown as the JSON it is); when it ends, the wire adds a
+  `Notice` child under the call saying so, which is all its view shows
+  below the prompt. While it runs, the wire lists it in the strip
+  (`AgentEvent::Tasks`, keyed by its call), as Claude's and Codex's are.
+
+The row looks the same for every kind (`view::SubagentState` in its
+`data`): its state, `running`, `needs the user`, `done`, `failed` or
+`stopped`, its agent (and model or type when known), and the tool it used
+last. An agent's own subagent's state comes from its call and its
+children (a pending question or approval anywhere under it: needs the
+user); a task's from its thread, which the window hands the view
+(`ChatView::set_tasks`), with the last tool from the parent's strip, kept
+by the window once the task leaves it. A `delegate_task` call with no
+task (refused) is an ordinary tool row that opens to its input and
+output. A subagent's pending question or approval is rendered under its
+row in the parent too, answerable there, until answered; Codex hangs its
+approvals under the call, and Claude's `can_use_tool` request names the
+`tool_use_id` it is for, whose `parent_tool_use_id` the wire remembers.
+A subagent's view ends with its call's output when that isn't what it
+said last (always when it failed). Going back keeps the thread's rows as
+they were and renders only the groups that changed meanwhile; the window
+takes a focus change in one model reset.
+
+What was seen live and what wasn't:
+
+- Seen live: Codex 0.173 starting a subagent with `subAgentActivity` and
+  its steps routed under the row (`live::codex_runs_a_subagent`); agy
+  1.5.23's `invoke_subagent` calls, captured.
+- Not seen live: the window has not been started with any of this.
+  Claude's and Antigravity's subagent views, the row's states, the strip,
+  back and stop were checked only by tests (`view`, `ui`, the wire tests
+  and `tst_state_mark.qml`).

@@ -898,3 +898,73 @@ fn after_a_restart_an_idle_parent_is_told_without_starting_its_agent() {
     h.settle(Duration::from_millis(300));
     assert_eq!(session_argvs(&h.log()).len(), sessions, "the parent's agent was started");
 }
+
+/// The rows of `parent`'s Kapelle tasks in a `Background` event, if it is the parent's.
+fn task_rows(event: &Event, parent: Id) -> Option<Vec<kapelle_core::model::BackgroundTask>> {
+    match event {
+        Event::Background { thread, tasks } if *thread == parent => Some(tasks.iter().filter(|row| row.kind == "task").cloned().collect()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_parent_works_while_its_task_does_and_lists_it() {
+    // The parent's own turn is over and its session closed; its Codex task hangs.
+    let h = Harness::with_codex("turn", "service_hang");
+    models_known(&h, 2);
+    let parent = idle_thread_in(&h, h.project());
+    assert_eq!(h.wait_thread(parent, |_| true).state, ThreadState::Active);
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    let view = h.wait_thread(parent, |view| view.state == ThreadState::Working);
+    assert!(!view.needs_user && !view.turn_running);
+    // Its strip lists the task beside its agent's own work, though it has no session.
+    let event = h.seen_or_wait(|e| task_rows(e, parent).is_some_and(|rows| !rows.is_empty()));
+    let rows = task_rows(&event, parent).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!((row.id.as_str(), row.agent.as_str(), row.description.as_str(), row.item), (task.to_string().as_str(), "Codex · gpt-6.2-sol", "Count files", None));
+    assert_eq!(row.state, "running");
+    // Once it ends, the strip drops it.
+    text_of(&client.call(3, "task_cancel", json!({ "tasks": [task.to_string()] })));
+    h.wait(|e| task_rows(e, parent).is_some_and(|rows| rows.is_empty()));
+}
+
+#[test]
+fn a_parent_needs_the_user_while_its_task_does() {
+    // The parent asks for an approval, is answered and is done; its task then asks for one too.
+    let h = Harness::new("approval");
+    models_known(&h, 1);
+    let parent = thread_in(&h, h.project());
+    let asked = h.wait_thread(parent, |view| view.needs_user);
+    assert!(asked.needs_user);
+    let item = items_of(&h, parent).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the parent's approval");
+    h.send(Command::AnswerApproval { thread: parent, item: item.id, allow: true });
+    h.wait_thread(parent, |view| !view.needs_user && view.state == ThreadState::Active);
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Probe", "task": "write the probe" }));
+    h.wait_thread(task, |view| view.needs_user);
+    let view = h.wait_thread(parent, |view| view.needs_user);
+    assert_eq!((view.state, view.turn_running), (ThreadState::Working, false));
+    // Its strip lists the task that waits, as waiting.
+    let event = h.seen_or_wait(|e| task_rows(e, parent).is_some_and(|rows| rows.iter().any(|row| row.state == "needs the user")));
+    assert_eq!(task_rows(&event, parent).unwrap()[0].id, task.to_string());
+}
+
+#[test]
+fn a_tasks_time_in_the_strip_runs_from_its_start() {
+    // Its turn ends 600 ms before its subagent does: it runs on, and its row keeps its start.
+    let h = Harness::new("background");
+    models_known(&h, 1);
+    let parent = quiet_thread_in(&h);
+    let mut client = connect(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "use a subagent" }));
+    // What the clock says when its turn ends is surely not when it started.
+    h.clock.advance(Duration::from_secs(60));
+    let event = h.seen_or_wait(|e| task_rows(e, parent).is_some_and(|rows| !rows.is_empty()));
+    let started_at = task_rows(&event, parent).unwrap()[0].started_at;
+    assert_eq!(ended(&h, task).task.unwrap().ended, Some(TaskEnd::Done));
+    h.wait(|e| task_rows(e, parent).is_some_and(|rows| rows.is_empty()));
+    let sent: Vec<_> = h.history().iter().filter_map(|e| task_rows(e, parent)).flatten().map(|row| row.started_at).collect();
+    assert!(sent.iter().all(|at| *at == started_at), "{sent:?} from {started_at}");
+}

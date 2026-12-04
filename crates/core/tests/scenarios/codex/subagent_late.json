@@ -1,0 +1,198 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN",
+       "item": {
+        "id": "call-1",
+        "type": "collabAgentToolCall",
+        "tool": "spawnAgent",
+        "status": "inProgress",
+        "receiverThreadIds": [
+         "child-1"
+        ],
+        "prompt": "Count the files",
+        "agentsStates": {}
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/started",
+      "params": {
+       "thread": {
+        "id": "child-1",
+        "parentThreadId": "$THREAD"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "child-1",
+       "turn": {
+        "id": "turn-c",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "cmd-1",
+        "type": "commandExecution",
+        "command": "/bin/bash -lc 'ls | wc -l'",
+        "status": "inProgress",
+        "aggregatedOutput": "",
+        "exitCode": null
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN",
+       "item": {
+        "id": "call-1",
+        "type": "collabAgentToolCall",
+        "tool": "spawnAgent",
+        "status": "completed",
+        "receiverThreadIds": [
+         "child-1"
+        ],
+        "prompt": "Count the files",
+        "agentsStates": {
+         "child-1": {
+          "status": "running"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "completed",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "sleep_ms": 300
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "cmd-1",
+        "type": "commandExecution",
+        "command": "/bin/bash -lc 'ls | wc -l'",
+        "status": "completed",
+        "aggregatedOutput": "3",
+        "exitCode": 0
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "child-1",
+       "turn": {
+        "id": "turn-c",
+        "status": "completed",
+        "items": []
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/steer",
+   "times": 99,
+   "result": {
+    "turnId": "$TURN"
+   }
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}
