@@ -1,0 +1,265 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN",
+       "item": {
+        "id": "call-1",
+        "type": "collabAgentToolCall",
+        "tool": "spawnAgent",
+        "status": "inProgress",
+        "senderThreadId": "$THREAD",
+        "receiverThreadIds": [],
+        "prompt": "Read notes.txt\nand say what it holds.",
+        "model": "gpt-6-luna",
+        "agentsStates": {}
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "thread/started",
+      "params": {
+       "thread": {
+        "id": "child-1",
+        "sessionId": "child-1",
+        "parentThreadId": "$THREAD",
+        "status": {
+         "type": "idle"
+        },
+        "turns": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "child-1",
+       "turn": {
+        "id": "turn-c",
+        "status": "inProgress",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "cmd-1",
+        "type": "commandExecution",
+        "command": "/bin/bash -lc 'cat notes.txt'",
+        "status": "inProgress",
+        "commandActions": [
+         {
+          "type": "read",
+          "command": "cat notes.txt",
+          "name": "notes.txt",
+          "path": "/p/notes.txt"
+         }
+        ],
+        "aggregatedOutput": "",
+        "exitCode": null
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "cmd-1",
+        "type": "commandExecution",
+        "command": "/bin/bash -lc 'cat notes.txt'",
+        "status": "completed",
+        "commandActions": [
+         {
+          "type": "read",
+          "command": "cat notes.txt",
+          "name": "notes.txt",
+          "path": "/p/notes.txt"
+         }
+        ],
+        "aggregatedOutput": "first line",
+        "exitCode": 0
+       }
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "itemId": "cmd-2",
+       "command": "/bin/bash -lc 'touch made-here'"
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "msg-1",
+        "type": "agentMessage",
+        "text": "It says first line.",
+        "phase": "final_answer"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "child-1",
+       "turn": {
+        "id": "turn-c",
+        "status": "completed",
+        "items": []
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN",
+       "item": {
+        "id": "call-1",
+        "type": "collabAgentToolCall",
+        "tool": "spawnAgent",
+        "status": "completed",
+        "senderThreadId": "$THREAD",
+        "receiverThreadIds": [
+         "child-1"
+        ],
+        "prompt": "Read notes.txt\nand say what it holds.",
+        "model": "gpt-6-luna",
+        "agentsStates": {
+         "child-1": {
+          "status": "completed",
+          "message": "It says first line."
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "item/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turnId": "$TURN",
+       "item": {
+        "id": "msg-2",
+        "type": "agentMessage",
+        "text": "The subagent read it.",
+        "phase": "final_answer"
+       }
+      }
+     }
+    },
+    {
+     "send": {
+      "method": "turn/completed",
+      "params": {
+       "threadId": "$THREAD",
+       "turn": {
+        "id": "$TURN",
+        "status": "completed",
+        "items": []
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/steer",
+   "times": 99,
+   "result": {
+    "turnId": "$TURN"
+   }
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  },
+  {
+   "method": "turn/interrupt",
+   "times": 99,
+   "result": {}
+  }
+ ]
+}

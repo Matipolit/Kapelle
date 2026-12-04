@@ -150,3 +150,32 @@ async fn missing_program_is_said_plainly() {
     let err = CodexAdapter::new("no-such-codex".into()).server().err().expect("it fails");
     assert!(err.0.contains("didn't find"), "{}", err.0);
 }
+
+#[tokio::test]
+async fn a_subagents_thread_comes_with_its_parents_and_is_cancelled_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let server = fake_codex_adapter("subagent_orphan", &log).server().unwrap();
+    let (opened, mut events, token) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let thread = opened["thread"]["id"].as_str().unwrap().to_string();
+    server.call("turn/start", json!({ "threadId": thread, "input": [] })).await.unwrap();
+    // The subagent's start comes on the parent's receiver.
+    match next(&mut events).await {
+        Some(FromServer::Notification { method, params }) => {
+            assert_eq!(method, "thread/started");
+            assert_eq!(params["thread"]["id"], "child-1");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Its parent's session goes: what it asks after is answered as cancelled.
+    server.drop_thread(&thread, token);
+    let mut answer = None;
+    for _ in 0..200 {
+        answer = codex_lines(&log).into_iter().find(|line| line["id"] == 1001 && line.get("method").is_none());
+        if answer.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(answer.expect("answered")["result"], json!({ "decision": "cancel" }));
+}

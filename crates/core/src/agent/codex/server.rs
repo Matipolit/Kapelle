@@ -1,9 +1,10 @@
 //! The one `codex app-server` that Kapelle's Codex threads share: JSON-RPC over its stdin and
 //! stdout, one message a line. A task owns the process; what comes out of it for a thread goes to
-//! that thread's receiver, by the `threadId` in it. It ends by itself once no thread has been on
-//! it for a while, and when it ends every thread on it hears so.
+//! that thread's receiver, by the `threadId` in it; what comes for a thread of Codex's own
+//! subagents goes to the receiver of the thread it is a subagent of. It ends by itself once no
+//! thread has been on it for a while, and when it ends every thread on it hears so.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,7 +19,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::Graces;
 use crate::usage::Limit;
 
-use super::wire::codex_limits;
+use super::wire::{cancelled, codex_limits, kapelle_asks, started_child, subagent_threads};
 
 /// How many of stderr's last lines are kept to say why the process ended.
 const STDERR_LINES: usize = 5;
@@ -177,6 +178,11 @@ struct State {
     /// thread's messages go.
     pending: HashMap<u64, (Option<Answer>, Option<(Token, UnboundedSender<FromServer>)>)>,
     threads: HashMap<String, (Token, UnboundedSender<FromServer>)>,
+    /// Codex's subagents' threads, by the subscribed thread they report to (their parent's, or
+    /// their parent's parent's).
+    children: HashMap<String, String>,
+    /// Subagents whose thread's session went: what they ask is answered as cancelled.
+    orphans: HashSet<String>,
     /// Where Codex's limits go: they are the account's, of no thread.
     limits: Arc<watch::Sender<Vec<Limit>>>,
 }
@@ -215,6 +221,11 @@ impl State {
 
     async fn unsubscribe(&mut self, thread: String) {
         self.threads.remove(&thread);
+        let orphans: Vec<String> = self.children.iter().filter(|(_, root)| **root == thread).map(|(child, _)| child.clone()).collect();
+        for child in orphans {
+            self.children.remove(&child);
+            self.orphans.insert(child);
+        }
         self.call("thread/unsubscribe", json!({ "threadId": thread }), None, None).await;
     }
 
@@ -256,30 +267,71 @@ impl State {
                     }
                     return;
                 }
-                let thread = params["threadId"].as_str().map(str::to_string);
-                let events = thread.as_deref().and_then(|thread| self.threads.get(thread)).map(|(_, events)| events.clone());
-                let delivered = match (&events, id) {
-                    (Some(events), Some(id)) => events.send(FromServer::Request { id: id.clone(), method: method.clone(), params }).is_ok(),
-                    (Some(events), None) => events.send(FromServer::Notification { method: method.clone(), params }).is_ok(),
-                    (None, _) => false,
-                };
-                // A session that went away without dropping its thread (it gave up waiting for
-                // the open) is dropped now.
-                if events.is_some() && !delivered {
-                    self.unsubscribe(thread.clone().unwrap_or_default()).await;
+                // `thread/started` names its thread inside.
+                let thread = params["threadId"].as_str().or_else(|| params["thread"]["id"].as_str()).map(str::to_string);
+                // A subagent's thread is its parent's session's from its start, or from the
+                // parent's item that names it, whichever comes first.
+                if method == "thread/started"
+                    && let Some((child, parent)) = started_child(&params)
+                    && let Some(root) = self.root(parent)
+                    && child != root
+                {
+                    self.orphans.remove(child);
+                    self.children.insert(child.to_string(), root);
                 }
-                if !delivered {
+                let root = thread.as_deref().and_then(|thread| self.root(thread));
+                if let Some(root) = &root
+                    && method.starts_with("item/")
+                {
+                    for child in subagent_threads(&params["item"]) {
+                        if child != *root && !self.threads.contains_key(&child) {
+                            self.orphans.remove(&child);
+                            self.children.insert(child, root.clone());
+                        }
+                    }
+                }
+                let events = root.as_deref().and_then(|root| self.threads.get(root)).map(|(_, events)| events.clone());
+                let Some(events) = events else {
+                    let orphan = thread.as_deref().is_some_and(|thread| self.orphans.contains(thread));
                     match id {
+                        // A subagent left without its session: nobody is there to answer.
+                        Some(id) if orphan && kapelle_asks(&method) => self.write(&json!({ "id": id.clone(), "result": cancelled() })).await,
                         Some(id) => {
                             let error = json!({ "code": NO_SUCH_THREAD, "message": "Kapelle has no such thread" });
                             self.write(&json!({ "id": id.clone(), "error": error })).await;
                         }
-                        None => log::debug!("codex: {method} for no thread of Kapelle's"),
+                        None => log::debug!("codex: {method} for no thread of Kapelle's: {params}"),
+                    }
+                    return;
+                };
+                if root.as_deref() != thread.as_deref() {
+                    log::debug!("codex: {method} of the subagent {} of {}: {params}", thread.as_deref().unwrap_or_default(), root.as_deref().unwrap_or_default());
+                }
+                let delivered = match id {
+                    Some(id) => events.send(FromServer::Request { id: id.clone(), method: method.clone(), params }).is_ok(),
+                    None => events.send(FromServer::Notification { method: method.clone(), params }).is_ok(),
+                };
+                // A session that went away without dropping its thread (it gave up waiting for
+                // the open) is dropped now.
+                if !delivered {
+                    self.unsubscribe(root.unwrap_or_default()).await;
+                    if let Some(id) = id {
+                        let error = json!({ "code": NO_SUCH_THREAD, "message": "Kapelle has no such thread" });
+                        self.write(&json!({ "id": id.clone(), "error": error })).await;
                     }
                 }
             }
             (None, None) => {}
         }
+    }
+
+    /// The subscribed thread that what comes for `thread` goes to: its own, or, for a subagent's,
+    /// the one it reports to.
+    fn root(&self, thread: &str) -> Option<String> {
+        if self.threads.contains_key(thread) {
+            return Some(thread.to_string());
+        }
+        self.children.get(thread).cloned()
     }
 
     fn idle(&self) -> bool {
@@ -295,7 +347,7 @@ async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
     tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped"), stderr.clone()));
     let mut lines = BufReader::new(stdout).lines();
-    let mut state = State { stdin: child.stdin.take(), next_id: 1, pending: HashMap::new(), threads: HashMap::new(), limits };
+    let mut state = State { stdin: child.stdin.take(), next_id: 1, pending: HashMap::new(), threads: HashMap::new(), children: HashMap::new(), orphans: HashSet::new(), limits };
     // Its end is waited for on the side: stdout may outlive it.
     let pid = child.id();
     let (ended_tx, mut ended) = oneshot::channel();

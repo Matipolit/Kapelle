@@ -173,3 +173,83 @@ fn claude_calls_agents() {
     });
     assert!(answer.as_deref().is_some_and(|text| text.contains("Claude")), "{answer:?}");
 }
+
+/// Prints what Kapelle's Codex adapter logs: the raw messages of Codex's subagents' threads.
+struct CodexLines;
+
+impl log::Log for CodexLines {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("kapelle_core::agent::codex")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("[{}] {}", record.level(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// The real Codex, once, spawning a subagent of its own: its items come under the call that
+/// started it. Every raw message of a subagent's thread (routed, or of no thread Kapelle knows)
+/// is printed, as only a live run shows what Codex really sends for them. Costs a few cents.
+///
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live codex_runs_a_subagent -- --ignored --nocapture
+#[test]
+#[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
+fn codex_runs_a_subagent() {
+    if std::env::var_os("KAPELLE_LIVE").is_none() {
+        eprintln!("skipped: KAPELLE_LIVE isn't set");
+        return;
+    }
+    static LINES: CodexLines = CodexLines;
+    let _ = log::set_logger(&LINES).map(|()| log::set_max_level(log::LevelFilter::Debug));
+    let program = std::env::var_os("KAPELLE_CODEX").map_or_else(|| "codex".into(), Into::into);
+    let h = Harness::with_codex_program("turn", program);
+    let listed = h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| p.id == "codex" && !p.models.is_empty())));
+    let Event::Providers { providers } = listed else { unreachable!() };
+    let codex = providers.iter().find(|p| p.id == "codex").unwrap();
+    assert!(codex.available, "{}", codex.problem);
+    let model = codex.models.iter().find(|m| m.id.contains("luna")).unwrap_or(&codex.models[0]).id.clone();
+    eprintln!("on {model}");
+    std::fs::write(h.project_dir().join("notes.txt"), "the owl flies at noon\nsecond line\n").unwrap();
+
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::Send {
+        thread: t,
+        project: h.project(),
+        text: "Spawn a subagent (a collab agent of your own) and have it read notes.txt and tell you its first line. \
+               Don't read the file yourself. Then reply with that line."
+            .into(),
+        images: Vec::new(),
+        model: ModelChoice { provider: "codex".into(), model, options: [("effort".into(), "medium".into())].into() },
+        permission_mode: PermissionMode::FullAccess,
+        profile: None,
+    });
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    // Up to five minutes.
+    let mut done = None;
+    for _ in 0..60 {
+        h.settle(Duration::from_secs(5));
+        if let Some(view) = h.sidebar().1.into_iter().find(|v| v.thread.id == t && v.state != ThreadState::Working) {
+            done = Some(view);
+            break;
+        }
+    }
+    let view = done.expect("the turn ended within five minutes");
+    assert!(!view.failed, "{:#?}", h.history());
+    h.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
+    for item in &items {
+        eprintln!("{} under {:?}: {:?}", item.id, item.parent, item.body);
+    }
+    let calls: Vec<Id> = items
+        .iter()
+        .filter(|item| matches!(item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. }))
+        .map(|item| item.id)
+        .collect();
+    assert!(!calls.is_empty(), "no Subagent call");
+    assert!(items.iter().any(|item| item.parent.is_some_and(|parent| calls.contains(&parent))), "nothing under the Subagent call");
+}

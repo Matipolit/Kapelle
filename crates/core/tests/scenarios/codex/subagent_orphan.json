@@ -1,0 +1,108 @@
+{
+ "on": [
+  {
+   "method": "initialize",
+   "times": 99,
+   "result": {
+    "userAgent": "kapelle/0.172.0 (fake)",
+    "codexHome": "/home/user/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+   }
+  },
+  {
+   "method": "thread/start",
+   "times": 99,
+   "result": {
+    "thread": {
+     "id": "$THREAD",
+     "status": {
+      "type": "idle"
+     },
+     "turns": []
+    }
+   }
+  },
+  {
+   "method": "turn/start",
+   "times": 99,
+   "result": {
+    "turn": {
+     "id": "$TURN",
+     "status": "inProgress",
+     "items": []
+    }
+   },
+   "then": [
+    {
+     "send": {
+      "method": "thread/started",
+      "params": {
+       "thread": {
+        "id": "child-1",
+        "parentThreadId": "$THREAD",
+        "status": {
+         "type": "idle"
+        },
+        "turns": []
+       }
+      }
+     }
+    },
+    {
+     "sleep_ms": 100
+    },
+    {
+     "send": {
+      "method": "item/started",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "item": {
+        "id": "cmd-1",
+        "type": "commandExecution",
+        "command": "/bin/bash -lc 'cat notes.txt'",
+        "status": "inProgress",
+        "commandActions": [
+         {
+          "type": "read",
+          "command": "cat notes.txt",
+          "name": "notes.txt",
+          "path": "/p/notes.txt"
+         }
+        ],
+        "aggregatedOutput": "",
+        "exitCode": null
+       }
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "threadId": "child-1",
+       "turnId": "turn-c",
+       "itemId": "cmd-2",
+       "command": "/bin/bash -lc 'touch made-here'"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "method": "turn/steer",
+   "times": 99,
+   "result": {
+    "turnId": "$TURN"
+   }
+  },
+  {
+   "method": "thread/unsubscribe",
+   "times": 99,
+   "result": {
+    "status": "unsubscribed"
+   }
+  }
+ ]
+}
