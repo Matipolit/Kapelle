@@ -12,6 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, SessionHandle, SessionSpec, TextRequest};
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
+pub mod hook;
 #[doc(hidden)]
 pub mod server;
 mod session;
