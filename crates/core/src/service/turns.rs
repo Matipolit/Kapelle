@@ -619,9 +619,9 @@ impl Service {
                     self.append_note(thread, ItemBody::TurnStart);
                 }
             }
-            AgentEvent::ApprovalAsked { key, body, input } => {
+            AgentEvent::ApprovalAsked { key, parent, body, input } => {
                 if !self.allow_unasked(thread, &body, &input) {
-                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent: None, body });
+                    self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent, body });
                 }
             }
             AgentEvent::ItemStarted { key, parent, body } => self.add_item(thread, key, parent, body),

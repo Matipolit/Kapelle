@@ -164,8 +164,8 @@ async fn a_subagents_work_is_under_its_call_and_its_approval_reaches_the_user() 
     let session = fake_codex_adapter("subagent", &log).start(SessionSpec { permission_mode: PermissionMode::Ask, ..spec(dir.path()) }, tx).unwrap();
     session.send(user("have a subagent read the notes"));
     let mut events = collect(&mut rx, |event| matches!(event, AgentEvent::ApprovalAsked { .. })).await;
-    let Some(AgentEvent::ApprovalAsked { body: ItemBody::Approval { request, tool, summary, .. }, .. }) = events.last() else { unreachable!() };
-    assert_eq!((request.as_str(), tool.as_str(), summary.as_str()), ("1001", "Bash", "touch made-here"));
+    let Some(AgentEvent::ApprovalAsked { parent, body: ItemBody::Approval { request, tool, summary, .. }, .. }) = events.last() else { unreachable!() };
+    assert_eq!((request.as_str(), tool.as_str(), summary.as_str(), parent.as_deref()), ("1001", "Bash", "touch made-here", Some("call-1")));
     session.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Deny { message: "not here".into() } });
     events.extend(collect(&mut rx, finished).await);
     assert_eq!(placed(&events), [("call-1", None), ("child-1/cmd-1", Some("call-1")), ("child-1/msg-1", Some("call-1")), ("msg-2", None)]);
@@ -180,7 +180,8 @@ async fn a_subagents_work_is_under_its_call_and_its_approval_reaches_the_user() 
     let lines = codex_lines(&log);
     let answer = lines.iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("the request was answered");
     assert_eq!(answer["result"], json!({ "decision": "decline" }));
-    let steer = &sent(&log, "turn/steer")[0]["params"];
+    // The fake logs it on its own time.
+    let steer = &eventually_sent(&log, "turn/steer").await[0]["params"];
     assert_eq!((steer["threadId"].as_str(), steer["expectedTurnId"].as_str()), (Some("child-1"), Some("turn-c")));
     assert_eq!(steer["input"][0]["text"], "not here");
 }

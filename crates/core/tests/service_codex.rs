@@ -356,7 +356,6 @@ fn a_codex_subagents_work_is_under_its_call() {
     // The subagent's approval is the thread's to answer, and it runs meanwhile, tied to its call.
     h.wait_thread(t, |v| v.needs_user);
     let item = items(&h, t).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the subagent's approval");
-    assert_eq!(item.parent, None);
     let running = h.seen_or_wait(|e| matches!(e, Event::Background { thread, tasks } if *thread == t && !tasks.is_empty()));
     let Event::Background { tasks, .. } = running else { unreachable!() };
     assert_eq!((tasks[0].id.as_str(), tasks[0].kind.as_str(), tasks[0].description.as_str()), ("child-1", "subagent", "Read notes.txt"));
@@ -365,9 +364,27 @@ fn a_codex_subagents_work_is_under_its_call() {
     let items = items(&h, t);
     let call = items.iter().find(|item| matches!(&item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. })).expect("the call");
     assert_eq!(tasks[0].item, Some(call.id));
+    // Its approval is under its call too.
+    assert_eq!(items.iter().find(|answered| answered.id == item.id).unwrap().parent, Some(call.id));
     let under: Vec<&ItemBody> = items.iter().filter(|item| item.parent == Some(call.id)).map(|item| &item.body).collect();
-    assert!(matches!(under[..], [ItemBody::ToolCall { .. }, ItemBody::AssistantMessage { .. }]), "{under:#?}");
+    assert!(matches!(under[..], [ItemBody::ToolCall { .. }, ItemBody::Approval { .. }, ItemBody::AssistantMessage { .. }]), "{under:#?}");
     assert!(items.iter().any(|item| item.parent.is_none() && item.body == ItemBody::AssistantMessage { text: "The subagent read it.".into(), streaming: false }));
     let answer = codex_lines(&h.codex_log()).into_iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("answered");
     assert_eq!(answer["result"], json!({ "decision": "accept" }));
+}
+
+#[test]
+fn a_codex_subagent_working_on_after_its_parents_turn_is_heard_to_the_end() {
+    let h = Harness::with_codex("turn", "subagent_late");
+    let t = Id::new();
+    h.send(send_codex(t, h.project(), "have a subagent count the files"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    // The parent's turn ends first; its subagent keeps it at work until its own ends.
+    let ended = h.wait_thread(t, |v| !v.turn_running);
+    assert_eq!(ended.state, ThreadState::Working);
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let items = items(&h, t);
+    let call = items.iter().find(|item| matches!(&item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. })).expect("the call");
+    let command = items.iter().find(|item| item.parent == Some(call.id)).expect("the subagent's command");
+    assert!(matches!(&command.body, ItemBody::ToolCall { status: kapelle_core::model::ToolStatus::Done, output, .. } if output == "3"), "{:?}", command.body);
 }

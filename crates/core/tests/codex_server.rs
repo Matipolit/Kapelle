@@ -179,3 +179,57 @@ async fn a_subagents_thread_comes_with_its_parents_and_is_cancelled_without_it()
     }
     assert_eq!(answer.expect("answered")["result"], json!({ "decision": "cancel" }));
 }
+
+/// Waits up to two seconds for the fake's answer to its request `id`.
+async fn answer_to(log: &std::path::Path, id: u64) -> serde_json::Value {
+    for _ in 0..200 {
+        if let Some(answer) = codex_lines(log).into_iter().find(|line| line["id"] == id && line.get("method").is_none()) {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no answer to {id}");
+}
+
+#[tokio::test]
+async fn a_subagent_goes_only_to_its_parents_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let server = fake_codex_adapter("subagent_two", &log).server().unwrap();
+    let (_, mut first, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (_, mut second, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    server.call("turn/start", json!({ "threadId": "thr-2", "input": [], "case": "children" })).await.unwrap();
+    let mut heard = Vec::new();
+    while heard.len() < 3 {
+        match next(&mut second).await {
+            Some(FromServer::Notification { method, params }) => heard.push((method, params["threadId"].as_str().or(params["thread"]["id"].as_str()).unwrap_or_default().to_string())),
+            Some(FromServer::Request { id, params, .. }) => {
+                heard.push(("request".into(), params["threadId"].as_str().unwrap_or_default().to_string()));
+                assert_eq!(id, json!(1002));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(heard, [("thread/started".to_string(), "child-b".to_string()), ("thread/status/changed".into(), "child-b".into()), ("request".into(), "child-b".into())]);
+    // The thread of no session's was refused; the other session heard nothing.
+    assert_eq!(answer_to(&log, 1001).await["error"]["code"], -32603);
+    assert!(first.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_subagents_thread_with_a_session_of_its_own_is_that_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let server = fake_codex_adapter("subagent_two", &log).server().unwrap();
+    let (_, mut parent, _) = server.open("thread/start", start(dir.path())).await.unwrap();
+    let (_, mut own, token) = server.open("thread/start", start(dir.path())).await.unwrap();
+    server.call("turn/start", json!({ "threadId": "thr-2", "input": [], "case": "resumed" })).await.unwrap();
+    match next(&mut own).await {
+        Some(FromServer::Notification { method, .. }) => assert_eq!(method, "thread/started"),
+        other => panic!("{other:?}"),
+    }
+    // Its session goes: what comes for it after goes to nobody, not to its parent's session.
+    server.drop_thread("thr-2", token);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(parent.try_recv().is_err());
+}
