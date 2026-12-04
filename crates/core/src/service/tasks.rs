@@ -521,7 +521,7 @@ impl Service {
             return Err(provider.problem.clone());
         }
         if project.is_remote(self.store.machine()) && self.adapter(&provider.id).is_some_and(|adapter| !adapter.works_on_other_machines()) {
-            return Err(format!("{} doesn't work in projects on another machine yet.", provider.name));
+            return Err(format!("{} doesn't work in projects on another machine.", provider.name));
         }
         Ok(())
     }

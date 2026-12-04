@@ -1,7 +1,7 @@
-//! A session of a project on another machine. Claude Code runs on this
+//! A session of a project on another machine. The agent runs on this
 //! computer, in a stand-in folder, with its own file and shell tools left
 //! out and the `kapelle` ones (`crate::mcp`) in their place, which run on the
-//! machine; its prompt says so.
+//! machine; its prompt says so, in words that fit every agent.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::claude::KAPELLE_PROMPT;
 use super::{RemoteSession, TASKS_PROMPT};
-use crate::model::PermissionMode;
+use crate::model::{PermissionMode, ToolKind};
 use crate::remote::wire::{InstructionFile, MachineStatus};
 use crate::tools::resolve;
 
@@ -32,9 +32,9 @@ const MAX_APPENDED: usize = 120_000;
 const OTHER_PROMPTS: usize = KAPELLE_PROMPT.len() + 2 + TASKS_PROMPT.len() + 2;
 
 /// The session, its tools reached through the bridge (`SessionSpec::bridge`); `prompt` is
-/// `prompt` or `fallback_prompt`.
-pub fn session(prompt: String) -> RemoteSession {
-    RemoteSession { tools: TOOLS.into(), prompt }
+/// `prompt` or `fallback_prompt`, `hook` Antigravity's hook command (`antigravity::hook::command`).
+pub fn session(prompt: String, hook: String) -> RemoteSession {
+    RemoteSession { tools: TOOLS.into(), prompt, hook }
 }
 
 /// Where the session works: the folder `dir` on `machine`. `status` is what
@@ -48,7 +48,8 @@ fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> Stri
         None => String::new(),
     };
     format!(
-        "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools; \
+        "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); \
 every path they take is on that machine. This computer's folder is a stand-in; don't use it."
     )
 }
@@ -110,7 +111,7 @@ fn left_out(dropped: &[&str], cut: Option<&str>) -> String {
     };
     format!(
         "\n\nThe project's instructions were too long to pass whole, so Kapelle left out {what}. \
-Read what was left out with the Read tool before starting."
+Read what was left out with the `kapelle` Read tool before starting."
     )
 }
 
@@ -119,7 +120,7 @@ Read what was left out with the Read tool before starting."
 pub fn fallback_prompt(machine: &str, dir: &str, reason: &str) -> String {
     format!(
         "{}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `{machine}`: {reason}. \
-Read them with the Read tool before starting.",
+Read them with the `kapelle` Read tool before starting.",
         whereabouts(machine, dir, None)
     )
 }
@@ -161,6 +162,62 @@ fn inside(dir: &str, path: &str) -> bool {
     }
     let dir = resolve(Path::new("/"), dir);
     resolve(&dir, path).starts_with(&dir)
+}
+
+/// What a call of one of the nine tools of another machine (`Read`, as the `kapelle` server names
+/// it, bare) shows as, whichever agent made it: as Claude Code's own tool of that name, by the file,
+/// pattern or command's first line it is about, or by the tool's name when that's empty.
+pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
+    let field = |key: &str| input[key].as_str().unwrap_or("");
+    let (kind, title) = match tool {
+        "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
+        "JobOutput" | "JobStop" => (ToolKind::Command, field("job_id")),
+        "Jobs" => (ToolKind::Command, "jobs"),
+        "Read" => (ToolKind::FileRead, field("file_path")),
+        "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
+        "Grep" | "Glob" => (ToolKind::Search, field("pattern")),
+        _ => (ToolKind::Other, ""),
+    };
+    let title = title.trim();
+    (kind, if title.is_empty() { tool.to_string() } else { title.to_string() })
+}
+
+/// What a file change of the `kapelle` tools changes, as far as its input says: no agent reports a
+/// patch for an MCP tool's call.
+pub enum Change {
+    /// Lines added and removed.
+    Edit(u32, u32),
+    /// The lines written.
+    Write(u32),
+}
+
+impl Change {
+    /// For a call of `tool` (bare, as [`row`] takes it) that changes a file, what it changes. All
+    /// occurrences replaced: not known how many.
+    pub fn of(tool: &str, input: &Value) -> Option<Change> {
+        match tool {
+            "Edit" if input["replace_all"].as_bool() != Some(true) => {
+                let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+                let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+                // The lines at either end that it kept as they were aren't changes.
+                let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+                let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+                Some(Change::Edit((new.len() - start - end) as u32, (old.len() - start - end) as u32))
+            }
+            "Write" => Some(Change::Write(input["content"].as_str()?.lines().count() as u32)),
+            _ => None,
+        }
+    }
+
+    /// Lines added and removed, once the call succeeded with `output`. A file written over had
+    /// lines that aren't known here.
+    pub fn counts(&self, output: &str) -> (Option<u32>, Option<u32>) {
+        match *self {
+            Change::Edit(added, removed) => (Some(added), Some(removed)),
+            Change::Write(lines) if output.starts_with("File created successfully") => (Some(lines), Some(0)),
+            Change::Write(_) => (None, None),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -260,7 +317,7 @@ mod tests {
             assert!(!said.contains(&format!("Contents of {path}:")), "{path}");
         }
         let note = "\n\nThe project's instructions were too long to pass whole, so Kapelle left out `/CLAUDE.md`, `/home/CLAUDE.md`, \
-`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the Read tool before starting.";
+`/home/me/CLAUDE.md` and the end of `/home/me/w/CLAUDE.md`. Read what was left out with the `kapelle` Read tool before starting.";
         assert!(said.ends_with(note), "{}", &said[said.len() - 400..]);
     }
 
@@ -270,6 +327,6 @@ mod tests {
         let said = prompt("PC", "/w", None, &files);
         assert!(appended(&said) <= MAX_APPENDED, "{}", appended(&said));
         assert!(said.contains(&format!("Contents of /w/CLAUDE.md:\n\n{}", "x".repeat(100_000))));
-        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the Read tool before starting."), "{}", &said[said.len() - 300..]);
+        assert!(said.ends_with("so Kapelle left out the end of `/w/CLAUDE.md`. Read what was left out with the `kapelle` Read tool before starting."), "{}", &said[said.len() - 300..]);
     }
 }

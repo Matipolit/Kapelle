@@ -105,10 +105,12 @@ struct Args {
     mcp_bridge: Option<(PathBuf, String)>,
     /// `--usage-hook`: what Claude Code runs to be told its limits are near.
     usage_hook: bool,
+    /// `--agy-hook`: what Antigravity runs before each tool call in a stand-in folder.
+    agy_hook: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, agy_hook: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -164,6 +166,9 @@ fn parse_args() -> Result<Args, String> {
             }
             // Internal: the hook Claude Code runs after each tool call, and when a prompt is sent.
             "--usage-hook" => args.usage_hook = true,
+            // Internal: the hook Antigravity runs before each tool call in the stand-in of a
+            // project on another machine.
+            "--agy-hook" => args.agy_hook = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             // Main.qml opens the settings page, the machines over it, or the
@@ -210,6 +215,8 @@ fn main() {
         Some(remote_modes::mcp_bridge_mode(socket, token))
     } else if args.usage_hook {
         Some(remote_modes::usage_hook_mode(&paths))
+    } else if args.agy_hook {
+        Some(remote_modes::agy_hook_mode())
     } else if args.serve {
         Some(remote_modes::serve_mode(&paths, &args.data))
     } else if args.remote_service {
@@ -281,7 +288,8 @@ fn main() {
     let antigravity_bin = args.antigravity.or_else(|| config.antigravity_path.clone()).unwrap_or_else(|| "agy".into());
     // Codex's and Antigravity's shared processes live as long as an idle agent does.
     let idle = std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60);
-    let codex = CodexAdapter::new(codex).idle(idle);
+    // The model catalog of Codex's process for projects on another machine goes beside the sockets.
+    let codex = CodexAdapter::new(codex).idle(idle).catalog(paths.runtime_dir.join("codex-models.json"));
     let antigravity = AntigravityAdapter::new(antigravity_bin.clone()).idle(idle);
     let ui_file = paths.config_file.with_file_name("ui.json");
     // The plan's usage, shared with the Claude Usage widget: none without a runtime folder.

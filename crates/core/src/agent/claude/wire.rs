@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::agent::remote::TOOL_PREFIX;
+use crate::agent::remote::{self, Change, TOOL_PREFIX};
 use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome, is_task_tool};
+use crate::mcp::is_pc_tool;
 use crate::model::{
     ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
     ToolStatus,
@@ -528,7 +529,7 @@ fn result_text(content: &Value) -> String {
 /// What an approval says the tool wants to do: all of it, since it is what
 /// the user says yes or no to. A command in full; for anything else what
 /// it is called with.
-fn approval_summary(name: &str, input: &Value) -> String {
+pub(crate) fn approval_summary(name: &str, input: &Value) -> String {
     let all = match (name.strip_prefix(TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
         ("Bash", Some(command)) => command.to_string(),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
@@ -573,42 +574,9 @@ fn changed_lines(result: &Value) -> Option<(u32, u32)> {
     Some((added, removed))
 }
 
-/// What a `kapelle` file change changes, as far as its input says: Claude
-/// Code reports no patch for an MCP tool's call.
-enum Change {
-    /// Lines added and removed.
-    Edit(u32, u32),
-    /// The lines written.
-    Write(u32),
-}
-
-impl Change {
-    /// Lines added and removed, once the call succeeded with `output`. A
-    /// file written over had lines that aren't known here.
-    fn counts(&self, output: &str) -> (Option<u32>, Option<u32>) {
-        match *self {
-            Change::Edit(added, removed) => (Some(added), Some(removed)),
-            Change::Write(lines) if output.starts_with("File created successfully") => (Some(lines), Some(0)),
-            Change::Write(_) => (None, None),
-        }
-    }
-}
-
-/// For a call of a `kapelle` tool that changes a file, what it changes. All
-/// occurrences replaced: not known how many.
+/// For a call of a `kapelle` tool that changes a file, what it changes.
 fn kapelle_change(name: &str, input: &Value) -> Option<Change> {
-    match name.strip_prefix(TOOL_PREFIX)? {
-        "Edit" if input["replace_all"].as_bool() != Some(true) => {
-            let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
-            let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-            // The lines at either end that it kept as they were aren't changes.
-            let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-            let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-            Some(Change::Edit((new.len() - start - end) as u32, (old.len() - start - end) as u32))
-        }
-        "Write" => Some(Change::Write(input["content"].as_str()?.lines().count() as u32)),
-        _ => None,
-    }
+    Change::of(name.strip_prefix(TOOL_PREFIX)?, input)
 }
 
 const INITIALIZE_ID: &str = "kapelle-initialize";
@@ -639,10 +607,11 @@ pub fn interrupt_line() -> String {
 pub fn describe_tool(name: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().unwrap_or("");
     let ours = name.strip_prefix(TOOL_PREFIX);
+    if let Some(tool) = ours.filter(|tool| is_pc_tool(tool)) {
+        return remote::row(tool, input);
+    }
     let (kind, title) = match ours.unwrap_or(name) {
         "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
-        "JobOutput" | "JobStop" if ours.is_some() => (ToolKind::Command, field("job_id")),
-        "Jobs" if ours.is_some() => (ToolKind::Command, "jobs"),
         "Read" => (ToolKind::FileRead, field("file_path")),
         "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
         "NotebookEdit" => (ToolKind::FileChange, field("notebook_path")),

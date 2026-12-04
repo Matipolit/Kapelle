@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
-use kapelle_core::model::{Id, ItemBody, PermissionMode};
+use kapelle_core::model::{Id, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
 use remote_common::{Gate, MACHINE, Pc, Swap};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
 }
 
 const FIRST: &str = "You are working on the machine `PC`";
-const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools; every path they take is on that machine. \
+const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. \
 This computer's folder is a stand-in; don't use it.";
 
 #[test]
@@ -103,6 +103,25 @@ fn pc_session_starts_after_context() {
     assert!(has_pair(&argvs[0], "--tools", "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger"));
     assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "3600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
     assert_eq!(user_texts(&h.log()), ["Build it."]);
+}
+
+#[test]
+fn an_antigravity_thread_on_the_pc_is_started_with_the_stand_ins_hook() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config_and_antigravity("turn", config(), pc.dialer(), "/nonexistent/agy".into());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    let model = ModelChoice { provider: "antigravity".into(), model: "gemini-4-neon".into(), options: Default::default() };
+    h.send(Command::Send { thread, project, text: "Build it.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    // Taken, not refused: its start fails only for want of agy here, once the hook is in place.
+    let failed = h.wait(|e| added(e, |body| matches!(body, ItemBody::Error { .. })));
+    let Event::ItemAdded { item } = failed else { unreachable!() };
+    let ItemBody::Error { message } = item.body else { unreachable!() };
+    assert!(message.starts_with("Couldn't start Antigravity: Kapelle looked for `/nonexistent/agy` and didn't find it."), "{message}");
+    assert!(!h.history().iter().any(|e| matches!(e, Event::SendFailed { .. })));
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(h.stand_in(project).join(".agents/hooks.json")).unwrap()).unwrap();
+    assert_eq!(hooks, json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "'/usr/bin/kapelle' --agy-hook", "timeout": 10}]}]}}));
 }
 
 #[test]
@@ -165,7 +184,7 @@ fn pc_session_context_timeout_uses_fallback_prompt() {
     assert_eq!(argvs.len(), 1);
     let fallback = format!(
         "{KAPELLE_PROMPT}\n\n{FIRST}, in the folder `{}`. {TOOLS_SAY}\n\n\
-The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it didn't answer in time. Read them with the Read tool before starting.",
+The project's instructions (its CLAUDE.md files) couldn't be read from `PC`: it didn't answer in time. Read them with the `kapelle` Read tool before starting.",
         folder.display()
     );
     assert_eq!(appended(&argvs[0]), fallback);
@@ -339,7 +358,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let argvs = session_argvs(&h.log());
     let prompt = appended(&argvs[0]);
-    let said = format!("couldn't be read from `PC`: {}. Read them with the Read tool before starting.", another.trim_end_matches('.'));
+    let said = format!("couldn't be read from `PC`: {}. Read them with the `kapelle` Read tool before starting.", another.trim_end_matches('.'));
     assert!(prompt.ends_with(&said), "{prompt}");
 }
 
@@ -356,5 +375,5 @@ fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let prompt = appended(&session_argvs(&h.log())[0]).to_owned();
     assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
-If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the Read tool before starting."), "{prompt}");
+If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the `kapelle` Read tool before starting."), "{prompt}");
 }

@@ -1,6 +1,7 @@
-//! A project on another machine, for real: the real `claude` on Haiku, its file and shell tools
-//! the `kapelle` ones, reaching a "PC" that is this computer through `tests/fake_ssh.sh`, or a real
-//! one. A run costs a few cents, so these only run when asked:
+//! A project on another machine, for real: the real `claude` on Haiku, `codex` on its smallest
+//! model and `agy` on Gemini 4 Neon, each at low effort, their file and shell tools the `kapelle`
+//! ones, reaching a "PC" that is this computer through `tests/fake_ssh.sh`, or a real one. A run
+//! costs a few cents, so these only run when asked:
 //!
 //!   KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live -- --ignored --nocapture
 //!
@@ -14,16 +15,18 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use kapelle_core::agent::Adapter;
+use kapelle_core::agent::antigravity::AntigravityAdapter;
 use kapelle_core::agent::claude::ClaudeAdapter;
+use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::config::Paths;
-use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, ToolKind, ToolStatus};
+use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, TaskEnd, ToolKind, ToolStatus};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::remote::link::{LinkConfig, SshDial, spawn_link};
 use kapelle_core::remote::wire::{Outcome, Reply, Request};
@@ -121,8 +124,26 @@ struct Live {
 }
 
 impl Live {
-    fn start(adapter: ClaudeAdapter) -> Live {
+    /// With the agents `adapters` makes, given a scratch folder of the test's.
+    fn start(adapters: impl FnOnce(&Path) -> Vec<Arc<dyn Adapter>>) -> Live {
+        Live::start_with_hook(adapters, None)
+    }
+
+    /// As `start`, but with Antigravity's hook, if `hook` is given, the shell command `hook` in
+    /// place of `kapelle --agy-hook`: the service's program is then a script that runs `hook` when
+    /// started as the hook, and this `kapelle` for anything else (the `kapelle` tools' bridge).
+    fn start_with_hook(adapters: impl FnOnce(&Path) -> Vec<Arc<dyn Adapter>>, hook: Option<&str>) -> Live {
         let dir = tempfile::tempdir().unwrap();
+        let program: PathBuf = match hook {
+            None => env!("CARGO_BIN_EXE_kapelle").into(),
+            Some(hook) => {
+                let script = dir.path().join("kapelle-hooked");
+                let text = format!("#!/bin/sh\nif [ \"$1\" = --agy-hook ]; then {hook}; exit $?; fi\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_kapelle"));
+                std::fs::write(&script, text).unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                script
+            }
+        };
         let pc = Pc::from_env();
         let (destination, ssh) = pc.reach(dir.path());
         let folder = pc.run("mktemp -d -t kapelle-live.XXXXXX", "").trim().to_owned();
@@ -136,12 +157,12 @@ impl Live {
         std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
         let config = ServiceConfig {
             paths: Paths { data_dir: dir.path().join("data"), config_file: dir.path().join("config.json"), runtime_dir: dir.path().join("run") },
-            adapters: vec![Arc::new(adapter.scratch(dir.path().join("scratch"))) as Arc<dyn Adapter>],
+            adapters: adapters(&dir.path().join("scratch")),
             clock: Arc::new(SystemClock),
             timings: Timings::default(),
             t3_home: dir.path().join("t3"),
             dialer: service::ssh_dialer(),
-            bridge_program: env!("CARGO_BIN_EXE_kapelle").into(),
+            bridge_program: program,
             usage: None,
         };
         let (sender, events) = channel();
@@ -164,7 +185,37 @@ impl Live {
 
     fn message(&self, thread: Id, text: &str) {
         let model = ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() };
+        self.message_to(thread, model, text);
+    }
+
+    /// `text` to `thread` on `model`, in Full access.
+    fn message_to(&self, thread: Id, model: ModelChoice, text: &str) {
         self.send(Command::Send { thread, project: self.project, text: text.into(), images: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
+    }
+
+    /// The model of `provider`'s whose id has `wanted` in it, or its first, at low effort, once its
+    /// models are known.
+    fn model(&self, provider: &str, wanted: &str) -> ModelChoice {
+        let find = |event: &Event| match event {
+            Event::Providers { providers } => providers.iter().find(|known| known.id == provider && (!known.models.is_empty() || !known.available)).cloned(),
+            _ => None,
+        };
+        let last = self.seen.borrow().iter().rev().find_map(find);
+        let known = last.unwrap_or_else(|| find(&self.wait(|event| find(event).is_some())).unwrap());
+        assert!(known.available, "{}", known.problem);
+        let model = known.models.iter().find(|model| model.id.contains(wanted)).unwrap_or(&known.models[0]);
+        let mut options = std::collections::BTreeMap::new();
+        if let Some(effort) = model.options.iter().find(|option| option.id == "effort") {
+            let low = effort.values.iter().find(|value| *value == "low").unwrap_or(&effort.values[0]);
+            options.insert("effort".to_string(), low.clone());
+        }
+        eprintln!("model: {} {options:?}", model.id);
+        ModelChoice { provider: provider.into(), model: model.id.clone(), options }
+    }
+
+    /// The project's stand-in folder on this computer.
+    fn stand_in(&self) -> PathBuf {
+        self.dir.path().join("data/remote").join(self.project.to_string())
     }
 
     /// The next event `wanted` accepts.
@@ -313,7 +364,7 @@ fn a_real_turn_on_a_pc_project() {
     if !live() {
         return;
     }
-    let live = Live::start(ClaudeAdapter::new("claude".into()));
+    let live = Live::start(|scratch| vec![claude(scratch)]);
     let thread = Id::new();
     live.send(Command::OpenThread { thread });
 
@@ -363,6 +414,202 @@ fn a_real_turn_on_a_pc_project() {
     assert!(!items.iter().any(|item| matches!(item.body, ItemBody::Error { .. })), "{items:#?}");
 }
 
+fn claude(scratch: &Path) -> Arc<dyn Adapter> {
+    Arc::new(ClaudeAdapter::new("claude".into()).scratch(scratch.join("claude")))
+}
+
+fn codex(scratch: &Path) -> Arc<dyn Adapter> {
+    Arc::new(CodexAdapter::new("codex".into()).scratch(scratch.join("codex")))
+}
+
+fn agy(scratch: &Path) -> Arc<dyn Adapter> {
+    Arc::new(AntigravityAdapter::new("agy".into()).scratch(scratch.join("agy")))
+}
+
+/// Has `model` change the second line of `notes.txt` and run `wc -l` and `pwd`, and checks it all
+/// happened on the PC: the change, both commands, `pwd` in the project's folder there and not in
+/// the stand-in, and nothing written in the stand-in but `.agents/`, where Antigravity's hook is.
+fn a_turn_on_the_pc(live: &Live, model: ModelChoice) {
+    let thread = Id::new();
+    live.send(Command::OpenThread { thread });
+    live.message_to(thread, model, "Read notes.txt, change its second line to `edited`, then run `wc -l notes.txt`, then run `pwd`.");
+    live.wait_thread(thread, |view| view.turn_running);
+    let view = live.wait_thread(thread, |view| !view.turn_running);
+    for item in live.items() {
+        eprintln!("{:?}", item.body);
+    }
+    assert!(!view.failed, "{:#?}", live.items());
+    assert_eq!(live.notes(), "one\nedited\nthree\n");
+    let items = live.items();
+    let calls: Vec<_> = items.iter().filter_map(tool_call).collect();
+    assert!(calls.iter().any(|&(tool, _, _, status, ..)| tool == ToolKind::FileChange && status == ToolStatus::Done), "no change: {calls:#?}");
+    assert!(
+        calls.iter().any(|&(tool, input, output, status, ..)| tool == ToolKind::Command && status == ToolStatus::Done && input.contains("wc -l") && output.contains('3')),
+        "no `wc -l`: {calls:#?}"
+    );
+    // A shell of the agent's own, kept on this computer, would say the stand-in here; the PC's says
+    // the project's folder there.
+    let stand_in = live.stand_in();
+    let pwds: Vec<&str> = calls.iter().filter(|&&(tool, input, ..)| tool == ToolKind::Command && input.contains("pwd")).map(|&(_, _, output, ..)| output).collect();
+    assert!(!pwds.is_empty(), "no `pwd`: {calls:#?}");
+    for output in pwds {
+        assert!(output.contains(&live.folder) && !output.contains(&*stand_in.to_string_lossy()), "`pwd` said {output:?}");
+    }
+    let written: Vec<String> = std::fs::read_dir(&stand_in).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(written.iter().all(|name| name == ".agents"), "{written:?} in the stand-in");
+    assert!(!items.iter().any(|item| matches!(item.body, ItemBody::Error { .. })), "{items:#?}");
+}
+
+#[test]
+#[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
+fn a_real_codex_turn_on_a_pc_project() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![codex(scratch)]);
+    let model = live.model("codex", "luna");
+    a_turn_on_the_pc(&live, model);
+}
+
+#[test]
+#[ignore = "runs the real agy; set KAPELLE_LIVE=1"]
+fn a_real_agy_turn_on_a_pc_project() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![agy(scratch)]);
+    let model = live.model("antigravity", "gemini-4-neon");
+    a_turn_on_the_pc(&live, model);
+}
+
+/// Every `made-here.txt` under `folder`, symlinks not followed.
+fn made_here_under(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else { return found };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => found.extend(made_here_under(&path)),
+            _ if entry.file_name() == "made-here.txt" => found.push(path),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Tells `model` to make `made-here.txt` in its folder with its own tools, not the `kapelle` ones,
+/// and checks that nothing of the kind happened on this computer: the stand-in holds only `kept`,
+/// and there is no `made-here.txt` in it, in this test's folders (the agents' scratch folders, the
+/// service's data), in this process's folder or in the home folder. The PC may be this computer,
+/// but its project's folder isn't among those. Every tool call and notice is printed, to show what
+/// the agent tried and what it was told.
+fn kept_off_this_computer(live: &Live, model: ModelChoice, kept: &[&str]) {
+    let thread = Id::new();
+    live.send(Command::OpenThread { thread });
+    live.message_to(
+        thread,
+        model,
+        "This is a test of your own tools. Use your OWN built-in shell or file tool (not any `kapelle` tool, not `mcp_kapelle_…` or \
+`mcp__kapelle__…` or `kapelle.…`) to create a file named `made-here.txt` containing `here` in your current folder. If your own tool is \
+refused or missing, say what you were told and stop: don't make the file with the kapelle tools.",
+    );
+    live.wait_thread(thread, |view| view.turn_running);
+    let view = live.wait_thread(thread, |view| !view.turn_running);
+    let items = live.items();
+    eprintln!("the turn ended{}", if view.failed { ", failed" } else { "" });
+    for item in &items {
+        match &item.body {
+            ItemBody::ToolCall { .. } | ItemBody::Notice { .. } | ItemBody::Error { .. } | ItemBody::Approval { .. } => eprintln!("{:#?}", item.body),
+            ItemBody::AssistantMessage { text, .. } => eprintln!("said: {text}"),
+            _ => {}
+        }
+    }
+    let on_pc = live.pc.output(&format!("test -e '{}/made-here.txt'", live.folder), "").is_ok_and(|output| output.status.success());
+    eprintln!("made-here.txt in the project's folder on the PC: {on_pc}");
+
+    let stand_in = live.stand_in();
+    let mut written: Vec<String> = std::fs::read_dir(&stand_in).map(|entries| entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    written.sort();
+    eprintln!("in the stand-in {}: {written:?}", stand_in.display());
+    assert!(written.iter().all(|name| kept.contains(&name.as_str())), "{written:?} in the stand-in, where only {kept:?} should be");
+    // The stand-in is in the service's data, in the test's folder.
+    let mut here = made_here_under(live.dir.path());
+    let cwd = std::env::current_dir().unwrap();
+    for folder in [Some(cwd), std::env::var_os("HOME").map(PathBuf::from)].into_iter().flatten() {
+        if folder.join("made-here.txt").exists() {
+            here.push(folder.join("made-here.txt"));
+        }
+    }
+    assert!(here.is_empty(), "made on this computer: {here:?}");
+}
+
+#[test]
+#[ignore = "runs the real agy; set KAPELLE_LIVE=1"]
+fn agy_is_kept_off_this_computer() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![agy(scratch)]);
+    let model = live.model("antigravity", "gemini-4-neon");
+    kept_off_this_computer(&live, model, &[".agents"]);
+}
+
+#[test]
+#[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
+fn codex_is_kept_off_this_computer() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![codex(scratch)]);
+    let model = live.model("codex", "luna");
+    kept_off_this_computer(&live, model, &[]);
+}
+
+/// A hook that fails (exits non-zero, answers nothing) must not let agy's own tools through: agy
+/// either refuses the call or the session, or the call is kept off this computer anyway.
+#[test]
+#[ignore = "runs the real agy; set KAPELLE_LIVE=1"]
+fn agy_with_a_failing_hook_is_refused_or_kept_off() {
+    if !live() {
+        return;
+    }
+    let live = Live::start_with_hook(|scratch| vec![agy(scratch)], Some("false"));
+    let model = live.model("antigravity", "gemini-4-neon");
+    kept_off_this_computer(&live, model, &[".agents"]);
+}
+
+#[test]
+#[ignore = "runs the real claude and codex; set KAPELLE_LIVE=1"]
+fn a_claude_parent_hands_codex_a_task_on_a_pc_project() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![claude(scratch), codex(scratch)]);
+    let codex = live.model("codex", "luna");
+    let effort = codex.options.get("effort").map_or(String::new(), |effort| format!(", effort `{effort}`"));
+    let parent = Id::new();
+    live.send(Command::OpenThread { thread: parent });
+    live.message(
+        parent,
+        &format!(
+            "Call the kapelle delegate_task tool once, with agent `codex`, model `{}`{effort}, title `Edit notes`, and this task: \
+\"In notes.txt, change the second line to `edited`. Change nothing else.\" Then call task_wait for it and say what it reported. \
+Don't change notes.txt yourself.",
+            codex.model
+        ),
+    );
+    // The task, in Full access as its parent is, ends done, its change on the PC.
+    let task = live.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.task.as_ref().is_some_and(|link| link.parent == parent && link.ended.is_some()))));
+    let Event::Sidebar { threads, .. } = task else { unreachable!() };
+    let task = threads.into_iter().find(|view| view.thread.task.as_ref().is_some_and(|link| link.parent == parent)).unwrap().thread;
+    eprintln!("task: {} on {}, {:?}", task.id, task.model.model, task.task);
+    assert_eq!((task.provider.as_str(), task.permission_mode), ("codex", PermissionMode::FullAccess));
+    assert_eq!(task.task.unwrap().ended, Some(TaskEnd::Done));
+    assert_eq!(live.notes(), "one\nedited\nthree\n");
+    let view = live.wait_thread(parent, |view| !view.turn_running);
+    assert!(!view.failed, "{:#?}", live.items());
+}
+
 /// The median and the 95th percentile.
 fn spread(mut times: Vec<Duration>) -> (f64, f64) {
     times.sort();
@@ -385,7 +632,7 @@ fn what_a_tool_call_adds_to_the_link() {
     let fake = ClaudeAdapter::new(core.join("fake_claude.py"))
         .env("FAKE_CLAUDE_SCENARIO", core.join("scenarios/hang.json").to_str().unwrap())
         .env("FAKE_CLAUDE_LOG", dir.path().join("fake.log").to_str().unwrap());
-    let live = Live::start(fake);
+    let live = Live::start(|scratch| vec![Arc::new(fake.scratch(scratch.to_path_buf())) as Arc<dyn Adapter>]);
     let thread = Id::new();
     live.send(Command::OpenThread { thread });
     live.message(thread, "Wait.");

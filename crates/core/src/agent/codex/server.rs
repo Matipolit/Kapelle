@@ -75,6 +75,8 @@ enum ToServer {
 pub struct Server {
     commands: UnboundedSender<ToServer>,
     alive: Arc<AtomicBool>,
+    /// Whether a thread is on it, or a call is waiting for its answer.
+    busy: Arc<AtomicBool>,
     tokens: Arc<AtomicU64>,
 }
 
@@ -87,13 +89,20 @@ impl Server {
         let child = command.spawn()?;
         let (commands, receiver) = unbounded_channel();
         let alive = Arc::new(AtomicBool::new(true));
-        tokio::spawn(run(child, receiver, client, Waits { idle, start: start_wait }, graces, alive.clone(), limits));
-        Ok(Server { commands, alive, tokens: Arc::new(AtomicU64::new(1)) })
+        let busy = Arc::new(AtomicBool::new(false));
+        tokio::spawn(run(child, receiver, client, Waits { idle, start: start_wait }, graces, alive.clone(), busy.clone(), limits));
+        Ok(Server { commands, alive, busy, tokens: Arc::new(AtomicU64::new(1)) })
     }
 
     /// Whether it can still take a thread: running, and not ending for want of threads.
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether a thread is on it, or a call to it (a thread opening) is waiting for its answer, as
+    /// of the last thing it did.
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -280,7 +289,7 @@ impl State {
 
 /// The process's life: lines out of it are routed, commands become lines into it, until it has
 /// ended and its stdout is drained.
-async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client: Value, waits: Waits, graces: Graces, alive: Arc<AtomicBool>, limits: Arc<watch::Sender<Vec<Limit>>>) {
+async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client: Value, waits: Waits, graces: Graces, alive: Arc<AtomicBool>, busy: Arc<AtomicBool>, limits: Arc<watch::Sender<Vec<Limit>>>) {
     let stdout = child.stdout.take().expect("stdout is piped");
     // Kept as they come: a child of Codex's may hold stderr open long after it ended.
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
@@ -328,6 +337,7 @@ async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client
                 }
             }
         }
+        busy.store(!(state.idle() && held.is_empty()), Ordering::SeqCst);
         if matches!(closing, Closing::No) && initialized.is_none() {
             idle_since = match (state.idle() && held.is_empty(), idle_since) {
                 (true, None) => Some(Instant::now()),

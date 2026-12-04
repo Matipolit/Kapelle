@@ -68,8 +68,10 @@ impl Service {
         if !live.working() {
             return;
         }
-        // Its commands on another machine die with what it was doing; its jobs there go on.
+        // Its commands on another machine die with what it was doing; its jobs there go on. Those
+        // held for the user never go.
         self.stop_pc_calls(thread);
+        self.cancel_held(thread, "The user stopped the thread.");
         // A session waiting to start never does; the message stays as sent.
         if self.stop_starting(thread) {
             return self.end_stopped(thread);
@@ -172,6 +174,7 @@ impl Service {
         self.drop_mcp_token(thread);
         let Some(live) = self.live.get_mut(&thread) else { return };
         let (was_working, stopping) = (live.busy(), live.stopping);
+        let not_started = live.session.as_mut().and_then(|session| session.not_started.take());
         if !was_working {
             // It was idle, or told to end: nothing to say.
             live.session = None;
@@ -192,6 +195,9 @@ impl Service {
             }
             self.append_note(thread, ItemBody::notice("Stopped."));
             self.task_ended(thread, TaskEnd::Stopped);
+        } else if let Some(reason) = not_started {
+            // It never began: the reason stands alone.
+            self.fail(thread, reason);
         } else {
             let detail = detail.trim();
             let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();

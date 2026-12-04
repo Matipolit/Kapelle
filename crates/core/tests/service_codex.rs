@@ -270,20 +270,55 @@ fn switching_back_before_a_message_keeps_the_conversation() {
 }
 
 #[test]
-fn codex_refuses_a_project_on_another_machine() {
+fn a_codex_thread_in_a_project_on_another_machine_runs_on_a_process_of_its_own() {
     let pc = remote_common::Pc::start(remote_common::MACHINE);
-    let h = Harness::with_config_and_codex("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service");
+    let h = Harness::with_config_and_codex("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service_hang");
     let folder = pc.folder("work");
-    h.send(Command::AddProject { path: folder, profile: None, machine: Some("PC".into()) });
+    std::fs::write(folder.join("CLAUDE.md"), "Use tabs.\n").unwrap();
+    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()) });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
-    let t = Id::new();
-    h.send(send_codex(t, project, "hello"));
-    let Event::SendFailed { text, message, .. } = h.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
-    assert_eq!(text, "hello");
-    assert_eq!(message, "Codex doesn't work in projects on another machine yet; pick a Claude model for this thread.");
-    assert!(codex_requests(&h.codex_log()).iter().all(|request| request["method"] != "thread/start"));
+    let (here, there) = (Id::new(), Id::new());
+    let log = h.codex_log();
+    h.send(send_codex(here, h.project(), "hello"));
+    h.wait_thread(here, |v| v.turn_running);
+    h.send(send_codex(there, project, "hello"));
+    h.wait_thread(there, |v| v.turn_running);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while sent(&log, "turn/start").len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "{:?}", codex_requests(&log));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // The local thread on the first process; the PC's on a second, with a catalog of its own.
+    let argvs = argvs(&log);
+    assert_eq!(argvs.len(), 2, "{argvs:?}");
+    assert_eq!(argvs[0], ["app-server"]);
+    assert_eq!(argvs[1][..2], ["app-server", "-c"]);
+    assert!(argvs[1][2].starts_with("model_catalog_json="), "{argvs:?}");
+    let starts: Vec<(u64, Value)> = read_log(&log)
+        .into_iter()
+        .filter(|entry| entry["in"]["method"] == "thread/start")
+        .map(|entry| (entry["pid"].as_u64().unwrap(), entry["in"]["params"].clone()))
+        .collect();
+    let [(local_pid, local), (pc_pid, remote)] = &starts[..] else { panic!("{starts:?}") };
+    assert_ne!(local_pid, pc_pid);
+    assert_eq!(local["cwd"].as_str(), h.project_dir().to_str());
+    assert!(local["config"].get("features").is_none(), "{local}");
+    // In the stand-in, its own tools off, the `kapelle` ones in their place, in Full access.
+    assert_eq!(remote["cwd"].as_str(), h.stand_in(project).to_str());
+    assert_eq!(remote["config"]["features"], json!({ "shell_tool": false, "view_image": false }));
+    assert_eq!(remote["config"]["mcp_servers"]["kapelle"]["args"][2], h.mcp_token(there).as_str());
+    assert_eq!((remote["approvalPolicy"].as_str(), remote["sandbox"].as_str()), (Some("never"), Some("danger-full-access")));
+    let said = remote["developerInstructions"].as_str().unwrap();
+    assert!(said.contains("You are working on the machine `PC`") && said.contains("Use tabs."), "{said}");
+
+    // A `kapelle` tool called by the PC thread's session runs on the PC.
+    let mut client = common::mcp::connect(&h, there);
+    let wrote = client.call(2, "Write", json!({ "file_path": folder.join("hello.txt"), "content": "from Codex\n" }));
+    assert_eq!(wrote["isError"], false, "{wrote}");
+    assert_eq!(std::fs::read_to_string(folder.join("hello.txt")).unwrap(), "from Codex\n");
 }
 
 #[test]

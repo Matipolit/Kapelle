@@ -1,0 +1,7 @@
+{
+ "debug_models": { "data": [{ "slug": "gpt-7", "apply_patch_tool_type": "freeform" }] },
+ "on": [
+  { "method": "initialize", "times": 99, "result": { "userAgent": "kapelle/0.173.0 (fake)", "codexHome": "/home/user/.codex", "platformFamily": "unix", "platformOs": "linux" } },
+  { "method": "thread/start", "times": 99, "result": { "thread": { "id": "$THREAD" } } }
+ ]
+}

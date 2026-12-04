@@ -1,6 +1,6 @@
-//! The modes of the binary that talk to or are a Kapelle service on another machine, and the
-//! bridge Claude Code starts for the `kapelle` tools: they load no Qt and don't claim the data's
-//! instance, so they run on a PC with no display and beside a running window.
+//! The modes of the binary that talk to or are a Kapelle service on another machine, the bridge
+//! Claude Code starts for the `kapelle` tools and the hooks the agents run: they load no Qt and
+//! don't claim the data's instance, so they run on a PC with no display and beside a running window.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -82,6 +82,14 @@ pub fn usage_hook_mode(paths: &Paths) -> Result<(), String> {
     if let Some(said) = kapelle_core::usage::hook::respond(&input, file.as_ref(), &paths.usage_said(), now) {
         println!("{said}");
     }
+    Ok(())
+}
+
+/// `--agy-hook`: Antigravity's `PreToolUse` input on stdin, the answer on stdout: in a stand-in,
+/// its own tools are denied and the `kapelle` ones go on. Always succeeds, and always answers.
+pub fn agy_hook_mode() -> Result<(), String> {
+    let input = kapelle_core::usage::hook::read_input(std::io::stdin());
+    println!("{}", kapelle_core::agent::antigravity::hook::respond(&input));
     Ok(())
 }
 
