@@ -1321,5 +1321,36 @@ can show is what each agent reports of its subagents:
   `tool_call_update` completed with no content: nothing of what the
   subagent did, and its answer only in agy's own reply after it. The row
   is titled by `Role` (else `TypeName`, else "Subagent") and its input is
-  the `Prompt` text; when it ends, the wire adds a `Notice` child under the
-  call saying so, which is all its view shows below the prompt.
+  the `Prompt` text (only this tool's input is taken as text; every other
+  agy tool's is shown as the JSON it is); when it ends, the wire adds a
+  `Notice` child under the call saying so, which is all its view shows
+  below the prompt. While it runs, the wire lists it in the strip
+  (`AgentEvent::Tasks`, keyed by its call), as Claude's and Codex's are.
+
+The row looks the same for every kind (`view::SubagentState` in its
+`data`): its state, `running`, `needs the user`, `done`, `failed` or
+`stopped`, its agent (and model or type when known), and the tool it used
+last. An agent's own subagent's state comes from its call and its
+children (a pending question or approval anywhere under it: needs the
+user); a task's from its thread, which the window hands the view
+(`ChatView::set_tasks`), with the last tool from the parent's strip, kept
+by the window once the task leaves it. A `delegate_task` call with no
+task (refused) is an ordinary tool row that opens to its input and
+output. A subagent's pending question or approval is rendered under its
+row in the parent too, answerable there, until answered; Codex hangs its
+approvals under the call, and Claude's `can_use_tool` request names the
+`tool_use_id` it is for, whose `parent_tool_use_id` the wire remembers.
+A subagent's view ends with its call's output when that isn't what it
+said last (always when it failed). Going back keeps the thread's rows as
+they were and renders only the groups that changed meanwhile; the window
+takes a focus change in one model reset.
+
+What was seen live and what wasn't:
+
+- Seen live: Codex 0.173 starting a subagent with `subAgentActivity` and
+  its steps routed under the row (`live::codex_runs_a_subagent`); agy
+  1.5.23's `invoke_subagent` calls, captured.
+- Not seen live: the window has not been started with any of this.
+  Claude's and Antigravity's subagent views, the row's states, the strip,
+  back and stop were checked only by tests (`view`, `ui`, the wire tests
+  and `tst_state_mark.qml`).
