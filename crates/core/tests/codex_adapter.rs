@@ -151,6 +151,56 @@ async fn approval_deny_steers_the_message() {
     assert_eq!(sent(&log, "thread/start")[0]["params"]["approvalPolicy"], "untrusted");
 }
 
+/// Where each item started: its key and the key of the call it is under.
+fn placed(events: &[AgentEvent]) -> Vec<(&str, Option<&str>)> {
+    events.iter().filter_map(|event| if let AgentEvent::ItemStarted { key, parent, .. } = event { Some((key.as_str(), parent.as_deref())) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn a_subagents_work_is_under_its_call_and_its_approval_reaches_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("subagent", &log).start(SessionSpec { permission_mode: PermissionMode::Ask, ..spec(dir.path()) }, tx).unwrap();
+    session.send(user("have a subagent read the notes"));
+    let mut events = collect(&mut rx, |event| matches!(event, AgentEvent::ApprovalAsked { .. })).await;
+    let Some(AgentEvent::ApprovalAsked { body: ItemBody::Approval { request, tool, summary, .. }, .. }) = events.last() else { unreachable!() };
+    assert_eq!((request.as_str(), tool.as_str(), summary.as_str()), ("1001", "Bash", "touch made-here"));
+    session.send(SessionCommand::Answer { request: request.clone(), answer: Answer::Deny { message: "not here".into() } });
+    events.extend(collect(&mut rx, finished).await);
+    assert_eq!(placed(&events), [("call-1", None), ("child-1/cmd-1", Some("call-1")), ("child-1/msg-1", Some("call-1")), ("msg-2", None)]);
+    assert_eq!(final_texts(&events), ["It says first line.", "The subagent read it."]);
+    // Only the session's own turn ends it.
+    assert_eq!(events.iter().filter(|event| finished(event)).count(), 1);
+    let tasks: Vec<usize> = events.iter().filter_map(|event| if let AgentEvent::Tasks { tasks } = event { Some(tasks.len()) } else { None }).collect();
+    assert_eq!(tasks.first(), Some(&1));
+    assert_eq!(tasks.last(), Some(&0));
+
+    // The answer went to the subagent's request, and the message to the subagent's turn.
+    let lines = codex_lines(&log);
+    let answer = lines.iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("the request was answered");
+    assert_eq!(answer["result"], json!({ "decision": "decline" }));
+    let steer = &sent(&log, "turn/steer")[0]["params"];
+    assert_eq!((steer["threadId"].as_str(), steer["expectedTurnId"].as_str()), (Some("child-1"), Some("turn-c")));
+    assert_eq!(steer["input"][0]["text"], "not here");
+}
+
+#[tokio::test]
+async fn closing_cancels_what_a_subagent_still_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("subagent", &log).start(SessionSpec { permission_mode: PermissionMode::Ask, ..spec(dir.path()) }, tx).unwrap();
+    session.send(user("have a subagent read the notes"));
+    collect(&mut rx, |event| matches!(event, AgentEvent::ApprovalAsked { .. })).await;
+    session.send(SessionCommand::Close);
+    collect(&mut rx, exited).await;
+    eventually_sent(&log, "thread/unsubscribe").await;
+    let lines = codex_lines(&log);
+    let answer = lines.iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("the request was answered");
+    assert_eq!(answer["result"], json!({ "decision": "cancel" }));
+}
+
 #[tokio::test]
 async fn missing_thread_hands_back_the_message() {
     let dir = tempfile::tempdir().unwrap();

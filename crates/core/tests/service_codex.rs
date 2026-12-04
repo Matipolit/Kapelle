@@ -347,3 +347,27 @@ fn codex_limits_are_sent_without_claude_s_reading_and_cached() {
     let Event::Usage { usage: after } = h.seen_or_wait(|e| matches!(e, Event::Usage { usage } if !usage.codex.is_empty())) else { unreachable!() };
     assert_eq!(after.codex, usage.codex);
 }
+
+#[test]
+fn a_codex_subagents_work_is_under_its_call() {
+    let h = Harness::with_codex("turn", "subagent");
+    let t = Id::new();
+    h.send(send_codex(t, h.project(), "have a subagent read the notes"));
+    // The subagent's approval is the thread's to answer, and it runs meanwhile, tied to its call.
+    h.wait_thread(t, |v| v.needs_user);
+    let item = items(&h, t).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the subagent's approval");
+    assert_eq!(item.parent, None);
+    let running = h.seen_or_wait(|e| matches!(e, Event::Background { thread, tasks } if *thread == t && !tasks.is_empty()));
+    let Event::Background { tasks, .. } = running else { unreachable!() };
+    assert_eq!((tasks[0].id.as_str(), tasks[0].kind.as_str(), tasks[0].description.as_str()), ("child-1", "subagent", "Read notes.txt"));
+    h.send(Command::AnswerApproval { thread: t, item: item.id, allow: true });
+    h.wait_thread(t, |v| !v.needs_user && v.state == ThreadState::Active);
+    let items = items(&h, t);
+    let call = items.iter().find(|item| matches!(&item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. })).expect("the call");
+    assert_eq!(tasks[0].item, Some(call.id));
+    let under: Vec<&ItemBody> = items.iter().filter(|item| item.parent == Some(call.id)).map(|item| &item.body).collect();
+    assert!(matches!(under[..], [ItemBody::ToolCall { .. }, ItemBody::AssistantMessage { .. }]), "{under:#?}");
+    assert!(items.iter().any(|item| item.parent.is_none() && item.body == ItemBody::AssistantMessage { text: "The subagent read it.".into(), streaming: false }));
+    let answer = codex_lines(&h.codex_log()).into_iter().find(|line| line["id"] == 1001 && line.get("method").is_none()).expect("answered");
+    assert_eq!(answer["result"], json!({ "decision": "accept" }));
+}
