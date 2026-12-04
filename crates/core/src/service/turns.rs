@@ -40,6 +40,9 @@ pub(super) struct Live {
     pub noting: bool,
     /// A task's: the title of the tool it used last, empty if it used none; `None` until looked up.
     pub last_tool: Option<String>,
+    /// A task's: when it began to run, kept while it runs or needs the user, whatever turns end
+    /// or messages come meanwhile; `None` once it has ended.
+    pub since: Option<Ts>,
 }
 
 impl Live {
