@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::*;
-use kapelle_core::agent::{Adapter, AgentEvent, Answer, SessionCommand, SessionSpec, TurnOutcome};
+use kapelle_core::agent::{Adapter, AgentEvent, Answer, RemoteSession, SessionCommand, SessionSpec, TurnOutcome};
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
@@ -290,15 +290,105 @@ async fn an_unknown_request_is_refused_with_an_error() {
     assert!(answer.get("error").is_some() && answer.get("result").is_none(), "{answer}");
 }
 
+/// A session in a project on another machine.
+fn pc_spec(cwd: &Path) -> SessionSpec {
+    let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into() };
+    SessionSpec { remote: Some(remote), ..spec(cwd) }
+}
+
+/// The fake processes' ids, in the order they started.
+fn pids(log: &Path) -> Vec<u64> {
+    read_log(log).iter().filter(|entry| entry.get("argv").is_some()).map(|entry| entry["pid"].as_u64().unwrap()).collect()
+}
+
+/// The requests of `method` that the process `pid` was sent.
+fn sent_to(log: &Path, pid: u64, method: &str) -> Vec<Value> {
+    read_log(log).into_iter().filter(|entry| entry["pid"] == pid && entry["in"]["method"] == method && entry["in"].get("id").is_some()).map(|entry| entry["in"].clone()).collect()
+}
+
+/// Whether the process `pid` saw its stdin closed.
+fn ended(log: &Path, pid: u64) -> bool {
+    read_log(log).iter().any(|entry| entry["pid"] == pid && entry.get("eof").is_some())
+}
+
 #[tokio::test]
-async fn codex_refuses_a_project_on_another_machine() {
+async fn a_project_on_another_machine_has_a_process_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
-    let (tx, _rx) = unbounded_channel();
-    let remote = kapelle_core::agent::RemoteSession { tools: String::new(), prompt: String::new() };
-    let err = fake_codex_adapter("turn", &log).start(SessionSpec { remote: Some(remote), ..spec(dir.path()) }, tx).err().expect("refused");
-    assert!(err.0.contains("another machine"), "{}", err.0);
+    let adapter = fake_codex_adapter("service", &log);
+    let (local_tx, mut local) = unbounded_channel();
+    let (pc_tx, mut pc) = unbounded_channel();
+    let (more_tx, mut more) = unbounded_channel();
+    let here = adapter.start(spec(dir.path()), local_tx).unwrap();
+    collect(&mut local, |event| matches!(event, AgentEvent::SessionStarted { .. })).await;
+    let there = adapter.start(pc_spec(dir.path()), pc_tx).unwrap();
+    collect(&mut pc, |event| matches!(event, AgentEvent::SessionStarted { .. })).await;
+    let also_there = adapter.start(pc_spec(dir.path()), more_tx).unwrap();
+    collect(&mut more, |event| matches!(event, AgentEvent::SessionStarted { .. })).await;
+
+    // Two processes: the second, for both PC threads, with a catalog that leaves `apply_patch` out.
+    let [first, second] = pids(&log)[..] else { panic!("{:?}", argvs(&log)) };
+    let catalog = log.with_file_name("codex-models.json");
+    let option = format!("model_catalog_json={}", json!(catalog));
+    assert_eq!(argvs(&log), [vec!["app-server".to_string()], vec!["app-server".to_string(), "-c".into(), option]]);
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&catalog).unwrap()).unwrap();
+    let models: Vec<(&str, &Value)> = written["models"].as_array().unwrap().iter().map(|model| (model["slug"].as_str().unwrap(), &model["apply_patch_tool_type"])).collect();
+    assert_eq!(models, [("gpt-6-luna", &Value::Null), ("gpt-5.5", &Value::Null)]);
+    assert_eq!(written["models"][0]["tool_mode"], "code_mode_only");
+    assert_eq!(sent_to(&log, first, "thread/start").len(), 1);
+    assert_eq!(sent_to(&log, second, "thread/start").len(), 2);
+    let local_start = &sent_to(&log, first, "thread/start")[0]["params"];
+    assert!(local_start["config"].get("features").is_none(), "{local_start}");
+    for start in sent_to(&log, second, "thread/start") {
+        assert_eq!(start["params"]["config"]["features"], json!({ "shell_tool": false, "view_image": false }));
+        assert!(start["params"]["developerInstructions"].as_str().unwrap().ends_with("You are working on the machine `PC`."));
+    }
+
+    // The models and the account are the local process's to say.
+    adapter.describe().await.unwrap();
+    assert_eq!((sent_to(&log, first, "model/list").len(), sent_to(&log, second, "model/list").len()), (1, 0));
+
+    // The PC process ends once its last thread has gone; the local one, with a thread, stays.
+    there.send(SessionCommand::Close);
+    collect(&mut pc, exited).await;
+    tokio::time::sleep(CODEX_IDLE * 2).await;
+    assert!(!ended(&log, second), "it ended with a thread on it");
+    also_there.send(SessionCommand::Close);
+    collect(&mut more, exited).await;
+    let deadline = Instant::now() + CODEX_IDLE * 2 + Duration::from_secs(2);
+    while !ended(&log, second) {
+        assert!(Instant::now() < deadline, "the PC process lived on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!ended(&log, first));
+
+    // A PC thread after that starts it again, with the catalog written anew.
+    std::fs::remove_file(&catalog).unwrap();
+    let (again_tx, mut again) = unbounded_channel();
+    let _again = adapter.start(pc_spec(dir.path()), again_tx).unwrap();
+    collect(&mut again, |event| matches!(event, AgentEvent::SessionStarted { .. })).await;
+    assert_eq!(codex_processes(&log), 3);
+    assert!(catalog.exists());
+    drop(here);
+}
+
+#[tokio::test]
+async fn a_catalog_kapelle_doesnt_know_starts_no_pc_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_codex_adapter("catalog_changed", &log).start(pc_spec(dir.path()), tx).unwrap();
+    session.send(user("hello"));
+    let events = collect(&mut rx, exited).await;
+    let Some(AgentEvent::Exited { detail }) = events.last() else { unreachable!() };
+    assert_eq!(
+        detail,
+        "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+so Kapelle can't take its `apply_patch` tool away (it has no `models` list)."
+    );
+    assert!(!events.iter().any(|event| matches!(event, AgentEvent::SessionStarted { .. })), "{events:?}");
     assert_eq!(codex_processes(&log), 0);
+    assert!(rx.recv().await.is_none());
 }
 
 #[tokio::test]

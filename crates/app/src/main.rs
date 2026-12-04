@@ -281,7 +281,8 @@ fn main() {
     let antigravity_bin = args.antigravity.or_else(|| config.antigravity_path.clone()).unwrap_or_else(|| "agy".into());
     // Codex's and Antigravity's shared processes live as long as an idle agent does.
     let idle = std::time::Duration::from_secs(u64::from(config.idle_close_minutes.max(1)) * 60);
-    let codex = CodexAdapter::new(codex).idle(idle);
+    // The model catalog of Codex's process for projects on another machine goes beside the sockets.
+    let codex = CodexAdapter::new(codex).idle(idle).catalog(paths.runtime_dir.join("codex-models.json"));
     let antigravity = AntigravityAdapter::new(antigravity_bin.clone()).idle(idle);
     let ui_file = paths.config_file.with_file_name("ui.json");
     // The plan's usage, shared with the Claude Usage widget: none without a runtime folder.

@@ -52,6 +52,7 @@ pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
         .env("FAKE_CODEX_SCENARIO", codex_scenario(name).to_str().unwrap())
         .env("FAKE_CODEX_LOG", log.to_str().unwrap())
         .scratch(log.with_file_name("codex-scratch"))
+        .catalog(log.with_file_name("codex-models.json"))
         .graces(Graces { stop: GRACE, close: GRACE })
         .idle(CODEX_IDLE)
         .start_wait(CODEX_START_WAIT)
@@ -528,6 +529,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
                     .env("FAKE_CODEX_SCENARIO", codex_scenario(codex).to_str().unwrap())
                     .env("FAKE_CODEX_LOG", dir.join("codex.log").to_str().unwrap())
                     .scratch(dir.join("codex-scratch"))
+                    .catalog(dir.join("codex-models.json"))
                     .graces(Graces { stop: GRACE, close: GRACE })
                     .idle(CODEX_IDLE)
                     .start_wait(CODEX_START_WAIT);

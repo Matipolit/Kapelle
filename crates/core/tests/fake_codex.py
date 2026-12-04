@@ -30,9 +30,14 @@ In everything sent, "$THREAD" is the thread the request named (a new
 request named, or a new "turn-<n>" for each turn/start). Replayed lines get them in place of the
 recording's thread and turn ids. Unknown methods are answered -32601.
 
+Started as `codex debug models` it prints the scenario's "debug_models" (any
+JSON; a catalog of two models with `apply_patch_tool_type` if there is none)
+and ends, as the real one prints its model catalog.
+
 With $FAKE_CODEX_LOG set it appends JSON lines there: {"argv", "cwd"} at the
 start, {"in": <the line, parsed>} for each line read, {"eof": true} when
-stdin closes; every entry also has the process's "pid".
+stdin closes; every entry also has the process's "pid". A `debug models` run
+logs {"debug": argv} only.
 """
 import json
 import os
@@ -165,10 +170,22 @@ def answer(rules, message):
         threading.Thread(target=run, args=(rule["then"], thread, turn), daemon=True).start()
 
 
+# What `codex debug models` prints when the scenario says nothing: Codex 0.173.0's shape.
+CATALOG = {"models": [
+    {"slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "shell_type": "shell_command", "apply_patch_tool_type": "freeform", "tool_mode": "code_mode_only"},
+    {"slug": "gpt-5.5", "display_name": "GPT-5.5", "shell_type": "shell_command", "apply_patch_tool_type": "freeform", "tool_mode": None},
+]}
+
+
 def main():
-    log({"argv": sys.argv[1:], "cwd": os.getcwd()})
     with open(os.environ["FAKE_CODEX_SCENARIO"]) as scenario:
-        rules = json.load(scenario)["on"]
+        loaded = json.load(scenario)
+    if sys.argv[1:3] == ["debug", "models"]:
+        log({"debug": sys.argv[1:]})
+        print(json.dumps(loaded.get("debug_models", CATALOG)))
+        return
+    log({"argv": sys.argv[1:], "cwd": os.getcwd()})
+    rules = loaded["on"]
     for line in sys.stdin:
         line = line.strip()
         if not line:

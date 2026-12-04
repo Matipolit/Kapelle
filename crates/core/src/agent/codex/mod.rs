@@ -1,5 +1,7 @@
 //! Codex, run as one shared `codex app-server` child (`server`) that every Codex thread of
-//! Kapelle's is a thread on. The protocol is in `docs/research/codex-0.172.0-app-server.md`.
+//! Kapelle's is a thread on, and a second one for the threads of projects on another machine,
+//! started with a model catalog that leaves `apply_patch` out. The protocol is in
+//! `docs/research/codex-0.172.0-app-server.md`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -36,6 +38,11 @@ pub struct CodexAdapter {
     version: String,
     /// The shared process, once started.
     server: Arc<Mutex<Option<Server>>>,
+    /// The shared process for projects on another machine, once started; held while it starts,
+    /// as its catalog is written first.
+    pc_server: Arc<tokio::sync::Mutex<Option<Server>>>,
+    /// Where that process's model catalog is written.
+    catalog: PathBuf,
     /// Codex's limits, as its process last said them; they outlive the process.
     limits: Arc<watch::Sender<Vec<Limit>>>,
 }
@@ -43,7 +50,8 @@ pub struct CodexAdapter {
 impl CodexAdapter {
     /// `program`: `codex`, to be found on `PATH`, or a path to it.
     pub fn new(program: PathBuf) -> CodexAdapter {
-        let scratch = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("kapelle").join("empty");
+        let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("kapelle");
+        let (scratch, catalog) = (cache.join("empty"), cache.join("codex-models.json"));
         CodexAdapter {
             program,
             env: Vec::new(),
@@ -53,6 +61,8 @@ impl CodexAdapter {
             scratch,
             version: env!("CARGO_PKG_VERSION").into(),
             server: Arc::default(),
+            pc_server: Arc::default(),
+            catalog,
             limits: Arc::new(watch::Sender::new(Vec::new())),
         }
     }
@@ -86,6 +96,12 @@ impl CodexAdapter {
         self
     }
 
+    /// Where the model catalog of the process for projects on another machine is written.
+    pub fn catalog(mut self, file: PathBuf) -> CodexAdapter {
+        self.catalog = file;
+        self
+    }
+
     /// Kapelle's version, as Codex is told it.
     pub fn version(mut self, version: &str) -> CodexAdapter {
         self.version = version.into();
@@ -99,14 +115,67 @@ impl CodexAdapter {
         if let Some(server) = shared.as_ref().filter(|server| server.is_alive()) {
             return Ok(server.clone());
         }
+        let server = self.spawn(&[])?;
+        *shared = Some(server.clone());
+        Ok(server)
+    }
+
+    /// The shared process for projects on another machine: as `server`'s, but started with a model
+    /// catalog that leaves `apply_patch` out, written first from `codex debug models`. A thread's
+    /// `config` can switch off Codex's other tools of this computer, but not that one.
+    pub async fn pc_server(&self) -> Result<Server, AgentError> {
+        let mut shared = self.pc_server.lock().await;
+        if let Some(server) = shared.as_ref().filter(|server| server.is_alive()) {
+            return Ok(server.clone());
+        }
+        self.write_catalog().await?;
+        // The value is TOML: the path as a string, which JSON's quoting is for any path.
+        let server = self.spawn(&["-c".into(), format!("model_catalog_json={}", json!(self.catalog.to_string_lossy()))])?;
+        *shared = Some(server.clone());
+        Ok(server)
+    }
+
+    /// `codex app-server` with `options`, started.
+    fn spawn(&self, options: &[String]) -> Result<Server, AgentError> {
         let mut command = Command::new(&self.program);
-        command.arg("app-server").envs(self.env.iter().map(|(key, value)| (key, value)));
+        command.arg("app-server").args(options).envs(self.env.iter().map(|(key, value)| (key, value)));
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }
-        let server = Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces, self.limits.clone()).map_err(|err| self.start_error(err))?;
-        *shared = Some(server.clone());
-        Ok(server)
+        Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces, self.limits.clone()).map_err(|err| self.start_error(err))
+    }
+
+    /// Codex's model catalog without `apply_patch`, written to `catalog`; given as long as the
+    /// process is to answer when it starts.
+    async fn write_catalog(&self) -> Result<(), AgentError> {
+        let mut command = Command::new(&self.program);
+        command.args(["debug", "models"]).envs(self.env.iter().map(|(key, value)| (key, value))).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        if let Ok(folder) = self.scratch_folder() {
+            command.current_dir(folder);
+        }
+        let output = match tokio::time::timeout(self.start_wait, command.output()).await {
+            Ok(output) => output.map_err(|err| self.start_error(err))?,
+            Err(_) => return Err(AgentError(format!("`codex debug models` didn't answer in {} s.", self.start_wait.as_secs_f32()))),
+        };
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr).lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().to_string();
+            return Err(AgentError(format!("`codex debug models` failed ({}): {said}", output.status)));
+        }
+        let catalog = serde_json::from_slice(&output.stdout).map_err(|err| err.to_string()).and_then(|listed| wire::catalog_without_apply_patch(&listed)).map_err(|why| {
+            AgentError(format!(
+                "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+so Kapelle can't take its `apply_patch` tool away ({why})."
+            ))
+        })?;
+        let unwritten = |err: std::io::Error| AgentError(format!("Kapelle couldn't write Codex's model catalog to {}: {err}", self.catalog.display()));
+        if let Some(folder) = self.catalog.parent() {
+            std::fs::create_dir_all(folder).map_err(unwritten)?;
+        }
+        // Written aside and moved in place: a process starting meanwhile never reads half of it.
+        let aside = self.catalog.with_extension(format!("json.{}", std::process::id()));
+        std::fs::write(&aside, serde_json::to_vec(&catalog).expect("JSON")).map_err(unwritten)?;
+        std::fs::rename(&aside, &self.catalog).map_err(unwritten)?;
+        Ok(())
     }
 
     /// What `initialize` says of Kapelle.
@@ -152,19 +221,29 @@ impl Adapter for CodexAdapter {
         vec![PermissionMode::FullAccess, PermissionMode::Ask]
     }
 
-    /// Not yet: its own tools can't all be put aside per thread (`apply_patch`).
+    /// On its own process (`pc_server`), with the `kapelle` tools in place of its own.
     fn works_on_other_machines(&self) -> bool {
-        false
+        true
     }
 
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
-        // Its own tools would work here, in the project's empty stand-in, not on the machine.
-        if spec.remote.is_some() {
-            return Err(AgentError("Codex doesn't work in projects on another machine yet; pick a Claude model for this thread.".into()));
-        }
-        let server = self.server()?;
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-        session::spawn(server, spec, receiver, events, self.graces);
+        if spec.remote.is_none() {
+            let server = self.server()?;
+            session::spawn(server, spec, receiver, events, self.graces);
+            return Ok(SessionHandle::new(commands));
+        }
+        // Its process may have to be started, its catalog written first: the session's commands
+        // wait meanwhile, and a process that can't be had ends the session, saying why.
+        let adapter = self.clone();
+        tokio::spawn(async move {
+            match adapter.pc_server().await {
+                Ok(server) => session::spawn(server, spec, receiver, events, adapter.graces),
+                Err(err) => {
+                    let _ = events.send(AgentEvent::Exited { detail: err.0 });
+                }
+            }
+        });
         Ok(SessionHandle::new(commands))
     }
 

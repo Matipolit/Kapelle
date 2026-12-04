@@ -309,7 +309,7 @@ fn the_parents_row_of_delegate_task_is_its_tasks() {
 }
 
 #[test]
-fn delegate_task_in_a_project_on_another_machine_refuses_an_agent_that_cant_work_there() {
+fn delegate_task_in_a_project_on_another_machine_hands_codex_the_task() {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service");
     h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
@@ -318,9 +318,11 @@ fn delegate_task_in_a_project_on_another_machine_refuses_an_agent_that_cant_work
     let project: &Project = projects.iter().find(|p| p.id != h.project()).unwrap();
     let parent = thread_in(&h, project.id);
     let mut client = connect(&h, parent);
-    let error = error_of(&client.call(2, "delegate_task", json!({ "title": "t", "task": "x", "agent": "codex" })));
-    assert!(error.contains("doesn't work in projects on another machine yet"), "{error}");
-    assert_eq!(h.sidebar().1.len(), 1);
+    // Codex works there now, on a process of its own.
+    models_known(&h, 2);
+    let task = delegate(&mut client, 2, json!({ "title": "t", "task": "x", "agent": "codex" }));
+    let started = h.thread(task);
+    assert_eq!((started.provider.as_str(), started.project), ("codex", project.id));
 }
 
 /// Delegates a task for the client's thread and returns its id.
