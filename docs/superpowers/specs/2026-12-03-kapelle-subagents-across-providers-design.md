@@ -123,8 +123,13 @@ What each provider gives today, for the plan:
   threads' notifications are dropped ("for no thread of Kapelle's",
   `codex/server.rs`). They have to be taken and kept, tied to the call
   (`receiverThreadIds`), before there is anything to show.
-- **Antigravity:** no subagent mapping; whether agy reports subagents
-  over ACP at all is to be seen in a real turn.
+- **Antigravity** (seen 2026-12-04, agy 1.5.23): a subagent is one tool
+  call `invoke_subagent` (`rawInput {Prompt, Role, TypeName}`), with no
+  inner steps and no content reported; its view can show only the prompt
+  and its state.
+- **Codex, more** (seen in the code): child threads' requests, approvals
+  included, are refused today ("Kapelle has no such thread"), so a native
+  Codex subagent's approvals don't reach the user yet either.
 
 ### Agents on another machine
 
@@ -174,7 +179,7 @@ as the Codex design says. In Full access nobody is asked.
 
 1 and 2 are one plan (`plans/2026-12-03-kapelle-subagents-1-core-and-
 agents.md`, done); 4 and 5 are one plan (`plans/2026-12-04-kapelle-
-subagents-2-other-machines.md`); 3 gets its own.
+subagents-2-other-machines.md`); 3 is `plans/2026-12-04-kapelle-subagents-3-window.md`.
 
 ## Left to the builder
 
