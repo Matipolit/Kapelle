@@ -52,9 +52,18 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
             "omit_tools_from": ["deferred"],
         } });
     }
+    // On another machine its own shell and image tools would work in the empty stand-in, on this
+    // computer: the `kapelle` tools stand in for them. Its `apply_patch` is left out by the
+    // process's model catalog (`catalog_without_apply_patch`); no thread's `config` can.
+    if spec.remote.is_some() {
+        config["features"] = json!({ "shell_tool": false, "view_image": false });
+    }
+    // The remote prompt says where it works; the usage file is on this computer, not there.
     let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
-    if let Some(usage) = &spec.usage {
-        prompt.push(crate::agent::usage_line(&usage.file, false));
+    match (&spec.remote, &spec.usage) {
+        (Some(remote), _) => prompt.push(remote.prompt.clone()),
+        (None, Some(usage)) => prompt.push(crate::agent::usage_line(&usage.file, false)),
+        (None, None) => {}
     }
     if spec.tasks {
         prompt.push(TASKS_PROMPT.into());
@@ -72,6 +81,28 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
         params["excludeTurns"] = json!(true);
     }
     params
+}
+
+/// Codex's model catalog as `codex debug models` prints it, with `apply_patch` taken from every
+/// model (`apply_patch_tool_type: null`): what the process for projects on another machine is
+/// started with. An error says what Kapelle didn't find of the shape it knows: a catalog that has
+/// changed might keep `apply_patch` under another name.
+pub fn catalog_without_apply_patch(listed: &Value) -> Result<Value, String> {
+    let mut catalog = listed.clone();
+    let models = catalog.get_mut("models").and_then(Value::as_array_mut).ok_or("it has no `models` list")?;
+    if models.is_empty() {
+        return Err("it lists no models".into());
+    }
+    for (at, model) in models.iter_mut().enumerate() {
+        let name = model["slug"].as_str().map_or_else(|| (at + 1).to_string(), |slug| format!("`{slug}`"));
+        match model.as_object_mut() {
+            Some(fields) if fields.contains_key("apply_patch_tool_type") => {
+                fields.insert("apply_patch_tool_type".into(), Value::Null);
+            }
+            _ => return Err(format!("its model {name} has no `apply_patch_tool_type`")),
+        }
+    }
+    Ok(catalog)
 }
 
 /// Codex's limits from `account/rateLimits/updated`: its primary and secondary windows, those it
@@ -670,6 +701,54 @@ mod tests {
         // A session with the server but not the task tools isn't told of them.
         let params = thread_params(&SessionSpec { tasks: false, ..with(None, false) });
         assert_eq!(params["developerInstructions"], KAPELLE_PROMPT);
+    }
+
+    #[test]
+    fn thread_params_for_a_project_on_another_machine() {
+        let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
+        let remote = crate::agent::RemoteSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into() };
+        let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
+        let pc = SessionSpec { cwd: "/stand-in".into(), remote: Some(remote), bridge: Some(bridge), usage: Some(usage), tasks: true, ..spec(None, false, None) };
+        let params = thread_params(&pc);
+        assert_eq!(params["cwd"], "/stand-in");
+        assert_eq!(params["config"]["features"], json!({ "shell_tool": false, "view_image": false }));
+        assert_eq!(params["config"]["mcp_servers"]["kapelle"]["args"], json!(["--mcp-bridge", "/run/mcp.sock", "tok-1"]));
+        assert_eq!(params["config"]["mcp_servers"]["kapelle"]["default_tools_approval_mode"], "approve");
+        // Web search stays, as Claude's does.
+        assert!(params["config"].get("web_search").is_none());
+        // The remote prompt in place of the usage line, which names a file on this computer.
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`.\n\n{TASKS_PROMPT}"));
+        let without_tasks = thread_params(&SessionSpec { tasks: false, ..pc });
+        assert_eq!(without_tasks["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`."));
+        // A local thread keeps its own tools.
+        assert!(thread_params(&spec(None, false, None))["config"].get("features").is_none());
+    }
+
+    #[test]
+    fn the_catalog_leaves_apply_patch_out() {
+        let listed = json!({ "models": [
+            { "slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "apply_patch_tool_type": "freeform", "tool_mode": "code_mode_only", "context_window": 272000 },
+            { "slug": "gpt-5.5", "display_name": "GPT-5.5", "apply_patch_tool_type": "freeform", "tool_mode": null },
+        ] });
+        let catalog = catalog_without_apply_patch(&listed).unwrap();
+        let mut expected = listed.clone();
+        expected["models"][0]["apply_patch_tool_type"] = Value::Null;
+        expected["models"][1]["apply_patch_tool_type"] = Value::Null;
+        // Nothing else of it changes.
+        assert_eq!(catalog, expected);
+        // One already without it stays so.
+        assert_eq!(catalog_without_apply_patch(&catalog).unwrap(), catalog);
+    }
+
+    #[test]
+    fn a_catalog_of_another_shape_is_refused() {
+        assert_eq!(catalog_without_apply_patch(&json!({ "data": [] })), Err("it has no `models` list".into()));
+        assert_eq!(catalog_without_apply_patch(&json!({ "models": [] })), Err("it lists no models".into()));
+        assert_eq!(catalog_without_apply_patch(&json!([])), Err("it has no `models` list".into()));
+        // A model without the field may have it under another name now: `apply_patch` could stay.
+        let renamed = json!({ "models": [{ "slug": "gpt-5.5", "apply_patch_tool_type": "freeform" }, { "slug": "gpt-7", "apply_patch_tool": "freeform" }] });
+        assert_eq!(catalog_without_apply_patch(&renamed), Err("its model `gpt-7` has no `apply_patch_tool_type`".into()));
+        assert_eq!(catalog_without_apply_patch(&json!({ "models": ["gpt-5.5"] })), Err("its model 1 has no `apply_patch_tool_type`".into()));
     }
 
     fn mcp_call(server: &str, tool: &str, arguments: Value) -> ItemBody {
