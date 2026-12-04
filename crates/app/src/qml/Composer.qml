@@ -331,6 +331,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.largeSpacing
         visible: root.readOnly
+        textFormat: Text.PlainText
         text: root.session.readOnlyReason
         color: Kirigami.Theme.disabledTextColor
         horizontalAlignment: Text.AlignHCenter
