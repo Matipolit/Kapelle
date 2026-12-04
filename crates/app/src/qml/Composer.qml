@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import kapelle
 import kapelle.compose
+import "rows" as Rows
 
 // Where a message is written, in Markdown, and what it goes with: the
 // model, its options, the permission mode.
@@ -255,10 +256,9 @@ ColumnLayout {
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing
 
-                    QQC2.BusyIndicator {
-                        running: true
-                        implicitWidth: Kirigami.Units.iconSizes.small
-                        implicitHeight: Kirigami.Units.iconSizes.small
+                    // A task or subagent that waits for the user says so, not spinning.
+                    Rows.StateMark {
+                        status: task.modelData.state || "running"
                     }
 
                     Kirigami.Icon {
