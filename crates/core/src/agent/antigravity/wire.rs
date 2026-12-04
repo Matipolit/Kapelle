@@ -388,7 +388,7 @@ impl Translator {
             request,
             Asked { id: id.clone(), allow_option: permission_option_id(params, true), deny_option: permission_option_id(params, false) },
         );
-        out.push(AgentEvent::ApprovalAsked { key, body, input });
+        out.push(AgentEvent::ApprovalAsked { key, parent: None, body, input });
         out
     }
 
@@ -753,7 +753,7 @@ mod tests {
 
     fn approval(events: Vec<AgentEvent>) -> (String, ItemBody, Value) {
         match &events[..] {
-            [AgentEvent::ApprovalAsked { key, body, input }] => (key.clone(), body.clone(), input.clone()),
+            [AgentEvent::ApprovalAsked { key, body, input, .. }] => (key.clone(), body.clone(), input.clone()),
             other => panic!("{other:?}"),
         }
     }

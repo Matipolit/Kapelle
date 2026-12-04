@@ -193,7 +193,9 @@ impl log::Log for CodexLines {
 
 /// The real Codex, once, spawning a subagent of its own: its items come under the call that
 /// started it. Every raw message of a subagent's thread (routed, or of no thread Kapelle knows)
-/// is printed, as only a live run shows what Codex really sends for them. Costs a few cents.
+/// is printed, and each of the thread's own in a line, as only a live run shows what Codex
+/// really sends for them. If the thread is still at work after five minutes, its last view and
+/// the background work it was said to have are printed. Costs a few cents.
 ///
 ///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live codex_runs_a_subagent -- --ignored --nocapture
 #[test]
@@ -238,13 +240,19 @@ fn codex_runs_a_subagent() {
             break;
         }
     }
-    let view = done.expect("the turn ended within five minutes");
-    assert!(!view.failed, "{:#?}", h.history());
     h.send(Command::OpenThread { thread: t });
     let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
     for item in &items {
         eprintln!("{} under {:?}: {:?}", item.id, item.parent, item.body);
     }
+    let Some(view) = done else {
+        let last = h.sidebar().1.into_iter().find(|v| v.thread.id == t);
+        eprintln!("still at work; its view: {last:#?}");
+        let background = h.history().into_iter().rev().find(|e| matches!(e, Event::Background { thread, .. } if *thread == t));
+        eprintln!("its background work, as last said: {background:#?}");
+        panic!("the turn didn't end within five minutes");
+    };
+    assert!(!view.failed, "{:#?}", h.history());
     let calls: Vec<Id> = items
         .iter()
         .filter(|item| matches!(item.body, ItemBody::ToolCall { tool: kapelle_core::model::ToolKind::Subagent, .. }))

@@ -274,20 +274,15 @@ impl State {
                 if method == "thread/started"
                     && let Some((child, parent)) = started_child(&params)
                     && let Some(root) = self.root(parent)
-                    && child != root
                 {
-                    self.orphans.remove(child);
-                    self.children.insert(child.to_string(), root);
+                    self.adopt(child, &root);
                 }
                 let root = thread.as_deref().and_then(|thread| self.root(thread));
                 if let Some(root) = &root
                     && method.starts_with("item/")
                 {
                     for child in subagent_threads(&params["item"]) {
-                        if child != *root && !self.threads.contains_key(&child) {
-                            self.orphans.remove(&child);
-                            self.children.insert(child, root.clone());
-                        }
+                        self.adopt(&child, root);
                     }
                 }
                 let events = root.as_deref().and_then(|root| self.threads.get(root)).map(|(_, events)| events.clone());
@@ -306,6 +301,8 @@ impl State {
                 };
                 if root.as_deref() != thread.as_deref() {
                     log::debug!("codex: {method} of the subagent {} of {}: {params}", thread.as_deref().unwrap_or_default(), root.as_deref().unwrap_or_default());
+                } else if log::log_enabled!(log::Level::Debug) {
+                    log::debug!("codex: {method} of {}: {}", thread.as_deref().unwrap_or_default(), summary(&params));
                 }
                 let delivered = match id {
                     Some(id) => events.send(FromServer::Request { id: id.clone(), method: method.clone(), params }).is_ok(),
@@ -323,6 +320,16 @@ impl State {
             }
             (None, None) => {}
         }
+    }
+
+    /// `child` is a subagent's thread reporting to `root`: unless it is a thread a session has
+    /// itself (a resumed subagent, say), or already reports to another.
+    fn adopt(&mut self, child: &str, root: &str) {
+        if child == root || self.threads.contains_key(child) || self.children.get(child).is_some_and(|known| known != root) {
+            return;
+        }
+        self.orphans.remove(child);
+        self.children.insert(child.to_string(), root.to_string());
     }
 
     /// The subscribed thread that what comes for `thread` goes to: its own, or, for a subagent's,
@@ -497,6 +504,19 @@ async fn run(mut child: Child, mut commands: UnboundedReceiver<ToServer>, client
             }
         }
     }
+}
+
+/// A message of a thread's in a line, for the debug log: an item's type, id and status, a turn's
+/// status, or the start of the rest.
+fn summary(params: &Value) -> String {
+    let item = &params["item"];
+    if item.is_object() {
+        return format!("{} {} {}", item["type"].as_str().unwrap_or("?"), item["id"].as_str().unwrap_or("?"), item["status"].as_str().unwrap_or(""));
+    }
+    if let Some(status) = params["turn"]["status"].as_str() {
+        return format!("turn {} {status}", params["turn"]["id"].as_str().unwrap_or("?"));
+    }
+    params.to_string().chars().take(160).collect()
 }
 
 /// Signals the process, while it is still there to be signalled.

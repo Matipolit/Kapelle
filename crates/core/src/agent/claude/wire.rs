@@ -409,7 +409,7 @@ impl Translator {
             summary: approval_summary(name, input),
             state: ApprovalState::Pending,
         };
-        vec![AgentEvent::ApprovalAsked { key, body, input: input.clone() }]
+        vec![AgentEvent::ApprovalAsked { key, parent: None, body, input: input.clone() }]
     }
 
     /// The end of a turn.
@@ -690,7 +690,7 @@ mod tests {
     fn started(events: &[AgentEvent]) -> impl Iterator<Item = (&str, Option<&str>, &ItemBody)> {
         events.iter().filter_map(|e| match e {
             AgentEvent::ItemStarted { key, parent, body } => Some((key.as_str(), parent.as_deref(), body)),
-            AgentEvent::ApprovalAsked { key, body, .. } => Some((key.as_str(), None, body)),
+            AgentEvent::ApprovalAsked { key, parent, body, .. } => Some((key.as_str(), parent.as_deref(), body)),
             _ => None,
         })
     }
