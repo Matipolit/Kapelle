@@ -209,3 +209,21 @@ fn a_claude_pc_threads_calls_are_never_held() {
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "claude\n");
     assert_eq!(approvals(&h), 0);
 }
+
+#[test]
+fn a_pc_thread_codex_couldnt_start_says_why_and_only_that() {
+    let (_pc, h, project, _folder) = service_on("catalog_changed");
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
+    let event = h.wait(|e| matches!(e, Event::ItemAdded { item } if item.thread == thread && matches!(item.body, ItemBody::Error { .. })));
+    let Event::ItemAdded { item } = event else { unreachable!() };
+    let ItemBody::Error { message } = item.body else { unreachable!() };
+    // It never began: no "Codex stopped unexpectedly" before the reason.
+    assert_eq!(
+        message,
+        "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+so Kapelle can't take its `apply_patch` tool away (it has no `models` list)."
+    );
+    h.wait_thread(thread, |view| !view.turn_running);
+}
