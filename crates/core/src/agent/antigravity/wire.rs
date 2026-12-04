@@ -239,6 +239,9 @@ pub struct Translator {
     tools: HashSet<String>,
     /// Those of them that are the `kapelle` server's, by `toolCallId`.
     kapelle_calls: HashMap<String, KapelleCall>,
+    /// agy's own subagents' calls (`invoke_subagent`), by `toolCallId`: the input, kept for the
+    /// updates that don't repeat it, and whether their view was told agy says no more of them.
+    subagents: HashMap<String, (Value, bool)>,
     /// Approvals waiting for the user, by request id string.
     asked: HashMap<String, Asked>,
 }
@@ -331,12 +334,22 @@ impl Translator {
                         tool_body(&update, Some(tool.as_str()))
                     }
                     Some(KapelleCall { tool, .. }) => tool_body(update, Some(tool.as_str())),
-                    None => tool_body(update, None),
+                    None => match self.subagent(call_id, update) {
+                        Some(update) => tool_body(&update, None),
+                        None => tool_body(update, None),
+                    },
                 };
+                // Once agy's own subagent ends, its view says why it shows only the prompt.
+                let ended = matches!(body, ItemBody::ToolCall { tool: ToolKind::Subagent, status: ToolStatus::Done | ToolStatus::Failed, .. })
+                    && self.subagents.get_mut(call_id).is_some_and(|(_, told)| !std::mem::replace(told, true));
                 if self.tools.insert(call_id.to_string()) {
-                    out.push(AgentEvent::ItemStarted { key, parent: None, body });
+                    out.push(AgentEvent::ItemStarted { key: key.clone(), parent: None, body });
                 } else {
-                    out.push(AgentEvent::ItemUpdated { key, body });
+                    out.push(AgentEvent::ItemUpdated { key: key.clone(), body });
+                }
+                if ended {
+                    let notice = ItemBody::Notice { text: SUBAGENT_NOTICE.into(), working: false };
+                    out.push(AgentEvent::ItemStarted { key: format!("{key}-notice"), parent: Some(key), body: notice });
                 }
             }
             Some("usage_update") => {
@@ -416,6 +429,23 @@ impl Translator {
         Some(call)
     }
 
+    /// `update` as a call of agy's own subagent, if it is one: by its name, or by the call agy
+    /// reported before it, with the name and input it reported then when it doesn't repeat them.
+    fn subagent(&mut self, call_id: &str, update: &Value) -> Option<Value> {
+        if update["name"] == SUBAGENT_TOOL {
+            self.subagents.entry(call_id.to_string()).or_insert((Value::Null, false));
+        }
+        let (input, _) = self.subagents.get_mut(call_id)?;
+        let given = if !update["rawInput"].is_null() { &update["rawInput"] } else { &update["args"] };
+        if !given.is_null() {
+            *input = given.clone();
+        }
+        let mut update = update.clone();
+        update["name"] = SUBAGENT_TOOL.into();
+        update["rawInput"] = input.clone();
+        Some(update)
+    }
+
     /// The bare name of the `kapelle` tool a `session/request_permission` request's `toolCall` is
     /// for, if it is one: by its name, or by the call agy reported before it; and the input agy
     /// reported with that call.
@@ -473,6 +503,13 @@ fn without_summary(input: &Value) -> Value {
 /// How agy names the `kapelle` server's tools.
 const PREFIX: &str = "mcp_kapelle_";
 
+/// The tool agy starts a subagent of its own with.
+const SUBAGENT_TOOL: &str = "invoke_subagent";
+
+/// What a subagent of agy's own shows in its view once it ends, under its prompt: agy reports
+/// nothing of what it does.
+pub const SUBAGENT_NOTICE: &str = "Antigravity doesn't report what its subagents do; their answer is in Antigravity's reply.";
+
 /// A tool call's row; `ours`: the `kapelle` tool it is, bare, if it is one.
 fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     let name = update["name"].as_str().unwrap_or("tool");
@@ -499,9 +536,18 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
             (tool, title, Change::of(pc, raw_input), without_summary(raw_input))
         }
         Some(task) => (ToolKind::Other, task.to_string(), None, raw_input.clone()),
+        // agy's own subagent, by its role or else its type, with its prompt as the input.
+        None if name == SUBAGENT_TOOL => {
+            let named = ["Role", "TypeName"].iter().find_map(|field| raw_input[*field].as_str().map(str::trim).filter(|named| !named.is_empty()));
+            (ToolKind::Subagent, named.unwrap_or("Subagent").to_string(), None, raw_input["Prompt"].clone())
+        }
         None => (tool, title, None, raw_input.clone()),
     };
-    let input = if shown.is_null() { String::new() } else { serde_json::to_string_pretty(&shown).unwrap_or_default() };
+    let input = match &shown {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        shown => serde_json::to_string_pretty(shown).unwrap_or_default(),
+    };
     let output = extract_output(update);
     let status = match update["status"].as_str() {
         Some("completed") => ToolStatus::Done,
@@ -710,6 +756,41 @@ mod tests {
         let ItemBody::ToolCall { tool, title, input, output, status, .. } = done else { panic!() };
         assert_eq!((tool, title.as_str(), output.as_str(), status), (ToolKind::Subagent, "Count files", "Task 0190 started: Count files", ToolStatus::Done));
         assert!(input.contains("count the files"), "{input}");
+    }
+
+    /// A subagent of agy's own as agy 1.5.23 reported one: `invoke_subagent`, its update repeating
+    /// the call and giving no content. Its view gets the prompt and, once it ends, a notice that
+    /// agy says no more of it.
+    #[test]
+    fn agys_own_subagents_are_subagents() {
+        let mut tr = Translator::new("t1".into());
+        let args = json!({ "Prompt": "Read a.txt and report it back.", "Role": "File Reader", "TypeName": "research" });
+        let call = |status: &str, update: &str| json!({ "update": {
+            "sessionUpdate": update, "toolCallId": "call_6909927698153349388", "name": "invoke_subagent", "args": args,
+            "status": status, "kind": "other", "title": "Run invoke_subagent", "rawInput": args,
+        } });
+        let started = tr.notification("session/update", &call("in_progress", "tool_call"));
+        let [AgentEvent::ItemStarted { key, parent: None, body }] = &started[..] else { panic!("{started:?}") };
+        let ItemBody::ToolCall { tool, title, input, status, .. } = body else { panic!() };
+        assert_eq!((*tool, title.as_str(), input.as_str(), *status), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back.", ToolStatus::Running));
+        let done = tr.notification("session/update", &call("completed", "tool_call_update"));
+        let [AgentEvent::ItemUpdated { key: updated, body }, AgentEvent::ItemStarted { parent: Some(parent), body: notice, .. }] = &done[..] else { panic!("{done:?}") };
+        assert_eq!((updated, parent), (key, key));
+        let ItemBody::ToolCall { tool, title, input, status, .. } = body else { panic!() };
+        assert_eq!((*tool, title.as_str(), input.as_str(), *status), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back.", ToolStatus::Done));
+        assert_eq!(*notice, ItemBody::Notice { text: SUBAGENT_NOTICE.into(), working: false });
+        // Said once; an update that repeats nothing still shows the subagent.
+        let again = tr.notification("session/update", &json!({ "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "call_6909927698153349388", "status": "completed",
+        } }));
+        let [AgentEvent::ItemUpdated { body: ItemBody::ToolCall { tool, title, input, .. }, .. }] = &again[..] else { panic!("{again:?}") };
+        assert_eq!((*tool, title.as_str(), input.as_str()), (ToolKind::Subagent, "File Reader", "Read a.txt and report it back."));
+        // Named by its type without a role, and plainly without either.
+        for (args, named) in [(json!({ "Prompt": "p", "TypeName": "research" }), "research"), (json!({ "Prompt": "p", "Role": " " }), "Subagent")] {
+            let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "name": "invoke_subagent", "kind": "other", "title": "Run invoke_subagent", "rawInput": args });
+            let ItemBody::ToolCall { title, .. } = shown(&update) else { panic!() };
+            assert_eq!(title, named);
+        }
     }
 
     #[test]
