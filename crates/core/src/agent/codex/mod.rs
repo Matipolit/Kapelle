@@ -268,13 +268,15 @@ impl Adapter for CodexAdapter {
             return Ok(SessionHandle::new(commands));
         }
         // Its process may have to be started, its catalog written first: the session's commands
-        // wait meanwhile, and a process that can't be had ends the session, saying why.
+        // wait meanwhile, and a process that can't be had ends the session, saying why, as a
+        // session that never began.
         let adapter = self.clone();
         tokio::spawn(async move {
             match adapter.pc_server(&spec.model).await {
                 Ok(server) => session::spawn(server, spec, receiver, events, adapter.graces),
                 Err(err) => {
-                    let _ = events.send(AgentEvent::Exited { detail: err.0 });
+                    let _ = events.send(AgentEvent::NotStarted { reason: err.0 });
+                    let _ = events.send(AgentEvent::Exited { detail: String::new() });
                 }
             }
         });

@@ -97,6 +97,8 @@ pub(super) struct Session {
     pub started_with: (ModelChoice, PermissionMode),
     /// Its project is on another machine.
     pub remote: bool,
+    /// Why it couldn't begin, as its agent said before it exited.
+    pub not_started: Option<String>,
 }
 
 /// A task as the agent describes it, as the window shows it: tied to the
@@ -540,6 +542,7 @@ impl Service {
             owes_history,
             started_with,
             remote: remote.is_some(),
+            not_started: None,
         });
         Ok(())
     }
@@ -684,6 +687,7 @@ impl Service {
             }
             AgentEvent::TurnFinished { outcome } => self.finish_turn(thread, outcome),
             AgentEvent::SessionMissing => self.session_missing(thread),
+            AgentEvent::NotStarted { reason } => session.not_started = Some(reason),
             AgentEvent::Exited { detail } => self.session_exited(thread, detail),
         }
     }

@@ -250,7 +250,8 @@ impl Service {
             let _ = reply.send(Err("This session has ended in Kapelle.".into()));
             return;
         };
-        let asks_itself = self.adapter(&provider).is_none_or(|adapter| adapter.asks_about_tools());
+        // An agent Kapelle has no adapter for isn't taken to ask itself.
+        let asks_itself = self.adapter(&provider).is_some_and(|adapter| adapter.asks_about_tools());
         let unasked = asks_itself || mode == PermissionMode::FullAccess || !dir.is_empty() && remote::allowed_unasked(mode, &tool, &input, &dir);
         if unasked {
             let _ = reply.send(Ok(()));

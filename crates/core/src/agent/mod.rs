@@ -145,6 +145,8 @@ pub enum AgentEvent {
     TurnFinished { outcome: TurnOutcome },
     /// The conversation asked for with `resume` isn't there any more.
     SessionMissing,
+    /// The session couldn't begin, for `reason`, which says all of it; an `Exited` follows.
+    NotStarted { reason: String },
     /// The process is gone; always the last event.
     Exited { detail: String },
 }
