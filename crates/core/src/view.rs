@@ -307,7 +307,7 @@ impl ChatView {
     }
 
     /// The focused call.
-    fn focused(&self) -> Option<&Item> {
+    pub fn focused(&self) -> Option<&Item> {
         self.focus.and_then(|call| self.index.get(&call)).map(|at| &self.items[*at])
     }
 

@@ -23,8 +23,8 @@ ColumnLayout {
     // What is written and not sent yet.
     readonly property alias text: area.text
     // A thread whose agent Kapelle doesn't have (a Codex chat from T3
-    // Code): it is read, not written to.
-    readonly property bool readOnly: session.threadReadOnly
+    // Code), or an agent's own subagent: it is read, not written to.
+    readonly property bool readOnly: session.threadReadOnly || session.subagentReadOnly
     // Images pasted and not sent yet: `{mediaType, data, url}` each.
     property var images: []
     // The most base64 one message holds, so it fits in one frame to a
@@ -33,7 +33,7 @@ ColumnLayout {
 
     signal draftChanged(string thread, string text)
     signal imageDraftChanged(string thread, var images)
-    // A subagent in the strip of running work was picked: its item.
+    // A command in the strip of running work was picked: its item.
     signal revealRequested(string item)
 
     // The chat's text size (Settings).
@@ -236,9 +236,21 @@ ColumnLayout {
 
                 readonly property int seconds: Math.max(0, Math.floor((running.now - modelData.startedAt) / 1000))
 
+                // A task, or a subagent of the agent's own, opens its view;
+                // a command is shown where it was run.
+                readonly property bool isTask: modelData.kind === "task"
+                readonly property bool hasItem: modelData.item !== null && modelData.item !== undefined
+
                 Layout.fillWidth: true
-                enabled: modelData.item !== null && modelData.item !== undefined
-                onClicked: root.revealRequested(modelData.item)
+                enabled: isTask || hasItem
+                onClicked: {
+                    if (isTask)
+                        Backend.openTask(modelData.id)
+                    else if (modelData.kind === "subagent")
+                        Backend.openSubagent(modelData.item)
+                    else
+                        root.revealRequested(modelData.item)
+                }
 
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing
@@ -277,9 +289,23 @@ ColumnLayout {
                         color: Kirigami.Theme.disabledTextColor
                         font.features: { "tnum": 1 }
                     }
+
+                    QQC2.ToolButton {
+                        visible: task.isTask
+                        icon.name: "media-playback-stop"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: "Stop"
+                        focusPolicy: Qt.NoFocus
+                        implicitHeight: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
+                        onClicked: Backend.stopTask(task.modelData.id)
+
+                        QQC2.ToolTip.text: "Stop the task"
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
                 }
 
-                QQC2.ToolTip.text: enabled ? "Show it in the thread" : ""
+                QQC2.ToolTip.text: !enabled ? "" : modelData.kind === "command" ? "Show it in the thread" : "Show what the subagent did"
                 QQC2.ToolTip.visible: hovered && enabled
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
@@ -305,7 +331,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.largeSpacing
         visible: root.readOnly
-        text: "Imported from T3 Code; Kapelle can't carry on Codex chats yet"
+        text: root.session.readOnlyReason
         color: Kirigami.Theme.disabledTextColor
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap

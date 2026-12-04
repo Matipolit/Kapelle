@@ -31,6 +31,17 @@ ColumnLayout {
         list.positionViewAtIndex(at, ListView.Center)
     }
 
+    // Leaves a subagent's view; its row is shown in the thread it is left
+    // for, when that is already there.
+    function goBack() {
+        const left = Backend.goBack()
+        if (left === "")
+            return
+        const at = Backend.rowIndex(left)
+        if (at >= 0)
+            list.positionViewAtIndex(at, ListView.Center)
+    }
+
     // Scrolls up by `pixels` (`--shot-up`, for pictures).
     function scrollUp(pixels) {
         list.contentY = Math.max(list.originY, list.contentY - pixels)
@@ -93,6 +104,12 @@ ColumnLayout {
                 }
             }
 
+            SubagentBar {
+                of: root.session.subagentOf
+                agent: root.session.subagentAgent
+                onBackRequested: root.goBack()
+            }
+
             Kirigami.Heading {
                 textFormat: Text.PlainText
                 id: title
@@ -103,13 +120,16 @@ ColumnLayout {
                 text: root.session.threadTitle
                 elide: Text.ElideRight
 
+                // An agent's own subagent's title is its call's, not the thread's.
+                readonly property bool renamable: !root.session.threadIsNew && !root.session.subagentReadOnly
+
                 TapHandler {
-                    enabled: !root.session.threadIsNew
+                    enabled: title.renamable
                     onTapped: rename.visible = true
                 }
 
                 HoverHandler {
-                    enabled: !root.session.threadIsNew
+                    enabled: title.renamable
                     cursorShape: Qt.IBeamCursor
                 }
             }
