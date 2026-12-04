@@ -64,8 +64,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   colour in its menu), which working threads carry too, with the project's
   name under theirs.
 - **Threads** with Claude Code: replies stream in, tool calls are one row
-  each that opens to what went in and came out, a subagent's doings sit
-  under its row, a running turn can be stopped, any earlier thread can be
+  each that opens to what went in and came out, a subagent is one row (see
+  Subagents below), a running turn can be stopped, any earlier thread can be
   carried on. A message sent while the agent is busy waits its turn; after
   a stop or a failure it is held until you say what becomes of it.
   When Claude Code no longer has a thread's conversation (it deletes
@@ -121,9 +121,20 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   the accent colour for the agent's, and a line with the time where each
   turn begins. What the agent did on the way (thinking, tool calls, what
   it said in between) sits on a sunken panel; its answer is outside it.
-  Subagents still running are listed above the composer until they end;
-  a click shows one in the thread. Beside Send, how full the model's
-  context is.
+  Beside Send, how full the model's context is.
+- **Subagents:** every subagent is one row in its parent's thread, whether
+  it is the agent's own (Claude's Agent tool, Codex's subagents,
+  Antigravity's) or a task one agent handed to another through Kapelle. A
+  click opens its own view: its prompt, then its work, laid out as a
+  thread, with ← back to the parent above it. Tasks handed between agents
+  are threads of their own but are not listed in the sidebar; their parent
+  shows as working, or waiting for you, while they are. The subagents and
+  tasks still running are listed above the composer until they end; a
+  click opens one, and a task can be stopped there. An agent's own
+  subagent's view is read-only (it takes no messages); a task's is a
+  thread you can write in. What the view shows depends on the agent:
+  Claude's and Codex's subagents show their steps, Antigravity's only the
+  prompt, as agy reports nothing more (their answer is in its reply).
 - **Pasting images:** Ctrl+V with an image on the clipboard adds it to
   the message, shown above the text until it is sent (× takes it out).
   Claude sees it as an image, and the thread keeps it; the files are kept
@@ -166,9 +177,7 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   F11 gives the window the whole screen.
 
 Not there yet: attachments, a full-screen composer, secret requests,
-remote access; the design lists them among stages 2 to 6. For tasks
-across agents, the window's part is to come (a task's row in its parent
-opening the task's thread, a strip of the work still running).
+remote access; the design lists them among stages 2 to 6.
 
 ## Settings without a screen
 
