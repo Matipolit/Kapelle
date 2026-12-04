@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.1 — 2026-12-04
+
+- Things under way (threads working, tools running, subagents) turn in
+  steps, 12 a second, instead of redrawing the whole window at every
+  frame of the screen: a fraction of the GPU it took.
+- The usage meter gives the time to a reset as `6d 23h` rather than a
+  weekday.
+
 ## 0.7.0 — 2026-12-04
 
 Subagents across providers are done (stage 4 of the core design).
