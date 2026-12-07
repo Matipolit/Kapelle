@@ -183,9 +183,11 @@ fn a_new_thread_gets_a_generated_title() {
     assert_eq!(runs.len(), 1);
     assert!(has_pair(&runs[0], "--model", "haiku"));
     let prompt = runs[0].iter().position(|arg| arg == "--system-prompt").map(|at| runs[0][at + 1].as_str()).unwrap();
-    assert!(prompt.starts_with("Write a title of at most six words"), "{prompt}");
+    assert!(prompt.contains("don't answer it") && prompt.contains("at most 60 characters"), "{prompt}");
+    // The message is set apart from the task, so that it is named, not answered.
     let sent: Vec<String> = read_log(&h.log()).iter().filter_map(|e| e["stdin_text"].as_str().map(String::from)).collect();
-    assert_eq!(sent, ["the member list jumps", "when I scroll"]);
+    assert_eq!(sent[..4], ["<conversation>", "User: the member list jumps", "when I scroll", "</conversation>"]);
+    assert!(sent.last().unwrap().starts_with("Write the title of the conversation above"), "{sent:?}");
     // A second message doesn't ask again.
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     h.send(send(t, h.project(), "more"));
