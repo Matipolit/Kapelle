@@ -280,7 +280,7 @@ impl Service {
             return refuse(self, text, message);
         }
         if is_new {
-            self.request_title(thread, text, false);
+            self.request_title(thread, super::titles::first_message_input(&text), false);
         }
     }
 
