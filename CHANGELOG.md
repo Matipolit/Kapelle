@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.2 — 2026-12-07
+
+- Generated titles name the conversation instead of answering the
+  question in it, keep to 60 characters (cut after a whole word if not),
+  and come in the user's language.
+
 ## 0.7.1 — 2026-12-04
 
 - Things under way (threads working, tools running, subagents) turn in
