@@ -3,6 +3,16 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.4 — 2026-12-11
+
+- A job or a task that ends while the agent works is told of after its
+  next tool call, inside the turn, not after it (Claude's sessions). The
+  note shows where it came and begins no turn.
+- The agent isn't told of a job's end it already read with JobOutput, or
+  of a job it stopped, nor of a task whose end task_status or task_wait
+  gave it: a note waiting in the queue leaves it out, or goes. For jobs,
+  the PC's Kapelle needs this version too.
+
 ## 0.7.3 — 2026-12-11
 
 - In the sidebar a project's row has a band of its own and its threads
