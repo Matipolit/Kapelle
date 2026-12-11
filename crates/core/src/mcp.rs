@@ -164,6 +164,53 @@ pub async fn bridge(socket: &Path, token: &str) -> io::Result<()> {
     }
 }
 
+/// The method by which a session's hook asks for the notes waiting for its agent: Kapelle's own,
+/// not MCP's.
+const NOTES: &str = "kapelle/notes";
+/// How long the hook waits for its notes: past it, they wait in the queue, for after the turn.
+const NOTES_WAIT: Duration = Duration::from_secs(5);
+
+/// `kapelle --note-hook <socket> <token>`, what Claude Code runs after each tool call of a session
+/// that has the `kapelle` server: given the hook's JSON `input`, the hook's answer carrying the
+/// notes waiting for the agent (that jobs, or tasks, ended), taken from the service at `socket` as
+/// the session with `token`; `None` when there are none, or on anything wrong. A subagent's call
+/// gets none: a note is for the agent that started the work.
+pub async fn note_hook(input: &str, socket: &Path, token: &str) -> Option<String> {
+    let event = notes_wanted(input)?;
+    let notes = match tokio::time::timeout(NOTES_WAIT, take_notes(socket, token)).await {
+        Ok(Ok(notes)) => notes?,
+        Ok(Err(err)) => {
+            eprintln!("kapelle: no notes from {}: {err}", socket.display());
+            return None;
+        }
+        Err(_) => return None,
+    };
+    Some(json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": notes } }).to_string())
+}
+
+/// The hook's event, if its `input` is one that notes go with: after a tool call of the session's
+/// own agent, that succeeded or failed.
+fn notes_wanted(input: &str) -> Option<String> {
+    let input: Value = serde_json::from_str(input).ok()?;
+    let event = input["hook_event_name"].as_str().filter(|event| matches!(*event, "PostToolUse" | "PostToolUseFailure"))?;
+    input.get("agent_id").is_none_or(Value::is_null).then(|| event.to_owned())
+}
+
+/// The notes waiting for the session with `token`, from the service at `socket`.
+async fn take_notes(socket: &Path, token: &str) -> io::Result<Option<String>> {
+    let (read, mut write) = UnixStream::connect(socket).await?.into_split();
+    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": NOTES });
+    write.write_all(format!("{token}\n{ask}\n").as_bytes()).await?;
+    let Some(line) = read_line(&mut BufReader::new(read), MAX_LINE).await? else {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the service closed the connection"));
+    };
+    let answer: Value = serde_json::from_slice(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if let Some(error) = answer.get("error") {
+        return Err(io::Error::other(error.to_string()));
+    }
+    Ok(answer["result"]["notes"].as_str().map(str::to_owned))
+}
+
 /// One bridge's connection, shared by its reader and its calls.
 struct Connection {
     token: String,
@@ -261,6 +308,10 @@ impl Connection {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": self.offer.tools().collect::<Vec<_>>() })),
             "tools/call" => return self.call(id, params).await,
+            NOTES => {
+                let notes = ask(&self.service, |reply| Internal::McpNotes { token: self.token.clone(), reply }).await.flatten();
+                Ok(json!({ "notes": notes }))
+            }
             _ => Err((METHOD_NOT_FOUND, format!("Method not found: {method}"))),
         };
         self.answer(id, result).await;

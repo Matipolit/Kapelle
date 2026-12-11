@@ -414,8 +414,8 @@ impl Server {
                 if waits.is_empty() {
                     self.output_waits.remove(&job);
                 }
-                let status = self.store.job(job).map_or(JobStatus::Running, |info| info.status);
-                self.answer_output(wait.call, wait.session, job, status);
+                let info = self.store.job(job);
+                self.answer_output(wait.call, wait.session, job, info);
             }
         }
     }
@@ -666,7 +666,7 @@ impl Server {
             });
         }
         for wait in self.output_waits.remove(&info.id).unwrap_or_default() {
-            self.answer_output(wait.call, wait.session, info.id, info.status.clone());
+            self.answer_output(wait.call, wait.session, info.id, Some(info.clone()));
         }
         for client in self.clients.values() {
             let _ = client.out.send(Out::Ended(info.clone()));
@@ -820,16 +820,17 @@ impl Server {
                         let deadline = self.after(wait, Event::OutputTimeout { job: info.id, call });
                         self.output_waits.entry(info.id).or_default().push(OutputWait { call, session, _deadline: deadline });
                     }
-                    _ => self.answer_output(call, session, info.id, info.status),
+                    _ => self.answer_output(call, session, info.id, Some(info)),
                 }
             }
+            // The answer says how the job stood: the laptop learns that the agent knows of its end.
             JobCall::Stop { job } => {
                 let out = match known(job) {
                     Ok(info) if self.running.contains(&info.id) => {
                         self.jobs.stop(info.id);
-                        bash::stopped(info.id)
+                        ToolOutput { job_info: Some(Box::new(info.clone())), ..bash::stopped(info.id) }
                     }
-                    Ok(info) => bash::already_ended(info.id, &info.status),
+                    Ok(info) => ToolOutput { job_info: Some(Box::new(info.clone())), ..bash::already_ended(info.id, &info.status) },
                     Err(out) => out,
                 };
                 self.deliver(call, done(out));
@@ -841,12 +842,15 @@ impl Server {
         }
     }
 
-    /// A JobOutput answer: the job's output since `session` last read it.
-    fn answer_output(&mut self, call: CallId, session: Id, job: JobId, status: JobStatus) {
+    /// A JobOutput answer: the job's output since `session` last read it, and the job as it stands
+    /// (`info`; running if it isn't known), which tells the laptop when the agent learns of its end.
+    fn answer_output(&mut self, call: CallId, session: Id, job: JobId, info: Option<JobInfo>) {
         let from = self.read_to.get(&(session, job)).copied().unwrap_or(0);
         let log = self.log_of(job);
         self.off_task(call, move || {
+            let status = info.as_ref().map_or(JobStatus::Running, |info| info.status.clone());
             let (out, to) = bash::job_output(&log, from, &status, job);
+            let out = ToolOutput { job_info: info.map(Box::new), ..out };
             (Outcome::Done(Reply::Tool(out)), Some(ReadTo { session, job, to }))
         });
     }

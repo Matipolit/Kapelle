@@ -318,15 +318,24 @@ impl Service {
     }
 
     /// The parent has been told of those of `tasks` that ended, and that those that need the
-    /// user do.
+    /// user do. A note of one's end still in the parent's queue has nothing more to tell: it goes.
     fn told(&mut self, tasks: &[Id]) {
         for &task in tasks {
             if self.task_state(task) == TaskState::NeedsUser {
                 self.needs_told.insert(task);
             }
-            let untold = self.threads.get(&task).and_then(|known| known.task.as_ref()).is_some_and(|link| !link.told);
-            if untold && self.task_state(task).ended() {
+            let Some(link) = self.threads.get(&task).and_then(|known| known.task.as_ref()) else { continue };
+            let (untold, parent) = (!link.told, link.parent);
+            if !self.task_state(task).ended() {
+                continue;
+            }
+            if untold {
                 self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
+            }
+            if let Some(queued) = self.task_notes.remove(&task)
+                && self.queued_message(parent, queued).is_some()
+            {
+                self.remove_queued(parent, queued);
             }
         }
     }
@@ -406,7 +415,9 @@ impl Service {
         let report = self.task_report(task);
         // Written down first: a crash now can't have the parent told twice.
         self.change_thread(task, |known| known.task.iter_mut().for_each(|link| link.told = true));
-        self.enqueue_note(parent, title, report, hold);
+        if let Some(queued) = self.enqueue_note(parent, title, report, hold) {
+            self.task_notes.insert(task, queued);
+        }
     }
 
     /// Kapelle starts: a task whose turn was running when it last ended was stopped by that, and

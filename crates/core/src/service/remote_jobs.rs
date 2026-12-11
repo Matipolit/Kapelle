@@ -16,6 +16,10 @@
 //!
 //! The window stops a job from its row, and shows its output as it is written: from its last
 //! 64 KiB, through the link's watch, while the thread is open.
+//!
+//! A note is owed only while the agent doesn't know: once a JobOutput answer has told it a job
+//! ended, or it stopped the job with JobStop, the job is left out of the note being put together,
+//! or of the one waiting in the queue, and no note is put together for it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -38,6 +42,9 @@ const TAIL_BYTES: u64 = 64 * 1024;
 const ENDED_KEPT: usize = 64;
 /// The `kapelle` tool whose calls are commands.
 const BASH: &str = "Bash";
+/// The `kapelle` tools whose answers say how a job stands.
+const JOB_OUTPUT: &str = "JobOutput";
+const JOB_STOP: &str = "JobStop";
 /// How much earlier than its call was sent, by this computer's clock, a command may have started
 /// by its machine's: the two clocks differ a little.
 const CLOCKS_DIFFER: Ts = 1_000;
@@ -61,6 +68,16 @@ pub(super) struct RemoteJobs {
     owed_calls: HashMap<Id, Ts>,
     /// The jobs whose output the window is shown.
     watched: HashMap<JobId, Watch>,
+    /// The last jobs whose end a thread's agent learned of by itself, newest last.
+    told: VecDeque<(Id, JobId)>,
+    /// The notes in the queue, by their queued message: what they tell of, to be told again without
+    /// a job the agent learns of meanwhile. Not kept over a restart, when those notes go as they are.
+    queued: HashMap<Id, Queued>,
+}
+
+struct Queued {
+    thread: Id,
+    jobs: Vec<(JobInfo, Vec<u8>)>,
 }
 
 impl RemoteJobs {
@@ -162,15 +179,17 @@ impl Service {
             self.emit_machines();
         }
         let job = match &outcome {
-            Some(Outcome::Done(Reply::Tool(output))) if name == BASH => output.job_info.as_deref().cloned(),
+            Some(Outcome::Done(Reply::Tool(output))) => output.job_info.as_deref().cloned(),
             _ => None,
         };
         match job {
-            Some(info) if info.status == JobStatus::Running => self.pc_job_running(thread, info),
-            Some(info) if !delivered && !stopped => {
+            Some(info) if name == BASH && info.status == JobStatus::Running => self.pc_job_running(thread, info),
+            Some(info) if name == BASH && !delivered && !stopped => {
                 let Some(machine) = self.machine_of(thread) else { return };
                 self.note_due(thread, &machine, info);
             }
+            // The agent read that the job ended, or stopped it itself: no note need say so.
+            Some(info) if delivered && (name == JOB_STOP || (name == JOB_OUTPUT && info.status != JobStatus::Running)) => self.job_told(thread, info.id),
             _ if !delivered => {
                 let answered = if outcome.is_some() { "answered" } else { "given up" };
                 log::info!("mcp: {name} of thread {thread} ended, {answered}, after Claude Code stopped waiting for it");
@@ -389,6 +408,8 @@ impl Service {
     pub(super) fn forget_jobs_of(&mut self, thread: Id) {
         self.unwatch_jobs(|watch| watch.thread == thread);
         self.remote_jobs.notes.remove(&thread);
+        self.remote_jobs.queued.retain(|_, queued| queued.thread != thread);
+        self.remote_jobs.told.retain(|(known, _)| *known != thread);
         self.remote_jobs.owed_calls.remove(&thread);
         let before = self.remote_jobs.running.len();
         self.remote_jobs.running.retain(|_, running| running.thread != thread);
@@ -442,7 +463,7 @@ impl Service {
     /// `thread` is to be told that `info` ended on the machine named `machine`: in a note with the
     /// other jobs that end soon after, once their output's ends are read.
     fn note_due(&mut self, thread: Id, machine: &str, info: JobInfo) {
-        if !self.threads.contains_key(&thread) {
+        if !self.threads.contains_key(&thread) || self.remote_jobs.told.contains(&(thread, info.id)) {
             return;
         }
         let note = self.remote_jobs.notes.entry(thread).or_insert_with(|| Note { machine: machine.to_owned(), until: Some(Instant::now() + GATHER), jobs: Vec::new() });
@@ -507,7 +528,51 @@ impl Service {
         let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
         let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
         self.count_jobs(thread);
-        self.enqueue_note(thread, note_title(&jobs), note_text(&jobs), false);
+        if let Some(queued) = self.enqueue_note(thread, note_title(&jobs), note_text(&jobs), false) {
+            // The thread's notes that have left the queue since are let go of.
+            let waiting: HashSet<Id> = self.check(self.store.queue(thread)).unwrap_or_default().into_iter().map(|message| message.id).collect();
+            self.remote_jobs.queued.retain(|id, queued| queued.thread != thread || waiting.contains(id));
+            self.remote_jobs.queued.insert(queued, Queued { thread, jobs });
+        }
+    }
+
+    /// `thread`'s agent learned of `job`'s end by itself: from a JobOutput answer, or by stopping
+    /// it. No note is put together for it from now on; the note being put together leaves it out,
+    /// and so does one waiting in the queue, which goes if it told of nothing else.
+    fn job_told(&mut self, thread: Id, job: JobId) {
+        let told = &mut self.remote_jobs.told;
+        if !told.contains(&(thread, job)) {
+            if told.len() == ENDED_KEPT {
+                told.pop_front();
+            }
+            told.push_back((thread, job));
+        }
+        if let Some(note) = self.remote_jobs.notes.get_mut(&thread)
+            && let Some(at) = note.jobs.iter().position(|ended| ended.info.id == job)
+        {
+            note.jobs.remove(at);
+            if note.jobs.is_empty() {
+                self.remote_jobs.notes.remove(&thread);
+            }
+            self.count_jobs(thread);
+            // It may have been the one whose output's end the note waited for.
+            self.send_note(thread);
+        }
+        let queued: Vec<Id> = self.remote_jobs.queued.iter().filter(|(_, queued)| queued.thread == thread && queued.jobs.iter().any(|(info, _)| info.id == job)).map(|(id, _)| *id).collect();
+        for id in queued {
+            let Some(mut queued) = self.remote_jobs.queued.remove(&id) else { continue };
+            // Gone from the queue: the agent was told already.
+            let Some(mut message) = self.queued_message(thread, id) else { continue };
+            queued.jobs.retain(|(info, _)| info.id != job);
+            if queued.jobs.is_empty() {
+                self.remove_queued(thread, id);
+                continue;
+            }
+            message.note = Some(note_title(&queued.jobs));
+            message.text = note_text(&queued.jobs);
+            self.requeue(message);
+            self.remote_jobs.queued.insert(id, queued);
+        }
     }
 
     // ---- From the window

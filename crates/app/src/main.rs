@@ -105,12 +105,14 @@ struct Args {
     mcp_bridge: Option<(PathBuf, String)>,
     /// `--usage-hook`: what Claude Code runs to be told its limits are near.
     usage_hook: bool,
+    /// `--note-hook <socket> <token>`: what Claude Code runs to be told of jobs and tasks that ended.
+    note_hook: Option<(PathBuf, String)>,
     /// `--agy-hook`: what Antigravity runs before each tool call in a stand-in folder.
     agy_hook: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, agy_hook: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -166,6 +168,12 @@ fn parse_args() -> Result<Args, String> {
             }
             // Internal: the hook Claude Code runs after each tool call, and when a prompt is sent.
             "--usage-hook" => args.usage_hook = true,
+            // Internal: the hook Claude Code runs after each tool call of a session with the
+            // `kapelle` tools, for the notes waiting for its agent.
+            "--note-hook" => {
+                let socket = value(&arg)?;
+                args.note_hook = Some((socket.into(), value(&arg)?));
+            }
             // Internal: the hook Antigravity runs before each tool call in the stand-in of a
             // project on another machine.
             "--agy-hook" => args.agy_hook = true,
@@ -215,6 +223,8 @@ fn main() {
         Some(remote_modes::mcp_bridge_mode(socket, token))
     } else if args.usage_hook {
         Some(remote_modes::usage_hook_mode(&paths))
+    } else if let Some((socket, token)) = &args.note_hook {
+        Some(remote_modes::note_hook_mode(socket, token))
     } else if args.agy_hook {
         Some(remote_modes::agy_hook_mode())
     } else if args.serve {

@@ -106,7 +106,7 @@ impl Setup {
     fn note(&self) -> (String, String) {
         let event = self.h.wait(|e| added(e, |body| matches!(body, ItemBody::JobNote { .. })));
         let Event::ItemAdded { item } = event else { unreachable!() };
-        let ItemBody::JobNote { title, text } = item.body else { unreachable!() };
+        let ItemBody::JobNote { title, text, .. } = item.body else { unreachable!() };
         (title, text)
     }
 
@@ -126,6 +126,15 @@ fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
 
 fn queue_changed(event: &Event, wanted: impl Fn(&[QueuedMessage]) -> bool) -> bool {
     matches!(event, Event::QueueChanged { queue, .. } if wanted(queue))
+}
+
+/// The open thread's queue as the window was last shown it.
+fn last_queue(h: &Harness) -> Vec<QueuedMessage> {
+    let shown = h.history().into_iter().filter_map(|e| match e {
+        Event::QueueChanged { queue, .. } => Some(queue),
+        _ => None,
+    });
+    shown.last().unwrap_or_default()
 }
 
 /// Waits up to 5 s for `done`.
@@ -188,6 +197,17 @@ impl Client {
     /// A round trip: what was sent before has been read.
     fn ping(&mut self, id: u64) {
         assert_eq!(self.request(id, "ping", json!({}))["result"], json!({}));
+    }
+
+    /// Calls the tool `name`: the text it answers.
+    fn call(&mut self, id: u64, name: &str, arguments: Value) -> String {
+        let result = self.request(id, "tools/call", json!({ "name": name, "arguments": arguments }))["result"].clone();
+        result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{result}")).to_owned()
+    }
+
+    /// Asks for the notes waiting for the agent, as its hook does after a tool call.
+    fn notes(&mut self, id: u64) -> Value {
+        self.request(id, "kapelle/notes", json!({}))["result"]["notes"].clone()
     }
 
     /// Starts `command` in the background as `label`; its job.
@@ -255,6 +275,162 @@ fn note_waits_for_running_turn() {
     assert_eq!(noted, title);
     eventually("the note reaches the agent", || user_texts(&s.h.log()) == ["Work.", agent_note(&text).as_str()]);
     assert_eq!(session_argvs(&s.h.log()).len(), 1);
+}
+
+#[test]
+fn a_job_whose_end_the_agent_read_gets_no_note() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.go();
+    // The agent waits for it, and reads that it ended: a note would tell it nothing.
+    let read = client.call(3, "JobOutput", json!({ "job_id": job.to_string(), "block": true, "timeout_ms": 10000 }));
+    assert!(read.starts_with("status: exit 0\n"), "{read}");
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty());
+    s.h.settle(Duration::from_millis(2500));
+    assert!(!s.h.history().iter().any(|e| queue_changed(e, |queue| !queue.is_empty())));
+    s.approve(thread, approval);
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn a_queued_note_goes_once_the_agent_reads_its_job() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.go();
+    s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let read = client.call(3, "JobOutput", json!({ "job_id": job.to_string() }));
+    assert!(read.starts_with("status: exit 0\n"), "{read}");
+    s.h.wait(|e| queue_changed(e, |queue| queue.is_empty()));
+    s.approve(thread, approval);
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn a_queued_note_of_two_jobs_keeps_the_one_not_read() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let one = client.background(2, "one", WAIT_FOR_GO);
+    let two = client.background(3, "two", WAIT_FOR_GO);
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert_eq!(queue[0].note.as_deref(), Some("2 jobs ended"));
+    // The agent reads that one ended: the note tells of the other alone.
+    client.call(4, "JobOutput", json!({ "job_id": one.to_string() }));
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1 && queue[0].note.as_deref() != Some("2 jobs ended")));
+    let Event::QueueChanged { queue: retold, .. } = event else { unreachable!() };
+    assert_eq!(retold[0].id, queue[0].id);
+    let title = retold[0].note.clone().unwrap();
+    assert_eq!(retold[0].text, one_job_note(&title, "two", two));
+    s.h.send(Command::AnswerApproval { thread, item: approval, allow: true });
+    let (noted, text) = s.note();
+    assert_eq!((noted, text.as_str()), (title, retold[0].text.as_str()));
+}
+
+#[test]
+fn a_job_the_agent_stopped_gets_no_note() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    let said = client.call(3, "JobStop", json!({ "job_id": job.to_string() }));
+    assert_eq!(said, format!("Stopped job {job}."));
+    eventually("the job is stopped", || matches!(s.pc_job(job).status, JobStatus::Killed { .. }));
+    s.h.wait_thread(thread, |view| view.jobs_running == 0 && view.thread.pc_jobs.is_empty());
+    s.h.settle(Duration::from_millis(2500));
+    assert!(!s.h.history().iter().any(|e| queue_changed(e, |queue| !queue.is_empty())));
+    s.approve(thread, approval);
+    s.h.settle(Duration::from_millis(500));
+    assert!(!s.noted());
+}
+
+#[test]
+fn a_job_read_by_another_thread_is_still_noted() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    let (other, _other_approval, mut other_client) = s.begin();
+    s.h.send(Command::OpenThread { thread });
+    s.go();
+    other_client.call(3, "JobOutput", json!({ "job_id": job.to_string(), "block": true, "timeout_ms": 10000 }));
+    let (title, text) = s.note();
+    assert_eq!(text, one_job_note(&title, "wait", job));
+    assert_ne!(other, thread);
+}
+
+#[test]
+fn the_hook_takes_the_notes_inside_the_turn() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    // Nothing waits yet.
+    let mut hook = Client::connect(&s.h, &s.h.mcp_token(thread));
+    assert_eq!(hook.notes(1), Value::Null);
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    let text = queue[0].text.clone();
+    assert_eq!(text, one_job_note(queue[0].note.as_ref().unwrap(), "wait", job));
+    // After the agent's next tool call: the note goes to it then, not after its turn.
+    assert_eq!(hook.notes(2), json!(agent_note(&text)));
+    s.h.wait(|e| queue_changed(e, |queue| queue.is_empty()));
+    let event = s.h.seen_or_wait(|e| added(e, |body| matches!(body, ItemBody::JobNote { .. })));
+    let Event::ItemAdded { item } = event else { unreachable!() };
+    assert_eq!(item.body, ItemBody::JobNote { title: queue[0].note.clone().unwrap(), text: text.clone(), in_turn: true });
+    // Once.
+    assert_eq!(hook.notes(3), Value::Null);
+    s.approve(thread, approval);
+    s.h.settle(Duration::from_millis(500));
+    assert_eq!(notes(&s.h), 1);
+    assert_eq!(user_texts(&s.h.log()), ["Work."]);
+}
+
+#[test]
+fn the_hook_leaves_a_held_note_alone() {
+    let s = Setup::new();
+    let (thread, _approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.h.send(Command::Stop { thread });
+    s.h.wait_thread(thread, |view| !view.turn_running && view.jobs_running == 1);
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    assert!(queue[0].held);
+    let mut hook = Client::connect(&s.h, &s.h.mcp_token(thread));
+    assert_eq!(hook.notes(1), Value::Null);
+    s.h.settle(Duration::from_millis(300));
+    assert!(!s.noted());
+    assert_eq!(last_queue(&s.h).len(), 1);
+}
+
+#[test]
+fn the_note_hook_answers_claude_code() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    client.background(2, "wait", WAIT_FOR_GO);
+    s.go();
+    let event = s.h.wait(|e| queue_changed(e, |queue| queue.len() == 1));
+    let Event::QueueChanged { queue, .. } = event else { unreachable!() };
+    let (socket, token) = (s.h.mcp_socket(), s.h.mcp_token(thread));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let hook = |input: Value| runtime.block_on(kapelle_core::mcp::note_hook(&input.to_string(), &socket, &token));
+    // A subagent's call, or another event: nothing, and the note waits on.
+    assert_eq!(hook(json!({ "session_id": "s", "hook_event_name": "PostToolUse", "agent_id": "a1", "agent_type": "general-purpose" })), None);
+    assert_eq!(hook(json!({ "session_id": "s", "hook_event_name": "UserPromptSubmit" })), None);
+    assert_eq!(last_queue(&s.h).len(), 1);
+    // The agent's own call, failed: the note goes into the turn.
+    let said: Value = serde_json::from_str(&hook(json!({ "session_id": "s", "hook_event_name": "PostToolUseFailure", "tool_name": "mcp__kapelle__Read" })).unwrap()).unwrap();
+    let context = agent_note(&queue[0].text);
+    assert_eq!(said, json!({ "hookSpecificOutput": { "hookEventName": "PostToolUseFailure", "additionalContext": context } }));
+    assert_eq!(hook(json!({ "session_id": "s", "hook_event_name": "PostToolUse" })), None);
+    s.approve(thread, approval);
+    assert_eq!(notes(&s.h), 1);
 }
 
 #[test]

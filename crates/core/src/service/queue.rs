@@ -6,7 +6,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::Service;
-use crate::model::{Id, QueuedMessage, settles_at};
+use super::remote_jobs::agent_note;
+use crate::model::{Id, ItemBody, QueuedMessage, settles_at};
 use crate::protocol::Event;
 
 impl Service {
@@ -76,10 +77,11 @@ impl Service {
 
     /// Kapelle's note that jobs ended, titled `title`, goes as a message the user queued would:
     /// at once if the agent is free, after its turn if not, and held for the user after a stop
-    /// or a failure, or when `hold` says so.
-    pub(super) fn enqueue_note(&mut self, thread: Id, title: String, text: String, hold: bool) {
+    /// or a failure, or when `hold` says so. In the queue, it is the id it waits under: a session
+    /// whose hook asks for its notes gets it before its turn ends (`take_notes`).
+    pub(super) fn enqueue_note(&mut self, thread: Id, title: String, text: String, hold: bool) -> Option<Id> {
         if !self.threads.contains_key(&thread) {
-            return;
+            return None;
         }
         let live = self.live.get(&thread);
         let held = hold || self.threads.get(&thread).is_some_and(|known| known.held) || live.is_some_and(|live| live.failed);
@@ -89,9 +91,49 @@ impl Service {
             let stored = self.store.put_queued(&message);
             self.check(stored);
             self.emit_queue(thread);
+            Some(message.id)
         } else {
             self.send_queued(message);
+            None
         }
+    }
+
+    /// The hook of the session with `token` asks for its notes after a tool call of its agent's:
+    /// while its turn runs, the notes waiting in its queue for the agent go to it in the hook's
+    /// answer, and into the thread where they came, inside the turn. `None`: there are none.
+    pub(super) fn take_notes(&mut self, token: &str) -> Option<String> {
+        let thread = *self.mcp_tokens.get(token)?;
+        if !self.live.get(&thread).is_some_and(|live| live.turn_running && !live.stopping) {
+            return None;
+        }
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let notes: Vec<QueuedMessage> = queue.into_iter().filter(|message| message.note.is_some() && !message.held).collect();
+        if notes.is_empty() {
+            return None;
+        }
+        let mut texts = Vec::new();
+        for message in notes {
+            let removed = self.store.delete_queued(message.id);
+            self.check(removed);
+            let title = message.note.unwrap_or_default();
+            texts.push(agent_note(&message.text));
+            self.append_note(thread, ItemBody::JobNote { title, text: message.text, in_turn: true });
+        }
+        self.emit_queue(thread);
+        Some(texts.join("\n\n"))
+    }
+
+    /// `thread`'s queued message `queued`, if it still waits.
+    pub(super) fn queued_message(&self, thread: Id, queued: Id) -> Option<QueuedMessage> {
+        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        queue.into_iter().find(|message| message.id == queued)
+    }
+
+    /// A queued message, changed, waits on in its place.
+    pub(super) fn requeue(&mut self, message: QueuedMessage) {
+        let stored = self.store.put_queued(&message);
+        self.check(stored);
+        self.emit_queue(message.thread);
     }
 
     /// The agent is free: the message that waited longest goes to it,

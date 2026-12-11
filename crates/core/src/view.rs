@@ -1097,7 +1097,7 @@ impl ChatView {
             }
             // Only the line its group begins with.
             ItemBody::TurnStart => {}
-            ItemBody::JobNote { title, text } => {
+            ItemBody::JobNote { title, text, .. } => {
                 rows.push(ChatRow { text: format!("Kapelle · {title}"), openable, open, ..row("t", RowKind::JobNote) });
                 if open {
                     rows.push(ChatRow { title: "What the agent was told".into(), text: text.clone(), ..row("d", RowKind::Detail) });
@@ -1136,9 +1136,10 @@ fn speaks(body: &ItemBody) -> bool {
 }
 
 /// What a turn begins with: the user's message, Kapelle's note that jobs
-/// ended, or the agent beginning one of its own.
+/// ended (not one that came inside a turn), or the agent beginning one of
+/// its own.
 fn begins_turn(body: &ItemBody) -> bool {
-    matches!(body, ItemBody::UserMessage { .. } | ItemBody::JobNote { .. } | ItemBody::TurnStart)
+    matches!(body, ItemBody::UserMessage { .. } | ItemBody::JobNote { in_turn: false, .. } | ItemBody::TurnStart)
 }
 
 /// What comes from the agent in the course of its work.
@@ -2270,7 +2271,7 @@ mod tests {
 
     #[test]
     fn a_job_note_begins_a_turn() {
-        let note = Item { created_at: 3_000, ..item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 h 12 min".into(), text: "Job `train` …".into() }) };
+        let note = Item { created_at: 3_000, ..item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 h 12 min".into(), text: "Job `train` …".into(), in_turn: false }) };
         let view = ChatView::open("Claude", vec![user("a"), assistant("started", false), note.clone(), assistant("it trained", false)], vec![]);
         let rows = view.rows();
         let shown: Vec<(RowKind, &str)> = rows.iter().map(|row| (row.kind, row.text.as_str())).collect();
@@ -2280,6 +2281,30 @@ mod tests {
             [(Turn, "3000"), (JobNote, "Kapelle · job `train` ended, exit 0, 3 h 12 min"), (Speaker, "Claude"), (Text, "<p>it trained</p>")]
         );
         assert_eq!(rows[4].item, note.id.to_string());
+    }
+
+    #[test]
+    fn a_note_that_came_inside_a_turn_begins_none() {
+        let note = item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 s".into(), text: "Job `train` …".into(), in_turn: true });
+        let items = vec![user("a"), assistant("Let me look.", false), item(tool(ToolKind::Command, "cargo build", "", "")), note, item(tool(ToolKind::Command, "cargo test", "", "")), assistant("Fixed.", false)];
+        let view = ChatView::open("Claude", items, vec![]);
+        use RowKind::*;
+        // No line where a turn begins: what came before the note is work of the turn's, not an
+        // answer. The note is on a panel of its own, as any note is.
+        assert_eq!(
+            panels(&view.rows()),
+            [
+                (Speaker, Panel::None),
+                (Text, Panel::None),
+                (Speaker, Panel::None),
+                (Text, Panel::Top),
+                (Tool, Panel::Bottom),
+                (JobNote, Panel::Only),
+                (Speaker, Panel::None),
+                (Tool, Panel::Only),
+                (Text, Panel::None),
+            ]
+        );
     }
 
     #[test]
@@ -2304,7 +2329,7 @@ mod tests {
 
     #[test]
     fn a_tasks_first_message_is_its_parents() {
-        let note = item(ItemBody::JobNote { title: "job `train` ended".into(), text: "ended".into() });
+        let note = item(ItemBody::JobNote { title: "job `train` ended".into(), text: "ended".into(), in_turn: false });
         let items = vec![note, user("count the seeds"), assistant("twelve", false), user("and the beans?"), assistant("eight", false)];
         let mut view = ChatView::open("Codex", items, vec![]);
         let mut rows = view.rows();
@@ -2333,7 +2358,7 @@ mod tests {
     #[test]
     fn a_job_note_opens_to_its_text() {
         let text = "Job `train` (7) ended: exit 0, after 3 s. Command: make train\n\nRead the rest with the JobOutput tool.";
-        let note = item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 s".into(), text: text.into() });
+        let note = item(ItemBody::JobNote { title: "job `train` ended, exit 0, 3 s".into(), text: text.into(), in_turn: false });
         let mut view = ChatView::open("Claude", vec![note.clone()], vec![]);
         let mut rows = view.rows();
         let shown = |rows: &[ChatRow]| rows.iter().map(|row| (row.kind, row.title.clone(), row.text.clone(), row.openable, row.open)).collect::<Vec<_>>();
