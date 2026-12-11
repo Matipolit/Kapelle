@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.7 — 2026-12-11
+
+- The settings by category (General, Chats, Profiles, Machines), listed
+  beside the one shown; a machine is a card with its state, Test and a
+  menu to edit or remove it; and fewer words where a control says it all.
+
 ## 0.7.6 — 2026-12-11
 
 - In projects on another machine Antigravity can use the tools of the MCP
