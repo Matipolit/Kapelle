@@ -7,6 +7,10 @@ import org.kde.kirigami as Kirigami
 // bar each, with every limit also available on hover. Amber from 90%, red
 // from 97%: `kapelle_core::usage::FIRST` and `SECOND`. A reading older than 20
 // minutes is dimmed. Shown only once there is a reading.
+//
+// A provider's name folds its limits away and opens them again: folded, its
+// line stays, with the fullest of its limits, so nothing near a limit is
+// out of sight. The settings take a provider out altogether.
 ColumnLayout {
     id: root
 
@@ -17,6 +21,11 @@ ColumnLayout {
     property bool showClaude: true
     property bool showCodex: true
     property bool showAntigravity: true
+
+    // The providers folded to their line: `claude`, `codex`, `antigravity`.
+    property var folded: []
+    // A provider's line was clicked: fold it, or open it.
+    signal foldRequested(string provider, bool folded)
 
     readonly property var limits: usage && showClaude ? (usage.limits ?? []) : []
     readonly property var codex: usage && showCodex ? (usage.codex ?? []) : []
@@ -54,21 +63,18 @@ ColumnLayout {
         return remHours === 0 ? days + "d" : days + "d " + remHours + "h"
     }
 
-    // `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Antigravity · Gemini 5-hour` → `Gem 5h`.
+    // `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Antigravity ·
+    // Gemini 5-hour` → `Gemini 5h`: the window in the same words everywhere,
+    // after whose models it is for where a provider has more than one pool.
     function shortName(label) {
         const name = label.replace("Codex · ", "").replace("Antigravity · ", "")
         if (name === "5-hour")
             return "5h"
         if (name === "weekly")
             return "Week"
-        if (name === "Gemini 5-hour")
-            return "Gem 5h"
-        if (name === "Gemini weekly")
-            return "Gem Wk"
-        if (name === "Claude/GPT 5-hour")
-            return "3P 5h"
-        if (name === "Claude/GPT weekly")
-            return "3P Wk"
+        const pool = /^(.+) (5-hour|weekly)$/.exec(name)
+        if (pool)
+            return (pool[1] === "Claude/GPT" ? "Others" : pool[1]) + (pool[2] === "weekly" ? " week" : " 5h")
         const hours = /^(\d+) h$/.exec(name)
         if (hours)
             return Number(hours[1]) >= 24 ? Math.round(Number(hours[1]) / 24) + "d" : hours[1] + "h"
@@ -105,12 +111,23 @@ ColumnLayout {
     }
 
     // A section per provider, a thin rule between them.
+    readonly property var sections: [
+        { id: "claude", title: "Claude", icon: "qrc:/kapelle/icons/claude.svg", rows: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined) },
+        { id: "codex", title: "Codex", icon: "qrc:/kapelle/icons/codex.svg", rows: root.codex.map(limit => ({ name: root.shortName(limit.label), limit: limit })) },
+        { id: "antigravity", title: "Antigravity", icon: "qrc:/kapelle/icons/antigravity.svg", rows: root.antigravity.map(limit => ({ name: root.shortName(limit.label), limit: limit })) }
+    ].filter(section => section.rows.length > 0)
+
+    // The names' column: as wide as the longest of them, in every section,
+    // so the bars line up down the meter.
+    FontMetrics {
+        id: nameMetrics
+
+        font: Kirigami.Theme.smallFont
+    }
+    readonly property real nameWidth: Math.ceil(sections.reduce((widest, section) => section.rows.reduce((wide, row) => Math.max(wide, nameMetrics.advanceWidth(row.name)), widest), 0))
+
     Repeater {
-        model: [
-            { title: "Claude", icon: "qrc:/kapelle/icons/claude.svg", rows: [{ name: "5h", limit: root.session }, { name: "Week", limit: root.weekly }].filter(row => row.limit !== undefined) },
-            { title: "Codex", icon: "qrc:/kapelle/icons/codex.svg", rows: root.codex.map(limit => ({ name: root.shortName(limit.label), limit: limit })) },
-            { title: "Antigravity", icon: "qrc:/kapelle/icons/antigravity.svg", rows: root.antigravity.map(limit => ({ name: root.shortName(limit.label), limit: limit })) }
-        ].filter(section => section.rows.length > 0)
+        model: root.sections
 
         ColumnLayout {
             id: section
@@ -118,37 +135,74 @@ ColumnLayout {
             required property int index
             required property var modelData
 
+            readonly property bool folded: (root.folded ?? []).includes(modelData.id)
+            // The fullest of its limits: what its line says while folded.
+            readonly property real fullest: Math.max(...modelData.rows.map(row => row.limit.percent))
+
             Layout.fillWidth: true
             spacing: 0
 
             Kirigami.Separator {
                 Layout.fillWidth: true
-                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.topMargin: section.index > 0 ? Kirigami.Units.smallSpacing : 0
                 visible: section.index > 0
                 opacity: 0.6
             }
 
-            RowLayout {
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.topMargin: Kirigami.Units.smallSpacing
-                spacing: Kirigami.Units.smallSpacing / 2
+            // The provider's line: all of it folds and opens.
+            QQC2.AbstractButton {
+                id: heading
 
-                Kirigami.Icon {
-                    source: section.modelData.icon
-                    implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
-                    implicitHeight: Math.round(Kirigami.Units.iconSizes.small * 0.85)
-                }
+                Layout.fillWidth: true
+                topPadding: Kirigami.Units.smallSpacing
+                bottomPadding: section.folded ? Kirigami.Units.smallSpacing : 0
+                leftPadding: Kirigami.Units.largeSpacing
+                rightPadding: Kirigami.Units.largeSpacing
+                hoverEnabled: true
+                focusPolicy: Qt.NoFocus
+                Accessible.name: (section.folded ? "Show " : "Hide ") + section.modelData.title + "'s limits"
+                onClicked: root.foldRequested(section.modelData.id, !section.folded)
 
-                QQC2.Label {
-                    text: section.modelData.title
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
-                    font.bold: true
-                    opacity: 0.7
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing / 2
+
+                    Kirigami.Icon {
+                        source: section.modelData.icon
+                        implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+                        implicitHeight: Math.round(Kirigami.Units.iconSizes.small * 0.85)
+                    }
+
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: section.modelData.title
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.bold: true
+                        elide: Text.ElideRight
+                        opacity: heading.hovered ? 1 : 0.7
+                    }
+
+                    QQC2.Label {
+                        visible: section.folded
+                        textFormat: Text.PlainText
+                        text: Math.floor(section.fullest) + "%"
+                        font: Kirigami.Theme.smallFont
+                        color: section.fullest >= 90 ? root.colour(section.fullest) : Kirigami.Theme.textColor
+                        opacity: section.fullest >= 90 ? 1 : 0.7
+                    }
+
+                    Kirigami.Icon {
+                        Layout.leftMargin: Kirigami.Units.smallSpacing
+                        source: section.folded ? "arrow-right" : "arrow-down"
+                        implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                        implicitHeight: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                        opacity: heading.hovered ? 1 : 0.5
+                    }
                 }
             }
 
             Repeater {
-                model: section.modelData.rows
+                model: section.folded ? [] : section.modelData.rows
 
                 RowLayout {
                     id: row
@@ -162,7 +216,8 @@ ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.Label {
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 3.2
+                        Layout.preferredWidth: root.nameWidth
+                        textFormat: Text.PlainText
                         text: row.modelData.name
                         font: Kirigami.Theme.smallFont
                         elide: Text.ElideRight
@@ -186,6 +241,7 @@ ColumnLayout {
                     QQC2.Label {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 2
                         horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
                         text: Math.floor(row.modelData.limit.percent) + "%"
                         font: Kirigami.Theme.smallFont
                         color: row.modelData.limit.percent >= 90 ? root.colour(row.modelData.limit.percent) : Kirigami.Theme.textColor
@@ -194,6 +250,7 @@ ColumnLayout {
                     QQC2.Label {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5
                         horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
                         text: root.untilReset(row.modelData.limit.resetsAt)
                         font: Kirigami.Theme.smallFont
                         elide: Text.ElideLeft

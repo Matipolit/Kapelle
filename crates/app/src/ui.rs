@@ -395,6 +395,8 @@ pub struct Session {
     sidebar_hidden: bool,
     /// Its width as last dragged; 0 for the default.
     sidebar_width: i32,
+    /// `["codex", …]`: the providers folded to one line in the usage meter.
+    folded_usage: Value,
     /// `[{id, name, activity, waiting}]`: the profiles, and how many chats
     /// wait for the user in each; empty with none.
     profiles: Value,
@@ -513,6 +515,7 @@ impl Session {
     qproperty!("waitingCount", Member = waiting_count, Notify = counts_changed);
     qproperty!("sidebarHidden", Member = sidebar_hidden, Notify = layout_changed);
     qproperty!("sidebarWidth", Member = sidebar_width, Notify = layout_changed);
+    qproperty!("foldedUsage", Member = folded_usage, Notify = layout_changed);
     qproperty!("profiles", Member = profiles, Notify = profiles_changed);
     qproperty!("profile", Member = profile, Notify = profiles_changed);
     qproperty!("elsewhereWaiting", Member = elsewhere_waiting, Notify = profiles_changed);
@@ -963,6 +966,7 @@ impl Ui {
             let mut session = session.borrow_mut();
             session.sidebar_hidden = state.sidebar_hidden;
             session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
+            session.folded_usage = json!(state.folded_usage);
             session.show_claude_usage = true;
             session.show_codex_usage = true;
             session.show_antigravity_usage = true;
@@ -2547,6 +2551,22 @@ impl Backend {
         self.ui.save_state();
         let mut session = self.ui.session.borrow_mut();
         session.sidebar_width = width as i32;
+        session.layout_changed();
+    }
+
+    /// A provider's limits in the usage meter folded to one line, or opened.
+    #[qslot]
+    fn set_usage_folded(&self, provider: String, folded: bool) {
+        let changed = {
+            let mut state = self.ui.state.borrow_mut();
+            if folded { state.folded_usage.insert(provider) } else { state.folded_usage.remove(&provider) }
+        };
+        if !changed {
+            return;
+        }
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.folded_usage = json!(self.ui.state.borrow().folded_usage);
         session.layout_changed();
     }
 
