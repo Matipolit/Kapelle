@@ -3,7 +3,7 @@
 //! ones, reaching a "PC" that is this computer through `tests/fake_ssh.sh`, or a real one. A run
 //! costs a few cents, so these only run when asked:
 //!
-//!   KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live -- --ignored --nocapture
+//!   KAPELLE_LIVE=1 cargo test -p kapelle --test integration remote_live:: -- --ignored --nocapture
 //!
 //! For a real PC, `KAPELLE_LIVE_SSH=<ssh destination>`, and `KAPELLE_LIVE_SSH_COMMAND=<program>` to
 //! run something other than `ssh` (NOTES.md, "The tools against the real PC", has the wrapper that

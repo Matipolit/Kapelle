@@ -4,7 +4,7 @@
 //! `default_tools_approval_mode: "auto"`; this is the check that Codex then doesn't ask about
 //! its tools, which Kapelle would decline. One short turn, so it only runs when asked:
 //!
-//!   KAPELLE_LIVE=1 cargo test -p kapelle --test codex_live -- --ignored --nocapture
+//!   KAPELLE_LIVE=1 cargo test -p kapelle --test integration codex_live:: -- --ignored --nocapture
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

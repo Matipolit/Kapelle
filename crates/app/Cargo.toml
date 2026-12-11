@@ -2,6 +2,13 @@
 name = "kapelle"
 version.workspace = true
 edition = "2024"
+# The files of tests/ are modules of one test binary (tests/main.rs), not
+# a binary each.
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 kapelle-core = { path = "../core" }
