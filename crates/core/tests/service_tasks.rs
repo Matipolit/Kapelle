@@ -737,7 +737,7 @@ fn notes(items: &[Item]) -> Vec<(String, String)> {
     items
         .iter()
         .filter_map(|item| match &item.body {
-            ItemBody::JobNote { title, text } => Some((title.clone(), text.clone())),
+            ItemBody::JobNote { title, text, .. } => Some((title.clone(), text.clone())),
             _ => None,
         })
         .collect()
@@ -797,6 +797,25 @@ fn a_busy_parent_is_told_after_its_turn() {
     assert_eq!(title, "task `Count files` ended: done");
     assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): done")), "{text}");
     h.wait(|e| matches!(e, Event::QueueChanged { thread, queue } if *thread == parent && queue.is_empty()));
+}
+
+#[test]
+fn a_busy_parent_that_asks_for_its_tasks_status_isnt_told_after_its_turn() {
+    let h = Harness::with_codex("long_turn", "service");
+    models_known(&h, 2);
+    let parent = thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    opened(&h, parent);
+    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files", "agent": "codex" }));
+    h.wait(|e| matches!(e, Event::QueueChanged { thread, queue } if *thread == parent && queue.len() == 1));
+    // It learns of the end by itself: the note waiting for it has nothing more to say.
+    let text = text_of(&client.call(3, "task_status", json!({ "tasks": [task.to_string()] })));
+    assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): done")), "{text}");
+    h.wait(|e| matches!(e, Event::QueueChanged { thread, queue } if *thread == parent && queue.is_empty()));
+    h.wait_thread(parent, |view| !view.turn_running);
+    h.settle(Duration::from_millis(500));
+    let (items, queue) = opened(&h, parent);
+    assert_eq!((notes(&items), queue), (Vec::new(), Vec::new()));
 }
 
 #[test]

@@ -60,6 +60,14 @@ impl Bridge {
     pub fn new(program: &Path, socket: &Path, token: &str) -> Bridge {
         Bridge { program: program.to_path_buf(), args: vec!["--mcp-bridge".into(), socket.to_string_lossy().into_owned(), token.into()] }
     }
+
+    /// The shell command of the session's hook that takes the notes waiting for its agent:
+    /// `program --note-hook <socket> <token>`, each quoted for the shell.
+    pub fn note_hook(&self) -> String {
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let (socket, token) = (self.args.get(1).map_or("", String::as_str), self.args.get(2).map_or("", String::as_str));
+        format!("{} --note-hook {} {}", quote(&self.program.to_string_lossy()), quote(socket), quote(token))
+    }
 }
 
 /// Whether `name`, as an agent reports a tool (`mcp__kapelle__agents`, or the bare name), is one of

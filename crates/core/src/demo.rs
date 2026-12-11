@@ -154,6 +154,7 @@ pub fn seed_pc(store: &Store, now: Ts, machine: Id) -> StoreResult<Id> {
             ItemBody::JobNote {
                 title: "job `export` ended, exit 0, 2 min".into(),
                 text: "Job `export` ended: exit 0, after 2 min. Command: python export.py --epoch 20\nLast 2 lines of output:\n```\nexported epoch 20: loss 0.0412\nwrote checkpoints/epoch-20.pt\n```\n\nRead the rest with the JobOutput tool.".into(),
+                in_turn: false,
             },
         ),
     ];
