@@ -1,7 +1,7 @@
 //! Tasks: one thread's agent hands work to another through the `kapelle` MCP server's task tools.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::time::Duration;
 

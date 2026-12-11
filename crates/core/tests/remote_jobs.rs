@@ -1,6 +1,6 @@
 //! Jobs on the PC: commands whose output goes to disk and which outlive whoever started them.
 
-mod remote_common;
+use crate::remote_common;
 
 use std::future::{Future, poll_fn};
 use std::os::fd::AsRawFd;

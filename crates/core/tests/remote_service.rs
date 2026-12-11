@@ -1,6 +1,6 @@
 //! The PC side's service, spoken to frame by frame over its socket.
 
-mod remote_common;
+use crate::remote_common;
 
 use std::collections::HashSet;
 use std::future::Future;

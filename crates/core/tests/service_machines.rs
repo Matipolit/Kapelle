@@ -1,8 +1,8 @@
 //! Other machines in the laptop's service: one link each, started when first needed, projects
 //! added on them once the PC has found their folder, and the machine's id learned and kept.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};

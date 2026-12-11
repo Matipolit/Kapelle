@@ -1,6 +1,6 @@
 //! T3 Code's chats, listed and imported by the service.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 
