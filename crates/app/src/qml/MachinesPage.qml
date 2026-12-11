@@ -5,14 +5,16 @@ import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import kapelle
 
-// The other machines, from the settings: each one's name and how it is
-// reached, how its connection is, what a Test finds there, and a card to add
-// one. Every change is the service's to save; one it refuses is said above
-// the cards, and the fields show what is kept.
+// The other machines, from the settings: a card each with its name, how it
+// is reached and how its connection is, a Test and what it found, and its
+// fields behind Edit; and a card to add one. Every change is the service's
+// to save; one it refuses is said above the cards, and the fields show what
+// is kept.
 FormCard.FormCardPage {
     id: page
 
     required property var session
+    readonly property bool asking: removeMachine.visible || acceptMachine.visible
 
     readonly property var machines: session.machines ?? []
     // A machine with nothing known, for a card while the list shrinks.
@@ -20,6 +22,8 @@ FormCard.FormCardPage {
     // What went wrong since the page last changed something (the window's
     // own message is under the page).
     property string problem: ""
+    // The card to add one is open.
+    property bool addOpen: false
     // The name of the machine being added: the card is emptied once it is there.
     property string adding: ""
 
@@ -29,6 +33,12 @@ FormCard.FormCardPage {
         page.problem = ""
         page.adding = newName.value.trim()
         Backend.addMachine(newName.value, newSsh.value, newData.value)
+    }
+    function closeAdding() {
+        page.addOpen = false
+        newName.value = ""
+        newSsh.value = ""
+        newData.value = ""
     }
 
     title: "Machines"
@@ -43,17 +53,15 @@ FormCard.FormCardPage {
         function onMachinesChanged() {
             if (page.adding !== "" && page.machines.some(machine => machine.name === page.adding)) {
                 page.adding = ""
-                newName.value = ""
-                newSsh.value = ""
-                newData.value = ""
+                page.closeAdding()
             }
         }
     }
 
-    // Only while this page is the top layer and asks nothing.
+    // When it is a layer of its own and asks nothing: Esc closes it.
     Shortcut {
         sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !removeMachine.visible && !acceptMachine.visible
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 
@@ -66,19 +74,11 @@ FormCard.FormCardPage {
 
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing
-
-        FormCard.FormTextDelegate {
-            text: "Remote computers available over ssh. A project can live on one of them."
-            textItem.wrapMode: Text.Wrap
-        }
-    }
-
-    FormCard.FormCard {
-        Layout.topMargin: Kirigami.Units.largeSpacing
-        visible: page.machines.length === 0
+        visible: page.machines.length === 0 && !page.addOpen
 
         FormCard.FormTextDelegate {
             text: "No other machines yet"
+            description: "A computer you reach over ssh can hold projects of yours."
         }
     }
 
@@ -109,15 +109,31 @@ FormCard.FormCardPage {
                 if (machine.refused)
                     return machine.reason
                 if (!machine.linked)
-                    return "Not connected."
+                    return "Not connected"
                 if (machine.connected)
                     return "Connected since " + Qt.formatTime(new Date(machine.since), "hh:mm")
                 if (connecting)
                     return "Connecting…"
                 return "Disconnected " + gone.ago + ": " + machine.reason
             }
+            readonly property color stateColor: machine.connected ? Kirigami.Theme.positiveTextColor
+                : machine.refused || disconnected ? Kirigami.Theme.negativeTextColor
+                : connecting ? Kirigami.Theme.neutralTextColor
+                : Kirigami.Theme.disabledTextColor
+            // How it is reached, and what of Kapelle's is on it.
+            readonly property string address: {
+                const parts = [card.ssh]
+                if (card.dataName !== "")
+                    parts.push("data: " + card.dataName)
+                const projects = machine.projects.length
+                if (projects > 0)
+                    parts.push(projects === 1 ? "1 project" : projects + " projects")
+                return parts.join(" · ")
+            }
             readonly property string jobs: machine.jobsRunning === 1 ? "1 job running there" : machine.jobsRunning > 0 ? machine.jobsRunning + " jobs running there" : ""
             readonly property string lingering: machine.lingering === false ? "Lingering is off on " + machine.name + ": work there stops when you log out of it." : ""
+            // Its fields are open.
+            property bool editing: false
 
             property Elapsed gone: Elapsed {
                 since: card.machine.since
@@ -133,54 +149,174 @@ FormCard.FormCardPage {
                     page.problem = ""
                     Backend.editMachine(card.name, name, ssh, data)
                 }
+                card.cancel()
+            }
+            function cancel() {
                 nameField.value = Qt.binding(() => card.name)
                 sshField.value = Qt.binding(() => card.ssh)
                 dataField.value = Qt.binding(() => card.dataName)
+                card.editing = false
             }
 
             Layout.topMargin: Kirigami.Units.largeSpacing
 
+            // Its name, how it is reached and how its connection is.
+            FormCard.AbstractFormDelegate {
+                visible: !card.editing
+                background: null
+                focusPolicy: Qt.NoFocus
+
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: (nameLabel.implicitHeight - height) / 2
+                        implicitWidth: Kirigami.Units.smallSpacing * 2
+                        implicitHeight: implicitWidth
+                        radius: width / 2
+                        color: card.stateColor
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        QQC2.Label {
+                            id: nameLabel
+
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: card.name
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: card.address
+                            color: Kirigami.Theme.disabledTextColor
+                            elide: Text.ElideRight
+                        }
+
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.smallSpacing
+                            textFormat: Text.PlainText
+                            text: [card.stateLine, card.jobs, card.lingering].filter(line => line !== "").join("\n")
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    QQC2.Button {
+                        Layout.alignment: Qt.AlignTop
+                        visible: card.away
+                        text: "Reconnect"
+                        icon.name: "view-refresh"
+                        onClicked: {
+                            page.problem = ""
+                            Backend.reconnectMachine(card.name)
+                        }
+                    }
+
+                    QQC2.Button {
+                        Layout.alignment: Qt.AlignTop
+                        text: card.machine.testing ? "Testing…" : "Test"
+                        icon.name: "system-run"
+                        enabled: !card.machine.testing
+                        onClicked: {
+                            page.problem = ""
+                            Backend.testMachine(card.name)
+                        }
+                    }
+
+                    QQC2.ToolButton {
+                        Layout.alignment: Qt.AlignTop
+                        icon.name: "overflow-menu"
+                        text: "More"
+                        display: QQC2.AbstractButton.IconOnly
+                        onClicked: more.popup()
+
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered && !more.visible
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                        QQC2.Menu {
+                            id: more
+
+                            QQC2.MenuItem {
+                                text: "Edit"
+                                icon.name: "document-edit"
+                                onTriggered: {
+                                    card.editing = true
+                                    nameField.takeFocus()
+                                }
+                            }
+
+                            QQC2.MenuItem {
+                                // Not while projects are on it.
+                                text: enabled ? "Remove" : "Remove (used by " + card.machine.projects.join(", ") + ")"
+                                icon.name: "edit-delete"
+                                enabled: card.machine.projects.length === 0
+                                onTriggered: removeMachine.ask(card.name)
+                            }
+                        }
+                    }
+                }
+            }
+
             NameField {
                 id: nameField
 
+                visible: card.editing
                 label: "Name"
                 value: card.name
-                onEditingFinished: card.save()
+                onAccepted: card.save()
             }
 
             NameField {
                 id: sshField
 
+                visible: card.editing
                 label: "ssh destination"
                 value: card.ssh
-                onEditingFinished: card.save()
+                onAccepted: card.save()
             }
 
             NameField {
                 id: dataField
 
+                visible: card.editing
                 label: "Data on it"
                 placeholderText: "default"
                 value: card.dataName
-                onEditingFinished: card.save()
+                onAccepted: card.save()
             }
 
-            FormCard.FormDelegateSeparator {}
+            FormCard.AbstractFormDelegate {
+                visible: card.editing
+                background: null
+                focusPolicy: Qt.NoFocus
 
-            FormCard.FormTextDelegate {
-                icon.name: card.machine.connected ? "network-connect" : "network-disconnect"
-                text: card.stateLine
-                textItem.textFormat: Text.PlainText
-                textItem.wrapMode: Text.Wrap
-                description: [card.jobs, card.lingering].filter(line => line !== "").join("\n")
-                descriptionItem.textFormat: Text.PlainText
-                trailing: QQC2.Button {
-                    visible: card.away
-                    text: "Reconnect"
-                    icon.name: "view-refresh"
-                    onClicked: {
-                        page.problem = ""
-                        Backend.reconnectMachine(card.name)
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    QQC2.Button {
+                        text: "Cancel"
+                        icon.name: "dialog-cancel"
+                        onClicked: card.cancel()
+                    }
+
+                    QQC2.Button {
+                        text: "Save"
+                        icon.name: "document-save"
+                        enabled: nameField.value.trim() !== "" && sshField.value.trim() !== ""
+                        onClicked: card.save()
                     }
                 }
             }
@@ -202,20 +338,11 @@ FormCard.FormCardPage {
                 onClicked: acceptMachine.ask(card.name)
             }
 
-            FormCard.FormDelegateSeparator {}
-
-            FormCard.FormButtonDelegate {
-                icon.name: "system-run"
-                text: card.machine.testing ? "Testing…" : "Test"
-                trailingLogo.visible: false
-                enabled: !card.machine.testing
-                onClicked: {
-                    page.problem = ""
-                    Backend.testMachine(card.name)
-                }
+            // What the last Test found, or why it couldn't ask.
+            FormCard.FormDelegateSeparator {
+                visible: card.machine.test !== null
             }
 
-            // What the last Test found, or why it couldn't ask.
             FormCard.AbstractFormDelegate {
                 visible: card.machine.test !== null
                 background: null
@@ -228,23 +355,27 @@ FormCard.FormCardPage {
                     color: card.machine.test !== null && card.machine.test.problem !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                 }
             }
+        }
+    }
 
-            FormCard.FormDelegateSeparator {}
+    FormCard.FormCard {
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        visible: !page.addOpen
 
-            FormCard.FormButtonDelegate {
-                icon.name: "edit-delete"
-                text: "Remove this machine"
-                trailingLogo.visible: false
-                enabled: card.machine.projects.length === 0
-                description: enabled ? "" : "Used by " + card.machine.projects.join(", ") + ". Remove those projects first."
-                descriptionItem.textFormat: Text.PlainText
-                onClicked: removeMachine.ask(card.name)
+        FormCard.FormButtonDelegate {
+            icon.name: "list-add"
+            text: "Add machine…"
+            trailingLogo.visible: false
+            onClicked: {
+                page.addOpen = true
+                newName.takeFocus()
             }
         }
     }
 
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing
+        visible: page.addOpen
 
         NameField {
             id: newName
@@ -268,14 +399,30 @@ FormCard.FormCardPage {
             onAccepted: page.addMachine()
         }
 
-        FormCard.FormDelegateSeparator {}
+        FormCard.AbstractFormDelegate {
+            background: null
+            focusPolicy: Qt.NoFocus
 
-        FormCard.FormButtonDelegate {
-            icon.name: "list-add"
-            text: "Add machine"
-            trailingLogo.visible: false
-            enabled: newName.value.trim() !== "" && newSsh.value.trim() !== ""
-            onClicked: page.addMachine()
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                QQC2.Button {
+                    text: "Cancel"
+                    icon.name: "dialog-cancel"
+                    onClicked: page.closeAdding()
+                }
+
+                QQC2.Button {
+                    text: "Add"
+                    icon.name: "list-add"
+                    enabled: newName.value.trim() !== "" && newSsh.value.trim() !== ""
+                    onClicked: page.addMachine()
+                }
+            }
         }
     }
 
