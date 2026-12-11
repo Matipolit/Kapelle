@@ -190,6 +190,10 @@ Kirigami.ScrollablePage {
                     readonly property int tickedHere: choosable.filter(chat => page.ticked[chat.id]).length
 
                     width: ListView.view.width
+                    // A list to scan: as high as what is in it and a little
+                    // around it, not the two grid units of the delegate.
+                    implicitHeight: implicitContentHeight + topPadding + bottomPadding
+                    verticalPadding: Kirigami.Units.smallSpacing
                     highlighted: false
                     onClicked: page.toggleFold(group.title)
 
@@ -203,8 +207,11 @@ Kirigami.ScrollablePage {
                         }
 
                         QQC2.CheckBox {
-                            // Set from the ticks, never by its own clicking.
-                            checkable: false
+                            // Set from the ticks, never by its own clicking:
+                            // a click leaves it as it is, and ticks the chats.
+                            // (Not `checkable: false`: the style draws no box
+                            // for one that can't be checked.)
+                            nextCheckState: () => checkState
                             tristate: true
                             enabled: !page.importing && groupRow.choosable.length > 0
                             checkState: groupRow.tickedHere === 0 ? Qt.Unchecked : groupRow.tickedHere === groupRow.choosable.length ? Qt.Checked : Qt.PartiallyChecked
@@ -254,6 +261,8 @@ Kirigami.ScrollablePage {
                     readonly property bool isTicked: !chat.imported && page.ticked[chat.id] === true
 
                     width: ListView.view.width
+                    implicitHeight: implicitContentHeight + topPadding + bottomPadding
+                    verticalPadding: Kirigami.Units.smallSpacing
                     leftPadding: Kirigami.Units.gridUnit * 1.5
                     highlighted: false
                     enabled: !chat.imported && !page.importing
@@ -263,7 +272,8 @@ Kirigami.ScrollablePage {
                         spacing: Kirigami.Units.smallSpacing
 
                         QQC2.CheckBox {
-                            checkable: false
+                            // As the project's: the ticks set it.
+                            nextCheckState: () => checkState
                             checked: chatRow.isTicked
                             onClicked: page.tick([chatRow.chat], !chatRow.isTicked)
                         }
@@ -296,21 +306,14 @@ Kirigami.ScrollablePage {
                             color: Kirigami.Theme.disabledTextColor
                         }
 
+                        // How long the chat is, with what the number counts.
                         QQC2.Label {
                             textFormat: Text.PlainText
-                            Layout.minimumWidth: Kirigami.Units.gridUnit * 2
+                            Layout.minimumWidth: Kirigami.Units.gridUnit * 4.5
                             horizontalAlignment: Text.AlignRight
-                            text: chatRow.chat.items
+                            text: chatRow.chat.items === 1 ? "1 item" : chatRow.chat.items + " items"
                             color: Kirigami.Theme.disabledTextColor
                             font.features: { "tnum": 1 }
-
-                            QQC2.ToolTip.text: chatRow.chat.items === 1 ? "1 item" : chatRow.chat.items + " items"
-                            QQC2.ToolTip.visible: itemsHover.hovered
-                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-
-                            HoverHandler {
-                                id: itemsHover
-                            }
                         }
                     }
                 }
