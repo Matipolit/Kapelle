@@ -59,6 +59,7 @@ FormCard.FormCardPage {
 
                     QQC2.TextField {
                         Layout.fillWidth: true
+                        cursorDelegate: TextCursor {}
                         text: row.modelData.name
                         onEditingFinished: {
                             if (text.trim() !== "" && text !== row.modelData.name)
@@ -113,6 +114,7 @@ FormCard.FormCardPage {
                     id: newProfile
 
                     Layout.fillWidth: true
+                    cursorDelegate: TextCursor {}
                     placeholderText: "New profile"
                     onAccepted: page.addProfile()
                 }

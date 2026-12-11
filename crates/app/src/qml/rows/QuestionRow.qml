@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import kapelle
+import ".."
 
 // The agent asks the user something: each question with its choices as
 // buttons and room for another answer. Once answered it shows the answers.
@@ -156,6 +157,7 @@ ChatRow {
 
                     QQC2.TextField {
                         Layout.fillWidth: true
+                        cursorDelegate: TextCursor {}
                         visible: row.pending
                         placeholderText: "Something else…"
                         onTextEdited: {
