@@ -1,6 +1,6 @@
 //! Working, active, settled; and messages that wait their turn.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

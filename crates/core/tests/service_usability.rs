@@ -2,7 +2,7 @@
 //! begin, how full the context is, what runs in the background, the
 //! commands on offer, images, project colours and the text size.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kapelle_core::model::{Id, ItemBody, PROJECT_COLORS, ThreadState, ToolKind};

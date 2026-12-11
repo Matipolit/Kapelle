@@ -2,9 +2,9 @@
 //! a streamed reply, a generated title. Costs about a cent on Haiku, so it
 //! only runs when asked:
 //!
-//!   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored
+//!   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live:: -- --ignored
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 
@@ -64,7 +64,7 @@ fn a_real_turn_on_haiku() {
 /// `$KAPELLE_CODEX` set, that program runs in `codex`'s place (a wrapper that records the
 /// traffic, say).
 ///
-///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live a_real_codex_turn -- --ignored --nocapture
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::a_real_codex_turn -- --ignored --nocapture
 #[test]
 #[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
 fn a_real_codex_turn() {
@@ -123,7 +123,7 @@ fn a_real_codex_turn() {
 /// --mcp-bridge`, as the harness names it; any Kapelle with the bridge carries the lines), calls
 /// a task tool without the user being asked, and reads its answer. Costs about a cent on Haiku.
 ///
-///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live claude_calls_agents -- --ignored --nocapture
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::claude_calls_agents -- --ignored --nocapture
 #[test]
 #[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
 fn claude_calls_agents() {
@@ -197,7 +197,7 @@ impl log::Log for CodexLines {
 /// really sends for them. If the thread is still at work after five minutes, its last view and
 /// the background work it was said to have are printed. Costs a few cents.
 ///
-///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live codex_runs_a_subagent -- --ignored --nocapture
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::codex_runs_a_subagent -- --ignored --nocapture
 #[test]
 #[ignore = "runs the real codex; set KAPELLE_LIVE=1"]
 fn codex_runs_a_subagent() {

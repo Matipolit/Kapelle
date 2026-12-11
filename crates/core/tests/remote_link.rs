@@ -1,7 +1,7 @@
 //! The laptop's link to the PC's service: calls that wait across lost connections, output that
 //! resumes where it was, reconnects that back off, and PCs it refuses.
 
-mod remote_common;
+use crate::remote_common;
 
 use std::future::Future;
 use std::io;

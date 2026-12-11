@@ -3,7 +3,7 @@
 //! against Claude Code 2.1.332's own (`tests/corpus/claude-2.1.332/bash.json`), with the texts the
 //! plan's rulings adapt.
 
-mod remote_common;
+use crate::remote_common;
 
 use std::fs;
 use std::future::Future;

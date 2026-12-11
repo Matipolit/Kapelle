@@ -1,6 +1,6 @@
 //! Files read for the reader, through the service.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kapelle_core::model::Id;

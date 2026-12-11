@@ -1,7 +1,7 @@
 //! How long an agent's process lives, and what happens when it stops,
 //! is stopped, loses its conversation or dies.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

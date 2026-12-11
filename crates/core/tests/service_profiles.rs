@@ -1,7 +1,7 @@
 //! Profiles: groups of projects, kept in the config, a project's profile in
 //! its record.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kapelle_core::config::Config;

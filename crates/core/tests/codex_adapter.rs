@@ -1,6 +1,6 @@
 //! The Codex adapter's sessions against the fake `codex`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! Antigravity against the real `agy`: `cargo test --test antigravity_live -- --ignored`.
+//! Antigravity against the real `agy`: `cargo test -p kapelle-core --test integration live_antigravity:: -- --ignored`.
 
 use kapelle_core::agent::antigravity::AntigravityAdapter;
 use kapelle_core::agent::{Adapter, AgentEvent, SessionCommand, SessionSpec};

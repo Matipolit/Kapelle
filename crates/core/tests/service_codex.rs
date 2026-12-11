@@ -1,7 +1,7 @@
 //! Codex threads through the whole service, on the fake `codex` beside the fake `claude`.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::path::Path;
 
