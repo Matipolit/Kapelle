@@ -2,7 +2,7 @@
 //! the bridge (this build's `kapelle --mcp-bridge`; the core crate's tests have no Kapelle to name),
 //! calls a task tool, and reads its answer. One short turn, so it only runs when asked:
 //!
-//!   KAPELLE_LIVE=1 cargo test -p kapelle --test antigravity_live -- --ignored --nocapture
+//!   KAPELLE_LIVE=1 cargo test -p kapelle --test integration antigravity_live:: -- --ignored --nocapture
 //!
 //! `RUST_LOG=kapelle_core::agent::antigravity=debug` shows each tool call's name, kind and status and
 //! each permission it asks for. What a run on agy 1.5.23 showed: given `mcpServers` on
