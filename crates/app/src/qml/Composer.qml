@@ -420,6 +420,7 @@ ColumnLayout {
         QQC2.TextArea {
             id: area
 
+            cursorDelegate: TextCursor {}
             placeholderText: "Write in Markdown (/ for commands)"
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
