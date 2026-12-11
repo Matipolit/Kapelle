@@ -12,6 +12,9 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// Rich text: `p h1…h6 ul ol li blockquote pre code b i s a br table tr th td`.
+    /// What depends on the theme or the text's size is left to the view
+    /// (`TextRow.qml`): a table's border colour, a quote's bar, the size
+    /// of `code`.
     Text { html: String },
     /// `lang` is the fence's language, lower-cased; empty when it has none.
     Code { lang: String, text: String },
@@ -344,7 +347,12 @@ impl Writer {
             Event::SoftBreak => self.html.push('\n'),
             Event::HardBreak => self.html.push_str("<br>"),
             Event::Rule => self.html.push_str("<hr>"),
-            Event::TaskListMarker(done) => self.html.push_str(if done { "☑ " } else { "☐ " }),
+            // The box takes the bullet's place: Qt draws one for an item of
+            // this class. A box written after the bullet would be a second mark.
+            Event::TaskListMarker(done) => match self.html.rfind("<li>") {
+                Some(at) => self.html.replace_range(at..at + 4, if done { "<li class=\"checked\">" } else { "<li class=\"unchecked\">" }),
+                None => self.html.push_str(if done { "☑ " } else { "☐ " }),
+            },
             Event::FootnoteReference(name) => {
                 self.html.push('[');
                 escape(&name, &mut self.html);
@@ -487,7 +495,7 @@ mod tests {
         let html = text_of(&blocks("| a | b |\n|---|---|\n| 1 | ~~2~~ |\n\n- [x] done\n- [ ] open"));
         assert!(html.contains("<table") && html.contains("<th>a</th>") && html.contains("<s>2</s>"), "{html}");
         assert!(html.contains("<td>1</td>"), "{html}");
-        assert!(html.contains("☑ done") && html.contains("☐ open"), "{html}");
+        assert!(html.contains("<li class=\"checked\">done</li><li class=\"unchecked\">open</li>"), "{html}");
     }
 
     #[test]
