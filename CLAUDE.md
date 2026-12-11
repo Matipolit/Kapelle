@@ -44,10 +44,11 @@ for two days (`--dry-run` says how much would go). Never `cargo clean`.
 
 ## Tests
 
-kapelle-core's integration tests are one binary (`autotests = false`):
-each file of `crates/core/tests/` is a module of `tests/main.rs`, and a
-new file must be added there (a test fails until it is). Run one file's
-tests with `cargo test -p kapelle-core --test integration <file>::`.
+Each crate's integration tests are one binary (`autotests = false`):
+each file of `crates/core/tests/` and of `crates/app/tests/` is a module
+of that folder's `main.rs`, and a new file must be added there (a test
+fails until it is). Run one file's tests with
+`cargo test -p <kapelle-core|kapelle> --test integration <file>::`.
 
 ## Formatting
 
