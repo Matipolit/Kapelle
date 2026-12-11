@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.5 — 2026-12-11
+
+- Antigravity works again in projects on another machine with agy 1.5.26
+  and later, which otherwise calls MCP tools through a tool of its own that
+  the stand-in's hook refuses: the `kapelle` tools are given to it eager.
+
 ## 0.7.4 — 2026-12-11
 
 - A job or a task that ends while the agent works is told of after its
