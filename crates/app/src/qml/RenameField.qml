@@ -6,6 +6,8 @@ import QtQuick.Controls as QQC2
 QQC2.TextField {
     id: field
 
+    cursorDelegate: TextCursor {}
+
     // The title as it is.
     property string was: ""
 

@@ -38,6 +38,7 @@ FormCard.AbstractFormDelegate {
             id: field
 
             Layout.fillWidth: true
+            cursorDelegate: TextCursor {}
             onEditingFinished: nameField.editingFinished()
             onAccepted: nameField.accepted()
         }
