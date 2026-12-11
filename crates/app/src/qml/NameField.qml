@@ -16,6 +16,11 @@ FormCard.AbstractFormDelegate {
     signal editingFinished
     signal accepted
 
+    // The cursor into the field.
+    function takeFocus() {
+        field.forceActiveFocus()
+    }
+
     background: null
     focusPolicy: Qt.NoFocus
 
