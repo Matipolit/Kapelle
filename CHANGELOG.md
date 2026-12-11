@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.8 — 2026-12-11
+
+- The text cursor blinks on and off instead of fading, and stays lit after
+  ten seconds without typing: a focused field drew the whole window 100
+  times a second, now twice a second, and not at all at rest.
+
 ## 0.7.7 — 2026-12-11
 
 - The settings by category (General, Chats, Profiles, Machines), listed
