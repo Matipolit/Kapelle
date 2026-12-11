@@ -1,6 +1,6 @@
 //! Images pasted into a message: kept with it, and sent to the agent.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

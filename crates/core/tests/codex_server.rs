@@ -1,6 +1,6 @@
 //! The shared Codex app-server against the fake `codex`.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

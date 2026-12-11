@@ -1,6 +1,6 @@
 //! Answering an agent in the chat, a thread's options, and its title.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

@@ -1,7 +1,7 @@
 //! The agent compacting its conversation: the thread says so while it runs
 //! and how it went, and the context it fills shrinks at once.
 
-mod common;
+use crate::common;
 
 use common::*;
 use kapelle_core::model::{Id, Item, ItemBody, ThreadState};

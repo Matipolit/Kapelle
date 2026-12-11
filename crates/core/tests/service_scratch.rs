@@ -1,6 +1,6 @@
 //! Scratch chats: chats with no project, each in a folder of its own.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

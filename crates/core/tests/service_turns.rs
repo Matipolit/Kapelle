@@ -1,6 +1,6 @@
 //! Projects, threads and one turn end to end, on the fake `claude`.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

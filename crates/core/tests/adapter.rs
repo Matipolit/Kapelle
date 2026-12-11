@@ -1,6 +1,6 @@
 //! The Claude adapter against the fake `claude`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
