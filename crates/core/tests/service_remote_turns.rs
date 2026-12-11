@@ -1,8 +1,8 @@
 //! Claude Code for a project on another machine: started in a stand-in folder with the `kapelle`
 //! tools, once the PC has said what the project's instructions are.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -6,7 +6,7 @@
 #    sent, so nothing is billed).
 #
 # For the rest (a real turn, a few cents on Haiku):
-#   KAPELLE_LIVE=1 cargo test -p kapelle-core --test live -- --ignored
+#   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live:: -- --ignored
 # and tools/probe_claude.py for the behaviours behind the recorded fixtures.
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=$(claude --version 2>/dev/null) || { echo "claude isn't on PATH" >&2; exit 1; }

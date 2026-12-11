@@ -3,8 +3,8 @@
 //! jobs. The agent is the fake Claude (`scenarios/pc_jobs.json`): its first turn waits for an
 //! approval the test gives, so the test makes the agent's tool calls itself, through the MCP socket.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

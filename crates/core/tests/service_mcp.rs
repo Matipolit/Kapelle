@@ -1,8 +1,8 @@
 //! The `kapelle` MCP server in the laptop's service: a connection shows a session's token first,
 //! then speaks JSON-RPC a line at a time; `tools/call` is run on the thread's machine.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::io::{BufRead, ErrorKind, Write};
 use std::time::{Duration, Instant};

@@ -1,7 +1,7 @@
 //! The relay ssh starts: it reaches the PC's service, starting it if it isn't running, and passes
 //! bytes through until either side ends.
 
-mod remote_common;
+use crate::remote_common;
 
 use std::cell::Cell;
 use std::future::Future;

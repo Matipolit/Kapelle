@@ -1,0 +1,56 @@
+//! Every integration test of kapelle-core, in one binary: each file of
+//! tests/ is a module of it. One binary instead of one a file, each with the
+//! whole of kapelle-core linked in, keeps a build of the tests about 170 MB
+//! instead of about 5 GB, and links once.
+//!
+//!   cargo test -p kapelle-core --test integration service_turns::
+//!
+//! runs one file's tests (a filter is a part of the test's name, which
+//! begins with its file's).
+
+mod common;
+mod remote_common;
+
+mod adapter;
+mod codex_adapter;
+mod codex_server;
+mod live;
+mod live_antigravity;
+mod remote_jobs;
+mod remote_link;
+mod remote_relay;
+mod remote_service;
+mod remote_tools;
+mod service_codex;
+mod service_codex_pc;
+mod service_compaction;
+mod service_files;
+mod service_import;
+mod service_lifetime;
+mod service_machines;
+mod service_mcp;
+mod service_pasted;
+mod service_profiles;
+mod service_queue;
+mod service_remote_jobs;
+mod service_remote_turns;
+mod service_requests;
+mod service_scratch;
+mod service_tasks;
+mod service_turns;
+mod service_usability;
+mod tools_files;
+mod tools_search;
+
+/// With autotests off, a file put in tests/ is built only as a module here.
+#[test]
+fn every_file_of_tests_is_a_module() {
+    let main = include_str!("main.rs");
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        if path.extension().is_some_and(|ext| ext == "rs") && name != "main" {
+            assert!(main.contains(&format!("\nmod {name};\n")), "tests/{name}.rs isn't a module of tests/main.rs");
+        }
+    }
+}

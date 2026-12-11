@@ -3,8 +3,8 @@
 //! fake Codex can't call MCP tools, so the calls are made here, with the thread's token, while its
 //! session lives.
 
-mod common;
-mod remote_common;
+use crate::common;
+use crate::remote_common;
 
 use std::path::{Path, PathBuf};
 
