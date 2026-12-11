@@ -167,8 +167,10 @@ ColumnLayout {
                 onClicked: Backend.unsettle(root.session.threadId)
             }
 
+            // Only where the composer, which has it beside Send, isn't
+            // there: a thread that is read and not written to.
             QQC2.ToolButton {
-                visible: root.session.threadState === "working"
+                visible: root.session.threadState === "working" && (root.session.threadReadOnly || root.session.subagentReadOnly)
                 icon.name: "media-playback-stop"
                 text: "Stop"
                 onClicked: Backend.stop()
@@ -329,19 +331,43 @@ ColumnLayout {
             visible: list.count === 0
             icon.name: root.session.threadId === "" ? "dialog-messages" : "document-edit"
             text: root.session.threadId === "" ? "No thread open" : root.session.threadIsNew ? "A new thread" : root.session.threadTitle
-            explanation: root.session.threadId === "" ? "Pick a thread on the left, or start one with a project's +." : root.session.threadIsNew ? "It starts with your first message." : ""
+            explanation: root.session.threadId === "" ? "Pick a thread on the left, or start one: a project's + for a thread there, “New scratch chat” for one in no project." : root.session.threadIsNew ? "It starts with your first message." : ""
+        }
+
+        // Under the button below: the rows fade into the page there, so it
+        // sits on the page and not on a line of text.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            // Not over the scroll bar.
+            anchors.rightMargin: list.QQC2.ScrollBar.vertical.width
+            height: newest.height + Kirigami.Units.largeSpacing * 4
+            visible: newest.visible
+            gradient: Gradient {
+                GradientStop {
+                    position: 0
+                    color: Qt.alpha(Kirigami.Theme.backgroundColor, 0)
+                }
+                GradientStop {
+                    position: 0.8
+                    color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.9)
+                }
+            }
         }
 
         // Back to the newest message, once the view is half a screen or
         // more above it. (The list is laid out from the bottom up: its
-        // content ends at originY + contentHeight.)
+        // content ends at originY + contentHeight.) In the middle: the
+        // rows' own marks and buttons are at their ends.
         QQC2.RoundButton {
+            id: newest
+
             readonly property real above: list.originY + list.contentHeight + list.bottomMargin - (list.contentY + list.height)
 
-            anchors.right: parent.right
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.rightMargin: Kirigami.Units.gridUnit * 1.5
-            anchors.bottomMargin: Kirigami.Units.largeSpacing * 2
+            anchors.bottomMargin: Kirigami.Units.largeSpacing
             visible: list.visible && above > list.height / 2
             icon.name: "go-down"
             Accessible.name: "Go to the newest message"

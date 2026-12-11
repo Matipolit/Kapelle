@@ -67,13 +67,18 @@ RowLayout {
         models.popup(modelButton, 0, -models.height)
     }
 
+    // Short of room (a narrow window): the provider and the permission mode
+    // are their icons only, and the model's name is cut before the rest is.
+    property bool compact: false
+
     spacing: Kirigami.Units.smallSpacing
     visible: choice !== null && choice !== undefined
 
     // Provider picker (first step): logo + provider name.
-    QQC2.ToolButton {
+    PickerButton {
         id: providerButton
 
+        compact: root.compact
         text: root.provider ? root.provider.name : (root.choice ? root.choice.provider : "")
         icon.source: root.choice ? root.providerIcon(root.choice.provider) : ""
         icon.color: "transparent"
@@ -104,10 +109,14 @@ RowLayout {
         }
     }
 
-    // Model picker (second step): only the selected provider's models.
-    QQC2.ToolButton {
+    // Model picker (second step): only the selected provider's models. The
+    // longest of the names here, so the one that gives way.
+    PickerButton {
         id: modelButton
 
+        Layout.fillWidth: true
+        Layout.maximumWidth: implicitWidth
+        Layout.minimumWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 4)
         text: root.model ? root.model.name : (root.choice ? root.choice.model : "")
         onClicked: models.popup(this, 0, -models.height)
 
@@ -142,7 +151,7 @@ RowLayout {
     Repeater {
         model: root.model ? root.model.options : []
 
-        QQC2.ToolButton {
+        PickerButton {
             id: optionButton
 
             required property var modelData
@@ -173,7 +182,8 @@ RowLayout {
         }
     }
 
-    QQC2.ToolButton {
+    PickerButton {
+        compact: root.compact
         text: root.modeNames[root.session.permissionMode] ?? root.session.permissionMode
         icon.name: root.session.permissionMode === "fullAccess" ? "security-low" : "security-high"
         onClicked: modes.popup(this, 0, -modes.height)

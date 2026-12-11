@@ -25,6 +25,45 @@ ChatRow {
             Qt.openUrlExternally(link)
     }
 
+    // ---- What the block's HTML leaves to the view (`kapelle_core::markdown`)
+
+    FontMetrics {
+        id: metrics
+
+        font: row.textFont
+    }
+    // Every line as high as a line of plain text: one with `code` in it, or
+    // a letter from another font (an arrow, say), would be higher and the
+    // paragraph uneven. Not a heading's, which is larger.
+    readonly property int lineHeight: Math.ceil(metrics.lineSpacing)
+    // A table's lines, and a quote's bar: there, and quiet.
+    readonly property color ruleColor: Kirigami.ColorUtils.linearInterpolation(row.surface, Kirigami.Theme.textColor, 0.25)
+    // What the row lies on: the page, or the panel of the agent's work.
+    readonly property color surface: row.inPanel ? Kirigami.Theme.alternateBackgroundColor : Kirigami.Theme.backgroundColor
+    readonly property string codeOpen: "<code style=\"font-size:" + (row.rowPointSize * row.fixedScale).toFixed(2) + "pt\">"
+    // A quote is a bar down its left side. Qt's rich text has neither a
+    // border on one side nor a cell with a fill, only a table with one: so
+    // a table of the bar's colour, three pixels of it left showing by a
+    // table of the surface's colour inside it.
+    readonly property string quoteOpen: "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" bgcolor=\"" + ruleColor + "\"><tr><td style=\"padding-left:3px\">"
+        + "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" bgcolor=\"" + surface + "\"><tr><td style=\"padding-left:" + Kirigami.Units.largeSpacing + "px\">"
+    readonly property string quoteClose: "</td></tr></table></td></tr></table>"
+
+    function styled(html) {
+        let out = html
+        if (out.includes("<code>"))
+            out = out.replace(/<code>/g, codeOpen)
+        if (out.includes("<table "))
+            out = out.replace(/<table /g, "<table bordercolor=\"" + ruleColor + "\" ")
+        // A block that is a quote; one inside a list or another quote stays
+        // set in, as Qt has it: in a list the tables would be set in twice.
+        if (out.startsWith("<blockquote>") && out.endsWith("</blockquote>"))
+            out = quoteOpen + out.slice("<blockquote>".length, -"</blockquote>".length) + quoteClose
+        if (!/<h[1-6]>/.test(out))
+            out = "<div style=\"line-height:" + lineHeight + "px; -qt-line-height-type:fixed\">" + out + "</div>"
+        return out
+    }
+
     TextEdit {
         id: edit
 
@@ -33,7 +72,7 @@ ChatRow {
         selectByMouse: true
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.Wrap
-        text: row.text + (row.streaming ? cursor.mark : "")
+        text: row.styled(row.text) + (row.streaming ? cursor.mark : "")
         color: row.textColor
         selectionColor: Kirigami.Theme.highlightColor
         selectedTextColor: Kirigami.Theme.highlightedTextColor
