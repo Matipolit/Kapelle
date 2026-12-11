@@ -19,7 +19,7 @@ Item {
         function test_each_state() {
             const shown = {
                 "running": [true, ""],
-                "needs the user": [false, "dialog-question"],
+                "needs the user": [false, "question"],
                 "done": [false, "checkmark"],
                 "failed": [false, "dialog-error"],
                 "stopped": [false, "media-playback-stop"]

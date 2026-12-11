@@ -239,6 +239,9 @@ FormCard.FormCardPage {
             FormCard.FormButtonDelegate {
                 icon.name: "edit-delete"
                 text: "Remove this profile"
+                // It does something here; the arrow is for a row that
+                // leads to another page.
+                trailingLogo.visible: false
                 onClicked: removeProfile.ask(profileCard.modelData)
             }
         }
@@ -262,6 +265,7 @@ FormCard.FormCardPage {
 
             icon.name: "list-add"
             text: "Add profile"
+            trailingLogo.visible: false
             enabled: newProfile.value.trim() !== ""
             onClicked: {
                 if (newProfile.value.trim() === "")

@@ -22,6 +22,17 @@ ChatRow {
         const text = (typed[index] ?? "").trim()
         return text !== "" ? [text] : chosen[index] ?? []
     }
+    // A choice was clicked: taken, or given up; one of them unless the
+    // question takes several.
+    function choose(index, several, label) {
+        const now = Object.assign({}, chosen)
+        const had = now[index] ?? []
+        if (several)
+            now[index] = had.includes(label) ? had.filter(other => other !== label) : had.concat([label])
+        else
+            now[index] = had.includes(label) ? [] : [label]
+        chosen = now
+    }
     function complete() {
         for (let i = 0; i < questions.length; i++) {
             if (answerTo(i).length === 0)
@@ -50,6 +61,9 @@ ChatRow {
 
                     required property int index
                     required property var modelData
+
+                    // Whether the agent said what any of the choices means.
+                    readonly property bool described: (modelData.options ?? []).some(option => (option.description ?? "") !== "")
 
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
@@ -80,13 +94,14 @@ ChatRow {
                         color: row.status === "cancelled" ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
                     }
 
+                    // The choices side by side, where the agent only named them.
                     Flow {
                         Layout.fillWidth: true
-                        visible: row.pending
+                        visible: row.pending && !question.described
                         spacing: Kirigami.Units.smallSpacing
 
                         Repeater {
-                            model: question.modelData.options ?? []
+                            model: question.described ? [] : question.modelData.options ?? []
 
                             QQC2.Button {
                                 required property var modelData
@@ -94,32 +109,48 @@ ChatRow {
                                 text: modelData.label
                                 checkable: true
                                 checked: (row.chosen[question.index] ?? []).includes(modelData.label)
-                                onClicked: {
-                                    const now = Object.assign({}, row.chosen)
-                                    const had = now[question.index] ?? []
-                                    if (question.modelData.multiSelect)
-                                        now[question.index] = had.includes(modelData.label) ? had.filter(label => label !== modelData.label) : had.concat([modelData.label])
-                                    else
-                                        now[question.index] = had.includes(modelData.label) ? [] : [modelData.label]
-                                    row.chosen = now
-                                }
+                                onClicked: row.choose(question.index, question.modelData.multiSelect, modelData.label)
                             }
                         }
                     }
 
-                    // What each choice means, where the agent said.
+                    // One under the other, each with what it means, where
+                    // the agent said: the meaning is on the button it is of.
                     Repeater {
-                        model: row.pending ? (question.modelData.options ?? []).filter(option => (option.description ?? "") !== "") : []
+                        model: row.pending && question.described ? question.modelData.options ?? [] : []
 
-                        QQC2.Label {
+                        QQC2.Button {
+                            id: choice
+
                             required property var modelData
 
                             Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: modelData.label + ": " + modelData.description
-                            wrapMode: Text.Wrap
-                            color: Kirigami.Theme.disabledTextColor
-                            font: row.smallFont
+                            checkable: true
+                            checked: (row.chosen[question.index] ?? []).includes(modelData.label)
+                            Accessible.name: modelData.label
+                            Accessible.description: modelData.description ?? ""
+                            onClicked: row.choose(question.index, question.modelData.multiSelect, modelData.label)
+
+                            contentItem: ColumnLayout {
+                                spacing: 0
+
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: choice.modelData.label
+                                    wrapMode: Text.Wrap
+                                }
+
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    textFormat: Text.PlainText
+                                    text: choice.modelData.description ?? ""
+                                    wrapMode: Text.Wrap
+                                    color: Kirigami.Theme.disabledTextColor
+                                    font: row.smallFont
+                                }
+                            }
                         }
                     }
 

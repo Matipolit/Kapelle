@@ -274,14 +274,18 @@ Kirigami.Page {
         // Not in a QQC2.ScrollView: its wheel handling stalls on a fast
         // high-resolution wheel (see WheelScroller).
         QQC2.ScrollBar.vertical: VisibleScrollBar {}
-        QQC2.ScrollBar.horizontal: VisibleScrollBar {}
+        QQC2.ScrollBar.horizontal: VisibleScrollBar {
+            id: sideways
+        }
 
         WheelScroller {
             target: scroller
         }
 
         contentWidth: numbers.width + code.implicitWidth
-        contentHeight: code.implicitHeight
+        // Room under the last line for the bar that scrolls sideways, which
+        // would lie over it.
+        contentHeight: code.implicitHeight + (sideways.visible ? sideways.height : 0)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
@@ -306,7 +310,10 @@ Kirigami.Page {
             horizontalAlignment: Text.AlignRight
             textFormat: Text.PlainText
             text: Array.from({ length: count }, (_, n) => n + 1).join("\n")
+            // Quieter than a comment in the code, which the highlighting
+            // dims about as far as the theme's dimmed text.
             color: Kirigami.Theme.disabledTextColor
+            opacity: 0.6
             font: code.font
         }
 

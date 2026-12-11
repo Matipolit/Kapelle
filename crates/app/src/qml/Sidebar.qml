@@ -30,6 +30,15 @@ ColumnLayout {
         filter.selectAll()
     }
 
+    // A folder is picked for a new project; with other machines, the
+    // machine first.
+    function addProject() {
+        if (root.session.machines.length === 0)
+            folderDialog.open()
+        else
+            addMenu.open()
+    }
+
     function rename(rowId, kind, target, title) {
         root.renaming = ""
         if (kind === "project")
@@ -107,8 +116,11 @@ ColumnLayout {
                     color: Kirigami.Theme.neutralTextColor
                 }
 
+                // The plain mark, which takes the colour: `dialog-question`
+                // is a picture with colours of its own.
                 Kirigami.Icon {
-                    source: "dialog-question"
+                    source: "question"
+                    fallback: "dialog-question"
                     color: Kirigami.Theme.neutralTextColor
                     implicitWidth: Kirigami.Units.iconSizes.small
                     implicitHeight: Kirigami.Units.iconSizes.small
@@ -234,9 +246,30 @@ ColumnLayout {
                         required property bool scratch
                         required property string machine
                         required property bool away
+                        required property int index
+
+                        // Room above every project but the first, which sets
+                        // it off from the threads of the one before.
+                        readonly property real gap: index === 0 ? 0 : Kirigami.Units.smallSpacing
 
                         width: ListView.view.width
+                        topInset: Math.round(Kirigami.Units.smallSpacing / 2) + gap
+                        // Its button is the tallest thing in it: close around that.
+                        topPadding: topInset + Math.round(Kirigami.Units.smallSpacing / 2)
+                        bottomPadding: bottomInset + Math.round(Kirigami.Units.smallSpacing / 2)
                         onClicked: Backend.toggleFold(row_id)
+
+                        // A band of its own, always there: a heading over
+                        // its threads, which have none until pointed at.
+                        background: Rectangle {
+                            radius: Kirigami.Units.cornerRadius
+                            color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, projectRow.down ? 0.18 : projectRow.hovered ? 0.13 : 0.07)
+
+                            border {
+                                color: Kirigami.Theme.highlightColor
+                                width: projectRow.visualFocus || projectRow.activeFocus ? 1 : 0
+                            }
+                        }
 
                         contentItem: RowLayout {
                             spacing: Kirigami.Units.smallSpacing
@@ -341,6 +374,9 @@ ColumnLayout {
                         required property bool open
 
                         width: ListView.view.width
+                        // As close together as the threads it folds.
+                        implicitHeight: implicitContentHeight + topPadding + bottomPadding
+                        verticalPadding: Kirigami.Units.smallSpacing + 1
                         leftPadding: Kirigami.Units.gridUnit * 1.5
                         onClicked: Backend.toggleFold(row_id)
 
@@ -384,6 +420,10 @@ ColumnLayout {
                         readonly property bool working: kind === "working"
 
                         width: ListView.view.width
+                        // A list to scan: as high as its text and a little
+                        // around it, not the two grid units of the delegate.
+                        implicitHeight: implicitContentHeight + topPadding + bottomPadding
+                        verticalPadding: Kirigami.Units.smallSpacing + 1
                         leftPadding: kind === "working" ? Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit * (kind === "settled" ? 2.5 : 1.5)
                         highlighted: thread === root.session.threadId
                         text: title
@@ -436,10 +476,12 @@ ColumnLayout {
                                 onCancelled: root.renaming = ""
                             }
 
-                            // Waiting for an answer.
+                            // Waiting for an answer: in the colour the chat
+                            // says "Waiting for you" in.
                             Kirigami.Icon {
                                 visible: threadRow.needs_user
-                                source: "dialog-question"
+                                source: "question"
+                                fallback: "dialog-question"
                                 color: Kirigami.Theme.neutralTextColor
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: Kirigami.Units.iconSizes.small
@@ -488,10 +530,18 @@ ColumnLayout {
                 visible: !root.session.filtering && list.count === 0
                 text: "No projects yet"
                 explanation: "A project is a folder your agents work in."
+                // What the button at the foot does, where the eye is.
                 helpfulAction: Kirigami.Action {
+                    icon.name: "folder-new"
+                    text: "Add project"
+                    onTriggered: root.addProject()
+                }
+
+                QQC2.ToolButton {
+                    Layout.alignment: Qt.AlignHCenter
                     icon.name: "document-import"
                     text: "Import from T3 Code…"
-                    onTriggered: root.importRequested()
+                    onClicked: root.importRequested()
                 }
             }
         }
@@ -503,6 +553,8 @@ ColumnLayout {
         showClaude: root.session.showClaudeUsage
         showCodex: root.session.showCodexUsage
         showAntigravity: root.session.showAntigravityUsage
+        folded: root.session.foldedUsage
+        onFoldRequested: (provider, folded) => Backend.setUsageFolded(provider, folded)
     }
 
     Kirigami.Separator {
@@ -513,14 +565,13 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
 
-        // With other machines, it asks on which first.
         QQC2.ToolButton {
             id: addButton
 
             Layout.fillWidth: true
             icon.name: "folder-new"
             text: "Add project"
-            onClicked: root.session.machines.length === 0 ? folderDialog.open() : addMenu.open()
+            onClicked: root.addProject()
         }
 
         QQC2.ToolButton {

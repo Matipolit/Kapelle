@@ -551,6 +551,12 @@ ColumnLayout {
     // What the message goes with, and Send; none of it for a thread that
     // can't be sent to.
     RowLayout {
+        id: bar
+
+        // A narrow window: the row gives up what it can do without, so
+        // that Send stays in the window.
+        readonly property bool tight: root.width < Kirigami.Units.gridUnit * 36
+
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing
         Layout.rightMargin: Kirigami.Units.smallSpacing
@@ -562,6 +568,7 @@ ColumnLayout {
             id: picker
 
             session: root.session
+            compact: bar.tight
         }
 
         Item {
@@ -581,6 +588,8 @@ ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
 
             Rectangle {
+                // The numbers say it too.
+                visible: !bar.tight
                 implicitWidth: Kirigami.Units.gridUnit * 3
                 implicitHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
                 radius: height / 2

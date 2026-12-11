@@ -135,6 +135,10 @@ Kirigami.ScrollablePage {
             required property string modelData
 
             width: ListView.view.width
+            // A list to scan: as high as its text and a little around it,
+            // not the two grid units of the delegate.
+            implicitHeight: implicitContentHeight + topPadding + bottomPadding
+            verticalPadding: Kirigami.Units.smallSpacing + 1
             highlighted: false
             onClicked: page.open(modelData)
 
