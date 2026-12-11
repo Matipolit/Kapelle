@@ -166,16 +166,17 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    function openSettings() {
-        pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
+    // On the category `category` (an id of SettingsPage's), or the first.
+    function openSettings(category) {
+        const settings = pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { session: window.session })
+        if (category)
+            settings.show(category)
     }
     function openImport() {
         pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: window.session })
     }
-    // Over the settings, as from there.
     function openMachines() {
-        openSettings()
-        pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: window.session })
+        openSettings("machines")
     }
     // A project on the machine named `machine`, from the folders it lists.
     function openRemoteFolder(machine) {
@@ -256,7 +257,7 @@ Kirigami.ApplicationWindow {
         return at >= 0 && at + 1 < args.length ? args[at + 1] : ""
     }
     // `--settings`: the settings page is open from the start (for pictures);
-    // `--machines`: the other machines, over it; `--import-t3`: the import
+    // `--machines`: the settings on the other machines; `--import-t3`: the import
     // from T3 Code; `--add-on <name>`: adding a project on that machine.
     Component.onCompleted: {
         // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
