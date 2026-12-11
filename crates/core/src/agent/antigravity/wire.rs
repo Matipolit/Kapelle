@@ -49,9 +49,14 @@ pub fn open_params(spec: &SessionSpec) -> Value {
         prompt.push(TASKS_PROMPT.into());
     }
     // The `kapelle` server, started for this session alone: on a resume too, as each session start
-    // has a token of its own.
+    // has a token of its own. Its tools eager: since agy 1.5.26 an MCP server's tools are otherwise
+    // lazy, called through agy's own `call_mcp_tool` after `read_file` of their schemas, which the
+    // stand-in's hook denies, and which aren't named `mcp_kapelle_<tool>` as the rest here expects.
     let servers = match &spec.bridge {
-        Some(bridge) => json!([{ "name": SERVER, "command": bridge.program.to_string_lossy(), "args": bridge.args, "env": [] }]),
+        Some(bridge) => json!([{
+            "name": SERVER, "command": bridge.program.to_string_lossy(), "args": bridge.args, "env": [],
+            "_meta": { "antigravity": { "forceAllToolsEager": true } },
+        }]),
         None => json!([]),
     };
     let mut params = json!({
@@ -681,7 +686,7 @@ mod tests {
         assert_eq!(appended(&params), KAPELLE_PROMPT);
         let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
         let with = |resume| SessionSpec { bridge: Some(bridge.clone()), tasks: true, ..spec(resume) };
-        let server = json!([{ "name": "kapelle", "command": "/usr/bin/kapelle", "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"], "env": [] }]);
+        let server = json!([{ "name": "kapelle", "command": "/usr/bin/kapelle", "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"], "env": [], "_meta": { "antigravity": { "forceAllToolsEager": true } } }]);
         // On every opening: each session start has a token of its own.
         for resume in [None, Some("s-9")] {
             let params = open_params(&with(resume));
@@ -892,7 +897,7 @@ mod tests {
         let pc = SessionSpec { cwd: "/data/remote/p1".into(), remote: Some(remote), usage: Some(usage), bridge: Some(bridge), tasks: true, ..spec(None) };
         let params = open_params(&pc);
         assert_eq!(params["cwd"], "/data/remote/p1");
-        let server = json!([{ "name": "kapelle", "command": "/usr/bin/kapelle", "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"], "env": [] }]);
+        let server = json!([{ "name": "kapelle", "command": "/usr/bin/kapelle", "args": ["--mcp-bridge", "/run/mcp.sock", "tok-1"], "env": [], "_meta": { "antigravity": { "forceAllToolsEager": true } } }]);
         assert_eq!(params["mcpServers"], server);
         // Where it works, in the usage line's place: that file is on this computer, its tools there.
         assert_eq!(appended(&params), format!("{KAPELLE_PROMPT}\n\nYou are working on the machine `PC`.\n\n{TASKS_PROMPT}"));
