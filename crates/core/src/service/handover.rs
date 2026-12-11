@@ -35,7 +35,7 @@ pub(super) fn speaker(thread: &Thread, at: Ts) -> &str {
 /// `None` when nothing worth giving comes before it. `speaker` names the
 /// agent that spoke at a time.
 pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String) -> Option<String> {
-    let before = items.iter().rposition(|item| item.parent.is_none() && matches!(item.body, ItemBody::UserMessage { .. } | ItemBody::JobNote { .. }))?;
+    let before = items.iter().rposition(|item| item.parent.is_none() && matches!(item.body, ItemBody::UserMessage { .. } | ItemBody::JobNote { in_turn: false, .. }))?;
     // Blocks, oldest first: a message, a question, or a run of tool lines.
     let mut blocks: Vec<String> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn a_job_note_is_history_and_can_be_what_is_sent() {
-        let note = |text: &str| item(ItemBody::JobNote { title: "job `t` ended, exit 0, 1 s".into(), text: text.into() });
+        let note = |text: &str| item(ItemBody::JobNote { title: "job `t` ended, exit 0, 1 s".into(), text: text.into(), in_turn: false });
         let items = [user("a"), claude("started it"), note("Job `t` ended."), claude("done"), note("Job `u` ended.")];
         assert_eq!(entries(&of_claude(&items).unwrap()), "User: a\n\nClaude: started it\n\nKapelle: Job `t` ended.\n\nClaude: done");
     }

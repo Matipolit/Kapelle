@@ -364,8 +364,17 @@ pub enum ItemBody {
     /// (after its background work ended).
     TurnStart,
     /// Kapelle told the agent that jobs it started on another machine
-    /// ended: `title` for the row, `text` as the agent got it.
-    JobNote { title: String, text: String },
+    /// ended, or a task it handed off: `title` for the row, `text` as the
+    /// agent got it.
+    JobNote {
+        title: String,
+        text: String,
+        /// It came inside a turn, after one of the agent's tool calls, and
+        /// began none; written only when so. Older Kapelles take it for one
+        /// that began a turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_turn: bool,
+    },
 }
 
 impl ItemBody {
@@ -616,8 +625,18 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(&queued).unwrap(), serde_json::from_str::<serde_json::Value>(old).unwrap());
         let note = QueuedMessage { note: Some("2 jobs ended".into()), ..queued };
         assert_eq!(serde_json::to_value(&note).unwrap()["note"], "2 jobs ended");
-        let body = ItemBody::JobNote { title: "2 jobs ended".into(), text: "Job …".into() };
+        let body = ItemBody::JobNote { title: "2 jobs ended".into(), text: "Job …".into(), in_turn: false };
         assert_eq!(serde_json::to_value(&body).unwrap(), serde_json::json!({"kind": "jobNote", "title": "2 jobs ended", "text": "Job …"}));
+    }
+
+    #[test]
+    fn a_note_inside_a_turn_says_so_and_older_notes_began_one() {
+        let body = ItemBody::JobNote { title: "t".into(), text: "x".into(), in_turn: true };
+        let json = serde_json::json!({"kind": "jobNote", "title": "t", "text": "x", "inTurn": true});
+        assert_eq!(serde_json::to_value(&body).unwrap(), json);
+        assert_eq!(serde_json::from_value::<ItemBody>(json).unwrap(), body);
+        let old: ItemBody = serde_json::from_str(r#"{"kind": "jobNote", "title": "t", "text": "x"}"#).unwrap();
+        assert_eq!(old, ItemBody::JobNote { title: "t".into(), text: "x".into(), in_turn: false });
     }
 
     #[test]

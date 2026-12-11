@@ -383,7 +383,7 @@ impl Service {
             created_at: now,
             updated_at: now,
             body: match note {
-                Some(title) => ItemBody::JobNote { title: title.to_string(), text: text.to_string() },
+                Some(title) => ItemBody::JobNote { title: title.to_string(), text: text.to_string(), in_turn: false },
                 None => ItemBody::UserMessage { text: text.to_string() },
             },
         };
