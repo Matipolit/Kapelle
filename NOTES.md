@@ -849,7 +849,7 @@ exec ssh "$@"
 
 ```sh
 KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ssh/ssh \
-    cargo test -p kapelle --test remote_live -- --ignored --nocapture
+    cargo test -p kapelle --test integration remote_live:: -- --ignored --nocapture
 ```
 
 The test uses the PC's data `dev` and the wrapper only from its own
