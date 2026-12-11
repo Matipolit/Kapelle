@@ -195,6 +195,9 @@ FormCard.FormCardPage {
                 visible: card.machine.otherIdAnswered
                 icon.name: "computer"
                 text: "Use this computer"
+                // It does something here; the arrow is for a row that
+                // leads to another page.
+                trailingLogo.visible: false
                 description: "If it is the same PC with its Kapelle set up again: its projects are run on the computer that answers now."
                 onClicked: acceptMachine.ask(card.name)
             }
@@ -204,6 +207,7 @@ FormCard.FormCardPage {
             FormCard.FormButtonDelegate {
                 icon.name: "system-run"
                 text: card.machine.testing ? "Testing…" : "Test"
+                trailingLogo.visible: false
                 enabled: !card.machine.testing
                 onClicked: {
                     page.problem = ""
@@ -230,6 +234,7 @@ FormCard.FormCardPage {
             FormCard.FormButtonDelegate {
                 icon.name: "edit-delete"
                 text: "Remove this machine"
+                trailingLogo.visible: false
                 enabled: card.machine.projects.length === 0
                 description: enabled ? "" : "Used by " + card.machine.projects.join(", ") + ". Remove those projects first."
                 descriptionItem.textFormat: Text.PlainText
@@ -268,6 +273,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "list-add"
             text: "Add machine"
+            trailingLogo.visible: false
             enabled: newName.value.trim() !== "" && newSsh.value.trim() !== ""
             onClicked: page.addMachine()
         }

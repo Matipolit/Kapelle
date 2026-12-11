@@ -57,8 +57,11 @@ Item {
     readonly property font textFont: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: rowPointSize, italic: inPanel })
     readonly property font plainFont: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: rowPointSize })
     readonly property font smallFont: Qt.font({ family: Kirigami.Theme.defaultFont.family, pointSize: rowPointSize * 0.85 })
-    // The system's fixed-width font, for code and commands.
-    readonly property font fixedFont: Qt.font({ family: "monospace", pointSize: rowPointSize })
+    // The system's fixed-width font, for code and commands: a step smaller
+    // than the text beside it, as fixed-width letters are larger at one
+    // size, and a line with both would be higher than its neighbours.
+    readonly property real fixedScale: 0.9
+    readonly property font fixedFont: Qt.font({ family: "monospace", pointSize: rowPointSize * fixedScale })
     readonly property color textColor: inPanel ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
 
     width: ListView.view ? ListView.view.width : 0
@@ -85,12 +88,14 @@ Item {
     }
     implicitHeight: body.childrenRect.height + verticalPadding * 2 + (panelTop ? panelPadding : 0) + (panelBottom ? panelPadding : 0)
 
-    // The panel the agent's work sits on.
+    // The panel the agent's work sits on: as wide as the message's text
+    // and its framed blocks (code, a question), so a message has one left
+    // edge and one right edge.
     Rectangle {
         visible: row.inPanel
-        x: row.contentLeft - row.panelPadding
+        x: row.contentLeft
         y: row.panelTop ? Kirigami.Units.smallSpacing : 0
-        width: row.width - x - row.sideMargin + row.panelPadding
+        width: row.width - x - row.sideMargin
         height: row.height - y - (row.panelBottom ? Kirigami.Units.smallSpacing : 0)
         color: Kirigami.Theme.alternateBackgroundColor
         topLeftRadius: row.panelTop ? Kirigami.Units.cornerRadius : 0
@@ -116,8 +121,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: row.contentLeft + row.depth * Kirigami.Units.gridUnit * 1.5
-        anchors.rightMargin: row.sideMargin + (row.inPanel ? row.panelPadding / 2 : 0)
+        anchors.leftMargin: row.contentLeft + (row.inPanel ? row.panelPadding : 0) + row.depth * Kirigami.Units.gridUnit * 1.5
+        anchors.rightMargin: row.sideMargin + (row.inPanel ? row.panelPadding : 0)
         anchors.topMargin: row.verticalPadding + (row.panelTop ? row.panelPadding : 0)
         height: childrenRect.height
     }

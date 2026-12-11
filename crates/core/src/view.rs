@@ -934,8 +934,13 @@ impl ChatView {
         };
         let layout = self.layouts[group];
         // A subagent's question or approval under its row is asked full size.
+        // A note to the agent opens the way its work does, so it sits on a
+        // panel too: one of its own, with what it opens to.
+        let note = matches!(top.body, ItemBody::JobNote { .. });
         let in_panel: Vec<usize> = if layout.role == Role::Work {
             (0..rows.len()).filter(|n| !matches!(rows[*n].kind, RowKind::Speaker | RowKind::Turn | RowKind::Question | RowKind::Approval)).collect()
+        } else if note {
+            (0..rows.len()).filter(|n| matches!(rows[*n].kind, RowKind::JobNote | RowKind::Detail)).collect()
         } else {
             Vec::new()
         };
@@ -943,8 +948,8 @@ impl ChatView {
             row.stripe = stripe;
         }
         for (n, at) in in_panel.iter().enumerate() {
-            let top = layout.panel_start && n == 0;
-            let bottom = layout.panel_end && n + 1 == in_panel.len();
+            let top = (note || layout.panel_start) && n == 0;
+            let bottom = (note || layout.panel_end) && n + 1 == in_panel.len();
             rows[*at].panel = match (top, bottom) {
                 (true, true) => Panel::Only,
                 (true, false) => Panel::Top,
@@ -1300,6 +1305,9 @@ pub struct UiState {
     pub profile: Option<Id>,
     /// The thread each profile had open when another was shown.
     pub open_threads: BTreeMap<Id, Id>,
+    /// The providers whose limits are folded to one line in the usage
+    /// meter: `claude`, `codex`, `antigravity`.
+    pub folded_usage: BTreeSet<String>,
 }
 
 /// Whether `view` is another thread's task: it has no row of its own in the
@@ -1517,7 +1525,15 @@ mod tests {
         assert_eq!(state.folds.closed_projects, [a].into());
         assert!(!state.sidebar_hidden);
         assert_eq!(state.sidebar_width, None);
-        let state = UiState { sidebar_hidden: true, sidebar_width: Some(300), profile: Some(a), open_threads: [(a, Id::new())].into(), ..state };
+        assert!(state.folded_usage.is_empty());
+        let state = UiState {
+            sidebar_hidden: true,
+            sidebar_width: Some(300),
+            profile: Some(a),
+            open_threads: [(a, Id::new())].into(),
+            folded_usage: ["codex".to_owned()].into(),
+            ..state
+        };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains("\"closedProjects\""), "{text}");
         assert_eq!(serde_json::from_str::<UiState>(&text).unwrap(), state);
@@ -2323,10 +2339,13 @@ mod tests {
         let shown = |rows: &[ChatRow]| rows.iter().map(|row| (row.kind, row.title.clone(), row.text.clone(), row.openable, row.open)).collect::<Vec<_>>();
         let closed = (RowKind::JobNote, String::new(), "Kapelle · job `train` ended, exit 0, 3 s".to_owned(), true, false);
         assert_eq!(shown(&rows), [closed.clone()]);
+        // On a panel of its own, as the agent's work is, with what it opens to.
+        assert_eq!(panels(&rows), [(RowKind::JobNote, Panel::Only)]);
         apply(&mut rows, view.toggle(note.id));
         assert_eq!(rows, view.rows(), "after opening the note");
         let opened = (RowKind::JobNote, String::new(), closed.2.clone(), true, true);
         assert_eq!(shown(&rows), [opened, (RowKind::Detail, "What the agent was told".to_owned(), text.to_owned(), false, false)]);
+        assert_eq!(panels(&rows), [(RowKind::JobNote, Panel::Top), (RowKind::Detail, Panel::Bottom)]);
         assert_eq!(rows[1].item, note.id.to_string());
         apply(&mut rows, view.toggle(note.id));
         assert_eq!(rows, view.rows(), "after closing the note");
