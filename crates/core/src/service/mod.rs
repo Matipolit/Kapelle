@@ -218,6 +218,9 @@ pub(crate) enum Internal {
     McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<Result<(), String>> },
     /// A call held for the user went away: the held calls no one waits for any more are cancelled.
     McpLetGo,
+    /// The hook of the session with `token` asks, after a tool call of its agent's, for the notes
+    /// waiting for it: their text, to go into the turn, or `None`.
+    McpNotes { token: String, reply: oneshot::Sender<Option<String>> },
     /// A call of the task tool `name` by the session with `token`: the text it answers, or an
     /// error's.
     TaskTool { token: String, name: String, input: Value, reply: oneshot::Sender<Result<String, String>> },
@@ -286,6 +289,9 @@ pub(crate) struct Service {
     tools_listening: bool,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
     needs_told: HashSet<Id>,
+    /// The note of each task's end waiting in its parent's queue, by task: it goes if the parent
+    /// learns of the end by itself first. Not kept over a restart.
+    task_notes: HashMap<Id, Id>,
     /// The `kapelle` tool calls held until the user answers, by their approval's request.
     held: HashMap<String, remote_sessions::Held>,
     /// The rows of its running or waiting tasks each parent's strip was last sent with.
@@ -364,6 +370,7 @@ impl Service {
             usage_fetcher: config.usage,
             waits: Vec::new(),
             needs_told: HashSet::new(),
+            task_notes: HashMap::new(),
             held: HashMap::new(),
             tools_listening: false,
             task_strips: HashMap::new(),
@@ -502,6 +509,13 @@ impl Service {
             }
             Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
             Internal::McpLetGo => self.let_go_of_held(),
+            // A hook that went away (its time was up) leaves the notes in the queue.
+            Internal::McpNotes { token, reply } if !reply.is_closed() => {
+                if let Err(Some(_)) = reply.send(self.take_notes(&token)) {
+                    log::warn!("mcp: a hook went as its notes were taken; the agent wasn't told them");
+                }
+            }
+            Internal::McpNotes { .. } => {}
             Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
             Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),

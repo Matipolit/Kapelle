@@ -394,7 +394,7 @@ fn a_real_turn_on_a_pc_project() {
     live.message(thread, "Run `sleep 3; echo bg-done` in the background (run_in_background), then end your turn without waiting for it.");
     let noted = live.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::JobNote { .. })));
     let Event::ItemAdded { item: note } = noted else { unreachable!() };
-    let ItemBody::JobNote { title, text } = &note.body else { unreachable!() };
+    let ItemBody::JobNote { title, text, .. } = &note.body else { unreachable!() };
     eprintln!("note: {title}\n{text}");
     assert!(title.starts_with("job `") && title.contains("` ended, exit 0, "), "{title}");
     assert!(text.contains("bg-done") && text.contains("Read the rest with the JobOutput tool."), "{text}");

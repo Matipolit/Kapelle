@@ -85,6 +85,18 @@ pub fn usage_hook_mode(paths: &Paths) -> Result<(), String> {
     Ok(())
 }
 
+/// `--note-hook <socket> <token>`: Claude Code's hook input on stdin; on stdout, when any wait,
+/// the notes for the agent of the session with `token`, from the running Kapelle's socket. Always
+/// succeeds, so no tool call is held up by it.
+pub fn note_hook_mode(socket: &Path, token: &str) -> Result<(), String> {
+    let input = kapelle_core::usage::hook::read_input(std::io::stdin());
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return Ok(()) };
+    if let Some(notes) = runtime.block_on(mcp::note_hook(&input, socket, token)) {
+        println!("{notes}");
+    }
+    Ok(())
+}
+
 /// `--agy-hook`: Antigravity's `PreToolUse` input on stdin, the answer on stdout: in a stand-in,
 /// its own tools are denied and the `kapelle` ones go on. Always succeeds, and always answers.
 pub fn agy_hook_mode() -> Result<(), String> {

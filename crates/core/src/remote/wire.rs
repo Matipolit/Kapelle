@@ -250,7 +250,8 @@ pub struct ToolOutput {
     #[cbor(with = "id_opt")]
     pub job: Option<JobId>,
     /// A Bash call's job as it was when the call was answered: running (started in the
-    /// background, or moved there at its timeout), or ended.
+    /// background, or moved there at its timeout), or ended. A JobOutput or JobStop call's job
+    /// too, as it stood: the laptop learns from it that the agent knows the job ended.
     #[n(3)]
     pub job_info: Option<Box<JobInfo>>,
 }

@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::agent::{
     Adapter, AgentError, AgentEvent, Bridge, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TASKS_PROMPT, TextRequest, usage_line,
@@ -125,15 +125,26 @@ heredocs or Python one-liners, even where your other instructions allow them: Ka
 did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \
 building, running tests, git and the like.";
 
-/// `--settings` for the usage hook: after every tool call, and when a prompt is sent. Claude Code
-/// adds these to the user's own hooks.
-fn usage_settings(hook: &str) -> String {
-    let hook = json!({"type": "command", "command": hook, "timeout": 10});
-    json!({"hooks": {
-        "PostToolUse": [{"matcher": "*", "hooks": [hook.clone()]}],
-        "UserPromptSubmit": [{"hooks": [hook]}],
-    }})
-    .to_string()
+/// `--settings` for Kapelle's hooks, if it has any for the session: the usage hook after every tool
+/// call and when a prompt is sent; the note hook after every tool call, failed ones too, for a
+/// session with the `kapelle` server, whose agent can have jobs or tasks end while it works.
+/// Claude Code adds these to the user's own hooks.
+fn hook_settings(spec: &SessionSpec) -> Option<String> {
+    let command = |command: String| json!({"type": "command", "command": command, "timeout": 10});
+    let usage = spec.usage.as_ref().map(|usage| command(usage.hook.clone()));
+    let notes = spec.bridge.as_ref().map(|bridge| command(bridge.note_hook()));
+    let mut hooks = serde_json::Map::new();
+    let after_call: Vec<Value> = usage.iter().chain(&notes).cloned().collect();
+    if !after_call.is_empty() {
+        hooks.insert("PostToolUse".into(), json!([{"matcher": "*", "hooks": after_call}]));
+    }
+    if let Some(notes) = notes {
+        hooks.insert("PostToolUseFailure".into(), json!([{"matcher": "*", "hooks": [notes]}]));
+    }
+    if let Some(usage) = usage {
+        hooks.insert("UserPromptSubmit".into(), json!([{"hooks": [usage]}]));
+    }
+    (!hooks.is_empty()).then(|| json!({ "hooks": hooks }).to_string())
 }
 
 /// `--mcp-config` for the `kapelle` server. Claude Code adds it to the user's own servers.
@@ -144,8 +155,8 @@ fn mcp_config(bridge: &Bridge) -> String {
 
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
-    if let Some(usage) = &spec.usage {
-        args.extend(["--settings".into(), usage_settings(&usage.hook)]);
+    if let Some(settings) = hook_settings(spec) {
+        args.extend(["--settings".into(), settings]);
     }
     // Elsewhere, its file and shell tools are the `kapelle` ones: its own are left out.
     if let Some(remote) = &spec.remote {
@@ -528,6 +539,35 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     fn bridge() -> Bridge {
         Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/user/1000/kapelle/default/mcp.sock"), "t0k3n")
+    }
+
+    #[test]
+    fn a_session_with_the_bridge_gets_the_note_hook_after_every_call() {
+        let notes = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --note-hook '/run/user/1000/kapelle/default/mcp.sock' 't0k3n'", "timeout": 10});
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });
+        let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
+        assert_eq!(settings, serde_json::json!({"hooks": {
+            "PostToolUse": [{"matcher": "*", "hooks": [notes.clone()]}],
+            "PostToolUseFailure": [{"matcher": "*", "hooks": [notes.clone()]}],
+        }}));
+        // With the usage hook, in the same settings.
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), usage: Some(usage()), ..spec(None, false) });
+        let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
+        let usage = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --usage-hook", "timeout": 10});
+        assert_eq!(settings, serde_json::json!({"hooks": {
+            "PostToolUse": [{"matcher": "*", "hooks": [usage.clone(), notes.clone()]}],
+            "PostToolUseFailure": [{"matcher": "*", "hooks": [notes]}],
+            "UserPromptSubmit": [{"hooks": [usage]}],
+        }}));
+        assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+        // Without either, none.
+        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--settings"));
+    }
+
+    #[test]
+    fn the_note_hook_is_quoted_for_the_shell() {
+        let bridge = Bridge::new(Path::new("/opt/it's/kapelle"), Path::new("/run/a b/mcp.sock"), "t0k3n");
+        assert_eq!(bridge.note_hook(), r"'/opt/it'\''s/kapelle' --note-hook '/run/a b/mcp.sock' 't0k3n'");
     }
 
     #[test]
