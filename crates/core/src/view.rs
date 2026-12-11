@@ -1300,6 +1300,9 @@ pub struct UiState {
     pub profile: Option<Id>,
     /// The thread each profile had open when another was shown.
     pub open_threads: BTreeMap<Id, Id>,
+    /// The providers whose limits are folded to one line in the usage
+    /// meter: `claude`, `codex`, `antigravity`.
+    pub folded_usage: BTreeSet<String>,
 }
 
 /// Whether `view` is another thread's task: it has no row of its own in the
@@ -1517,7 +1520,15 @@ mod tests {
         assert_eq!(state.folds.closed_projects, [a].into());
         assert!(!state.sidebar_hidden);
         assert_eq!(state.sidebar_width, None);
-        let state = UiState { sidebar_hidden: true, sidebar_width: Some(300), profile: Some(a), open_threads: [(a, Id::new())].into(), ..state };
+        assert!(state.folded_usage.is_empty());
+        let state = UiState {
+            sidebar_hidden: true,
+            sidebar_width: Some(300),
+            profile: Some(a),
+            open_threads: [(a, Id::new())].into(),
+            folded_usage: ["codex".to_owned()].into(),
+            ..state
+        };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains("\"closedProjects\""), "{text}");
         assert_eq!(serde_json::from_str::<UiState>(&text).unwrap(), state);

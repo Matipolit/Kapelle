@@ -33,7 +33,8 @@ Item {
 
         anchors.fill: parent
         visible: !spinner.visible
-        source: mark.waiting ? "dialog-question" : mark.status === "failed" ? "dialog-error" : mark.status === "stopped" ? "media-playback-stop" : "checkmark"
+        source: mark.waiting ? "question" : mark.status === "failed" ? "dialog-error" : mark.status === "stopped" ? "media-playback-stop" : "checkmark"
+        fallback: mark.waiting ? "dialog-question" : "unknown"
         color: mark.waiting ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
     }
 }
