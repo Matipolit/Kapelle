@@ -1,337 +1,101 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
-import org.kde.kirigamiaddons.formcard as FormCard
+import org.kde.kirigamiaddons.delegates as Delegates
 import kapelle
 
-// The settings that have a screen so far: the chat's text size, who
-// writes a thread's title, and the profiles. Every change applies at once.
-// And the ways to the other machines and to importing T3 Code's chats.
-FormCard.FormCardPage {
+// The settings, by category: their list on the left and the one picked
+// beside it. In a window too narrow for both, the list alone, and a
+// category opens over it as a layer of its own.
+//
+// A category's page takes the session; `asking` says that it has a
+// question open, which Esc is then for.
+Kirigami.Page {
     id: page
 
     required property var session
+    // The category shown, by id.
+    property string category: "general"
 
-    readonly property var titleModel: session.titleModel
-    // Every model of every provider that is there.
-    readonly property var models: {
-        const list = []
-        for (const p of session.providers ?? []) {
-            if (!p.available)
-                continue
-            for (const m of p.models)
-                list.push({ text: p.name + " · " + m.name, provider: p.id, model: m.id })
-        }
-        return list
+    readonly property var categories: [
+        { id: "general", name: "General", icon: "configure", page: "GeneralSettings.qml" },
+        { id: "chats", name: "Chats", icon: "view-conversation-balloon", page: "ChatSettings.qml" },
+        { id: "profiles", name: "Profiles", icon: "system-users", page: "ProfileSettings.qml" },
+        { id: "machines", name: "Machines", icon: "computer", page: "MachinesPage.qml" }
+    ]
+    // The window's width, not the page's: that is 0 while the page is made.
+    readonly property bool narrow: (applicationWindow()?.width ?? 0) < Kirigami.Units.gridUnit * 34
+
+    // Shows the category `id`: beside the list, or over it in a narrow window.
+    function show(id) {
+        const at = categories.findIndex(category => category.id === id)
+        if (at < 0)
+            return
+        category = id
+        if (narrow)
+            applicationWindow().pageStack.layers.push(Qt.resolvedUrl(categories[at].page), { session: page.session })
     }
-    readonly property int current: models.findIndex(m => titleModel && m.provider === titleModel.provider && m.model === titleModel.model)
+    function load() {
+        const at = Math.max(0, categories.findIndex(category => category.id === page.category))
+        pane.setSource(Qt.resolvedUrl(categories[at].page), { session: page.session })
+    }
+    onCategoryChanged: load()
+    Component.onCompleted: load()
 
     title: "Settings"
+    padding: 0
 
-    // The box forgets its place when its list changes: put it back.
-    function showCurrent() {
-        picker.currentIndex = Math.max(0, current)
-    }
-    onCurrentChanged: Qt.callLater(showCurrent)
-    onModelsChanged: Qt.callLater(showCurrent)
-    // Plasma's activities, for tying a profile to: `[{id, name}]`, asked for
-    // when the page opens; empty without Plasma's activity manager.
-    readonly property var plasmaActivities: session.activities
-    readonly property var activityChoices: [{ id: "", name: "None" }].concat(plasmaActivities)
-
-    Component.onCompleted: {
-        Backend.loadActivities()
-        Qt.callLater(showCurrent)
-        showTextSize()
-        textSizeReady = true
-    }
-
-    // The switch and the box are set, not bound: each writes its own
-    // value (the switch as it starts, the box when changed), which would
-    // break a binding. The box's own changes count only once the page is
-    // made and while it isn't being set from here (as it is made, its value
-    // is clamped to its range, which is no choice of the user's).
-    property bool textSizeReady: false
-    property bool showingTextSize: false
-    function showTextSize() {
-        const size = page.session.textSize
-        page.showingTextSize = true
-        followSystem.checked = size <= 0
-        sizeBox.value = size > 0 ? size : Math.round(Kirigami.Theme.defaultFont.pointSize)
-        page.showingTextSize = false
-    }
-    Connections {
-        target: page.session
-
-        function onSettingsChanged() {
-            Qt.callLater(page.showTextSize)
-        }
-    }
-
-    // Only while this page is the top layer: with the machines or the
-    // import opened over it, Esc is theirs.
+    // Only while this page is the top layer and its category asks nothing.
     Shortcut {
         sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !(pane.item?.asking ?? false)
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 
-    FormCard.FormHeader {
-        title: "Text"
-    }
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
 
-    FormCard.FormCard {
-        FormCard.FormSwitchDelegate {
-            id: followSystem
+        QQC2.ScrollView {
+            Layout.fillHeight: true
+            Layout.fillWidth: page.narrow
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
+            Kirigami.Theme.inherit: false
 
-            text: "Use system font size"
-            description: "For the chat, the message composer and the file reader."
-            onToggled: Backend.setTextSize(checked ? 0 : Math.round(Kirigami.Theme.defaultFont.pointSize))
-        }
-
-        FormCard.FormDelegateSeparator {}
-
-        FormCard.FormSpinBoxDelegate {
-            id: sizeBox
-
-            label: "Text size (points)"
-            enabled: !followSystem.checked
-            from: 7
-            to: 24
-            onValueChanged: {
-                if (page.textSizeReady && !page.showingTextSize && enabled && value !== page.session.textSize)
-                    Backend.setTextSize(value)
+            background: Rectangle {
+                color: Kirigami.Theme.backgroundColor
             }
-        }
-    }
 
-    FormCard.FormHeader {
-        title: "Usage meter"
-    }
+            ListView {
+                model: page.categories
+                topMargin: Kirigami.Units.smallSpacing
+                bottomMargin: Kirigami.Units.smallSpacing
 
-    FormCard.FormCard {
-        FormCard.FormSwitchDelegate {
-            text: "Show Claude's usage"
-            description: "The 5-hour and weekly limits, at the foot of the sidebar. Agents are still told when a limit is near."
-            checked: page.session.showClaudeUsage
-            onToggled: Backend.setUsageShown("claude", checked)
-        }
+                delegate: Delegates.RoundedItemDelegate {
+                    required property var modelData
 
-        FormCard.FormDelegateSeparator {}
-
-        FormCard.FormSwitchDelegate {
-            text: "Show Codex's usage"
-            description: "Codex's limits, cached from the last Codex reading."
-            checked: page.session.showCodexUsage
-            onToggled: Backend.setUsageShown("codex", checked)
-        }
-
-        FormCard.FormDelegateSeparator {}
-
-        FormCard.FormSwitchDelegate {
-            text: "Show Antigravity's usage"
-            description: "Antigravity's 5-hour and weekly quota limits."
-            checked: page.session.showAntigravityUsage
-            onToggled: Backend.setUsageShown("antigravity", checked)
-        }
-    }
-
-    FormCard.FormHeader {
-        title: "Thread titles"
-    }
-
-    FormCard.FormCard {
-        FormCard.FormRadioDelegate {
-            id: generated
-
-            text: "Generate with a model"
-            description: "A short title is generated from your first message. This increases usage slightly."
-            checked: page.titleModel !== null && page.titleModel !== undefined
-            enabled: page.models.length > 0
-            onClicked: {
-                const pick = page.models[Math.max(0, picker.currentIndex)]
-                Backend.setTitleModel({ provider: pick.provider, model: pick.model, options: {} })
-            }
-        }
-
-        FormCard.FormComboBoxDelegate {
-            id: picker
-
-            text: "Model"
-            enabled: generated.checked
-            model: page.models
-            textRole: "text"
-            onActivated: {
-                const pick = page.models[currentIndex]
-                Backend.setTitleModel({ provider: pick.provider, model: pick.model, options: {} })
-            }
-        }
-
-        FormCard.FormDelegateSeparator {}
-
-        FormCard.FormRadioDelegate {
-            text: "Use the first line of the first message"
-            checked: page.titleModel === null || page.titleModel === undefined
-            onClicked: Backend.setTitleModel(null)
-        }
-    }
-
-    FormCard.FormHeader {
-        title: "Profiles"
-    }
-
-    FormCard.FormCard {
-        FormCard.FormTextDelegate {
-            text: "Groups of projects, such as work and personal"
-            description: "Depending on the selected profile, only its projects are shown. A profile tied to a Plasma activity is shown when you switch to that activity."
-        }
-    }
-
-    Repeater {
-        // Not `profiles`: its counts change as chats wait, which would make
-        // the cards again under the user's hands.
-        model: page.session.profileSettings
-
-        FormCard.FormCard {
-            id: profileCard
-
-            required property var modelData
-            required property int index
-            // Inside FormCard's combo box, `page` is a property of its own.
-            readonly property var choices: page.activityChoices
-            readonly property bool withActivities: page.plasmaActivities.length > 0
-
-            Layout.topMargin: Kirigami.Units.largeSpacing
-
-            NameField {
-                label: profileCard.index === 0 ? "Name (the first profile)" : "Name"
-                value: profileCard.modelData.name
-                onEditingFinished: {
-                    if (value.trim() !== "" && value !== profileCard.modelData.name)
-                        Backend.renameProfile(profileCard.modelData.id, value)
+                    width: ListView.view.width
+                    text: modelData.name
+                    icon.name: modelData.icon
+                    highlighted: !page.narrow && modelData.id === page.category
+                    onClicked: page.show(modelData.id)
                 }
             }
-
-            FormCard.FormDelegateSeparator {
-                visible: profileCard.withActivities
-            }
-
-            FormCard.FormComboBoxDelegate {
-                id: activityBox
-
-                // Set once the box has its list, which it forgets its place in.
-                function showActivity() {
-                    activityBox.currentIndex = Math.max(0, profileCard.choices.findIndex(activity => activity.id === profileCard.modelData.activity))
-                }
-
-                visible: profileCard.withActivities
-                text: "Shown on the activity"
-                model: profileCard.choices
-                textRole: "name"
-                onActivated: Backend.setProfileActivity(profileCard.modelData.id, profileCard.choices[currentIndex].id)
-                Component.onCompleted: Qt.callLater(showActivity)
-                // The list comes once the page has asked for it.
-                onModelChanged: Qt.callLater(showActivity)
-            }
-
-            FormCard.FormDelegateSeparator {}
-
-            FormCard.FormButtonDelegate {
-                icon.name: "edit-delete"
-                text: "Remove this profile"
-                // It does something here; the arrow is for a row that
-                // leads to another page.
-                trailingLogo.visible: false
-                onClicked: removeProfile.ask(profileCard.modelData)
-            }
-        }
-    }
-
-    FormCard.FormCard {
-        Layout.topMargin: Kirigami.Units.largeSpacing
-
-        NameField {
-            id: newProfile
-
-            label: "New profile"
-            placeholderText: ["Work", "Personal"][page.session.profileSettings.length] ?? ""
-            onAccepted: addProfile.clicked()
         }
 
-        FormCard.FormDelegateSeparator {}
-
-        FormCard.FormButtonDelegate {
-            id: addProfile
-
-            icon.name: "list-add"
-            text: "Add profile"
-            trailingLogo.visible: false
-            enabled: newProfile.value.trim() !== ""
-            onClicked: {
-                if (newProfile.value.trim() === "")
-                    return
-                Backend.addProfile(newProfile.value)
-                newProfile.value = ""
-            }
-        }
-    }
-
-    Kirigami.PromptDialog {
-        id: removeProfile
-
-        property var profile: null
-        // Where its projects go: the first profile, or the second when the
-        // first is the one removed.
-        readonly property var heir: page.session.profileSettings.find(other => profile && other.id !== profile.id) ?? null
-
-        function ask(profile) {
-            removeProfile.profile = profile
-            open()
+        Kirigami.Separator {
+            Layout.fillHeight: true
+            visible: !page.narrow
         }
 
-        title: profile ? "Remove the profile “" + profile.name + "”?" : ""
-        subtitle: heir ? "Its projects and scratch chats go to “" + heir.name + "”. Nothing is deleted." : "Nothing is deleted; with no profiles, the sidebar shows every project."
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Remove"
-                icon.name: "edit-delete"
-                onTriggered: {
-                    removeProfile.close()
-                    Backend.removeProfile(removeProfile.profile.id)
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: removeProfile.close()
-            }
-        ]
-    }
+        Loader {
+            id: pane
 
-    FormCard.FormHeader {
-        title: "Machines"
-    }
-
-    FormCard.FormCard {
-        FormCard.FormButtonDelegate {
-            icon.name: "computer"
-            text: "Other machines…"
-            description: "Remote computers available over ssh."
-            onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("MachinesPage.qml"), { session: page.session })
-        }
-    }
-
-    FormCard.FormHeader {
-        title: "Chats"
-    }
-
-    FormCard.FormCard {
-        FormCard.FormButtonDelegate {
-            icon.name: "document-import"
-            text: "Import from T3 Code…"
-            description: "Bring chats from T3 Code into Kapelle."
-            onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("ImportPage.qml"), { session: page.session })
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: !page.narrow
         }
     }
 }
