@@ -1,10 +1,11 @@
 //! `kapelle --agy-hook`: the `PreToolUse` hook Antigravity runs in the stand-in folder of a
 //! project on another machine. agy's own tools would work on this computer, in the stand-in, so
-//! every one of them is denied, with the reason naming the `kapelle` tools that reach the project;
-//! MCP tools go on to agy's usual permission request, the `kapelle` ones every time. Pure, but for
-//! reading stdin, and for `install`, which writes the hook into the stand-in.
+//! every one of them is denied, with the reason naming the `kapelle` tools that reach the project,
+//! but for reading a lazy MCP tool's schema, which agy keeps on this computer; MCP tools go on to
+//! agy's usual permission request, the `kapelle` ones every time. Pure, but for reading stdin, and
+//! for `install`, which writes the hook into the stand-in.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -45,30 +46,75 @@ pub fn install(folder: &Path, command: &str) -> Result<(), AgentError> {
 /// machine's name.
 pub const DENY_REASON: &str = "This folder is only a stand-in: the project is on another machine, and its folder is reached only through the kapelle tools (mcp_kapelle_Read, mcp_kapelle_Edit, mcp_kapelle_Write, mcp_kapelle_Glob, mcp_kapelle_Grep, mcp_kapelle_Bash). Use them for every file and command; the paths they take are on the other machine.";
 
+/// agy's tool that calls an MCP server's lazy tool (`{"ServerName", "ToolName", "Arguments"}`): since
+/// agy 1.5.26 every MCP tool is lazy unless its server is given with them eager, as the `kapelle`
+/// server is (`wire::open_params`).
+const LAZY_CALL: &str = "call_mcp_tool";
+
+/// Where agy keeps the schemas of the lazy MCP tools, a file `<server>/<tool>.json` each, which the
+/// model reads with agy's own `read_file` before it calls one: in `home`, the home folder.
+pub fn schemas_folder(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join("mcp")
+}
+
+/// Whether `path` is a lazy tool's schema in `schemas`: `<server>/<tool>.json` right in it, with no
+/// `..` on the way.
+fn is_schema(schemas: &Path, path: &str) -> bool {
+    let Ok(rest) = Path::new(path).strip_prefix(schemas) else { return false };
+    let parts: Vec<_> = rest.components().collect();
+    parts.len() == 2 && parts.iter().all(|part| matches!(part, Component::Normal(_))) && rest.extension().is_some_and(|ext| ext == "json")
+}
+
 /// agy's `PreToolUse` input (`{"toolCall": {"id", "name", "args"}, "cwd", …}`) to the answer:
-/// `force_ask` for a `kapelle` tool (`mcp_kapelle_…`), as agy's "Always Allow" lets an `ask` through
-/// unasked and Kapelle must be asked about every call on the other machine; `ask` for another MCP
-/// tool (`mcp_…`); `deny` with `DENY_REASON` for any other, and for input with no tool name. Never
-/// `{}`: agy takes it for a denial.
-pub fn agy_hook_answer(input: &Value) -> Value {
-    match input["toolCall"]["name"].as_str() {
+/// - `force_ask` for a `kapelle` tool (`mcp_kapelle_…`, or a lazy call of server `kapelle` or
+///   `kapelle_…`), as agy's "Always Allow" lets an `ask` through unasked and Kapelle must be asked
+///   about every call on the other machine;
+/// - `ask` for another MCP tool (`mcp_…`, or a lazy call of another server);
+/// - `allow` for `read_file` of a lazy tool's schema in `schemas`, which is on this computer:
+///   denied, the model reads it with `mcp_kapelle_Read`, on the other machine, where it isn't;
+/// - `deny` with `DENY_REASON` for any other, and for input with no tool name or a lazy call with
+///   no server.
+///
+/// Never `{}`: agy takes it for a denial.
+pub fn agy_hook_answer(input: &Value, schemas: Option<&Path>) -> Value {
+    let call = &input["toolCall"];
+    match call["name"].as_str() {
         Some(name) if name.starts_with("mcp_kapelle_") => json!({"decision": "force_ask"}),
         Some(name) if name.starts_with("mcp_") => json!({"decision": "ask"}),
+        Some(LAZY_CALL) => match call["args"]["ServerName"].as_str() {
+            Some(server) if server == "kapelle" || server.starts_with("kapelle_") => json!({"decision": "force_ask"}),
+            Some(server) if !server.is_empty() => json!({"decision": "ask"}),
+            _ => json!({"decision": "deny", "reason": DENY_REASON}),
+        },
+        Some("read_file") if schemas.zip(call["args"]["Path"].as_str()).is_some_and(|(schemas, path)| is_schema(schemas, path)) => {
+            json!({"decision": "allow"})
+        }
         _ => json!({"decision": "deny", "reason": DENY_REASON}),
     }
 }
 
-/// The hook's stdin, whole, to the line it prints: input that isn't JSON is denied.
-pub fn respond(input: &str) -> String {
-    agy_hook_answer(&serde_json::from_str(input).unwrap_or(Value::Null)).to_string()
+/// The hook's stdin, whole, to the line it prints, with the lazy tools' schemas in `schemas`: input
+/// that isn't JSON is denied.
+pub fn respond(input: &str, schemas: Option<&Path>) -> String {
+    agy_hook_answer(&serde_json::from_str(input).unwrap_or(Value::Null), schemas).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SCHEMAS: &str = "/home/me/.gemini/antigravity-cli/mcp";
+
+    fn called(name: &str, args: Value) -> Value {
+        json!({"toolCall": {"id": "c1", "name": name, "args": args}, "cwd": "/tmp/stand-in", "conversationId": "v1", "hookEventName": "PreToolUse"})
+    }
+
     fn call(name: &str) -> Value {
-        json!({"toolCall": {"id": "c1", "name": name, "args": {"path": "/tmp/x"}}, "cwd": "/tmp/stand-in", "conversationId": "v1", "hookEventName": "PreToolUse"})
+        called(name, json!({"path": "/tmp/x"}))
+    }
+
+    fn answer(input: &Value) -> Value {
+        agy_hook_answer(input, Some(Path::new(SCHEMAS)))
     }
 
     fn denied(answer: &Value) {
@@ -76,33 +122,92 @@ mod tests {
         assert_eq!(answer["reason"], DENY_REASON, "{answer}");
     }
 
+    /// agy's lazy call of `tool` of `server`, as agy 1.5.26 makes it.
+    fn lazy(server: Value, tool: &str) -> Value {
+        called("call_mcp_tool", json!({"ServerName": server, "ToolName": tool, "Arguments": {"city": "Krakow"}}))
+    }
+
     #[test]
     fn kapelles_tools_always_go_on_to_the_permission_request() {
         // `force_ask`, not `ask`: agy's "Always Allow" would let `ask` through unasked, and Kapelle
         // must be asked about each of these, which do their work on the other machine.
         for name in ["mcp_kapelle_Read", "mcp_kapelle_Bash", "mcp_kapelle_delegate_task"] {
-            assert_eq!(agy_hook_answer(&call(name)), json!({"decision": "force_ask"}), "{name}");
+            assert_eq!(answer(&call(name)), json!({"decision": "force_ask"}), "{name}");
+        }
+        // Called lazily, should agy ever call them so though they are given eager.
+        for server in ["kapelle", "kapelle_05083fb0"] {
+            assert_eq!(answer(&lazy(json!(server), "Read")), json!({"decision": "force_ask"}), "{server}");
         }
     }
 
     #[test]
     fn other_mcp_tools_go_on_to_the_permission_request() {
         for name in ["mcp_other_tool", "mcp_kapellex_Bash", "mcp_kapelle"] {
-            assert_eq!(agy_hook_answer(&call(name)), json!({"decision": "ask"}), "{name}");
+            assert_eq!(answer(&call(name)), json!({"decision": "ask"}), "{name}");
         }
+        // Since agy 1.5.26 another server's tools are called lazily, through `call_mcp_tool`.
+        for server in ["weather", "kapellex", "my_kapelle"] {
+            assert_eq!(answer(&lazy(json!(server), "forecast")), json!({"decision": "ask"}), "{server}");
+        }
+    }
+
+    #[test]
+    fn a_lazy_call_naming_no_server_is_denied() {
+        for server in [json!(null), json!(""), json!(3)] {
+            denied(&answer(&lazy(server, "forecast")));
+        }
+        denied(&answer(&called("call_mcp_tool", json!("weather"))));
+    }
+
+    #[test]
+    fn the_schema_of_a_lazy_tool_is_read_on_this_computer() {
+        // agy reads it with its own `read_file` before the call; denied, the model reads it with
+        // `mcp_kapelle_Read`, on the other machine, where it isn't.
+        for path in [format!("{SCHEMAS}/weather/forecast.json"), format!("{SCHEMAS}/kapelle_05083fb0/Read.json")] {
+            assert_eq!(answer(&called("read_file", json!({"Path": path}))), json!({"decision": "allow"}), "{path}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_is_read_with_its_own_tool() {
+        for path in [
+            "/tmp/stand-in/notes.txt".to_string(),
+            format!("{SCHEMAS}/forecast.json"),
+            format!("{SCHEMAS}/weather/forecast.txt"),
+            format!("{SCHEMAS}/weather/deeper/forecast.json"),
+            format!("{SCHEMAS}/weather/../../../../../.ssh/id_ed25519.json"),
+            format!("{SCHEMAS}/../mcp/weather/forecast.json"),
+            format!("{SCHEMAS}/./weather/../weather/forecast.json"),
+            "weather/forecast.json".to_string(),
+            format!("{SCHEMAS}x/weather/forecast.json"),
+        ] {
+            denied(&answer(&called("read_file", json!({"Path": path}))));
+        }
+        for args in [json!({}), json!({"Path": 3}), json!({"path": format!("{SCHEMAS}/weather/forecast.json")})] {
+            denied(&answer(&called("read_file", args)));
+        }
+        // With no home folder there are no schemas to read.
+        denied(&agy_hook_answer(&called("read_file", json!({"Path": format!("{SCHEMAS}/weather/forecast.json")})), None));
+        // Another tool, on a schema.
+        denied(&answer(&called("write_file", json!({"Path": format!("{SCHEMAS}/weather/forecast.json")}))));
+    }
+
+    #[test]
+    fn the_schemas_are_in_agys_folder_in_the_home_folder() {
+        assert_eq!(schemas_folder(Path::new("/home/me")), Path::new(SCHEMAS));
     }
 
     #[test]
     fn its_own_tools_are_denied() {
         for name in ["read_file", "run_command", "write_file", "search_web", "mcp", "MCP_kapelle_Read"] {
-            denied(&agy_hook_answer(&call(name)));
+            denied(&answer(&call(name)));
         }
     }
 
     #[test]
     fn input_with_no_tool_name_is_denied() {
         for input in [json!({}), json!({"toolCall": {"id": "c1"}}), json!({"toolCall": {"name": 3}}), json!({"toolCall": {"name": ""}}), json!("read_file"), json!(null)] {
-            denied(&agy_hook_answer(&input));
+            denied(&answer(&input));
         }
     }
 
@@ -182,11 +287,13 @@ mod tests {
 
     #[test]
     fn respond_prints_one_line_of_json() {
-        let said = respond(&call("mcp_kapelle_Grep").to_string());
+        let said = respond(&call("mcp_kapelle_Grep").to_string(), Some(Path::new(SCHEMAS)));
         assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({"decision": "force_ask"}));
         assert!(!said.contains('\n'), "{said}");
+        let schema = called("read_file", json!({"Path": format!("{SCHEMAS}/weather/forecast.json")}));
+        assert_eq!(serde_json::from_str::<Value>(&respond(&schema.to_string(), Some(Path::new(SCHEMAS)))).unwrap(), json!({"decision": "allow"}));
         for input in ["", "not json", "{\"toolCall\": "] {
-            denied(&serde_json::from_str(&respond(input)).unwrap());
+            denied(&serde_json::from_str(&respond(input, Some(Path::new(SCHEMAS)))).unwrap());
         }
     }
 }

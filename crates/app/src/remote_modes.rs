@@ -100,8 +100,10 @@ pub fn note_hook_mode(socket: &Path, token: &str) -> Result<(), String> {
 /// `--agy-hook`: Antigravity's `PreToolUse` input on stdin, the answer on stdout: in a stand-in,
 /// its own tools are denied and the `kapelle` ones go on. Always succeeds, and always answers.
 pub fn agy_hook_mode() -> Result<(), String> {
+    use kapelle_core::agent::antigravity::hook;
     let input = kapelle_core::usage::hook::read_input(std::io::stdin());
-    println!("{}", kapelle_core::agent::antigravity::hook::respond(&input));
+    let schemas = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| hook::schemas_folder(std::path::Path::new(&home)));
+    println!("{}", hook::respond(&input, schemas.as_deref()));
     Ok(())
 }
 
