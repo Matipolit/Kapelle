@@ -82,6 +82,7 @@ Kirigami.ScrollablePage {
                     id: pathField
 
                     Layout.fillWidth: true
+                    cursorDelegate: TextCursor {}
                     placeholderText: "A folder on " + page.machine + ": /home/me/project or ~/project"
                     onTextEdited: page.typing = true
                     onAccepted: page.list(page.typed)

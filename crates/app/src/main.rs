@@ -24,8 +24,11 @@ use qtbridge::QApp;
 mod ffi {
     unsafe extern "C++" {
         include!("kapelle/src/app_icon.h");
+        include!("kapelle/src/cursor_blink.h");
 
         fn set_app_icon();
+        /// Text cursors blink in QML from here on: `qml/TextCursor.qml`.
+        fn take_cursor_blink();
     }
 }
 
@@ -361,6 +364,7 @@ fn main() {
     qtbridge::include_bytes_qml!("icons/codex.svg", "kapelle");
     qtbridge::include_bytes_qml!("icons/antigravity.svg", "kapelle");
     ffi::set_app_icon();
+    ffi::take_cursor_blink();
     composer_style::register();
     app.application_name("kapelle").register::<ui::Backend>().load_qml_from_file("qrc:/kapelle/qml/Main.qml");
     let code = app.run();
