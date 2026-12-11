@@ -3,6 +3,24 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.3 — 2026-12-11
+
+- In the sidebar a project's row has a band of its own and its threads
+  are closer together. A provider's line in the usage meter folds its
+  limits to that one line, with the fullest of them, and opens them
+  again; the limits are named the same way everywhere (`Gemini week`).
+- A narrow window no longer cuts the chat off at the right: the pickers
+  under the composer give way, and each has an arrow that says it opens.
+- The import from T3 Code shows what is ticked: its checkboxes were never
+  drawn.
+- In a message: tables have quiet lines, a quote has a bar, a task's box
+  takes the bullet's place, lines are evenly spaced with `code` in them,
+  and the agent's work is as wide as the text. A question's choices say
+  what they mean on the button; Stop is beside Queue only.
+- An empty sidebar offers "Add project"; waiting for you is one colour in
+  the sidebar and the chat; the import's and the folders' lists are
+  closer together; a settings row that does something has no arrow.
+
 ## 0.7.2 — 2026-12-07
 
 - Generated titles name the conversation instead of answering the
