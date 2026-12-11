@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.6 — 2026-12-11
+
+- In projects on another machine Antigravity can use the tools of the MCP
+  servers in its own settings again: agy 1.5.26 and later call them
+  through a tool of their own, which the stand-in's hook now asks about,
+  and read their schemas on this computer, which it now allows.
+
 ## 0.7.5 — 2026-12-11
 
 - Antigravity works again in projects on another machine with agy 1.5.26
