@@ -219,8 +219,10 @@ impl Service {
     pub(super) fn allow_unasked(&mut self, thread: Id, body: &ItemBody, input: &Value) -> bool {
         let ItemBody::Approval { request, tool, .. } = body else { return false };
         let (_, dir) = self.place_of(thread);
+        let attached = self.reads_attached(thread, tool, input);
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
-        let unasked = is_kapelle_task_tool(tool) || session.remote && !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir);
+        let unasked = is_kapelle_task_tool(tool)
+            || session.remote && (attached || !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir));
         if !unasked {
             return false;
         }
@@ -252,7 +254,10 @@ impl Service {
         };
         // An agent Kapelle has no adapter for isn't taken to ask itself.
         let asks_itself = self.adapter(&provider).is_some_and(|adapter| adapter.asks_about_tools());
-        let unasked = asks_itself || mode == PermissionMode::FullAccess || !dir.is_empty() && remote::allowed_unasked(mode, &tool, &input, &dir);
+        let unasked = asks_itself
+            || mode == PermissionMode::FullAccess
+            || self.reads_attached(thread, &tool, &input)
+            || !dir.is_empty() && remote::allowed_unasked(mode, &tool, &input, &dir);
         if unasked {
             let _ = reply.send(Ok(()));
             return;
