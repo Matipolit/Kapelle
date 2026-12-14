@@ -121,6 +121,7 @@ fn agy_calls_agents() {
         project,
         text: "Call the kapelle agents tool and say what it lists.".into(),
         images: Vec::new(),
+        files: Vec::new(),
         model: ModelChoice { provider: "antigravity".into(), model: model.id.clone(), options },
         // A task tool isn't asked about even here.
         permission_mode: PermissionMode::Ask,

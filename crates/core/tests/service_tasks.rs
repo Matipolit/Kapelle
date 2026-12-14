@@ -97,7 +97,7 @@ fn without_the_socket_no_session_is_given_the_server() {
 fn send_asking(h: &Harness, project: Id, text: &str) -> Id {
     let thread = Id::new();
     let model = common::default_model();
-    h.send(Command::Send { thread, project, text: text.into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
     thread
 }
 

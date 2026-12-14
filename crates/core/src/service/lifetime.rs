@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use super::attached_files::Placed;
 use super::remote_sessions::Then;
 use super::turns::{Live, Session};
 use super::{Service, handover};
@@ -74,7 +75,7 @@ impl Service {
         self.cancel_held(thread, "The user stopped the thread.");
         self.withdraw_secrets(thread, "The user stopped the thread.");
         // A session waiting to start never does; the message stays as sent.
-        if self.stop_starting(thread) {
+        if self.stop_starting(thread) || self.stop_placing(thread) {
             return self.end_stopped(thread);
         }
         let Some(live) = self.live.get_mut(&thread) else { return };
@@ -151,7 +152,17 @@ impl Service {
         let Some(text) = text else {
             return self.append_note(thread, ItemBody::notice(handover::lost(&provider)));
         };
-        let (outgoing, handed) = self.outgoing(thread, &text);
+        if !self.place_files(thread, &text, true, true) {
+            self.carry_on_missing_placed(thread, text, None);
+        }
+    }
+
+    /// `carry_on_missing` with `text`, its attached files where `placed` says, for a project on
+    /// another machine; here if `None`.
+    pub(super) fn carry_on_missing_placed(&mut self, thread: Id, text: String, placed: Option<&Placed>) {
+        let provider = self.threads.get(&thread).map(|known| known.provider.clone()).unwrap_or_default();
+        let for_agent = self.for_agent(&text, placed);
+        let (outgoing, handed) = self.outgoing(thread, &for_agent);
         let images = self.attachments(&text);
         self.append_note(thread, ItemBody::notice(if handed { handover::handed_lost(&provider) } else { handover::lost(&provider) }));
         if let Some(live) = self.live.get_mut(&thread)

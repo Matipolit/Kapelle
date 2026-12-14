@@ -42,7 +42,7 @@ fn service_on(codex: &str) -> (Pc, Harness, Id, PathBuf) {
 fn thread_on(h: &Harness, project: Id, model: ModelChoice, mode: PermissionMode) -> (Id, Client) {
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
-    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), model, permission_mode: mode, profile: None });
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: mode, profile: None });
     // Its process started: a token shown before then is one the session doesn't have yet.
     h.wait_thread(thread, |view| view.turn_running && view.thread.session.is_some());
     let client = connect(h, thread);
@@ -215,7 +215,7 @@ fn a_pc_thread_codex_couldnt_start_says_why_and_only_that() {
     let (_pc, h, project, _folder) = service_on("catalog_changed");
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
-    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
     let event = h.wait(|e| matches!(e, Event::ItemAdded { item } if item.thread == thread && matches!(item.body, ItemBody::Error { .. })));
     let Event::ItemAdded { item } = event else { unreachable!() };
     let ItemBody::Error { message } = item.body else { unreachable!() };

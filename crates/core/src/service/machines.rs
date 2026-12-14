@@ -80,6 +80,8 @@ pub(super) enum Asked {
     /// Where the secret `label` the user gave `thread`'s agent was written there: its call waits
     /// on `reply`.
     Secret { thread: Id, machine: String, label: String, reply: oneshot::Sender<Result<String, String>> },
+    /// Where the file attached to `thread`'s message, at `path` here, was written there.
+    PutFile { thread: Id, machine: String, path: PathBuf },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -103,7 +105,7 @@ impl Asked {
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
             Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
-            Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } => Some(machine),
+            Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
         }
     }
@@ -237,7 +239,7 @@ impl Service {
         let session = self.live.iter().any(|(thread, live)| (live.session.is_some() || live.starting.is_some()) && there(thread));
         let asked = self.machines.asked.iter().any(|waiting| match &waiting.asked {
             Asked::Folder { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
         });
         session || asked || self.jobs_use(machine)
@@ -331,7 +333,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
                 Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
-                Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } => Some(machine.clone()),
+                Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
             };
             // Its thread is gone, and with it the way to its machine.
@@ -362,6 +364,7 @@ impl Service {
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));
                 }
+                Asked::PutFile { thread, machine, path } => self.file_put(thread, &machine, &path, Some(Outcome::Failed { message })),
                 // Nobody waits for these in the window: they go on as without an answer.
                 Asked::Status { .. } => {}
                 Asked::Context { thread } => self.context_answered(thread, call, None),
@@ -417,6 +420,7 @@ impl Service {
             (Asked::File { request, machine, folder, path, line }, outcome) => self.file_read(request, &machine, &folder, path, line, outcome),
             (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
             (Asked::Secret { thread, machine, label, reply }, outcome) => self.secret_put(thread, &machine, &label, reply, outcome),
+            (Asked::PutFile { thread, machine, path }, outcome) => self.file_put(thread, &machine, &path, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -551,7 +555,7 @@ impl Service {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
             Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
@@ -727,6 +731,7 @@ impl Service {
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));
                 }
+                Asked::PutFile { thread, path, .. } => self.file_put(thread, name, &path, Some(Outcome::Failed { message })),
                 // Nobody waits for the rest in the window.
                 _ => {}
             }

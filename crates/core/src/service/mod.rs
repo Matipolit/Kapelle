@@ -35,6 +35,7 @@ use crate::store::{Store, StoreResult};
 use crate::t3;
 use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
+mod attached_files;
 mod handover;
 mod import;
 mod lifetime;
@@ -465,8 +466,8 @@ impl Service {
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             Command::OpenThread { thread } => self.open_thread(thread),
             Command::CloseThread => self.close_thread(),
-            Command::Send { thread, project, text, images, model, permission_mode, profile } => {
-                self.send(thread, project, text, images, model, permission_mode, profile)
+            Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
+                self.send(thread, project, text, images, files, model, permission_mode, profile)
             }
             Command::Stop { thread } => self.stop(thread),
             Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
