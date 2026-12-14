@@ -15,10 +15,46 @@ Item {
         signal unnotify(string thread)
     }
 
+    // In place of the window's pageStack.layers: the chat at the bottom, and
+    // what the test puts over it.
+    QtObject {
+        id: layers
+
+        property var items: [chat]
+        readonly property int depth: items.length
+        readonly property var currentItem: items[items.length - 1]
+
+        function pop() {
+            items = items.slice(0, -1)
+        }
+    }
+    QtObject {
+        id: chat
+    }
+    component Layer: QtObject {
+        property bool asking: false
+    }
+    Layer {
+        id: settings
+    }
+    Layer {
+        id: machines
+    }
+    Layer {
+        id: reader
+    }
+    QtObject {
+        id: importing
+
+        property bool importing: true
+    }
+
     Notifier {
         id: notifier
 
         session: session
+        layers: layers
+        active: false
     }
 
     TestCase {
@@ -33,6 +69,10 @@ Item {
             NotificationLog.made = []
             NotificationLog.destroyed = 0
             Backend.opened = []
+            notifier.active = false
+            layers.items = [chat]
+            machines.asking = false
+            Backend.looking = []
         }
 
         function test_notify_sends_one_notification() {
@@ -117,6 +157,44 @@ Item {
             tryCompare(NotificationLog, "destroyed", 1)
             session.unnotify("a")
             compare(second.closedByCall, 1)
+        }
+
+        function test_a_click_closes_the_layers_over_the_chat() {
+            session.notify("a", "waiting", "T", "x")
+            layers.items = [chat, settings, reader]
+            NotificationLog.made[0].defaultAction.activated()
+            compare(layers.depth, 1)
+            compare(Backend.opened.length, 1)
+        }
+
+        function test_a_click_leaves_a_layer_that_asks_something() {
+            session.notify("a", "waiting", "T", "x")
+            machines.asking = true
+            layers.items = [chat, machines, reader]
+            NotificationLog.made[0].defaultAction.activated()
+            // The reader goes; the question stays, and what is under it.
+            compare(layers.depth, 2)
+            compare(layers.currentItem, machines)
+            compare(Backend.opened.length, 1)
+            // An import under way stays too.
+            session.notify("b", "waiting", "T", "y")
+            layers.items = [chat, importing]
+            NotificationLog.made[1].defaultAction.activated()
+            compare(layers.depth, 2)
+        }
+
+        function test_the_chat_is_looked_at_only_in_front_with_no_layer_over_it() {
+            notifier.active = true
+            compare(Backend.looking, [true])
+            layers.items = [chat, settings]
+            compare(Backend.looking, [true, false])
+            layers.items = [chat]
+            compare(Backend.looking, [true, false, true])
+            notifier.active = false
+            compare(Backend.looking, [true, false, true, false])
+            // Not in front, a layer coming or going changes nothing.
+            layers.items = [chat, settings]
+            compare(Backend.looking, [true, false, true, false])
         }
 
         function test_one_closed_by_the_user_is_forgotten() {

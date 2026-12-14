@@ -240,11 +240,13 @@ Kirigami.ApplicationWindow {
     }
 
     // Desktop notifications: shown when a thread waits or ends its turn, unless
-    // it is the one in front. The service is told when the window is in front.
+    // it is the one in front. Rust is told when the chat is seen: the window
+    // in front, and no layer over it. A click comes back to the chat.
     Notifier {
         session: window.session
+        layers: window.pageStack.layers
+        active: window.active
     }
-    onActiveChanged: Backend.setWindowActive(active)
 
     Connections {
         target: window.session
@@ -267,7 +269,6 @@ Kirigami.ApplicationWindow {
     // `--machines`: the settings on the other machines; `--import-t3`: the import
     // from T3 Code; `--add-on <name>`: adding a project on that machine.
     Component.onCompleted: {
-        Backend.setWindowActive(active)
         // `--shot-width <pixels>`, `--shot-height <pixels>`, `--shot-drawer`:
         // a window of another size, the sidebar opened over the chat (for
         // pictures).
