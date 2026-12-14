@@ -249,14 +249,20 @@ impl Service {
     }
 
     /// The threads given secrets that have settled by themselves, left alone long enough, lose
-    /// their files, as one settled by the user does.
+    /// their files, as one settled by the user does. A parent works while its tasks do, as the
+    /// sidebar shows it.
     pub(super) fn forget_settled_secret_files(&mut self) {
         let (now, days) = (self.clock.now(), self.config.auto_settle_days);
         let given: HashSet<Id> = self.secret_files.keys().chain(self.secrets_on_machines.keys()).copied().collect();
+        if given.is_empty() {
+            return;
+        }
+        let tasks = self.parents_by_tasks();
         let settled: Vec<Id> = given
             .into_iter()
             .filter(|thread| {
-                let working = self.live.get(thread).is_some_and(|live| live.working());
+                let tasks_working = tasks.get(thread).is_some_and(|(working, _)| *working);
+                let working = self.live.get(thread).is_some_and(|live| live.working()) || tasks_working;
                 self.threads.get(thread).is_some_and(|known| thread_state(known, working, now, days) == ThreadState::Settled)
             })
             .collect();

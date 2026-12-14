@@ -270,6 +270,35 @@ fn a_thread_that_settles_by_itself_loses_its_files() {
 }
 
 #[test]
+fn a_parent_whose_task_waits_keeps_its_files() {
+    let h = Harness::new("turn");
+    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
+    let parent = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, parent);
+    request(&mut client, 2, "one");
+    let file = give(&h, &mut client, parent, 2, "one", "s3cret");
+    let delegated = client.call(3, "delegate_task", json!({ "title": "Count files", "task": "count the files" }));
+    let task: Id = delegated["content"][0]["text"].as_str().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    // The task waits for a secret of its own: its parent works meanwhile, as the sidebar shows.
+    let mut asking = connect(&h, task);
+    request(&mut asking, 2, "two");
+    let ask = asked(&h, task, "two");
+    h.clock.advance(Duration::from_secs(8 * 86_400));
+    h.send(Command::CloseThread);
+    h.settle(Duration::from_millis(300));
+    h.wait_thread(parent, |view| view.state == ThreadState::Working);
+    assert!(file.exists(), "a parent whose task works lost its secret's file");
+    // The task answered, its parent is told and goes quiet; left alone long enough, it settles,
+    // and its file goes.
+    h.send(Command::RefuseSecret { thread: task, ask: ask.id });
+    h.wait_thread(parent, |view| view.state == ThreadState::Active);
+    h.clock.advance(Duration::from_secs(8 * 86_400));
+    h.send(Command::CloseThread);
+    h.wait_thread(parent, |view| view.state == ThreadState::Settled);
+    eventually("the settled parent's file is deleted", || !file.exists());
+}
+
+#[test]
 fn without_a_runtime_dir_the_request_is_refused() {
     let h = Harness::without_runtime_dir("hang");
     let thread = thread_in(&h, h.project());
