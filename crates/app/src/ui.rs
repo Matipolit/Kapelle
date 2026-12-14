@@ -1210,6 +1210,8 @@ impl Ui {
     /// A notification was clicked: Kapelle comes forward on its thread, in
     /// its profile. A thread deleted since only brings the window forward.
     fn open_notified(&self, thread: Id, token: Option<String>) {
+        // Its notification is done with: picking the thread closes it. The
+        // thread the profile had open, opened on the way, keeps its own.
         if self.exists(thread) {
             if let Some(profile) = self.profile_of_thread(thread) {
                 self.show_profile(profile);
@@ -1920,7 +1922,6 @@ impl Ui {
 
     /// Shows a thread: its rows come when the service has read it.
     fn open_thread(&self, thread: Id) {
-        self.unnotify(thread);
         // The service stops showing the other thread's jobs' output.
         if self.open.replace(Some(thread)) != Some(thread) {
             self.job_outputs.borrow_mut().clear();
@@ -1941,10 +1942,14 @@ impl Ui {
     /// The user picked `thread` (in the sidebar): it is shown itself, not
     /// one of its subagents, and no way back is kept.
     fn pick_thread(&self, thread: Id) {
+        // The user goes to it: its notification has done its work. A thread
+        // opened otherwise (a profile's, when the activity changes) may be
+        // opened with nobody looking, and keeps its notification until the
+        // window is looked at (`set_window_active`).
+        self.unnotify(thread);
         if self.open.get() != Some(thread) {
             return self.open_thread(thread);
         }
-        self.unnotify(thread);
         self.back.set(None);
         if self.view.borrow_mut().set_focus(None) {
             self.focus_changed();
@@ -3497,6 +3502,10 @@ mod tests {
         ui.service_event(notify_event(&a, NotifyKind::Finished));
         ui.pick_thread(a.thread.id);
         assert!(ui.notified.borrow().is_empty());
+        // Picked again while it is shown: the same.
+        ui.service_event(notify_event(&a, NotifyKind::Finished));
+        ui.pick_thread(a.thread.id);
+        assert!(ui.notified.borrow().is_empty());
         // Shown already, the window not active: the notification stays until the window is looked at.
         ui.service_event(notify_event(&a, NotifyKind::Finished));
         ui.service_event(notify_event(&b, NotifyKind::Finished));
@@ -3506,20 +3515,45 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_opened_without_anyone_looking_keeps_its_notification() {
+        let ui = bare_ui();
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
+        let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", false));
+        ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        ui.show_profile(home.id);
+        ui.open_thread(beds.thread.id);
+        ui.show_profile(work.id);
+        ui.service_event(notify_event(&beds, NotifyKind::Finished));
+        // The activity changes while Kapelle is in the background: the thread the profile had open
+        // is open again, and nobody has seen it.
+        ui.show_profile(home.id);
+        assert_eq!(ui.open.get(), Some(beds.thread.id));
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(beds.thread.id, NotifyKind::Finished)]));
+    }
+
+    #[test]
     fn a_click_opens_the_thread_in_its_profile() {
         let ui = bare_ui();
         let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
         let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
         let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", true));
+        let water = profile_thread(&garden, "Water", false);
         ui.service_event(settings_with(vec![work.clone(), home.clone()]));
-        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds, &water]));
+        // The other profile had another of its threads open.
+        ui.show_profile(home.id);
+        ui.open_thread(water.thread.id);
         ui.show_profile(work.id);
         ui.open_thread(invoice.thread.id);
         ui.service_event(notify_event(&beds, NotifyKind::Waiting));
+        ui.service_event(notify_event(&water, NotifyKind::Finished));
         ui.open_notified(beds.thread.id, Some("tok".into()));
         assert_eq!(ui.shown_profile(), Some(home.id));
         assert_eq!(ui.open.get(), Some(beds.thread.id));
-        assert!(ui.notified.borrow().is_empty());
+        // Only the clicked one is closed: the profile's thread opened on the way wasn't seen.
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(water.thread.id, NotifyKind::Finished)]));
         assert_eq!(ui.shown_with_token.borrow().as_deref(), Some("tok"));
     }
 
