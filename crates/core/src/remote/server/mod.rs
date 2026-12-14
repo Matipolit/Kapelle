@@ -95,14 +95,15 @@ pub struct ServerConfig {
     /// The home folder that folders are listed from (`ListDir`'s `""` and `~`), and `ReadFile`'s
     /// `~/…` read from; `None`: this process's.
     pub home: Option<PathBuf>,
-    /// Where the secrets a laptop puts here are written: `secrets::runtime_dir()`, from the
-    /// service's own `XDG_RUNTIME_DIR`. `None`: nowhere, and a secret put here is refused.
+    /// Where the secrets a laptop puts here are written: `secrets::dir_for(&paths)`, in the
+    /// service's own runtime folder. `None`: nowhere, and a secret put here is refused.
     pub secrets: Option<PathBuf>,
 }
 
 impl ServerConfig {
     /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs; waits 30 s for a hello.
     pub fn new(paths: Paths, machine: Id) -> ServerConfig {
+        let secrets = secrets::dir_for(&paths);
         ServerConfig {
             paths,
             machine,
@@ -116,7 +117,7 @@ impl ServerConfig {
             has_waypipe: Arc::new(|| on_path("waypipe")),
             hello_wait: Duration::from_secs(30),
             home: None,
-            secrets: secrets::runtime_dir(),
+            secrets,
         }
     }
 }
