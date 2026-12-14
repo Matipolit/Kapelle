@@ -324,6 +324,33 @@ fn a_request_needs_a_label_and_a_reason() {
     assert!(!h.history().iter().any(|e| matches!(e, Event::Secrets { .. })));
 }
 
+#[test]
+fn an_over_long_label_reason_or_hint_is_refused() {
+    let h = Harness::new("hang");
+    let thread = thread_in(&h, h.project());
+    let mut client = connect(&h, thread);
+    let long = "ä".repeat(201);
+    let cases = [
+        (2, json!({ "label": long, "reason": "To log in." }), "label"),
+        (3, json!({ "label": "sudo password", "reason": long }), "reason"),
+        (4, json!({ "label": "sudo password", "reason": "To log in.", "placeholder": long }), "placeholder"),
+    ];
+    for (id, arguments, name) in cases {
+        let result: Value = client.call(id, "request_secret", arguments);
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(name) && text.contains("200 characters"), "{text}");
+    }
+    h.settle(Duration::from_millis(200));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Secrets { .. })));
+    // 200 is as long as one may be, in characters, not bytes.
+    let full = "ä".repeat(200);
+    let arguments = json!({ "label": full, "reason": full, "placeholder": full });
+    client.write(&json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "request_secret", "arguments": arguments } }));
+    let ask = asks(&h, thread, |asks| !asks.is_empty()).remove(0);
+    assert_eq!((ask.label.as_str(), ask.reason.as_str(), ask.placeholder.as_deref()), (full.as_str(), full.as_str(), Some(full.as_str())));
+}
+
 // ---- Projects on another machine
 
 fn machines() -> Value {
