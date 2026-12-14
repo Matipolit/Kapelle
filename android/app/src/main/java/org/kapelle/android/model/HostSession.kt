@@ -129,7 +129,7 @@ class HostSession(
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 val wait = backoff.next()
-                _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName)) }
+                _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(it))) }
                 withTimeoutOrNull(wait) { wake.receive() }
                 continue
             }
@@ -159,10 +159,13 @@ class HostSession(
                 return
             }
             val wait = backoff.next()
-            _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.")) }
+            _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.", downSince(it))) }
             withTimeoutOrNull(wait) { wake.receive() }
         }
     }
+
+    /** When the link went down: kept across tries. */
+    private fun downSince(state: HostState): Long = (state.link as? Link.Retrying)?.since ?: System.currentTimeMillis()
 
     private fun received(message: Message) {
         val event = (message as? Message.EventMessage)?.event ?: return

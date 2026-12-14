@@ -16,8 +16,8 @@ sealed interface Link {
     data object Idle : Link
     data class Connecting(val attempt: Int) : Link
     data class Online(val hostName: String, val version: String) : Link
-    /** Down; tried again at `at` (milliseconds since the epoch). */
-    data class Retrying(val at: Long, val problem: String) : Link
+    /** Down since `since`; tried again at `at` (milliseconds since the epoch). */
+    data class Retrying(val at: Long, val problem: String, val since: Long = System.currentTimeMillis()) : Link
     /** The host said no, or answered with another key: not tried again by itself. */
     data class Refused(val reason: String) : Link
 }
