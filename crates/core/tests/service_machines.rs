@@ -19,6 +19,7 @@ use kapelle_core::model::{Id, ItemBody, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView};
 use kapelle_core::remote::link::Dial;
 use kapelle_core::service::{Clock, Dialer};
+use kapelle_core::view::UNKNOWN_MACHINE_PROBLEM;
 use remote_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Newer, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
@@ -334,6 +335,27 @@ fn the_reader_says_when_the_pc_is_disconnected() {
     gate.open();
     machines(&h, |m| connected(m, "PC"));
     assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
+}
+
+#[test]
+fn the_reader_doesnt_read_here_for_a_project_whose_machine_left_the_settings() {
+    // The fake PC's folders are on this computer too: read here, the file would be found.
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let mut h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    std::fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    let project = project_on(&h, &folder);
+    // Taken out of config.json by hand; or there without its id, under any name.
+    let gone = FileBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() };
+    for machines in [json!([]), json!([{ "name": "another machine", "ssh": "pc" }])] {
+        h.stop();
+        std::fs::write(h.config_file(), serde_json::to_string(&config_with(machines)).unwrap()).unwrap();
+        h.restart();
+        h.wait(|e| matches!(e, Event::Sidebar { .. }));
+        assert_eq!(opened(&h, project, "notes.md").4, gone);
+        assert_eq!(image(&h, project, "a.png"), ImageBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() });
+    }
 }
 
 #[test]

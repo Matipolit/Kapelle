@@ -1079,8 +1079,6 @@ decided on the way, and what was left.
 From the reviews of plan 3, small and not fixed there:
 
 - **The window:**
-  - A project whose machine is gone from the settings, or has no id,
-    looks like one on this computer (sidebar, reader).
   - `{project} · running on {name}` is cut with a long project title; a
     very narrow sidebar row's minimum width may exceed what there is.
   - "disconnected {ago}" counts from when the link was opened for a PC
@@ -1362,3 +1360,14 @@ What was seen live and what wasn't:
   the relay falls back to `setsid`. Nothing reads the name back:
   `journalctl --user -u 'kapelle-remote-*'` and
   `systemctl --user stop 'kapelle-remote-dev-*'` match it as before.
+- **A project on a machine not in the settings** (taken out by hand, or
+  there without its id) is on `view::UNKNOWN_MACHINE`: red in the
+  sidebar, a bar with no Reconnect, and the reader answers
+  `UNKNOWN_MACHINE_PROBLEM` without reading here. The window couldn't tell
+  before: it learnt this computer's id from Scratch's project, which isn't
+  there until the first scratch chat, so until then a project on no known
+  machine was taken for one here. `Event::Sidebar` now carries `here`, this
+  computer's id; the scratch project's is still used from a Kapelle that
+  doesn't send it. A sidebar row (`SideItem`) is at qtbridge's limit of 15
+  fields, so its `away` became the tooltip's text (empty: not away) rather
+  than gaining a field.
