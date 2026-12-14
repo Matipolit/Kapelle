@@ -22,9 +22,11 @@ conversation.
   PC projects), like the task tools. Input: `label` (what it is, e.g.
   "sudo password for m.polito"), `reason` (why it's needed), optional
   `placeholder` (a hint for the field). It waits for the user's answer.
-- **A card in the chat.** The call shows as a card in place of its tool
-  row: the label, the reason, a password field (hidden, with the
-  placeholder), **Give** and **Refuse**. While it waits, the thread counts
+- **A card in the chat.** While the call waits, a card above the
+  composer (where running tasks are listed) shows the label, the reason, a
+  password field (hidden, with the placeholder), **Give** and **Refuse**;
+  the agent's tool row stays an ordinary row and ends as "Given" or
+  "Refused". While it waits, the thread counts
   as waiting for the user (the sidebar's waiting state, and a "Waiting for
   you" notification whose body is "Asks for a secret: <label>").
 - **The value never enters the conversation.** It goes into a file only
@@ -47,6 +49,9 @@ conversation.
   when Kapelle quits (the PC's service deletes the PC's when its thread is
   told to, and at its own exit). The runtime folder is wiped at logout
   anyway.
+- **Agents are told to use it.** The prompt that tells agents about
+  Kapelle's tools (`TASKS_PROMPT`) says to call `request_secret` for a
+  password or token instead of asking the user to paste it.
 - **No memory of secrets.** Each request is asked anew; Kapelle never
   stores a value to reuse.
 
@@ -63,8 +68,8 @@ conversation.
 1. **A Kapelle tool that waits, answered by the service** (like
    `task_wait`): the call blocks until Give or Refuse. Kapelle already
    gives Claude Code an hour per MCP call (`MCP_TOOL_TIMEOUT`) and Codex
-   1900 s (`tool_timeout_sec`); past the provider's limit the call is
-   answered "No answer yet; ask again when you need it" just before it.
+   1900 s (`tool_timeout_sec`); the call is answered "No answer yet" at
+   30 minutes, under both.
    **Chosen** (my call): it's what agents used in T3 and it fits the task
    tools' path through the service.
 2. A tool that returns at once and tells the path later as a note (the
@@ -76,12 +81,16 @@ conversation.
 
 ## How it's built (decided)
 
-- **No new kind of chat item and no database change.** The card is how
-  the window shows the agent's own `request_secret` tool call (the row it
-  already has, as delegated tasks have their own rows); its pending state
-  lives in the service's memory for the session, as approvals' does, and
-  the call's output ("Given" / "Refused" / "No answer") is what the row
-  keeps. An older Kapelle shows such a row as an ordinary tool call.
+- **No new kind of chat item and no database change.** The pending
+  requests live in the service's memory, by thread, and reach the window
+  as their own event for the open thread (as running tasks do); the card
+  is drawn from that, so nothing has to match Kapelle's call to the
+  agent's tool row (each provider names it differently). The agent's row
+  is an ordinary tool call whose output is "Given" / "Refused" / "No
+  answer"; an older Kapelle shows it the same way.
+- **Waiting at most 30 minutes**, as `task_wait` does (under Codex's
+  1900 s and Claude Code's hour): then the card goes and the agent is
+  answered "No answer yet; ask again when you need it."
 - **The value travels only from the window to the service to the file.**
   `Command::GiveSecret { thread, item, value }` and
   `Command::RefuseSecret { thread, item }`. The value is never logged
