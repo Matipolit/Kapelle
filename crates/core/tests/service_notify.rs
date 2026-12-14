@@ -204,3 +204,24 @@ fn a_turn_of_the_agents_own_after_a_failure_is_not_a_failure() {
     let Event::Notify { kind, body, .. } = wait_notify(&h, |e| matches!(e, Event::Notify { kind, .. } if *kind != NotifyKind::Failed)) else { unreachable!() };
     assert_eq!((kind, body.as_str()), (NotifyKind::Finished, "Recovered."));
 }
+
+#[test]
+fn a_turn_without_a_reply_does_not_say_the_one_before() {
+    let h = Harness::new("notify_quiet");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    let Event::Notify { body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!(body, "one");
+    h.send(send(t, h.project(), "b"));
+    let Event::Notify { kind, body, .. } = wait_notify(&h, |e| matches!(e, Event::Notify { body, .. } if body != "one")) else { unreachable!() };
+    assert_eq!((kind, body.as_str()), (NotifyKind::Finished, "Finished"));
+}
+
+#[test]
+fn a_subagents_text_is_not_the_reply() {
+    let h = Harness::new("notify_subagent");
+    let t = Id::new();
+    h.send(send(t, h.project(), "look around"));
+    let Event::Notify { kind, body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!((kind, body.as_str()), (NotifyKind::Finished, "Launched it."));
+}

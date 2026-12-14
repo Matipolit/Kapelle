@@ -53,7 +53,8 @@ pub(super) fn waiting_body(pending: Option<&ItemBody>, task_title: Option<&str>)
     }
 }
 
-/// What a turn that ended says: the start of the reply, or that it stopped with an error.
+/// What a turn that ended says: the start of the reply, that it finished if it said nothing, or
+/// that it stopped with an error.
 pub(super) fn finished_body(kind: NotifyKind, last_reply: Option<&str>, error: Option<&str>) -> String {
     if kind == NotifyKind::Failed {
         return match error {
@@ -63,6 +64,9 @@ pub(super) fn finished_body(kind: NotifyKind, last_reply: Option<&str>, error: O
     }
     let text = last_reply.unwrap_or_default();
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).take(BODY_LINES).collect();
+    if lines.is_empty() {
+        return "Finished".to_owned();
+    }
     cut(&lines.join("\n"))
 }
 
@@ -141,7 +145,8 @@ mod tests {
         let finished = |reply: &str| finished_body(NotifyKind::Finished, Some(reply), None);
         assert_eq!(finished("Done.\n\n  \nAll tests pass.\nNothing else."), "Done.\nAll tests pass.");
         assert_eq!(finished("**Done** with `x`"), "**Done** with `x`");
-        assert_eq!(finished_body(NotifyKind::Finished, None, None), "");
+        assert_eq!(finished_body(NotifyKind::Finished, None, None), "Finished");
+        assert_eq!(finished(" \n "), "Finished");
         let long = "word ".repeat(60);
         let cut = finished(&long);
         assert_eq!(cut, format!("{}…", "word ".repeat(40).trim_end()));

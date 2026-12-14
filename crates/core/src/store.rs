@@ -193,10 +193,15 @@ impl Store {
         self.bodies("SELECT body FROM items WHERE thread = ?1 ORDER BY position", [thread.to_string()])
     }
 
-    /// The text of the thread's latest assistant message, among its last items.
+    /// The text of the agent's latest message in the thread's last turn, among its last items: not
+    /// a subagent's, and none from a turn before, so a turn that said nothing has none.
     pub fn last_reply(&self, thread: Id) -> StoreResult<Option<String>> {
-        Ok(self.latest(thread)?.into_iter().find_map(|item| match item.body {
-            ItemBody::AssistantMessage { text, .. } => Some(text),
+        let latest = self.latest(thread)?;
+        let turn = latest.iter().take_while(|item| {
+            !matches!(item.body, ItemBody::UserMessage { .. } | ItemBody::TurnStart | ItemBody::JobNote { in_turn: false, .. })
+        });
+        Ok(turn.filter(|item| item.parent.is_none()).find_map(|item| match &item.body {
+            ItemBody::AssistantMessage { text, .. } => Some(text.clone()),
             _ => None,
         }))
     }
