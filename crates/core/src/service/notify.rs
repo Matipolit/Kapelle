@@ -42,8 +42,8 @@ pub(super) fn title(thread: &Thread, project: Option<&Project>) -> String {
     }
 }
 
-/// What a thread that needs the user waits on: the question, the tool to run, or the task of its
-/// that waits.
+/// What a thread that needs the user waits on: the question, the tool to run, or which of its
+/// tasks waits.
 pub(super) fn waiting_body(pending: Option<&ItemBody>, task_title: Option<&str>) -> String {
     match (pending, task_title) {
         (Some(ItemBody::Question { questions, .. }), _) if !questions.is_empty() => questions[0].question.clone(),
