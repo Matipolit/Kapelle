@@ -303,6 +303,9 @@ pub(crate) struct Service {
     secrets_dir: Option<PathBuf>,
     /// The files of the secrets each thread was given, until it settles or is deleted.
     secret_files: HashMap<Id, Vec<PathBuf>>,
+    /// The threads of projects on other machines given secrets, each with its machine's id: the
+    /// files there go when the thread settles or is deleted.
+    secrets_on_machines: HashMap<Id, Id>,
     /// Whether the service listens for the bridges: without, no session is given one.
     tools_listening: bool,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
@@ -390,6 +393,7 @@ impl Service {
             waits: Vec::new(),
             secrets_dir: config.secrets,
             secret_files: HashMap::new(),
+            secrets_on_machines: HashMap::new(),
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),

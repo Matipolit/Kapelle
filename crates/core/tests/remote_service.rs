@@ -4,7 +4,7 @@ use crate::remote_common;
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use kapelle_core::model::{Id, Ts};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
 use kapelle_core::remote::wire::{FileKind, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::secrets::Secret;
 use minicbor::bytes::ByteVec;
 use kapelle_core::service::{Clock, SystemClock};
 use remote_common::*;
@@ -918,6 +919,130 @@ async fn a_service_killed_after_starting_a_job_reports_its_result() {
             }
             other => panic!("{other:?}"),
         }
+    })
+    .await;
+}
+
+/// What the PC answers `thread`'s `PutSecret` of `value` with.
+async fn put_secret(r: &mut FramedRead, w: &mut FramedWrite, thread: Id, value: &str) -> Outcome {
+    let call = call_id();
+    w.send(&ToPc::Call { call, request: Request::PutSecret { thread, value: Secret(value.into()) } }).await;
+    let (got, outcome) = r.result().await;
+    assert_eq!(got, call);
+    outcome
+}
+
+/// The path of the file a `PutSecret` was answered with.
+fn secret_path(outcome: Outcome) -> PathBuf {
+    match outcome {
+        Outcome::Done(Reply::SecretPath(path)) => PathBuf::from(path),
+        other => panic!("not a secret's path: {other:?}"),
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn a_put_secret_is_written_in_the_pcs_runtime_dir() {
+    local(async {
+        let dir = pc_dir();
+        let config = config_in(dir.path());
+        let secrets = config.secrets.clone().expect("a test's service has a secrets folder");
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let path = secret_path(put_secret(&mut r, &mut w, Id::new(), "pa55 w0rd\n").await);
+        assert_eq!(path.parent(), Some(secrets.as_path()));
+        assert_eq!((mode(&secrets), mode(&path)), (0o700, 0o600));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pa55 w0rd\n");
+        // The value is in the file alone: not in the service's database, nor in what it keeps.
+        drop((r, w));
+        for entry in walk(dir.path()).into_iter().filter(|file| *file != path) {
+            let bytes = std::fs::read(&entry).unwrap_or_default();
+            assert!(!bytes.windows(9).any(|w| w == b"pa55 w0rd"), "the value is in {}", entry.display());
+        }
+    })
+    .await;
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[tokio::test]
+async fn a_pc_without_a_runtime_dir_refuses_a_secret() {
+    local(async {
+        let dir = pc_dir();
+        let mut config = config_in(dir.path());
+        config.secrets = None;
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        match put_secret(&mut r, &mut w, Id::new(), "s3cret").await {
+            Outcome::Failed { message } => assert!(message.contains("XDG_RUNTIME_DIR"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn drop_secrets_removes_a_threads_files() {
+    local(async {
+        let dir = pc_dir();
+        let (paths, _service) = start_service(dir.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (one, two) = (Id::new(), Id::new());
+        let first = secret_path(put_secret(&mut r, &mut w, one, "a").await);
+        let second = secret_path(put_secret(&mut r, &mut w, one, "b").await);
+        let other = secret_path(put_secret(&mut r, &mut w, two, "c").await);
+        let call = call_id();
+        w.send(&ToPc::Call { call, request: Request::DropSecrets { thread: one } }).await;
+        assert_eq!(r.result().await, (call, Outcome::Done(Reply::Done)));
+        assert!(!first.exists() && !second.exists());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "c");
+        // Again, or for a thread that has none: nothing to do.
+        for thread in [one, Id::new()] {
+            let call = call_id();
+            w.send(&ToPc::Call { call, request: Request::DropSecrets { thread } }).await;
+            assert_eq!(r.result().await, (call, Outcome::Done(Reply::Done)));
+        }
+        assert!(other.exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_service_removes_its_secrets_when_it_exits() {
+    local(async {
+        let dir = pc_dir();
+        let mut config = config_in(dir.path());
+        config.idle_quit = Duration::from_millis(300);
+        let paths = config.paths.clone();
+        let service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let path = secret_path(put_secret(&mut r, &mut w, Id::new(), "s3cret").await);
+        // Another's file beside it, as a Kapelle running on the PC itself would write: not this service's.
+        let beside = path.with_file_name("not-the-services");
+        std::fs::write(&beside, "theirs").unwrap();
+        drop((r, w));
+        let quit = timeout(Duration::from_secs(5), service).await.expect("the service quits for idleness");
+        assert!(quit.unwrap().is_ok());
+        assert!(!path.exists());
+        assert!(beside.exists());
     })
     .await;
 }

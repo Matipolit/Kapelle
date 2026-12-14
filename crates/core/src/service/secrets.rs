@@ -4,7 +4,13 @@
 //! private file in the runtime folder and the agent told its path; the value goes nowhere else,
 //! and is dropped once written. A thread's files are deleted when it settles or is deleted, and
 //! all of them when Kapelle quits.
+//!
+//! For a project on another machine the file is written there, where the agent's commands run:
+//! the value goes over the link once, on the connection there is, and the path the PC answers is
+//! the one the agent is told. A connection that drops first fails the call; it is never sent
+//! again. The PC deletes the thread's files when told to, and all of them when its service ends.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::Value;
@@ -12,8 +18,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Service;
+use super::machines::Asked;
 use crate::model::{Id, ThreadState, thread_state};
 use crate::protocol::{Event, SecretAsk};
+use crate::remote::wire::{Outcome, Reply, Request};
 use crate::secrets::{self, Secret};
 
 /// What a call that waited too long is answered.
@@ -34,13 +42,13 @@ pub(super) struct SecretWait {
 impl Service {
     /// What `request_secret` does for `thread`: holds `reply` while the user is asked for the
     /// secret `input` names. Refused at once without its label or reason, or without a folder to
-    /// write it in.
+    /// write it in here, for a project here: one on another machine is written there.
     pub(super) fn request_secret(&mut self, thread: Id, input: &Value, reply: oneshot::Sender<Result<String, String>>) {
         let text = |name: &str| input.get(name).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
         let asked = match (text("label"), text("reason")) {
             (None, _) => Err("request_secret needs a label: what the secret is, in a few words (\"sudo password for alice\")."),
             (_, None) => Err("request_secret needs a reason: why you need the secret, in a sentence."),
-            _ if self.secrets_dir.is_none() => Err(NO_RUNTIME_DIR),
+            _ if self.secrets_dir.is_none() && self.machine_of(thread).is_none() => Err(NO_RUNTIME_DIR),
             (Some(label), Some(reason)) => Ok((label, reason)),
         };
         let (label, reason) = match asked {
@@ -60,24 +68,34 @@ impl Service {
         }
         let ask = SecretAsk { id: Id::new(), label, reason, placeholder: text("placeholder") };
         let until = Instant::now() + self.timings.secret_wait;
-        // A project on another machine is asked for its secrets here too, for now; that they are
-        // written on that machine, where its agent's commands run, is still to come.
         self.live.entry(thread).or_default().secrets.push(SecretWait { ask, until, reply });
         self.secrets_changed(thread);
     }
 
     /// The user gives `thread`'s ask `ask` `value`: it is written to a file, whose path the agent
-    /// is told. An ask that is gone takes nothing. The file is on this computer, for a project on
-    /// another machine too, for now: writing it on that machine, over the link, is still to come.
+    /// is told; for a project on another machine, on that machine. An ask that is gone, or whose
+    /// call is, takes nothing.
     pub(super) fn give_secret(&mut self, thread: Id, ask: Id, value: Secret) {
-        // There is no ask without the folder.
-        let Some(dir) = self.secrets_dir.clone() else { return };
         let Some(wait) = self.take_secret(thread, ask) else { return };
-        let written = if wait.reply.is_closed() { None } else { Some(secrets::write(&dir, &value)) };
+        if !wait.reply.is_closed() {
+            match self.threads.get(&thread).and_then(|known| self.remote_project(known.project)) {
+                Some(project) => self.put_secret_on(thread, project.machine, wait, value),
+                None => self.write_secret(thread, wait, value),
+            }
+        }
+        self.secrets_changed(thread);
+    }
+
+    /// Writes the secret `wait` asked for here, and answers its call.
+    fn write_secret(&mut self, thread: Id, wait: SecretWait, value: Secret) {
+        let Some(dir) = self.secrets_dir.clone() else {
+            let _ = wait.reply.send(Err(NO_RUNTIME_DIR.into()));
+            return;
+        };
+        let written = secrets::write(&dir, &value);
         drop(value);
         match written {
-            None => {}
-            Some(Ok(path)) => {
+            Ok(path) => {
                 if wait.reply.send(Ok(given(&wait.ask.label, &path))).is_ok() {
                     self.secret_files.entry(thread).or_default().push(path);
                 } else {
@@ -85,12 +103,53 @@ impl Service {
                     secrets::remove(&[path]);
                 }
             }
-            Some(Err(err)) => {
+            Err(err) => {
                 log::warn!("couldn't write a secret in {}: {err}", dir.display());
                 let _ = wait.reply.send(Err(format!("Kapelle couldn't write the secret to a file: {err}")));
             }
         }
-        self.secrets_changed(thread);
+    }
+
+    /// Sends the secret `wait` asked for to the machine with the id `machine`, where `thread`'s
+    /// project is, if it is connected now: its call is answered when the machine has written it.
+    fn put_secret_on(&mut self, thread: Id, machine: Id, wait: SecretWait, value: Secret) {
+        let name = self.machine_name(machine);
+        let link = match self.machine_refused(&name) {
+            Some(reason) => Err(reason.to_owned()),
+            None if !self.machine_connected(&name) => Err(format!("{name} isn't connected, so the secret wasn't sent there; ask for it again once it is back.")),
+            None => self.link(machine),
+        };
+        let link = match link {
+            Ok(link) => link,
+            Err(message) => {
+                let _ = wait.reply.send(Err(message));
+                return;
+            }
+        };
+        // Its files there go with the thread's, whatever the answer: the machine may have written
+        // the file and lost the connection before it could say so.
+        self.secrets_on_machines.insert(thread, machine);
+        let (call, outcome) = link.call(Request::PutSecret { thread, value });
+        let asked = Asked::Secret { thread, machine: name, label: wait.ask.label, reply: wait.reply };
+        self.ask_until(call, asked, outcome, self.timings.ask_wait);
+    }
+
+    /// The machine named `machine` answered, or not, where it wrote the secret `label` given to
+    /// `thread`'s agent, whose call waits on `reply`.
+    pub(super) fn secret_put(&mut self, thread: Id, machine: &str, label: &str, reply: oneshot::Sender<Result<String, String>>, outcome: Option<Outcome>) {
+        let answer = match outcome {
+            // Deleted meanwhile: its files there were dropped after this one was written.
+            _ if !self.threads.contains_key(&thread) => Err("The thread was deleted.".to_owned()),
+            Some(Outcome::Done(Reply::SecretPath(path))) => Ok(given(label, Path::new(&path))),
+            Some(Outcome::Failed { message }) if unknown_request(&message) => Err(too_old(machine)),
+            Some(Outcome::Failed { message }) => Err(message),
+            Some(other) => {
+                log::warn!("{machine} answered a secret with something else than its path: {other:?}");
+                Err(format!("{machine} answered with something other than where it wrote the secret."))
+            }
+            None => Err(format!("The secret didn't reach {machine}; ask for it again.")),
+        };
+        let _ = reply.send(answer);
     }
 
     /// The user won't give `thread`'s ask `ask`.
@@ -172,10 +231,20 @@ impl Service {
         self.live.get(&thread)?.secrets.first().map(|wait| wait.ask.label.as_str())
     }
 
-    /// `thread` is settled or deleted: the files of the secrets it was given are deleted.
+    /// `thread` is settled or deleted: the files of the secrets it was given are deleted, here or
+    /// on its machine. That machine's answer isn't waited for: the request waits across lost
+    /// connections, and the PC's service deletes them all at its end anyway.
     pub(super) fn forget_secret_files(&mut self, thread: Id) {
         if let Some(paths) = self.secret_files.remove(&thread) {
             secrets::remove(&paths);
+        }
+        if let Some(machine) = self.secrets_on_machines.remove(&thread) {
+            match self.link(machine) {
+                Ok(link) => {
+                    let _ = link.call(Request::DropSecrets { thread });
+                }
+                Err(err) => log::warn!("couldn't delete the secrets of thread {thread} on {}: {err}", self.machine_name(machine)),
+            }
         }
     }
 
@@ -183,10 +252,9 @@ impl Service {
     /// their files, as one settled by the user does.
     pub(super) fn forget_settled_secret_files(&mut self) {
         let (now, days) = (self.clock.now(), self.config.auto_settle_days);
-        let settled: Vec<Id> = self
-            .secret_files
-            .keys()
-            .copied()
+        let given: HashSet<Id> = self.secret_files.keys().chain(self.secrets_on_machines.keys()).copied().collect();
+        let settled: Vec<Id> = given
+            .into_iter()
             .filter(|thread| {
                 let working = self.live.get(thread).is_some_and(|live| live.working());
                 self.threads.get(thread).is_some_and(|known| thread_state(known, working, now, days) == ThreadState::Settled)
@@ -197,7 +265,9 @@ impl Service {
         }
     }
 
-    /// Kapelle is quitting: the asks are answered so, and every file of a given secret is deleted.
+    /// Kapelle is quitting: the asks are answered so, and every file of a given secret here is
+    /// deleted. The machines with some are told to delete theirs, if their link is there to take
+    /// it; their services delete them at their end anyway.
     pub(super) fn secrets_for_quitting(&mut self) {
         for wait in self.end_secrets(|_, _| true) {
             let _ = wait.reply.send(Err("Kapelle is quitting.".into()));
@@ -205,7 +275,25 @@ impl Service {
         for (_, paths) in self.secret_files.drain() {
             secrets::remove(&paths);
         }
+        let on_machines: Vec<(Id, Id)> = self.secrets_on_machines.drain().collect();
+        for (thread, machine) in on_machines {
+            if let Some(link) = self.link_if_any(&self.machine_name(machine)) {
+                let _ = link.call(Request::DropSecrets { thread });
+            }
+        }
     }
+}
+
+/// What a call is answered when the Kapelle on the machine named `machine` doesn't know how to
+/// take a secret.
+pub(super) fn too_old(machine: &str) -> String {
+    format!("The Kapelle on {machine} is too old to take a secret; update it.")
+}
+
+/// Whether a machine's failure says its service doesn't know the request, as one older than the
+/// request answers it.
+fn unknown_request(message: &str) -> bool {
+    message.ends_with("doesn't know this request; update it.")
 }
 
 /// What a call whose secret the user gave is answered: where it is, how to use it without

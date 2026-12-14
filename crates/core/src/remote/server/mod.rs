@@ -8,6 +8,9 @@
 //! a tool call's (a Bash timeout, a JobOutput wait). What touches the file system for a tool (the
 //! file tools, reading a job's log for its answer, a project's instructions) runs on tokio's
 //! blocking threads and comes back as an event.
+//!
+//! The secrets a laptop puts here are written to private files in the runtime folder, kept by
+//! thread, and deleted when the laptop drops the thread's, and all of them when the service ends.
 
 pub mod jobs;
 pub mod store;
@@ -40,6 +43,7 @@ use crate::remote::{MAX_FRAME, PROTOCOL_VERSION, on_path};
 use crate::remote::decode::describe;
 use crate::remote::frame::{read_frame, write_frame};
 use crate::remote::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, JobStatus, MachineStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
+use crate::secrets::{self, Secret};
 use crate::service::{Clock, SystemClock};
 use crate::tools::bash::{self, JobCall};
 use crate::tools::{ReadRecords, ToolContext, context, run_file_tool};
@@ -62,6 +66,9 @@ const MAX_SOCKET_PATH: usize = 107;
 /// How long no connection is taken after one couldn't be: what failed it (no descriptors left)
 /// lasts until something closes, and trying again at once would spin.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+/// The answer to a secret put here when there is nowhere to write it.
+const NO_RUNTIME_DIR: &str =
+    "The Kapelle on this PC can't take a secret: XDG_RUNTIME_DIR isn't set for its service, so there is no folder in memory to put it in, and Kapelle never writes a secret to disk.";
 
 pub struct ServerConfig {
     pub paths: Paths,
@@ -88,6 +95,9 @@ pub struct ServerConfig {
     /// The home folder that folders are listed from (`ListDir`'s `""` and `~`), and `ReadFile`'s
     /// `~/…` read from; `None`: this process's.
     pub home: Option<PathBuf>,
+    /// Where the secrets a laptop puts here are written: `secrets::runtime_dir()`, from the
+    /// service's own `XDG_RUNTIME_DIR`. `None`: nowhere, and a secret put here is refused.
+    pub secrets: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -106,6 +116,7 @@ impl ServerConfig {
             has_waypipe: Arc::new(|| on_path("waypipe")),
             hello_wait: Duration::from_secs(30),
             home: None,
+            secrets: secrets::runtime_dir(),
         }
     }
 }
@@ -186,9 +197,13 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         idle_since: None,
         sweep_at: None,
         accept_paused_until: None,
+        secret_files: HashMap::new(),
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
+    for (_, paths) in server.secret_files.drain() {
+        secrets::remove(&paths);
+    }
     // The lock is still held, so this socket is this service's.
     if let Err(err) = std::fs::remove_file(&socket) {
         log::warn!("remote: couldn't remove {}: {err}", socket.display());
@@ -328,6 +343,8 @@ struct Server {
     sweep_at: Option<Ts>,
     /// No connection is taken until then, after one couldn't be.
     accept_paused_until: Option<Instant>,
+    /// The files of the secrets put here, by the thread they were given to.
+    secret_files: HashMap<Id, Vec<PathBuf>>,
 }
 
 impl Server {
@@ -544,6 +561,13 @@ impl Server {
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::PutSecret { thread, value } => self.put_secret(thread, value),
+            Request::DropSecrets { thread } => {
+                if let Some(paths) = self.secret_files.remove(&thread) {
+                    secrets::remove(&paths);
+                }
+                Outcome::Done(Reply::Done)
+            }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
                 Ok((bytes, ended, size)) => Outcome::Done(Reply::Output { from, bytes: bytes.into(), ended, size: Some(size) }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -553,6 +577,25 @@ impl Server {
             },
         };
         self.deliver(call, outcome);
+    }
+
+    /// Writes a secret put here for `thread`'s agent to a private file, which is kept until the
+    /// thread's are dropped or the service ends; the value is dropped once written. The file's path.
+    fn put_secret(&mut self, thread: Id, value: Secret) -> Outcome {
+        let Some(dir) = &self.config.secrets else { return Outcome::Failed { message: NO_RUNTIME_DIR.into() } };
+        let written = secrets::write(dir, &value);
+        drop(value);
+        match written {
+            Ok(path) => {
+                let answer = path.to_string_lossy().into_owned();
+                self.secret_files.entry(thread).or_default().push(path);
+                Outcome::Done(Reply::SecretPath(answer))
+            }
+            Err(err) => {
+                log::warn!("remote: couldn't write a secret in {}: {err}", dir.display());
+                Outcome::Failed { message: format!("Kapelle couldn't write the secret to a file on this PC: {err}") }
+            }
+        }
     }
 
     /// Stops a foreground call's job; background jobs are stopped by StopJob alone. A call not seen

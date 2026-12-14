@@ -149,9 +149,11 @@ pub fn paths_in(dir: &Path) -> Paths {
     Paths { data_dir: dir.join("data"), config_file: dir.join("config.json"), runtime_dir: dir.join("run") }
 }
 
-/// A service's settings with its places inside `dir`.
+/// A service's settings with its places inside `dir`, its secrets in `dir/secrets`.
 pub fn config_in(dir: &Path) -> ServerConfig {
-    ServerConfig::new(paths_in(dir), MACHINE)
+    let mut config = ServerConfig::new(paths_in(dir), MACHINE);
+    config.secrets = Some(dir.join("secrets"));
+    config
 }
 
 /// Runs `serve` on the current `LocalSet`.
@@ -436,6 +438,8 @@ pub struct Pc {
     pub paths: Paths,
     /// Its home folder, empty at first, by its real path: what `""` and `~` list there.
     pub home: PathBuf,
+    /// Where it writes the secrets it is given.
+    pub secrets: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -449,6 +453,8 @@ impl Pc {
         let home = std::fs::canonicalize(home).unwrap();
         let mut config = ServerConfig::new(paths_in(dir.path()), machine);
         config.home = Some(home.clone());
+        let secrets = dir.path().join("secrets");
+        config.secrets = Some(secrets.clone());
         let paths = config.paths.clone();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -459,7 +465,7 @@ impl Pc {
                 service.abort();
             });
         });
-        Pc { dir, paths, home, stop: Some(stop), thread: Some(thread) }
+        Pc { dir, paths, home, secrets, stop: Some(stop), thread: Some(thread) }
     }
 
     /// A folder on the PC, made, by its real path.
@@ -590,13 +596,7 @@ impl BeforeReadFile {
 /// The frame `body` from the laptop, with a `ReadFile` call in it made a call of request 99.
 fn before_read_file(body: Vec<u8>) -> Vec<u8> {
     match decode::<ToPc>(&body) {
-        Ok(Decoded::Message(ToPc::Call { call, request: Request::ReadFile { .. } })) => {
-            // ToPc::Call { call, request: <a variant numbered 99, with no fields> }.
-            let mut unknown = vec![0x82, 0x00, 0x82, 0x50];
-            unknown.extend_from_slice(call.0.as_bytes());
-            unknown.extend_from_slice(&[0x82, 0x18, 99, 0x80]);
-            unknown
-        }
+        Ok(Decoded::Message(ToPc::Call { call, request: Request::ReadFile { .. } })) => unknown_call(call),
         _ => body,
     }
 }
@@ -627,6 +627,70 @@ impl Dial for BeforeReadFile {
             Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
         })
     }
+}
+
+/// Reaches the PC as the machine whose ssh destination is `pc`, as a PC whose Kapelle is older than
+/// secrets: a `PutSecret` reaches it as a request it doesn't know, which it answers so; or, if
+/// `silent`, as one it skips without a word, as a Kapelle older still did.
+pub struct BeforeSecrets {
+    socket: PathBuf,
+    silent: bool,
+}
+
+impl BeforeSecrets {
+    pub fn new(pc: &Pc, silent: bool) -> Arc<BeforeSecrets> {
+        Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent })
+    }
+
+    pub fn dialer(self: &Arc<BeforeSecrets>) -> Dialer {
+        let older = self.clone();
+        Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {
+            if machine.ssh != "pc" {
+                return Err(format!("no way to {}", machine.ssh));
+            }
+            Ok(older.clone() as Arc<dyn Dial>)
+        })
+    }
+}
+
+impl Dial for BeforeSecrets {
+    fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
+        let (socket, silent) = (self.socket.clone(), self.silent);
+        Box::pin(async move {
+            let stream = connect_to(&socket).await?;
+            let (laptop, far) = duplex(64 * 1024);
+            let (mut from_pc, mut to_pc) = stream.into_split();
+            let (mut from_laptop, mut to_laptop) = split(far);
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut from_pc, &mut to_laptop).await;
+            });
+            tokio::spawn(async move {
+                // The hello first, as it is.
+                let mut hello = true;
+                while let Ok(Some(body)) = read_frame(&mut from_laptop).await {
+                    let body = match decode::<ToPc>(&body) {
+                        Ok(Decoded::Message(ToPc::Call { request: Request::PutSecret { .. }, .. })) if silent && !hello => continue,
+                        Ok(Decoded::Message(ToPc::Call { call, request: Request::PutSecret { .. } })) if !hello => unknown_call(call),
+                        _ => body,
+                    };
+                    hello = false;
+                    if write_frame(&mut to_pc, &body).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let (read, write) = split(laptop);
+            Ok((Box::new(read) as Box<dyn AsyncRead + Unpin + Send>, Box::new(write) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
+}
+
+/// `ToPc::Call { call, request: <a variant numbered 99, with no fields> }`.
+fn unknown_call(call: CallId) -> Vec<u8> {
+    let mut unknown = vec![0x82, 0x00, 0x82, 0x50];
+    unknown.extend_from_slice(call.0.as_bytes());
+    unknown.extend_from_slice(&[0x82, 0x18, 99, 0x80]);
+    unknown
 }
 
 /// Reaches the PC through `inner` as the machine whose ssh destination is `pc`, but while down a
