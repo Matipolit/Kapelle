@@ -9,10 +9,19 @@ Item {
     width: 600
     height: 500
 
+    // Stands in for the composer's text area.
+    QQC2.TextField {
+        id: composer
+
+        y: 400
+        width: parent.width
+    }
+
     SecretCards {
         id: cards
 
         width: parent.width
+        mayTakeFocus: composer.text === ""
     }
 
     TestCase {
@@ -24,8 +33,13 @@ Item {
 
         function init() {
             cards.asks = []
+            cards.threadId = ""
+            composer.text = ""
+            composer.forceActiveFocus()
             Backend.given = []
             Backend.refused = []
+            // What the cards do later about the focus is done before the test.
+            wait(0)
         }
 
         // The nth card's item named by what it holds.
@@ -142,6 +156,90 @@ Item {
             field(0).forceActiveFocus()
             keySequence(StandardKey.Undo)
             compare(field(0).text, "")
+        }
+
+        // A new ask takes the focus from an empty composer: what the user
+        // types next is the secret, not a message to the agent.
+        function test_a_new_ask_takes_the_focus_from_an_empty_composer() {
+            cards.threadId = "t1"
+            wait(0)
+            composer.forceActiveFocus()
+            cards.asks = [sudo]
+            tryVerify(() => field(0).activeFocus)
+            // Another after it: the newest card has it.
+            cards.asks = [sudo, router]
+            tryVerify(() => field(1).activeFocus)
+            keyClick("p")
+            keyClick(Qt.Key_Return)
+            compare(Backend.given, [["a-2", "p"]])
+            compare(composer.text, "")
+        }
+
+        function test_a_new_ask_leaves_a_composer_being_typed_in() {
+            cards.threadId = "t1"
+            wait(0)
+            composer.forceActiveFocus()
+            keyClick("h")
+            keyClick("i")
+            cards.asks = [sudo]
+            wait(50)
+            verify(composer.activeFocus)
+            verify(!field(0).activeFocus)
+            keyClick("!")
+            compare(composer.text, "hi!")
+        }
+
+        // One answered, the rest stay where they were: nothing new to type.
+        function test_an_ask_that_goes_moves_no_focus() {
+            cards.threadId = "t1"
+            cards.asks = [sudo, router]
+            wait(0)
+            composer.forceActiveFocus()
+            cards.asks = [router]
+            wait(50)
+            verify(composer.activeFocus)
+        }
+
+        // Back to the thread (from the settings, say): to its first card.
+        function test_take_focus_goes_to_the_first_card_if_there_is_one() {
+            cards.threadId = "t1"
+            wait(0)
+            verify(!cards.takeFocus())
+            verify(composer.activeFocus)
+            cards.asks = [sudo, router]
+            wait(0)
+            composer.forceActiveFocus()
+            verify(cards.takeFocus())
+            verify(field(0).activeFocus)
+        }
+
+        // A thread opened with asks: its first card, even over a draft.
+        function test_a_thread_opened_with_asks_focuses_its_first_card() {
+            composer.text = "a draft"
+            cards.threadId = "t2"
+            composer.forceActiveFocus()
+            cards.asks = [sudo, router]
+            tryVerify(() => field(0).activeFocus)
+        }
+
+        function test_a_thread_opened_without_asks_leaves_the_composer() {
+            cards.threadId = "t1"
+            cards.asks = [sudo]
+            wait(0)
+            cards.threadId = "t3"
+            composer.forceActiveFocus()
+            cards.asks = []
+            wait(50)
+            verify(composer.activeFocus)
+            // Another opened without asks, as was the last; an ask that
+            // comes later, while a message is being typed, leaves it there.
+            cards.threadId = "t4"
+            wait(50)
+            verify(composer.activeFocus)
+            composer.text = "typing"
+            cards.asks = [router]
+            wait(50)
+            verify(composer.activeFocus)
         }
     }
 }

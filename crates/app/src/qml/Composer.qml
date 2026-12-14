@@ -117,8 +117,12 @@ ColumnLayout {
         area.text = before + quote
         area.cursorPosition = area.length
     }
+    // Back to the thread: to the message being written, or to the first
+    // secret asked for if nothing is.
     function focusEnd() {
         area.cursorPosition = area.length
+        if (area.text === "" && secretCards.takeFocus())
+            return
         if (!root.readOnly)
             area.forceActiveFocus()
     }
@@ -204,10 +208,15 @@ ColumnLayout {
         onWatchRequested: (job, watch) => Backend.watchJob(job, watch)
     }
 
-    // The secrets the agent waits for: a card each.
+    // The secrets the agent waits for: a card each, which takes the focus
+    // from an empty composer, so the secret isn't typed into the message.
     SecretCards {
+        id: secretCards
+
         Layout.fillWidth: true
         asks: root.session.secrets ?? []
+        threadId: root.threadId
+        mayTakeFocus: area.text === ""
     }
 
     // What the agent runs in the background, until it ends: one line each.
