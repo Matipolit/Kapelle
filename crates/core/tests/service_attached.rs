@@ -121,15 +121,24 @@ fn only_links_to_attached_files_are_listed() {
     assert_eq!(user_texts(&h.log())[0], text);
 }
 
+fn pc_config() -> serde_json::Value {
+    serde_json::json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })
+}
+
+/// The project in the PC's folder `work`, once added.
+fn project_on_pc(h: &Harness, pc: &crate::remote_common::Pc) -> Id {
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    projects.iter().find(|p| p.id != h.project()).unwrap().id
+}
+
 #[test]
 fn in_a_project_on_another_machine_files_are_copied_there_first() {
     use crate::remote_common::{MACHINE, Pc};
     let pc = Pc::start(MACHINE);
-    let h = Harness::with_config("turn", serde_json::json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
-    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
-    let Event::Sidebar { projects, .. } = event else { unreachable!() };
-    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    let h = Harness::with_config("turn", pc_config(), pc.dialer());
+    let project = project_on_pc(&h, &pc);
     let t = Id::new();
     h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b\n1,2\n")]));
     h.wait_thread(t, |v| v.state == ThreadState::Active);
@@ -161,4 +170,52 @@ fn eventually_gone(path: &Path) {
         assert!(std::time::Instant::now() < deadline, "{} is still there", path.display());
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_pc_too_old_for_files_has_them_named_as_not_available() {
+    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let older = BeforeSecrets::files(&pc, false);
+    let h = Harness::with_config("turn", pc_config(), older.dialer());
+    let project = project_on_pc(&h, &pc);
+    let t = Id::new();
+    h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b")]));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let told = format!("read it\n\n{FOR_AGENT}\n- data.csv (3 B): not available, the Kapelle on PC is too old to take attached files; update it");
+    assert_eq!(user_texts(&h.log()), [told]);
+}
+
+#[test]
+fn a_pc_that_never_answers_for_a_file_is_waited_for_a_while() {
+    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let silent = BeforeSecrets::files(&pc, true);
+    let h = Harness::with_ask_wait("turn", pc_config(), silent.dialer(), std::time::Duration::from_millis(300));
+    let project = project_on_pc(&h, &pc);
+    let t = Id::new();
+    h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b")]));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let told = &user_texts(&h.log())[0];
+    assert!(told.starts_with(&format!("read it\n\n{FOR_AGENT}\n- data.csv (3 B): not available, PC didn't answer in time.")), "{told}");
+}
+
+#[test]
+fn a_thread_stopped_while_its_files_are_on_the_way_never_sends_the_message() {
+    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let silent = BeforeSecrets::files(&pc, true);
+    let h = Harness::with_config("turn", pc_config(), silent.dialer());
+    let project = project_on_pc(&h, &pc);
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b")]));
+    h.wait_thread(t, |v| v.turn_running);
+    // The session has started and waits for the file.
+    h.settle(std::time::Duration::from_millis(300));
+    h.send(Command::Stop { thread: t });
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::Notice { text, .. } if text == "Stopped.")));
+    h.wait_thread(t, |v| !v.turn_running);
+    h.settle(std::time::Duration::from_millis(300));
+    assert!(user_texts(&h.log()).is_empty());
 }
