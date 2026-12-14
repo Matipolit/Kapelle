@@ -935,6 +935,7 @@ impl Server {
             Err(out) => return self.deliver(call, done(out)),
         };
         let (spectacle, out) = (self.config.spectacle.clone(), self.config.paths.runtime_dir.join("screens").join(format!("shot-{}.png", Id::new())));
+        let kept = self.config.paths.data_dir.join("screenshots");
         let (env, what) = match self.config.screens.clone() {
             Some(config) => {
                 let Some(screen) = self.screen(dir) else {
@@ -970,7 +971,17 @@ impl Server {
                 return (done(ToolOutput::error(format!("Couldn't make {}: {err}", folder.display()))), None);
             }
             let out = match screen::screenshot(&spectacle, &env, shot, &out) {
-                Ok(png) => answer::taken(png, shot, &what),
+                Ok(png) => {
+                    // Kept, for the user to open from the chat (and the agent to read again).
+                    let what = match answer::keep(&kept, &png) {
+                        Ok(path) => format!("{what} {}", answer::kept_as(&path)),
+                        Err(err) => {
+                            log::warn!("remote: couldn't keep a screenshot in {}: {err}", kept.display());
+                            what
+                        }
+                    };
+                    answer::taken(png, shot, &what)
+                }
                 Err(message) => ToolOutput::error(message),
             };
             (done(out), None)

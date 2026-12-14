@@ -188,6 +188,15 @@ pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
     (kind, if title.is_empty() { tool.to_string() } else { title.to_string() })
 }
 
+/// What a finished call of one of the tools of another machine shows as: as [`row`] says, but a
+/// Screenshot that kept its picture there shows as a read of that file, which opens it.
+pub fn finished_row(tool: &str, input: &Value, output: &str) -> (ToolKind, String) {
+    match (tool, crate::tools::screenshot::kept_shot(output)) {
+        ("Screenshot", Some(path)) => (ToolKind::FileRead, path),
+        _ => row(tool, input),
+    }
+}
+
 /// What a file change of the `kapelle` tools changes, as far as its input says: no agent reports a
 /// patch for an MCP tool's call.
 pub enum Change {
@@ -233,6 +242,14 @@ mod tests {
     use super::*;
 
     const DIR: &str = "/home/me/work/proj";
+
+    #[test]
+    fn a_screenshot_kept_on_the_pc_shows_as_a_read_of_it() {
+        let said = "This project's invisible screen (1920x1080; WAYLAND_DISPLAY=kapelle-screen-1 and DISPLAY=:10). Kept on the PC as `/home/u/.local/share/kapelle/screenshots/1.png`.";
+        assert_eq!(finished_row("Screenshot", &json!({}), said), (ToolKind::FileRead, "/home/u/.local/share/kapelle/screenshots/1.png".into()));
+        assert_eq!(finished_row("Screenshot", &json!({}), "Nothing has opened a window"), (ToolKind::Other, "screen".into()));
+        assert_eq!(finished_row("Bash", &json!({ "command": "ls" }), said), (ToolKind::Command, "ls".into()));
+    }
 
     #[test]
     fn what_each_mode_allows_unasked() {

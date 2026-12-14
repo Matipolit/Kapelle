@@ -125,7 +125,11 @@ async fn an_app_starts_the_screen_a_screenshot_shows_it_and_the_service_stops_it
         let out = run(&mut r, &mut w, Id::new(), &dir, "Screenshot", json!({})).await;
         assert!(!out.is_error, "{out:?}");
         assert_eq!(out.blocks.len(), 2);
-        assert_eq!(text(&out), "This project's invisible screen (1920x1080; WAYLAND_DISPLAY=kapelle-screen-1 and DISPLAY=:10).");
+        let said = text(&out);
+        let kept = said.strip_prefix("This project's invisible screen (1920x1080; WAYLAND_DISPLAY=kapelle-screen-1 and DISPLAY=:10). Kept on the PC as `").and_then(|rest| rest.strip_suffix("`.")).unwrap_or_else(|| panic!("{said}"));
+        // Kept in the service's data, for the user to open from the chat.
+        assert!(Path::new(kept).starts_with(paths.data_dir.join("screenshots")), "{kept}");
+        assert_eq!(fs::read(kept).unwrap(), shot_png());
         assert_eq!(out.blocks[1], Block::Image { mime: "image/png".into(), data: shot_png().into() });
         // spectacle ran in the screen's own bus, on its display, with none of the desktop's.
         let env = fs::read_to_string(tmp.path().join("spectacle.env")).unwrap();

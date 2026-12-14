@@ -2,10 +2,14 @@
 //! service finds the screen and takes the picture (`remote::server::screen`); this is the call's
 //! input and the answer's words.
 
+use std::io;
+use std::path::{Path, PathBuf};
+
 use minicbor::bytes::ByteVec;
 use serde_json::Value;
 
 use super::Args;
+use crate::model::Id;
 use crate::remote::server::screen::Shot;
 use crate::remote::wire::{Block, ToolOutput};
 
@@ -69,6 +73,43 @@ pub fn no_screen(missing: &[String]) -> ToolOutput {
     ))
 }
 
+/// How many screenshots are kept: the newest.
+const KEPT: usize = 100;
+
+/// Keeps a screenshot in the folder `kept` as a new file, and lets go of all but the newest
+/// `KEPT` there; the file's path.
+pub fn keep(kept: &Path, png: &[u8]) -> io::Result<PathBuf> {
+    crate::config::ensure_private_dir(kept)?;
+    // Named by the time, so the names sort as the screenshots were taken.
+    let name = format!("{}-{}.png", chrono_stamp(), &Id::new().to_string()[..8]);
+    let path = kept.join(name);
+    std::fs::write(&path, png)?;
+    let mut shots: Vec<PathBuf> = std::fs::read_dir(kept)?.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "png")).collect();
+    shots.sort();
+    for old in shots.iter().rev().skip(KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(path)
+}
+
+/// Milliseconds since the epoch, zero-padded so that names sort by it.
+fn chrono_stamp() -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    format!("{ms:015}")
+}
+
+/// What an answer says of where its picture was kept: [`kept_shot`] reads it back.
+pub fn kept_as(path: &Path) -> String {
+    format!("Kept on the PC as `{}`.", path.display())
+}
+
+/// The file a Screenshot's answer says its picture was kept in, if it says.
+pub fn kept_shot(output: &str) -> Option<String> {
+    let (_, rest) = output.split_once("Kept on the PC as `")?;
+    let (path, _) = rest.split_once("`.")?;
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
 fn lower_first(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
@@ -108,6 +149,23 @@ mod tests {
         assert_eq!(of_screen("kapelle-screen-1", None, 1920, 1080), "This project's invisible screen (1920x1080; WAYLAND_DISPLAY=kapelle-screen-1 (no DISPLAY: Xwayland isn't installed, so X11 apps can't open)).");
         assert!(no_screen(&["kwin_wayland".into()]).is_error);
         assert_eq!(of_desktop(&["kwin_wayland".into(), "dbus-run-session".into()]), "This PC's own desktop: there is no invisible screen there (kwin_wayland, dbus-run-session not installed), so apps open on the desktop.");
+    }
+
+    #[test]
+    fn screenshots_are_kept_the_newest_hundred() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("screenshots");
+        let first = keep(&kept, b"first").unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        let said = format!("This project's invisible screen. {}", kept_as(&first));
+        assert_eq!(kept_shot(&said).as_deref(), first.to_str());
+        assert_eq!(kept_shot("This project's invisible screen."), None);
+        for n in 0..KEPT {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            keep(&kept, n.to_string().as_bytes()).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), KEPT);
+        assert!(!first.exists());
     }
 
     #[test]
