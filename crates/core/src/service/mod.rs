@@ -289,8 +289,9 @@ pub(crate) struct Service {
     usage: usage::Usage,
     /// The `task_wait` calls not answered yet.
     waits: Vec<tasks::Wait>,
-    /// Whether the service listens for the bridges: without, no session is given one.
-    tools_listening: bool,
+    /// The socket the service listens on for the bridges, once it does: without, no session is
+    /// given one.
+    tools_socket: Option<mcp::SocketFile>,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
     needs_told: HashSet<Id>,
     /// The note of each task's end waiting in its parent's queue, by task: it goes if the parent
@@ -377,7 +378,7 @@ impl Service {
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),
-            tools_listening: false,
+            tools_socket: None,
             task_strips: HashMap::new(),
             tasks_dirty: false,
         })
@@ -574,8 +575,8 @@ impl Service {
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.
         self.live.clear();
-        if let Err(err) = std::fs::remove_file(self.paths.mcp_socket())
-            && err.kind() != std::io::ErrorKind::NotFound
+        if let Some(ours) = self.tools_socket
+            && let Err(err) = mcp::remove_if_ours(&self.paths.mcp_socket(), ours)
         {
             log::warn!("couldn't remove {}: {err}", self.paths.mcp_socket().display());
         }
@@ -845,8 +846,8 @@ impl Service {
     fn listen_for_tools(&mut self) {
         let socket = self.paths.mcp_socket();
         match mcp::listen(&socket) {
-            Ok(listener) => {
-                self.tools_listening = true;
+            Ok((listener, file)) => {
+                self.tools_socket = Some(file);
                 tokio::spawn(mcp::serve(listener, self.internal.clone()));
             }
             Err(err) => {

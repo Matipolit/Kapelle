@@ -100,17 +100,44 @@ pub(crate) fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
-/// Listens on `socket`, replacing one an earlier run left behind. Its folder is the user's alone.
-pub(crate) fn listen(socket: &Path) -> io::Result<UnixListener> {
+/// The socket file a service made, told from one put in its place later: its device, inode and
+/// change time (an inode freed by removing the first can be the next one's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SocketFile(u64, u64, i64, i64);
+
+impl SocketFile {
+    fn of(socket: &Path) -> io::Result<SocketFile> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(socket)?;
+        Ok(SocketFile(meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+}
+
+/// Listens on `socket`, replacing one an earlier run left behind. One that answers is another
+/// Kapelle's, using the same runtime folder: it is left alone, as removing it would leave that
+/// Kapelle's agents without their tools. Its folder is the user's alone.
+pub(crate) fn listen(socket: &Path) -> io::Result<(UnixListener, SocketFile)> {
     if let Some(folder) = socket.parent() {
         ensure_private_dir(folder)?;
     }
-    if let Err(err) = std::fs::remove_file(socket)
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        return Err(err);
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AddrInUse, "another Kapelle is listening there")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        // Left behind (refused), or something else in its place, which removing tells about.
+        Err(_) => std::fs::remove_file(socket)?,
     }
-    UnixListener::bind(socket)
+    let listener = UnixListener::bind(socket)?;
+    Ok((listener, SocketFile::of(socket)?))
+}
+
+/// Removes `socket` if it is still the file `ours` (`listen`), not one another Kapelle put there since.
+pub(crate) fn remove_if_ours(socket: &Path, ours: SocketFile) -> io::Result<()> {
+    match SocketFile::of(socket) {
+        Ok(found) if found == ours => std::fs::remove_file(socket),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Takes the bridges' connections, each on a task of its own, for as long as the service runs.
@@ -564,6 +591,27 @@ mod tests {
         assert_eq!(one.len(), 64);
         assert!(one.bytes().all(|b| b.is_ascii_hexdigit()), "{one}");
         assert_ne!(one, two);
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_answers_is_left_to_its_kapelle() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("run/mcp.sock");
+        let (first, ours) = listen(&socket).unwrap();
+        // A second Kapelle with the same runtime folder neither takes the socket nor removes it.
+        let err = listen(&socket).err().expect("a second listener");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+        assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok(), "the first still answers");
+        // One no one listens on any longer is replaced; the first's leaving then keeps the new one.
+        drop(first);
+        let (_second, theirs) = listen(&socket).unwrap();
+        assert_ne!(ours, theirs);
+        remove_if_ours(&socket, ours).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok(), "the second still answers");
+        remove_if_ours(&socket, theirs).unwrap();
+        assert!(!socket.exists());
+        // Already gone: nothing to do.
+        remove_if_ours(&socket, theirs).unwrap();
     }
 
     /// The one connection a link dials, whose other end the test plays the PC on.

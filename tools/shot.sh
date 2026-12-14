@@ -23,7 +23,15 @@ items=${2:-40}
 [ -z "$3" ] || SHOT_ARGS="$SHOT_ARGS --open-file $3"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config"
+# A runtime folder of its own too: the real one is the running Kapelle's, whose
+# sockets a Kapelle with the same data name there would take.
+# On the desktop, the window still finds Wayland in the real one.
+mkdir -m 700 "$tmp/run"
+case "$WAYLAND_DISPLAY" in
+    ""|/*) ;;
+    *) export WAYLAND_DISPLAY="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY" ;;
+esac
+export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run"
 export FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json"
 [ -n "$SHOT_ON_SCREEN" ] || export QT_QPA_PLATFORM=offscreen
 cd "$root"
@@ -41,11 +49,9 @@ case "$SHOT_PC" in
         printf '{"sshCommand": "%s", "machines": [{"name": "PC", "ssh": "pc", "profile": "pc"}]}\n' \
             "$root/crates/app/tests/fake_ssh.sh" > "$tmp/config/kapelle/config.json"
         # The PC's service runs here as Kapelle itself, in a home of its own;
-        # its socket stays out of the real runtime folder, and it quits soon
-        # after the window.
-        mkdir -p "$tmp/home/projects/render" "$tmp/home/projects/website" "$tmp/home/datasets" "$tmp/home/models" "$tmp/run"
-        chmod 700 "$tmp/run"
-        export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" KAPELLE_BIN="$root/target/debug/kapelle" \
+        # it quits soon after the window.
+        mkdir -p "$tmp/home/projects/render" "$tmp/home/projects/website" "$tmp/home/datasets" "$tmp/home/models"
+        export HOME="$tmp/home" KAPELLE_BIN="$root/target/debug/kapelle" \
             KAPELLE_REMOTE_START=direct KAPELLE_REMOTE_IDLE_SECS=1
         ;;
     *) echo "SHOT_PC is away or here" >&2; exit 2 ;;
