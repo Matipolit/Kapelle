@@ -36,6 +36,13 @@ android {
     }
 }
 
+// The live test against a real host takes its pairing link from -PkapelleLink.
+tasks.withType<Test>().configureEach {
+    systemProperty("kapelle.link", providers.gradleProperty("kapelleLink").getOrElse(""))
+    systemProperty("kapelle.say", providers.gradleProperty("kapelleSay").getOrElse(""))
+    testLogging { showStandardStreams = providers.gradleProperty("kapelleLink").isPresent }
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
