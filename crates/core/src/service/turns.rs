@@ -60,15 +60,23 @@ impl Live {
 
     /// The agent waits for an answer.
     pub fn needs_user(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| {
-            session.active.values().any(|item| {
+        self.pending_request().is_some()
+    }
+
+    /// The question or approval the agent waits on, the oldest if there are several.
+    pub fn pending_request(&self) -> Option<&Item> {
+        let session = self.session.as_ref()?;
+        session
+            .active
+            .values()
+            .filter(|item| {
                 matches!(
                     item.body,
                     ItemBody::Question { state: RequestState::Pending, .. }
                         | ItemBody::Approval { state: ApprovalState::Pending, .. }
                 )
             })
-        })
+            .min_by_key(|item| (item.created_at, item.id))
     }
 }
 
