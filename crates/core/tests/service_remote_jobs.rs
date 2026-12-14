@@ -995,6 +995,60 @@ fn stopping_a_job_from_its_row() {
     s.h.wait_thread(thread, |view| view.jobs_running == 0);
 }
 
+/// A stand-in waypipe where the service looks for it: it writes its pid and then its arguments,
+/// one a line, to `waypipe.args` beside it, and then runs `body`.
+fn stand_in_waypipe(h: &Harness, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (path, args) = (h.waypipe(), h.waypipe().with_extension("args"));
+    let _ = std::fs::remove_file(&args);
+    let script = format!("#!/bin/sh\n{{ echo $$; printf '%s\\n' \"$@\"; }} > {}.part && mv {0}.part {0}\n{body}\n", args.display());
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    args
+}
+
+#[test]
+fn show_me_starts_the_jobs_command_again_through_waypipe() {
+    let s = Setup::new();
+    let (thread, approval, mut client) = s.begin();
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    s.approve(thread, approval);
+    // No waypipe on this computer: the machine's page and the button say so, and so does asking.
+    s.h.send(Command::ShowJob { thread, job });
+    s.h.wait(|e| matches!(e, Event::Problem { message } if message == "Show me can't start `wait`: waypipe isn't installed on this computer."));
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if machines[0].show_me == "waypipe isn't installed on this computer"));
+
+    // With waypipe: the job's command, in its folder, through ssh to the machine.
+    let args = stand_in_waypipe(&s.h, "exec sleep 60");
+    s.h.send(Command::ShowJob { thread, job });
+    eventually("waypipe is started", || args.exists());
+    let said = std::fs::read_to_string(&args).unwrap();
+    let mut lines = said.lines();
+    let pid: i32 = lines.next().unwrap().parse().unwrap();
+    let inner = format!("cd -- {} && exec bash -lc '{}'", s.folder.display(), WAIT_FOR_GO.replace('\'', "'\\''"));
+    let remote = format!("sh -c '{}'", inner.replace('\'', "'\\''"));
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        ["--ssh-bin", "ssh", "ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "pc", remote.as_str()]
+    );
+    // It isn't one of the agent's jobs.
+    s.h.settle(Duration::from_millis(200));
+    assert_eq!(s.pc_jobs().len(), 1);
+
+    // One that fails at once says why, with what it printed.
+    stand_in_waypipe(&s.h, "echo 'ssh: connect to host pc port 22: Connection refused' >&2; exit 255");
+    s.h.send(Command::ShowJob { thread, job });
+    s.h.wait(|e| matches!(e, Event::Problem { message } if message == "Show me couldn't start `wait`:\nssh: connect to host pc port 22: Connection refused"));
+
+    // Kapelle quitting stops the one still running.
+    let mut s = s;
+    // SAFETY: signal 0 only asks whether the stand-in still runs.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    s.go();
+    s.h.stop();
+    eventually("Show me is stopped with Kapelle", || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.contains(") Z ")));
+}
+
 #[test]
 fn stopping_another_threads_job_does_nothing() {
     let s = Setup::new();

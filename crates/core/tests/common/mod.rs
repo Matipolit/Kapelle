@@ -449,6 +449,12 @@ impl Harness {
         self.handle.as_ref().expect("the service is running").send(command);
     }
 
+    /// Where the service looks for waypipe, for Show me: nothing is there until a test puts a
+    /// stand-in.
+    pub fn waypipe(&self) -> PathBuf {
+        self.dir.path().join("waypipe")
+    }
+
     /// Where the service writes the secrets the user gives agents.
     pub fn secrets_dir(&self) -> PathBuf {
         self.dir.path().join("secrets")
@@ -586,6 +592,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         dialer,
         bridge_program: PathBuf::from("/usr/bin/kapelle"),
         secrets: waits.secrets.then(|| dir.join("secrets")),
+        waypipe: dir.join("waypipe").to_string_lossy().into_owned(),
         // Only where a test put a reading: see `with_codex_and_usage`.
         usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
             shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },
