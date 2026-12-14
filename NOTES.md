@@ -1402,3 +1402,39 @@ What was seen live and what wasn't:
   '<deny>'`, so a failure prints the denial itself; run again, agy was
   denied. Still open: what agy does when the hook outlives its 10 s
   `timeout` (not tried).
+
+## Notifications (2026-12-14)
+
+- **A development build shows nothing without the notifyrc.** KNotification
+  looks the event up in `kapelle.notifyrc` and, not finding it, prints
+  `kf.notifications: No event config could be found for event id
+  "finished" under notifyrc file for app "kapelle"` and sends nothing to
+  `org.freedesktop.Notifications`. With `data/kapelle.notifyrc` copied to
+  `~/.local/share/knotifications6/` the `Notify` call appears (README,
+  Developing, has the line); the packages install it to
+  `/usr/share/knotifications6/`. So the per-event switches in System
+  Settings come from that file, and so does the existence of the events.
+- **Seen with `dbus-monitor --session "interface='org.freedesktop.Notifications'"`**
+  on Plasma/Wayland, against the fake claude, on a throwaway `--data
+  notifytest` (`--seed-demo 1`, then `--open-newest --send "hello there"`
+  with `turn.json`, and with `question.json`). The turn ending sent one
+  `Notify` (app name "Kapelle", icon `kapelle`, summary the thread's
+  title, body "one", actions `default`/"Open", hints `x-kde-eventId`
+  `finished`, `desktop-entry` `kapelle`), and the question one with
+  `x-kde-eventId` `waiting` and the question's text as body. Both turns
+  end before the window is in front, which is why they showed: about 40 ms
+  later a `CloseNotification` for the same id followed, when the window
+  became active on that thread (`unnotify`). With the window in front from
+  the start, nothing was sent: Qt's offscreen platform activates its
+  window, so `QT_QPA_PLATFORM=offscreen` runs and the slow turn on the
+  desktop sent no `Notify` at all. To see a notification stay, Kapelle
+  must not be in front when the turn ends.
+- **Not seen:** a click. Nothing here can click a notification (a
+  `ActionInvoked` signal sent by hand doesn't reach KNotification, which
+  matches on the notification server's name), so the activation token and
+  the window coming forward on the thread are covered by the tests of
+  `Backend.openNotified` only.
+- `Notification.close()` ends in `closed`, as does the user dismissing it;
+  `Notifier.qml` forgets and destroys the object on `closed` either way
+  (`autoDelete: false`), so `unnotify` for a thread whose notification the
+  user already dismissed touches nothing.

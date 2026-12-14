@@ -1,0 +1,115 @@
+// Run with tools/qml-tests.sh.
+import QtQuick
+import QtTest
+import org.kde.notification
+import kapelle
+import "../../src/qml"
+
+Item {
+    id: root
+
+    QtObject {
+        id: session
+
+        signal notify(string thread, string event, string title, string text)
+        signal unnotify(string thread)
+    }
+
+    Notifier {
+        id: notifier
+
+        session: session
+    }
+
+    TestCase {
+        name: "Notifier"
+        when: windowShown
+
+        function init() {
+            session.unnotify("a")
+            session.unnotify("b")
+            // Destroying is done a moment later.
+            tryCompare(NotificationLog, "destroyed", NotificationLog.made.length)
+            NotificationLog.made = []
+            NotificationLog.destroyed = 0
+            Backend.opened = []
+        }
+
+        function test_notify_sends_one_notification() {
+            session.notify("a", "waiting", "Fix the bug", "Asks to run Bash")
+            compare(NotificationLog.made.length, 1)
+            const n = NotificationLog.made[0]
+            compare(n.componentName, "kapelle")
+            compare(n.eventId, "waiting")
+            compare(n.title, "Fix the bug")
+            compare(n.text, "Asks to run Bash")
+            compare(n.iconName, "kapelle")
+            compare(n.autoDelete, false)
+            compare(n.sent, 1)
+        }
+
+        function test_a_newer_one_replaces_the_older() {
+            session.notify("a", "waiting", "T", "first")
+            const first = NotificationLog.made[0]
+            session.notify("a", "finished", "T", "second")
+            compare(NotificationLog.made.length, 2)
+            compare(first.closedByCall, 1)
+            const second = NotificationLog.made[1]
+            compare(second.eventId, "finished")
+            compare(second.text, "second")
+            compare(second.sent, 1)
+            compare(second.closedByCall, 0)
+            // Closing the first doesn't make the second forgotten.
+            session.unnotify("a")
+            compare(second.closedByCall, 1)
+        }
+
+        function test_threads_have_their_own() {
+            session.notify("a", "waiting", "A", "x")
+            session.notify("b", "waiting", "B", "y")
+            compare(NotificationLog.made[0].closedByCall, 0)
+            session.unnotify("b")
+            compare(NotificationLog.made[0].closedByCall, 0)
+            compare(NotificationLog.made[1].closedByCall, 1)
+        }
+
+        function test_unnotify_closes_it() {
+            session.notify("a", "finished", "T", "x")
+            session.unnotify("a")
+            compare(NotificationLog.made[0].closedByCall, 1)
+            // Nothing to close the second time.
+            session.unnotify("a")
+            compare(NotificationLog.made[0].closedByCall, 1)
+        }
+
+        function test_unnotify_without_one_does_nothing() {
+            session.unnotify("nobody")
+            compare(NotificationLog.made.length, 0)
+        }
+
+        function test_the_default_action_opens_the_thread() {
+            session.notify("a", "waiting", "T", "x")
+            const n = NotificationLog.made[0]
+            compare(n.defaultAction.label, "Open")
+            n.xdgActivationToken = "tok-1"
+            n.defaultAction.activated()
+            compare(Backend.opened.length, 1)
+            compare(Backend.opened[0][0], "a")
+            compare(Backend.opened[0][1], "tok-1")
+        }
+
+        function test_one_closed_by_the_user_is_forgotten() {
+            session.notify("a", "waiting", "T", "x")
+            NotificationLog.made[0].closed()
+            tryCompare(NotificationLog, "destroyed", 1)
+            // A later unnotify finds nothing: it doesn't touch the deleted
+            // object, which would be a warning.
+            session.unnotify("a")
+            compare(NotificationLog.destroyed, 1)
+            // And a new one for the thread is a plain new one.
+            session.notify("a", "finished", "T", "y")
+            compare(NotificationLog.made.length, 2)
+            compare(NotificationLog.made[1].sent, 1)
+        }
+    }
+}
