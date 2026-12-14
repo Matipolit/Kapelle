@@ -8,10 +8,12 @@
 //! For a project on another machine the file is written there, where the agent's commands run:
 //! the value goes over the link once, on the connection there is, and the path the PC answers is
 //! the one the agent is told. A connection that drops first fails the call; it is never sent
-//! again. The PC deletes the thread's files when told to, and all of them when its service ends.
+//! again. The PC deletes the thread's files when told to, and all of them when its service ends:
+//! quitting tells it, and waits a moment for its answer if it is connected.
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -30,6 +32,10 @@ const NO_ANSWER: &str = "No answer yet; ask again when you need it.";
 /// What a call is answered when there is nowhere to write a secret.
 const NO_RUNTIME_DIR: &str =
     "Kapelle can't take a secret here: XDG_RUNTIME_DIR isn't set, so there is no folder in memory to put it in, and Kapelle never writes a secret to disk.";
+
+/// How long quitting waits for the machines it told to delete their secrets' files to say they
+/// did: they answer at once, unless the connection is about to drop.
+const QUIT_DROP_WAIT: Duration = Duration::from_secs(2);
 
 /// The most characters a secret's label, reason or hint may have: they are shown on its card and
 /// in a notification. A longer one is refused, for the agent to say it shorter.
@@ -280,20 +286,36 @@ impl Service {
 
     /// Kapelle is quitting: the asks are answered so, and every file of a given secret here is
     /// deleted. The machines with some are told to delete theirs, if their link is there to take
-    /// it; their services delete them at their end anyway.
-    pub(super) fn secrets_for_quitting(&mut self) {
+    /// it; the answers of those connected now are what `wait_for_drops` waits for. A machine that
+    /// isn't connected keeps them until its service ends.
+    pub(super) fn secrets_for_quitting(&mut self) -> Vec<oneshot::Receiver<Outcome>> {
         for wait in self.end_secrets(|_, _| true) {
             let _ = wait.reply.send(Err("Kapelle is quitting.".into()));
         }
         for (_, paths) in self.secret_files.drain() {
             secrets::remove(&paths);
         }
+        let mut drops = Vec::new();
         let on_machines: Vec<(Id, Id)> = self.secrets_on_machines.drain().collect();
         for (thread, machine) in on_machines {
-            if let Some(link) = self.link_if_any(&self.machine_name(machine)) {
-                let _ = link.call(Request::DropSecrets { thread });
+            let name = self.machine_name(machine);
+            if let Some(link) = self.link_if_any(&name) {
+                let (_, outcome) = link.call(Request::DropSecrets { thread });
+                if self.machine_connected(&name) {
+                    drops.push(outcome);
+                }
             }
         }
+        drops
+    }
+}
+
+/// Waits for the machines' answers to `drops`, at most `QUIT_DROP_WAIT`: until then the links that
+/// carry them are still there.
+pub(super) async fn wait_for_drops(drops: Vec<oneshot::Receiver<Outcome>>) {
+    let until = Instant::now() + QUIT_DROP_WAIT;
+    for outcome in drops {
+        let _ = tokio::time::timeout_at(until, outcome).await;
     }
 }
 
