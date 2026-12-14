@@ -35,7 +35,11 @@ class KeyPair(val private: ByteArray, val public: ByteArray) {
     companion object {
         fun generate(): KeyPair {
             val generator = KeyPairGenerator.getInstance("XDH")
-            generator.initialize(NamedParameterSpec.X25519)
+            try {
+                generator.initialize(NamedParameterSpec.X25519)
+            } catch (_: java.security.InvalidAlgorithmParameterException) {
+                // Android's Conscrypt takes no parameters: X25519 is all it makes.
+            }
             val pair = generator.generateKeyPair()
             val public = X25519.rawPublic(pair.public)
             val private = X25519.rawPrivate(pair.private)
