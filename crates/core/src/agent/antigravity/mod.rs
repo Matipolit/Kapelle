@@ -135,6 +135,11 @@ impl Adapter for AntigravityAdapter {
         true
     }
 
+    /// agy cuts a longer message's end off, the user's question after a handed history with it.
+    fn message_bytes(&self) -> Option<usize> {
+        Some(MESSAGE_BYTES)
+    }
+
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
         // Its own tools would work on this computer: never without the hook. Written on every
         // start, as the stand-in's may have been changed meanwhile.
@@ -252,6 +257,10 @@ impl Adapter for AntigravityAdapter {
 }
 
 const ONE_OFF: Duration = Duration::from_secs(120);
+
+/// What agy 1.5.30 keeps of a message, wrapped in its `<USER_REQUEST>`: 192 000 bytes, then
+/// `<truncated N bytes>` in place of the rest. Less, to leave room for its wrapping.
+const MESSAGE_BYTES: usize = 180_000;
 
 fn said(err: server::RpcError) -> AgentError {
     AgentError(err.message)
