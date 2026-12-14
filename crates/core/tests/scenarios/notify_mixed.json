@@ -1,0 +1,16 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-mixed"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "model": "m", "content": [{"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "Look around", "prompt": "look"}}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a1", "task_type": "local_agent", "description": "Look around"}, {"task_id": "b1", "task_type": "local_bash", "command": "npm run dev"}]}},
+  {"send": {"type": "assistant", "message": {"id": "m2", "model": "m", "content": [{"type": "text", "text": "Launched both."}]}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 300},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1", "task_type": "local_bash", "command": "npm run dev"}]}},
+  {"sleep_ms": 300},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-mixed"}},
+  {"send": {"type": "assistant", "message": {"id": "m3", "model": "m", "content": [{"type": "text", "text": "The subagent found it."}]}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 60000}
+]}

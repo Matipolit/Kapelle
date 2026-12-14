@@ -1,0 +1,11 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-fail"}},
+  {"send": {"type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 1, "result": "rate limited"}},
+  {"sleep_ms": 300},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-fail"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "model": "m", "content": [{"type": "text", "text": "Recovered."}]}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 60000}
+]}

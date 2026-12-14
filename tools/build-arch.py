@@ -25,6 +25,7 @@ DEPENDS = (
     "hicolor-icon-theme",
     "kirigami",
     "kirigami-addons",
+    "knotifications",
     "qt6-base",
     "qt6-svg",
     "syntax-highlighting",
@@ -48,6 +49,7 @@ options=('!debug' '!strip')
 package() {{
     install -Dm755 "$KAPELLE_BINARY" "$pkgdir/usr/bin/kapelle"
     install -Dm644 "$KAPELLE_ROOT/data/kapelle.desktop" "$pkgdir/usr/share/applications/kapelle.desktop"
+    install -Dm644 "$KAPELLE_ROOT/data/kapelle.notifyrc" "$pkgdir/usr/share/knotifications6/kapelle.notifyrc"
     install -Dm644 "$KAPELLE_ROOT/crates/app/src/icons/kapelle.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/kapelle.svg"
 }}
 """

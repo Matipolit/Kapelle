@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, NotifyKind, SettingsView, ThreadView};
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, SubagentState, UiState};
@@ -659,6 +659,15 @@ impl Session {
     /// Kapelle was started again: show the window and bring it forward.
     #[qsignal]
     fn show_requested(&mut self);
+
+    /// Show `thread`'s notification, or replace the one it has: `event` is
+    /// "waiting" or "finished".
+    #[qsignal]
+    fn notify(&mut self, thread: String, event: String, title: String, text: String);
+
+    /// Close `thread`'s notification.
+    #[qsignal]
+    fn unnotify(&mut self, thread: String);
 }
 
 fn permission_name(mode: PermissionMode) -> String {
@@ -742,6 +751,14 @@ struct Ui {
     /// The output of the open thread's jobs shown, by job: see the
     /// session's `job_outputs`.
     job_outputs: RefCell<HashMap<Id, String>>,
+    /// Whether the chat is seen, as QML last said: the window has the focus
+    /// and no layer (the reader, the settings) is over the chat.
+    window_active: Cell<bool>,
+    /// The threads whose notification is up, and what it says.
+    notified: RefCell<HashMap<Id, NotifyKind>>,
+    /// In the tests: the token the window was last asked to come forward with.
+    #[cfg(test)]
+    shown_with_token: RefCell<Option<String>>,
 }
 
 /// A place in the window going back from a subagent's view returns to: a
@@ -1032,6 +1049,10 @@ impl Ui {
             tests: RefCell::default(),
             folders_asked: Cell::new(None),
             job_outputs: RefCell::default(),
+            window_active: Cell::new(false),
+            notified: RefCell::default(),
+            #[cfg(test)]
+            shown_with_token: RefCell::default(),
         }
     }
 
@@ -1120,15 +1141,87 @@ impl Ui {
                         activation_token
                     }
                 };
-                if let Some(token) = activation_token {
-                    // QML shows and activates the window right after this.
-                    // SAFETY: on the Qt thread, read and unset by Qt there.
-                    unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token) };
-                }
-                self.session.borrow_mut().show_requested();
+                self.show_window(activation_token);
             }
             UiEvent::Service(event) => self.service_event(event),
         }
+    }
+
+    /// Asks QML to show the window and bring it forward, with the token the
+    /// desktop gave for it, if any.
+    fn show_window(&self, activation_token: Option<String>) {
+        // The tests look at the token here: the environment is the whole
+        // process's, and other tests read it at the same time.
+        #[cfg(test)]
+        self.shown_with_token.replace(activation_token);
+        #[cfg(not(test))]
+        if let Some(token) = activation_token {
+            // QML shows and activates the window right after this.
+            // SAFETY: on the Qt thread, read and unset by Qt there.
+            unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token) };
+        }
+        self.session.borrow_mut().show_requested();
+    }
+
+    /// The thread's notification is shown, unless the chat is seen and shows
+    /// that thread: then the user is looking at it.
+    fn notify(&self, thread: Id, kind: NotifyKind, title: String, body: String) {
+        if self.window_active.get() && self.open.get() == Some(thread) {
+            return;
+        }
+        self.notified.borrow_mut().insert(thread, kind);
+        self.session.borrow_mut().notify(thread.to_string(), kind.event_id().into(), title, body);
+    }
+
+    /// Closes the thread's notification, if one is up.
+    fn unnotify(&self, thread: Id) {
+        if self.notified.borrow_mut().remove(&thread).is_some() {
+            self.session.borrow_mut().unnotify(thread.to_string());
+        }
+    }
+
+    /// The notifications that no longer say anything true: a thread that
+    /// stopped waiting, or is gone.
+    fn close_stale_notifications(&self) {
+        let stale: Vec<Id> = {
+            let threads = self.threads.borrow();
+            self.notified
+                .borrow()
+                .iter()
+                .filter(|(thread, kind)| match threads.iter().find(|view| view.thread.id == **thread) {
+                    Some(view) => **kind == NotifyKind::Waiting && !view.needs_user,
+                    None => true,
+                })
+                .map(|(thread, _)| *thread)
+                .collect()
+        };
+        for thread in stale {
+            self.unnotify(thread);
+        }
+    }
+
+    /// The chat came into view or went out of it (the window gained or lost
+    /// the focus, a layer went from over it or came): what it shows is seen
+    /// now, or not.
+    fn set_window_active(&self, active: bool) {
+        self.window_active.set(active);
+        if let (true, Some(open)) = (active, self.open.get()) {
+            self.unnotify(open);
+        }
+    }
+
+    /// A notification was clicked: Kapelle comes forward on its thread, in
+    /// its profile. A thread deleted since only brings the window forward.
+    fn open_notified(&self, thread: Id, token: Option<String>) {
+        // Its notification is done with: picking the thread closes it. The
+        // thread the profile had open, opened on the way, keeps its own.
+        if self.exists(thread) {
+            if let Some(profile) = self.profile_of_thread(thread) {
+                self.show_profile(profile);
+            }
+            self.pick_thread(thread);
+        }
+        self.show_window(token);
     }
 
     fn service_event(&self, event: Event) {
@@ -1147,6 +1240,7 @@ impl Ui {
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 self.refresh_tasks();
+                self.close_stale_notifications();
                 // The task shown was deleted: its parent is shown, or with that
                 // gone too nothing, never a view of nothing.
                 if let (Some(open), Some(parent)) = (open, parent)
@@ -1375,6 +1469,7 @@ impl Ui {
                 }
             }
             Event::JobOutput { .. } => {}
+            Event::Notify { thread, kind, title, body } => self.notify(thread, kind, title, body),
             Event::Usage { usage } => {
                 let mut session = self.session.borrow_mut();
                 session.usage = serde_json::to_value(&usage).unwrap_or_default();
@@ -1850,6 +1945,11 @@ impl Ui {
     /// The user picked `thread` (in the sidebar): it is shown itself, not
     /// one of its subagents, and no way back is kept.
     fn pick_thread(&self, thread: Id) {
+        // The user goes to it: its notification has done its work. A thread
+        // opened otherwise (a profile's, when the activity changes) may be
+        // opened with nobody looking, and keeps its notification until the
+        // window is looked at (`set_window_active`).
+        self.unnotify(thread);
         if self.open.get() != Some(thread) {
             return self.open_thread(thread);
         }
@@ -2445,6 +2545,24 @@ impl Backend {
         }
         self.ui.save_state();
         self.ui.refresh_sidebar();
+    }
+
+    // -- Notifications
+
+    /// The chat came into view or went out of it: the window is in front
+    /// with no layer over the chat, or not.
+    #[qslot]
+    fn set_window_active(&self, active: bool) {
+        self.ui.set_window_active(active);
+    }
+
+    /// A notification was clicked, with the activation token it came with
+    /// (empty if none).
+    #[qslot]
+    fn open_notified(&self, thread: String, token: String) {
+        if let Some(thread) = id(&thread) {
+            self.ui.open_notified(thread, Some(token).filter(|token| !token.is_empty()));
+        }
     }
 
     // -- Profiles
@@ -3334,6 +3452,124 @@ mod tests {
 
     fn sidebar_with(projects: &[&Project], threads: &[&ThreadView]) -> Event {
         Event::Sidebar { projects: projects.iter().map(|p| (*p).clone()).collect(), threads: threads.iter().map(|t| (*t).clone()).collect(), scratch: None, here: None }
+    }
+
+    fn notify_event(thread: &ThreadView, kind: NotifyKind) -> Event {
+        Event::Notify { thread: thread.thread.id, kind, title: thread.thread.title.clone(), body: "Which one?".into() }
+    }
+
+    #[test]
+    fn a_notification_for_the_thread_shown_in_an_active_window_is_dropped() {
+        let ui = bare_ui();
+        let garden = project("Garden", None);
+        let (a, b) = (profile_thread(&garden, "Plan the beds", false), profile_thread(&garden, "Water", false));
+        ui.service_event(sidebar_with(&[&garden], &[&a, &b]));
+        ui.open_thread(a.thread.id);
+        ui.window_active.set(true);
+        ui.service_event(notify_event(&a, NotifyKind::Finished));
+        assert!(ui.notified.borrow().is_empty());
+        // Another thread than the one shown is not looked at.
+        ui.service_event(notify_event(&b, NotifyKind::Finished));
+        assert_eq!(ui.notified.borrow().get(&b.thread.id), Some(&NotifyKind::Finished));
+        // The window isn't active: the shown thread is not looked at either.
+        ui.window_active.set(false);
+        ui.service_event(notify_event(&a, NotifyKind::Waiting));
+        assert_eq!(ui.notified.borrow().get(&a.thread.id), Some(&NotifyKind::Waiting));
+    }
+
+    #[test]
+    fn a_waiting_notification_closes_when_the_thread_stops_waiting() {
+        let ui = bare_ui();
+        let garden = project("Garden", None);
+        let (a, b) = (profile_thread(&garden, "Plan the beds", true), profile_thread(&garden, "Water", false));
+        ui.service_event(sidebar_with(&[&garden], &[&a, &b]));
+        ui.service_event(notify_event(&a, NotifyKind::Waiting));
+        ui.service_event(notify_event(&b, NotifyKind::Finished));
+        // Still waiting: it stays.
+        ui.service_event(sidebar_with(&[&garden], &[&a, &b]));
+        assert_eq!(ui.notified.borrow().len(), 2);
+        let answered = ThreadView { needs_user: false, ..a.clone() };
+        ui.service_event(sidebar_with(&[&garden], &[&answered, &b]));
+        // The finished one says what happened, which stays true.
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(b.thread.id, NotifyKind::Finished)]));
+        // A thread deleted takes its notification with it.
+        ui.service_event(sidebar_with(&[&garden], &[&answered]));
+        assert!(ui.notified.borrow().is_empty());
+    }
+
+    #[test]
+    fn opening_the_thread_closes_its_notification() {
+        let ui = bare_ui();
+        let garden = project("Garden", None);
+        let (a, b) = (profile_thread(&garden, "Plan the beds", false), profile_thread(&garden, "Water", false));
+        ui.service_event(sidebar_with(&[&garden], &[&a, &b]));
+        ui.service_event(notify_event(&a, NotifyKind::Finished));
+        ui.pick_thread(a.thread.id);
+        assert!(ui.notified.borrow().is_empty());
+        // Picked again while it is shown: the same.
+        ui.service_event(notify_event(&a, NotifyKind::Finished));
+        ui.pick_thread(a.thread.id);
+        assert!(ui.notified.borrow().is_empty());
+        // Shown already, the window not active: the notification stays until the window is looked at.
+        ui.service_event(notify_event(&a, NotifyKind::Finished));
+        ui.service_event(notify_event(&b, NotifyKind::Finished));
+        assert_eq!(ui.notified.borrow().len(), 2);
+        ui.set_window_active(true);
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(b.thread.id, NotifyKind::Finished)]));
+    }
+
+    #[test]
+    fn a_thread_opened_without_anyone_looking_keeps_its_notification() {
+        let ui = bare_ui();
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
+        let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", false));
+        ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds]));
+        ui.show_profile(home.id);
+        ui.open_thread(beds.thread.id);
+        ui.show_profile(work.id);
+        ui.service_event(notify_event(&beds, NotifyKind::Finished));
+        // The activity changes while Kapelle is in the background: the thread the profile had open
+        // is open again, and nobody has seen it.
+        ui.show_profile(home.id);
+        assert_eq!(ui.open.get(), Some(beds.thread.id));
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(beds.thread.id, NotifyKind::Finished)]));
+    }
+
+    #[test]
+    fn a_click_opens_the_thread_in_its_profile() {
+        let ui = bare_ui();
+        let (work, home) = (profile("Work", "act-w"), profile("Personal", "act-p"));
+        let (billing, garden) = (project("Billing", None), project("Garden", Some(home.id)));
+        let (invoice, beds) = (profile_thread(&billing, "Fix the invoice", false), profile_thread(&garden, "Plan the beds", true));
+        let water = profile_thread(&garden, "Water", false);
+        ui.service_event(settings_with(vec![work.clone(), home.clone()]));
+        ui.service_event(sidebar_with(&[&billing, &garden], &[&invoice, &beds, &water]));
+        // The other profile had another of its threads open.
+        ui.show_profile(home.id);
+        ui.open_thread(water.thread.id);
+        ui.show_profile(work.id);
+        ui.open_thread(invoice.thread.id);
+        ui.service_event(notify_event(&beds, NotifyKind::Waiting));
+        ui.service_event(notify_event(&water, NotifyKind::Finished));
+        ui.open_notified(beds.thread.id, Some("tok".into()));
+        assert_eq!(ui.shown_profile(), Some(home.id));
+        assert_eq!(ui.open.get(), Some(beds.thread.id));
+        // Only the clicked one is closed: the profile's thread opened on the way wasn't seen.
+        assert_eq!(*ui.notified.borrow(), HashMap::from([(water.thread.id, NotifyKind::Finished)]));
+        assert_eq!(ui.shown_with_token.borrow().as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn a_click_for_a_deleted_thread_only_shows_the_window() {
+        let ui = bare_ui();
+        let garden = project("Garden", None);
+        let a = profile_thread(&garden, "Plan the beds", false);
+        ui.service_event(sidebar_with(&[&garden], &[&a]));
+        ui.open_thread(a.thread.id);
+        ui.open_notified(Id::new(), None);
+        assert_eq!(ui.open.get(), Some(a.thread.id));
     }
 
     #[test]

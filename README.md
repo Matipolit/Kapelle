@@ -48,9 +48,9 @@ from the Plasma application launcher or run `kapelle` from a terminal.
 ### Arch Linux package
 
 The same, on Arch with the system's Qt (`qt6-base`, `qt6-declarative`,
-`kirigami`, `kirigami-addons`, `syntax-highlighting`, plus `base-devel`
-for `makepkg`). Build it on the machine it is for: the package depends on
-the exact Qt Declarative it was built against.
+`kirigami`, `kirigami-addons`, `knotifications`, `syntax-highlighting`,
+plus `base-devel` for `makepkg`). Build it on the machine it is for: the
+package depends on the exact Qt Declarative it was built against.
 
 ```sh
 tools/build-arch.py
@@ -59,6 +59,14 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 
 ## What works
 
+- **Notifications** (Plasma's, through KNotification) when a thread starts
+  waiting for your answer or approval ("Waiting for you") and when its
+  agent ends its turn ("Turn finished"), unless it is the thread open in
+  the window while the window is in front. The title is the thread's, the
+  text what it waits on or the start of the reply; clicking one opens the
+  thread. Only your own threads notify, not their subagents. It goes away
+  when you open the thread or the thread stops waiting. Turn either off,
+  or change its sound, in System Settings → Notifications → Kapelle.
 - **Projects** are folders: add one, rename it, remove it (nothing in the
   folder is touched). Each has a letter tile in its own colour (Change
   colour in its menu), which working threads carry too, with the project's
@@ -288,6 +296,14 @@ tools/qml-smoke.sh              # the window, the settings and the reader load w
 tools/shot.sh out.png           # a picture of the window with made-up threads
 SHOT_PC=away tools/shot.sh out.png --open-newest   # a thread on a PC that is away, with jobs running there
 tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
+```
+
+Notifications need `data/kapelle.notifyrc` where KNotification looks: the
+packages install it, a development build doesn't, and without it nothing
+is shown ("No event config could be found"). Once:
+
+```sh
+install -Dm644 data/kapelle.notifyrc ~/.local/share/knotifications6/kapelle.notifyrc
 ```
 
 After Claude Code updates:
