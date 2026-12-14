@@ -585,6 +585,7 @@ impl Service {
             usage: self.usage_for_agents(),
             bridge: None,
             tasks: false,
+            read_dirs: Vec::new(),
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
@@ -594,6 +595,12 @@ impl Service {
         if let Some(project) = &remote {
             spec.remote = Some(self.remote_session(project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);
+        } else {
+            // Here, the files attached to its messages are read where they are kept, unasked.
+            let attached = self.paths.attached_dir();
+            if std::fs::create_dir_all(&attached).is_ok() {
+                spec.read_dirs.push(attached);
+            }
         }
         // The `kapelle` server, reached by a bridge that shows the session's token, for a session
         // offered any of its tools.

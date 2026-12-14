@@ -177,6 +177,13 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     if spec.tasks {
         prompt.push(TASKS_PROMPT.into());
     }
+    // Folders it may read without asking (Claude Code asks before reading outside its own),
+    // each by its own flag: `--add-dir` takes every word up to the next flag.
+    if spec.remote.is_none() {
+        for dir in &spec.read_dirs {
+            args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
+        }
+    }
     args.extend(["--append-system-prompt".into(), prompt.join("\n\n")]);
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
@@ -420,6 +427,7 @@ mod tests {
             usage: None,
             bridge: None,
             tasks: false,
+            read_dirs: Vec::new(),
         }
     }
 
@@ -506,6 +514,16 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
         assert_eq!(session_args(&local), expected);
         assert!(session_env(&local, None).is_empty());
+    }
+
+    #[test]
+    fn folders_to_read_are_added_each_by_its_flag_but_not_elsewhere() {
+        let dirs = vec![PathBuf::from("/data/attached"), PathBuf::from("/other")];
+        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), ..spec(None, false) });
+        let at = args.iter().position(|arg| arg == "--add-dir").expect("--add-dir");
+        assert_eq!(args[at..at + 5], ["--add-dir", "/data/attached", "--add-dir", "/other", "--append-system-prompt"]);
+        let pc = SessionSpec { read_dirs: dirs, remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        assert!(!session_args(&pc).iter().any(|arg| arg == "--add-dir"));
     }
 
     fn usage() -> UsageForAgents {

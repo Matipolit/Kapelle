@@ -44,6 +44,10 @@ pub struct SessionSpec {
     pub bridge: Option<Bridge>,
     /// It is offered the task tools: its prompt says so.
     pub tasks: bool,
+    /// Folders besides `cwd` whose files it may read without asking: where the files attached
+    /// to messages are kept. Only for a project here; an agent that asks to read outside its
+    /// folder takes them.
+    pub read_dirs: Vec<PathBuf>,
 }
 
 /// The `kapelle` MCP server, for the agent to start as a stdio server named `kapelle`.
