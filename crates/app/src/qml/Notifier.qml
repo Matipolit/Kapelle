@@ -15,9 +15,15 @@ QtObject {
 
     function show(thread, event, title, text) {
         close(thread)
-        const notification = made.createObject(notifier, { thread: thread, eventId: event, title: title, text: text })
+        const notification = made.createObject(notifier, { thread: thread, eventId: event, title: plain(title), text: plain(text) })
         shown[thread] = notification
         notification.sendEvent()
+    }
+    // `text` as the notification server shows it: it reads markup, so a
+    // reply's `Vec<String>` or `a < b` would lose what looks like a tag.
+    // KNotification turns the escapes back for a server that reads none.
+    function plain(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
     function close(thread) {
         const notification = shown[thread]

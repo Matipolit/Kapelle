@@ -98,6 +98,13 @@ Item {
             compare(Backend.opened[0][1], "tok-1")
         }
 
+        function test_the_text_is_not_read_as_markup() {
+            session.notify("a", "finished", "Vec<String> & co", "Vec<String> & a < b > c")
+            const n = NotificationLog.made[0]
+            compare(n.title, "Vec&lt;String&gt; &amp; co")
+            compare(n.text, "Vec&lt;String&gt; &amp; a &lt; b &gt; c")
+        }
+
         function test_a_late_closed_leaves_the_newer_one_tracked() {
             session.notify("a", "waiting", "T", "first")
             const first = NotificationLog.made[0]
