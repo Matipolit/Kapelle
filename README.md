@@ -184,8 +184,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
-Not there yet: attachments, a full-screen composer, secret requests,
-remote access; the design lists them among stages 2 to 6.
+Not there yet: attachments, secret requests, remote access; the design
+lists them among stages 3 to 6.
 
 ## Settings without a screen
 

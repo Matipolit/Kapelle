@@ -18,7 +18,7 @@ It is built in stages, each with its own design, plan and build:
    states, Claude Code end to end, Markdown with highlighted code, the
    Markdown composer, the model picker, answering an agent's questions.
 2. **Codex**, through `codex app-server`.
-3. **Attachments and the full-screen composer.**
+3. **Attachments.**
 4. **The tool server**: an MCP server every agent connects to, giving
    subagents across providers and secure secret requests.
 5. **Importing T3 Code's chats** from its database (read-only; schema notes
@@ -58,7 +58,7 @@ turns out to be missing in use.
 
 ## Non-goals of stage 1
 
-Codex and agy; attachments; the full-screen composer; the tool server
+Codex and agy; attachments; the tool server
 (subagents across providers, secrets); importing from T3 Code; git,
 worktrees and diffs; terminals; search; notifications and a tray icon;
 Plan mode;
@@ -446,9 +446,8 @@ theme's colours (its error colour included); **Kirigami Addons** for the
 settings page (form cards) and list delegates. The only colours Kapelle
 picks are the highlighting themes. This makes Kapelle a KDE app: it runs
 elsewhere if those packages are installed, looking like Breeze. Other
-KDE parts are noted for later stages: KNotification for notifications,
-Prison for pairing QR codes, Sonnet for spell checking the composer (if
-it can share a text box with the Markdown highlighter).
+KDE parts are noted for later stages: KNotification for notifications
+and Prison for pairing QR codes.
 
 ## How it's built
 
