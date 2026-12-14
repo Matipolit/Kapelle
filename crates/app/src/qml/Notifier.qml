@@ -4,11 +4,22 @@ import kapelle
 
 // Desktop notifications, one per thread at most. What notifies, and when, is
 // decided in Rust; this only shows what `session.notify` says, closes what
-// `session.unnotify` says, and reports a click on a notification.
+// `session.unnotify` says, reports a click on a notification, and tells
+// Rust whether the user sees the chat.
 QtObject {
     id: notifier
 
     property var session
+    // The window's layers (`pageStack.layers`): the chat is under them.
+    property var layers
+    // The window is in front.
+    property bool active
+
+    // The user sees the chat: the window is in front, with no layer (the
+    // reader, the settings) over it.
+    readonly property bool looking: active && (layers?.depth ?? 1) <= 1
+    onLookingChanged: Backend.setWindowActive(looking)
+    Component.onCompleted: Backend.setWindowActive(looking)
 
     // The notification each thread has now, by thread.
     property var shown: ({})
@@ -29,6 +40,16 @@ QtObject {
         const notification = shown[thread]
         if (notification)
             notification.close()
+    }
+    // Back to the chat, as Esc leaves each layer in turn: one that asks
+    // something, or an import under way, stays, and so does what is under it.
+    function closeLayers() {
+        while (layers && layers.depth > 1) {
+            const top = layers.currentItem
+            if ((top.asking ?? false) || (top.importing ?? false))
+                return
+            layers.pop()
+        }
     }
 
     readonly property Connections connections: Connections {
@@ -55,7 +76,12 @@ QtObject {
             autoDelete: false
             defaultAction: NotificationAction {
                 label: qsTr("Open")
-                onActivated: Backend.openNotified(notification.thread, notification.xdgActivationToken)
+                // The thread first, then the layers go: the chat they uncover
+                // is the clicked thread's.
+                onActivated: {
+                    Backend.openNotified(notification.thread, notification.xdgActivationToken)
+                    notifier.closeLayers()
+                }
             }
             onClosed: {
                 if (notifier.shown[thread] === notification)

@@ -751,7 +751,8 @@ struct Ui {
     /// The output of the open thread's jobs shown, by job: see the
     /// session's `job_outputs`.
     job_outputs: RefCell<HashMap<Id, String>>,
-    /// Whether the window has the focus, as QML last said.
+    /// Whether the chat is seen, as QML last said: the window has the focus
+    /// and no layer (the reader, the settings) is over the chat.
     window_active: Cell<bool>,
     /// The threads whose notification is up, and what it says.
     notified: RefCell<HashMap<Id, NotifyKind>>,
@@ -1162,8 +1163,8 @@ impl Ui {
         self.session.borrow_mut().show_requested();
     }
 
-    /// The thread's notification is shown, unless the window is active and
-    /// shows that thread: then the user is looking at it.
+    /// The thread's notification is shown, unless the chat is seen and shows
+    /// that thread: then the user is looking at it.
     fn notify(&self, thread: Id, kind: NotifyKind, title: String, body: String) {
         if self.window_active.get() && self.open.get() == Some(thread) {
             return;
@@ -1199,7 +1200,9 @@ impl Ui {
         }
     }
 
-    /// The window gained or lost the focus: what it shows is seen now, or not.
+    /// The chat came into view or went out of it (the window gained or lost
+    /// the focus, a layer went from over it or came): what it shows is seen
+    /// now, or not.
     fn set_window_active(&self, active: bool) {
         self.window_active.set(active);
         if let (true, Some(open)) = (active, self.open.get()) {
@@ -2546,7 +2549,8 @@ impl Backend {
 
     // -- Notifications
 
-    /// The window gained or lost the focus: what it shows is seen now, or not.
+    /// The chat came into view or went out of it: the window is in front
+    /// with no layer over the chat, or not.
     #[qslot]
     fn set_window_active(&self, active: bool) {
         self.ui.set_window_active(active);
