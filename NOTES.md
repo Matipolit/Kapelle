@@ -459,8 +459,9 @@ The remote login shell is zsh and the user is `matip`.
 **Decision for Task 10:**
 
 - Start the service with `systemd-run --user
-  --unit=kapelle-remote-<profile>-<pid of the relay> -p KillMode=process
-  --collect --quiet <exe> --remote-service --profile <profile>`. It survives
+  --unit=kapelle-remote-<profile>-<random id> -p KillMode=process
+  --collect --quiet <exe> --remote-service --profile <profile>` (the id was
+  the relay's pid until 2026-12-14; see the leftovers' section). It survives
   the ssh session ending; `systemctl --user is-active` and `stop` give status
   and stop; the unit gets the login `PATH` without `bash -lc`.
 - `-p KillMode=process` and a unit per start were found by the final review
@@ -855,7 +856,7 @@ KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ss
 The test uses the PC's data `dev` and the wrapper only from its own
 throwaway config; the user's `config.json` isn't read. Its project is a
 `mktemp -d` folder on the PC, removed at the end. The service it starts
-there is a unit `kapelle-remote-dev-<pid>` that quits after 30 idle
+there is a unit `kapelle-remote-dev-<random id>` that quits after 30 idle
 minutes; stop it sooner with `systemctl --user stop 'kapelle-remote-dev-*'`.
 
 - **`--data` names two things for `--check-machine`:** which config the
@@ -886,9 +887,6 @@ reviews, and still open after plan 3. What plan 3 itself left is at the end
 of its section, below.
 
 - **The link and the PC's service:**
-  - The service's systemd unit is named with the relay's pid
-    (`kapelle-remote-<profile>-<pid>`), which can collide with a unit a
-    leftover job keeps.
   - A `JobEnded` carrying a `JobStatus` this build doesn't know is skipped
     whole on the laptop (only results are recovered).
 - **Jobs on the PC** (left out of plan 3 on purpose):
@@ -1354,3 +1352,13 @@ What was seen live and what wasn't:
   Claude's and Antigravity's subagent views, the row's states, the strip,
   back and stop were checked only by tests (`view`, `ui`, the wire tests
   and `tst_state_mark.qml`).
+
+## Leftovers of the remote plans (2026-12-14)
+
+- **The service's unit is named with a random id**
+  (`kapelle-remote-<profile>-<32 hex digits>`), not the relay's pid. With
+  `KillMode=process` a job keeps its unit loaded after the service ends, and
+  a later relay can get the same pid; `systemd-run` then refuses the name and
+  the relay falls back to `setsid`. Nothing reads the name back:
+  `journalctl --user -u 'kapelle-remote-*'` and
+  `systemctl --user stop 'kapelle-remote-dev-*'` match it as before.
