@@ -103,6 +103,18 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   task. Any agent can hand a task to any agent, in projects on this
   computer and on another machine alike. Until the window has its part, a
   task shows in the sidebar as a thread of its project.
+- **Secrets:** an agent that needs a password or a token (sudo, ssh to a
+  box with no key, a router login) calls the `kapelle` tool
+  `request_secret` instead of asking you to paste it in the chat. A card
+  appears above the message field with what it is and why; you type the
+  value into a hidden field and press Give (or Refuse), and the thread
+  counts as waiting for you meanwhile. The value goes into a file only you
+  can read, in `$XDG_RUNTIME_DIR/kapelle/secrets/` (memory, not disk; no
+  runtime folder, no secrets), and the agent is told the file's path, never
+  the value: it is not in the chat, the database, the logs or the history a
+  new session gets. The file is deleted when the thread settles or is
+  deleted, and when Kapelle quits. For a project on another machine the
+  file is written there. An unanswered request ends after 30 minutes.
 - **Usage**: a meter at the foot of the sidebar shows how much of the
   Claude plan's 5-hour and weekly limits is used, every limit on hover
   (Codex's too, once it said them). It turns amber at 90% and red at 97%.

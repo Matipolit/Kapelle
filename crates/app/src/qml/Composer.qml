@@ -204,6 +204,12 @@ ColumnLayout {
         onWatchRequested: (job, watch) => Backend.watchJob(job, watch)
     }
 
+    // The secrets the agent waits for: a card each.
+    SecretCards {
+        Layout.fillWidth: true
+        asks: root.session.secrets ?? []
+    }
+
     // What the agent runs in the background, until it ends: one line each.
     ColumnLayout {
         id: running

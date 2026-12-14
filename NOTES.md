@@ -1457,3 +1457,39 @@ What was seen live and what wasn't:
   clicked here: see above). `NotificationClosed` with reason 1 (expired)
   came only when that Kapelle quit, within 10 ms of its exit, twice (ids
   12 and 13, 38 s and 48 s after their `Notify`). Nothing to change for it.
+
+## Secret requests: the card and a live check (2026-12-14)
+
+- **The card** is `SecretCards.qml`, in `Composer.qml` above the strip of
+  running work (that strip is the composer's, not `ChatView.qml`'s). The
+  window keeps each thread's asks as the service last said them and shows
+  the open thread's in `Session.secrets`; `Backend.giveSecret` sends the
+  command and keeps nothing. The cards are a Repeater over a JS array, so
+  any change of the asks makes every card anew: a half-typed value is
+  never brought back, and Undo finds nothing. That also clears the other
+  card's text when one is answered; fine for a password.
+- **Nothing here can click Give in a real window**, so the live check had
+  two halves. *The window:* a throwaway `--data seclive` (own socket
+  folder, so it did not hand over to the running Kapelle; its config had
+  Haiku as the default model, but `--open-newest` went to a demo thread
+  that had its own model, so that one turn ran on the default model) with
+  `RUST_LOG=debug`, `--open-newest --send` asking for `request_secret`
+  "test secret" and `--shot-delay 30000`. The picture showed the row
+  `request_secret` still running, "Waiting for you" in the header and the
+  card above the composer with label, reason, the placeholder in the field
+  and Refuse and a disabled Give. No `Notify` was seen: the window was in
+  front, which suppresses it. *The give:* `live::claude_is_given_a_secret`
+  (`crates/core/tests/live.rs`, ignored, `KAPELLE_LIVE=1`) runs the real
+  Claude Code on Haiku through the service and sends the `GiveSecret` the
+  card sends, with `kapelle-live-check-value`. Seen: the ask arrived with
+  the label and reason; the call's answer named a file under the
+  harness's `secrets/`; `wc -c` printed 24, the value's length; the
+  file's content was the value; after `Settle` the folder was empty; and
+  the value occurred 0 times in the database files (`kapelle.sqlite`,
+  `-wal`, `-shm`), in the events, and in the debug log of the test's
+  process (a probe line proved the logger worked). Not covered: the log
+  of the `kapelle --mcp-bridge` process, which is the installed Kapelle
+  and not this build, and a given secret in the throwaway app's database.
+- Afterwards the throwaway data and config folders, its socket folder and
+  the scratch folder were removed; no file was left in
+  `$XDG_RUNTIME_DIR/kapelle/secrets/`.
