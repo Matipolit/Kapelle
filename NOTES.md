@@ -1534,3 +1534,79 @@ From the reviews of both, small and not fixed there.
     its files, and the focus while the window is in the background.
   - Not seen live: clicking Give in a real window, and the log of the
     `kapelle --mcp-bridge` process.
+
+## Attachments (2026-12-15)
+
+Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
+
+- **Like pasted images, in the message's Markdown.** A file is written to
+  `data_dir/attached/<thread>/<name>` and the message gets a line
+  `[name](<path> "12.3 KB")` per file; nothing new is stored, and the
+  queue, held messages, `SendFailed` and the resend after a lost
+  conversation carry the files without knowing. `attached::found_in`
+  (the service: only links of a line of their own, with a title, to a
+  file in a thread's folder of *its* `attached/`) decides what is read and
+  copied; `attached::split` (the window, which may be on another computer
+  and doesn't know the data folder) goes by the shape alone: a title and a
+  path whose folder's folder is named `attached`.
+- **What the agent is given** (`attached::for_agent`, in `hand_over` and
+  `carry_on_missing`): the links taken out and a list after the text,
+  `- name (size): path`, or `not available, <why>`. Contents are never
+  inlined (Antigravity's message length, the handed history repeating
+  every message). The handed history lists earlier messages' files as
+  `[Attached files: name (size) at path]`, with the path here.
+- **Claude Code asks before reading outside its folder** (seen live on
+  Haiku, Claude Code 2.1.346, Ask mode: one approval for `Read` of the
+  attached file). A session here is now started with
+  `--add-dir <data_dir>/attached` (`SessionSpec::read_dirs`), and the
+  same live check read the file unasked
+  (`live::claude_reads_an_attached_file`). `--add-dir` takes every word up
+  to the next flag, so each folder gets its own flag, right before
+  `--append-system-prompt`. Codex (its sandbox reads anywhere) and
+  Antigravity weren't tried live.
+- **Projects on another machine:** `hand_over` first sends each file with
+  `Request::PutFile` (12; answered `Reply::FilePath`, 13), waits for every
+  answer (or `ask_wait`), then hands the message over naming the PC's
+  paths (`service/attached_files.rs`, `Live::placing`). The PC writes
+  `attached/<thread>/<name>` in its own data folder, replacing a file so
+  named, so sending again (a lost conversation's resend) does no harm. A
+  PC too old answers that it doesn't know the request: the agent is told
+  the file isn't available and why. Stop while files are on the way drops
+  the message (as a session waiting to start does). The PC paths are kept
+  in `Live::placed_files`, and a `kapelle` `Read` of exactly one of them is
+  let through unasked in the Ask mode, for Claude's approvals and for
+  agents whose calls Kapelle holds.
+- **Sizes:** 10 MiB per file, not the 20 suggested: a `PutFile` goes in one
+  link frame (16 MiB). The composer holds at most 14 MiB of base64
+  (images and files together), so one `Send` from a remote window fits a
+  frame too.
+- **Images picked or dropped** go through `clipboard::image_file` (Qt's
+  `QImageReader`, turned as the camera says, then the pasted images'
+  scaling and encoding) when the name says png/jpg/jpeg/gif/webp/bmp and Qt
+  reads it; an SVG, or a `.png` that isn't one, is attached as a file.
+- **Pictures:** `--attach <file>` (repeatable) puts files in the first
+  composer shown, as if picked, e.g.
+  `SHOT_ARGS="--attach /tmp/a.log --attach /tmp/b.png" tools/shot.sh out.png`.
+  The demo thread has a message with a file, so the smoke test and
+  `tools/shot.sh` show the row of chips.
+
+### Left for later
+
+- Dropping files and the file picker weren't tried in a real window
+  (off-screen can't drag or click); `--attach` goes through the same
+  `attachUrls`.
+- The PC's copies are never deleted: deleting a thread deletes
+  `attached/<thread>` here only. A `DropFiles` like `DropSecrets` would do.
+- A message refused after its files were saved (the project's folder
+  missing, say) comes back to the composer as text with the links in it,
+  not as chips (as pasted images do); sent again, the files still go.
+- The handed history in a PC project names this computer's paths; the
+  agent there can't read those (it can ask for the file again).
+- A resend after a lost conversation in a PC project copies the files
+  again; a message whose PC doesn't answer waits `ask_wait` (35 s) before
+  the agent gets it with the files listed as not available.
+- With debug logging on, the link describes a `PutFile` frame through its
+  `Debug`, a list of up to 10 M numbers before it is shortened (as large
+  `ReadFile` replies already are).
+- Antigravity in the Ask mode may ask before reading the attached folder;
+  not tried.
