@@ -230,6 +230,18 @@ pub fn for_agent(text: &str, root: &Path, place: impl Fn(&Found) -> Result<Strin
     if rest.trim().is_empty() { list } else { format!("{rest}\n\n{list}") }
 }
 
+/// A message as a handed history shows it: its attached files listed by
+/// name, size and path (on the computer the service runs on) after it.
+pub fn for_history(text: &str) -> String {
+    let (rest, found) = split(text);
+    if found.is_empty() {
+        return text.to_string();
+    }
+    let files = found.iter().map(|file| format!("{} ({}) at {}", file.name, file.size, file.path.display())).collect::<Vec<_>>().join("; ");
+    let line = format!("[Attached files: {files}]");
+    if rest.trim().is_empty() { line } else { format!("{rest}\n{line}") }
+}
+
 /// Where an attached file is on this computer, for the agent: its path, if
 /// it is still there.
 pub fn here(found: &Found) -> Result<String, String> {
@@ -341,6 +353,15 @@ mod tests {
         assert_eq!(split(&attach("", &saved, root)).0, "");
         assert_eq!(split(&attach("x\n```\nopen", &saved, root)).0, "x\n```\nopen");
         assert_eq!(split("plain text").0, "plain text");
+    }
+
+    #[test]
+    fn a_history_names_the_files() {
+        let root = Path::new("/d/attached");
+        let saved = [Saved { path: root.join("t/a.txt"), size: 1 }, Saved { path: root.join("t/b.pdf"), size: 2_000 }];
+        assert_eq!(for_history(&attach("look", &saved, root)), "look\n[Attached files: a.txt (1 B) at /d/attached/t/a.txt; b.pdf (2.0 KB) at /d/attached/t/b.pdf]");
+        assert_eq!(for_history(&markdown(&saved[..1])), "[Attached files: a.txt (1 B) at /d/attached/t/a.txt]");
+        assert_eq!(for_history("plain"), "plain");
     }
 
     #[test]

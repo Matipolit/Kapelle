@@ -59,7 +59,7 @@ pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String, budget: us
     };
     for item in items[..before].iter().filter(|item| item.parent.is_none()) {
         match &item.body {
-            ItemBody::UserMessage { text } => block(&mut blocks, &mut lines, Some(format!("User: {text}"))),
+            ItemBody::UserMessage { text } => block(&mut blocks, &mut lines, Some(format!("User: {}", crate::attached::for_history(text)))),
             ItemBody::AssistantMessage { text, .. } => block(&mut blocks, &mut lines, Some(format!("{}: {text}", speaker(item.created_at)))),
             ItemBody::ToolCall { tool, title, status, .. } => {
                 let failed = if *status == ToolStatus::Failed { " (failed)" } else { "" };
@@ -201,6 +201,13 @@ mod tests {
         assert_eq!(speaker(&a_thread("codex", Vec::new()), 5), "codex");
         // What was said in the very millisecond of a switch came before it.
         assert_eq!(speaker(&thread, 10), "claude");
+    }
+
+    #[test]
+    fn a_history_names_the_files_a_message_had() {
+        let items = [user("look\n\n[a\\.txt](</d/attached/t/a.txt> \"5 B\")"), claude("one"), user("next")];
+        let speaker = |_: Ts| "Claude".to_string();
+        assert_eq!(entries(&history(&items, &speaker, HISTORY_BYTES).unwrap()), "User: look\n[Attached files: a.txt (5 B) at /d/attached/t/a.txt]\n\nClaude: one");
     }
 
     #[test]
