@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.9 — 2026-12-14
+
+- In projects on another machine, Antigravity is kept off this computer
+  even when Kapelle's hook fails to run: agy let such a call through.
+- A job's output streaming in keeps your selection and where you
+  scrolled; other jobs starting or ending no longer rebuild its row.
+- A project whose machine is gone from the settings shows as on an
+  unknown machine, instead of looking like one on this computer.
+- The PC's service unit has a random name, so a leftover job's unit
+  can't take it.
+
 ## 0.7.8 — 2026-12-11
 
 - The text cursor blinks on and off instead of fading, and stays lit after
