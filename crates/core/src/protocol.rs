@@ -303,6 +303,31 @@ pub enum Event {
     JobOutput { thread: Id, job: Id, text: String },
     /// The plan's usage, sent when it changes; never while Claude Code isn't signed in here.
     Usage { usage: UsageView },
+    /// A top-level thread just started waiting for the user or ended its turn, sent right after
+    /// the sidebar that shows it. The window decides whether the user needs telling.
+    Notify { thread: Id, kind: NotifyKind, title: String, body: String },
+}
+
+/// Why a thread wants the user.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyKind {
+    /// It asks something: a question, an approval.
+    Waiting,
+    /// Its turn ended.
+    Finished,
+    /// Its turn ended with an error.
+    Failed,
+}
+
+impl NotifyKind {
+    /// The name of its event in Kapelle's `.notifyrc`.
+    pub fn event_id(self) -> &'static str {
+        match self {
+            NotifyKind::Waiting => "waiting",
+            NotifyKind::Finished | NotifyKind::Failed => "finished",
+        }
+    }
 }
 
 /// The plan's usage, as the meter shows it.
