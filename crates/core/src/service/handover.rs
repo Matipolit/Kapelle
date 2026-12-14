@@ -10,6 +10,17 @@ use crate::model::{ApprovalState, Item, ItemBody, RequestState, Thread, ToolKind
 /// tokens); the oldest go first.
 pub(super) const HISTORY_BYTES: usize = 400_000;
 
+/// What the wrapping of the entries, and the line saying the earlier ones
+/// are left out, may take at most.
+const WRAPPING_BYTES: usize = 1_000;
+
+/// How many bytes of entries go before `message`, for an agent that takes
+/// messages of at most `limit` bytes whole (`Adapter::message_bytes`): the
+/// rest would be cut off its end, the message with it.
+pub(super) fn budget(limit: Option<usize>, message: &str) -> usize {
+    limit.map_or(HISTORY_BYTES, |limit| limit.saturating_sub(message.len() + WRAPPING_BYTES).min(HISTORY_BYTES))
+}
+
 /// Said in the thread when its history was given to an agent whose session
 /// was missing: `provider`'s.
 pub(super) fn handed_lost(provider: &str) -> String {
@@ -31,10 +42,11 @@ pub(super) fn speaker(thread: &Thread, at: Ts) -> &str {
 }
 
 /// What goes before the user's message: everything shown before the
-/// thread's last user message or job note (the one being sent), wrapped;
-/// `None` when nothing worth giving comes before it. `speaker` names the
-/// agent that spoke at a time.
-pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String) -> Option<String> {
+/// thread's last user message or job note (the one being sent), wrapped,
+/// with at most `budget` bytes of entries (as `budget()` gives); `None` when nothing
+/// worth giving comes before it. `speaker` names the agent that spoke at a
+/// time.
+pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String, budget: usize) -> Option<String> {
     let before = items.iter().rposition(|item| item.parent.is_none() && matches!(item.body, ItemBody::UserMessage { .. } | ItemBody::JobNote { in_turn: false, .. }))?;
     // Blocks, oldest first: a message, a question, or a run of tool lines.
     let mut blocks: Vec<String> = Vec::new();
@@ -86,18 +98,16 @@ pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String) -> Option<
     let mut size = 0;
     let mut given = false;
     for block in blocks.iter().rev() {
-        let cost = block.len() + 2;
-        if cost > HISTORY_BYTES {
-            kept.push(TOO_LONG);
-            size += TOO_LONG.len() + 2;
-        } else if size + cost > HISTORY_BYTES {
+        let whole = block.len() + 2 <= budget;
+        let entry = if whole { block.as_str() } else { TOO_LONG };
+        let cost = entry.len() + 2;
+        if size + cost > budget {
             kept.push("(Earlier parts of the thread are left out.)");
             break;
-        } else {
-            kept.push(block);
-            size += cost;
-            given = true;
         }
+        kept.push(entry);
+        size += cost;
+        given |= whole;
     }
     if !given {
         return None;
@@ -160,7 +170,7 @@ mod tests {
 
     /// The history of a thread only Claude spoke in.
     fn of_claude(items: &[Item]) -> Option<String> {
-        history(items, &|_| "Claude".to_string())
+        history(items, &|_| "Claude".to_string(), HISTORY_BYTES)
     }
 
     fn at(mut item: Item, at: Ts) -> Item {
@@ -197,7 +207,7 @@ mod tests {
     fn history_names_each_speaker() {
         let items = [user("a"), at(claude("one"), 5), at(user("b"), 12), at(claude("two"), 15), at(user("c"), 20)];
         let speaker = |at: Ts| if at < 10 { "Claude".to_string() } else { "Codex".to_string() };
-        assert_eq!(entries(&history(&items, &speaker).unwrap()), "User: a\n\nClaude: one\n\nUser: b\n\nCodex: two");
+        assert_eq!(entries(&history(&items, &speaker, HISTORY_BYTES).unwrap()), "User: a\n\nClaude: one\n\nUser: b\n\nCodex: two");
         assert_eq!((program("claude"), program("codex"), program("agy")), ("Claude Code", "Codex", "agy"));
     }
 
@@ -321,5 +331,32 @@ mod tests {
         assert!(block.len() < HISTORY_BYTES + 1_000, "{}", block.len());
         assert!(block.contains(&format!("Claude: {:0>300}", 1_999)));
         assert!(!block.contains(&format!("Claude: {:0>300}", 0)));
+    }
+
+    #[test]
+    fn an_agent_that_cuts_long_messages_gets_a_history_that_leaves_room_for_the_message() {
+        let many: Vec<Item> = (0..2_000).map(|n| claude(&format!("{n:0>300}"))).chain([user("now")]).collect();
+        let message = "y".repeat(30_000);
+        let budget = budget(Some(180_000), &message);
+        let block = history(&many, &|_| "Claude".to_string(), budget).unwrap();
+        // The history and the message after it are within the limit, the newest entries kept.
+        assert!(block.len() + message.len() <= 180_000, "{}", block.len());
+        assert!(block.contains(&format!("Claude: {:0>300}", 1_999)));
+        assert!(block.contains("(Earlier parts of the thread are left out.)"));
+        // An agent that takes any message gets the whole budget, never more.
+        assert_eq!(super::budget(None, &message), HISTORY_BYTES);
+        assert_eq!(super::budget(Some(10_000_000), &message), HISTORY_BYTES);
+        // A message that leaves no room gets no history.
+        assert_eq!(super::budget(Some(180_000), &"y".repeat(200_000)), 0);
+        assert_eq!(history(&many, &|_| "Claude".to_string(), 0), None);
+    }
+
+    #[test]
+    fn a_small_budget_isnt_filled_with_notes_of_long_messages() {
+        // Each block is too long for the budget on its own: a note each, only as many as fit.
+        let items: Vec<Item> = (0..1_000).map(|_| claude(&"x".repeat(500))).chain([user("now")]).collect();
+        assert_eq!(history(&items, &|_| "Claude".to_string(), 300), None);
+        let items: Vec<Item> = [user("a")].into_iter().chain((0..1_000).map(|_| claude(&"x".repeat(500)))).chain([user("now")]).collect();
+        assert_eq!(history(&items, &|_| "Claude".to_string(), 300), None, "only notes: nothing worth giving");
     }
 }
