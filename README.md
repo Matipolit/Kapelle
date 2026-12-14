@@ -250,14 +250,22 @@ Antigravity, still runs here, but its file and shell tools are Kapelle's
 machine. Every agent there is given the project's `CLAUDE.md` files (and
 `CLAUDE.local.md`), read from that machine, and only those: an `AGENTS.md`
 there isn't read, not even by Codex. A command that runs long goes on
-there as a job, with its own row in the thread (its output, a Stop), and
-when it ends the agent is told and carries on, even if Kapelle was closed
-meanwhile.
+there as a job, with its own row in the thread (its output, Show me, a
+Stop), and when it ends the agent is told and carries on, even if Kapelle
+was closed meanwhile.
+
+A program with a window that the agent runs there opens on an invisible
+screen of the project's on that machine (a KWin with no monitor, started
+when the first program connects), and the agent's Screenshot tool shows
+it the screen or its active window. Show me, on a job's row, starts the
+job's command again through waypipe with its window here, for you to
+watch.
 
 Settings → Machines adds the machine: a name, its ssh destination (a host
 from `~/.ssh/config`, or `user@host`), and which data to use there. Test
 connects and says what answered: Kapelle's version, the machine's system
-and id, and whether lingering is on. Then Add project, in the sidebar,
+and id, whether lingering is on, whether waypipe is on both computers,
+and whether the invisible screen can be had there. Then Add project, in the sidebar,
 offers "On {name}…", which lists that machine's folders to pick from;
 `kapelle --add-project PC:/home/me/proj [--in <profile>]` does the same from
 a terminal. The window says when a machine is disconnected, in the sidebar
@@ -273,6 +281,10 @@ What the other machine needs:
 - **Lingering** (`loginctl enable-linger`) to keep working while nobody is
   logged in. Without it the service and its jobs end when the last session
   does; Test says `Lingering: off` in that case.
+- For programs with a window: `kwin_wayland`, `dbus-run-session`,
+  `Xwayland` and `spectacle` there (Plasma has them), and `waypipe` on both
+  computers for Show me. Without the invisible screen, windows open on
+  that machine's desktop.
 
 Machines are kept in `config.json` too, which can be written by hand:
 
