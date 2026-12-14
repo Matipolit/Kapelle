@@ -31,6 +31,10 @@ const NO_ANSWER: &str = "No answer yet; ask again when you need it.";
 const NO_RUNTIME_DIR: &str =
     "Kapelle can't take a secret here: XDG_RUNTIME_DIR isn't set, so there is no folder in memory to put it in, and Kapelle never writes a secret to disk.";
 
+/// The most characters a secret's label, reason or hint may have: they are shown on its card and
+/// in a notification. A longer one is refused, for the agent to say it shorter.
+const MAX_SHOWN: usize = 200;
+
 /// A `request_secret` call waiting for the user.
 pub(super) struct SecretWait {
     pub ask: SecretAsk,
@@ -41,20 +45,23 @@ pub(super) struct SecretWait {
 
 impl Service {
     /// What `request_secret` does for `thread`: holds `reply` while the user is asked for the
-    /// secret `input` names. Refused at once without its label or reason, or without a folder to
-    /// write it in here, for a project here: one on another machine is written there.
+    /// secret `input` names. Refused at once without its label or reason, with one of them or the
+    /// hint over `MAX_SHOWN` characters, or without a folder to write it in here, for a project
+    /// here: one on another machine is written there.
     pub(super) fn request_secret(&mut self, thread: Id, input: &Value, reply: oneshot::Sender<Result<String, String>>) {
         let text = |name: &str| input.get(name).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
-        let asked = match (text("label"), text("reason")) {
-            (None, _) => Err("request_secret needs a label: what the secret is, in a few words (\"sudo password for alice\")."),
-            (_, None) => Err("request_secret needs a reason: why you need the secret, in a sentence."),
-            _ if self.secrets_dir.is_none() && self.machine_of(thread).is_none() => Err(NO_RUNTIME_DIR),
-            (Some(label), Some(reason)) => Ok((label, reason)),
+        let too_long = ["label", "reason", "placeholder"].into_iter().find(|name| text(name).is_some_and(|text| text.chars().count() > MAX_SHOWN));
+        let asked = match (text("label"), text("reason"), too_long) {
+            (None, _, _) => Err("request_secret needs a label: what the secret is, in a few words (\"sudo password for alice\").".to_owned()),
+            (_, None, _) => Err("request_secret needs a reason: why you need the secret, in a sentence.".to_owned()),
+            (_, _, Some(name)) => Err(format!("request_secret's {name} is too long: the user reads it on a card, so keep it to {MAX_SHOWN} characters at most.")),
+            _ if self.secrets_dir.is_none() && self.machine_of(thread).is_none() => Err(NO_RUNTIME_DIR.to_owned()),
+            (Some(label), Some(reason), None) => Ok((label, reason)),
         };
         let (label, reason) = match asked {
             Ok(asked) => asked,
             Err(message) => {
-                let _ = reply.send(Err(message.into()));
+                let _ = reply.send(Err(message));
                 return;
             }
         };
