@@ -219,6 +219,16 @@ Every command the agent runs is a job on the PC.
 The PC keeps each job's output in its data folder (`jobs/`) for 7 days,
 at most 1 GB in all, oldest first.
 
+## Secrets for a PC project
+
+When the agent in a PC thread asks for a password or a token
+(`request_secret`), the card appears on the laptop as always, but the
+value is sent through the link and written on the PC, in its
+`$XDG_RUNTIME_DIR/kapelle/secrets/`, because that is where the agent's
+commands run. The agent is given the PC's path. The PC's Kapelle must be
+this version or newer: an older one doesn't know the request, and the call
+fails with "The Kapelle on PC is too old to take a secret; update it."
+
 ## When the laptop goes away
 
 Close the lid, lose the network or quit Kapelle: the PC carries on.
