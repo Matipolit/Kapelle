@@ -13,6 +13,7 @@
 //! thread, and deleted when the laptop drops the thread's, and all of them when the service ends.
 
 pub mod jobs;
+pub mod screen;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
