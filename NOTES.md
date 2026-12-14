@@ -905,15 +905,9 @@ of its section, below.
   plan 3 left it.
 - **`tools/check-claude.sh` doesn't check that the `--tools` names still
   exist**; the spec asks for it. It needs a billed turn.
-- **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
-  start; no window listing was found; stopping the invisible screen must
-  kill its whole private session (a `knighttimed` it started outlived the
-  spike by two hours).
-- **Plan 4, Test:** the spec has "Test" report whether waypipe *and the
-  invisible screen* are there on both ends. Plan 3's Test (Settings →
-  Machines, and `--check-machine`) reports waypipe only (the PC's status
-  says, as `MachineStatus.waypipe`; this end looks on `PATH`). The
-  invisible screen's check comes with the invisible screen, in plan 4.
+- **Plan 4 (GUI apps):** no way to list the invisible screen's windows was
+  found, so Screenshot takes the whole screen or the active window only
+  (plan 4 kept it so; see its section).
 
 ## The window for projects on another machine (plan 3, 2026-11-27)
 
@@ -974,8 +968,8 @@ decided on the way, and what was left.
   the PC drops a laptop's earlier connection when that laptop says hello
   again, so a second link would cut the working one. Test dials at once,
   also a link waiting for its next try. `--check-machine` keeps its own
-  link, since it runs without the window's. **Test reports waypipe only;**
-  the spec's "and the invisible screen" comes with the screen, in plan 4.
+  link, since it runs without the window's. Test reports waypipe, and since
+  plan 4 the invisible screen.
 - **A machine is named in projects by its id**, so renaming it from the
   Machines page moves nothing; an ask in flight follows the rename. A new
   ssh destination shows as not connected until it answers, and is refused
@@ -1534,3 +1528,138 @@ From the reviews of both, small and not fixed there.
     its files, and the focus while the window is in the background.
   - Not seen live: clicking Give in a real window, and the log of the
     `kapelle --mcp-bridge` process.
+
+## Apps with a window on a PC (plan 4, 2026-12-15)
+
+`docs/remote-projects.md`, "Apps with a window", says what the user gets;
+the plan is `docs/superpowers/plans/2026-12-15-kapelle-remote-4-gui-apps.md`.
+Built on the laptop alone: no real PC was reachable (`ssh rtx` timed out),
+so the PC was this computer through the tests' stand-ins and one opt-in
+live test.
+
+### Decided while building it
+
+- **The service binds the screen's sockets, and KWin starts when an app
+  connects.** KWin 6 takes ready sockets (`--wayland-fd`, `--xwayland-fd`
+  twice, `--xwayland-display`, `--xwayland-xauthority`: what its own
+  `kwin_wayland_wrapper` uses; all in 6.6.7's `--help`). So the X display is
+  chosen, not looked for after start as the spike had to: the first `:n`
+  from 10 whose `/tmp/.X<n>-lock` can be made (one left by a dead pid is
+  taken over), with `/tmp/.X11-unix/X<n>` and its abstract twin bound and
+  an Xauthority file (one `FamilyWild` entry, a fresh cookie) handed to
+  Xwayland. The Wayland socket is `$XDG_RUNTIME_DIR/kapelle-screen-<n>`,
+  held with a `flock` on `<socket>.lock` as Wayland compositors do. Jobs
+  know `WAYLAND_DISPLAY`, `DISPLAY` and `XAUTHORITY` before anything runs.
+  The service watches the listening sockets (`AsyncFd` on copies, read
+  readiness never cleared); the first connection starts KWin, which takes
+  the waiting connection, and starts Xwayland by itself when an X client
+  comes. Tried first with Python, then in the live test: a glxgears
+  connecting woke the service, and its window was drawn about 2.3 s after
+  the Bash call, Xwayland started on demand.
+- **One screen per project folder of a PC service**, 1920x1080, its
+  sockets bound at the project's first Bash call (or Screenshot); kept
+  until the service quits. The idle quit (30 min, no connection, no
+  running job) is unchanged: an app the agent runs is a job. No idle
+  timer of the screen's own.
+- **Jobs keep the PC's session bus.** The private bus is KWin's and
+  spectacle's; giving it to jobs would break git's credential helpers,
+  notifications and `systemctl --user` habits in every command. The cost:
+  a KDE app that is single-instance on the session bus and already open
+  on the PC's desktop hands over to that one (said in the guide).
+- **The private session's settings are its own.** Run with the user's
+  `XDG_CONFIG_HOME`, a virtual KWin and what its bus starts rewrote this
+  laptop's desktop settings during the spike and the first live runs
+  (2026-12-15 00:16 to 00:46): `~/.config/kwinoutputconfig.json` gained a
+  `Virtual-0` output and setups, and `kglobalshortcutsrc`, `kwinrc`,
+  `spectaclerc`, `gtkrc`, `gtkrc-2.0`, `Trolltech.conf` and
+  `~/.local/state/kwinstaterc` were written (their sections looked intact;
+  there was no copy to compare with; left as they are). The spike on rtx
+  will have done the same there. Now `XDG_CONFIG_HOME`, `XDG_STATE_HOME`
+  and `XDG_DATA_HOME` point into `<runtime>/screens/kapelle-screen-<n>.home/`
+  for the whole private session and for spectacle, and the live test
+  checks that those seven files keep their times. `XDG_CACHE_HOME` stays
+  shared: the one file written there was a `ksycoca6_*` cache whose name
+  hashes the data folders, so it is a file of its own.
+- **KWin runs with `--no-lockscreen --no-global-shortcuts
+  --no-kactivities`.** Without the first, the invisible screen would lock
+  after the idle timeout and every screenshot would show the lock screen.
+- **Stopping kills the whole session.** KWin runs under `dbus-run-session`
+  in a session of its own (`setsid` before exec); stopping sends SIGTERM to
+  every process whose session id (field 6 of `/proc/<pid>/stat`) is that
+  session, and SIGKILL 2 s later to what is left. The bus's services
+  (`knighttimed`, `at-spi-bus-launcher`, `gvfsd`, `ibus-x11` were seen)
+  have systemd as their parent but keep the session. The live test saw 7
+  to 9 processes in it and none afterwards. A service that dies without
+  stopping its screens leaves `<name>.session` (leader pid and start
+  time); the next service kills such a session if its socket's lock is
+  free and the leader is still the process noted.
+- **Screenshot** is a tool like the others (`Request::Tool`, image
+  blocks): no new request. `{"window": "screen" | "active"}`, spectacle
+  `-b -n -f|-a -o FILE` in the private bus with `WAYLAND_DISPLAY` and
+  `QT_QPA_PLATFORM=wayland` (0.25 s on the laptop). It waits up to 10 s for
+  a just-started KWin's bus address. Before any app connected it answers
+  that nothing is there, naming the variables. `readOnlyHint`, and let
+  through unasked in Ask and Accept edits. The picture is made smaller as
+  Read makes images (`read::image_block`). The PC keeps each one in
+  `<data>/screenshots/` (the newest 100), the answer says where, and the
+  three translators turn a Screenshot's row into a read of that file
+  (`agent::remote::finished_row`), whose title opens it in the reader.
+- **Without an invisible screen** (kwin_wayland or dbus-run-session
+  missing, or no `XDG_RUNTIME_DIR`), jobs keep the service's environment,
+  which under `systemd --user` on Plasma is the desktop's, so windows open
+  there; Screenshot then takes the desktop with spectacle in the service's
+  environment (settings in a folder of its own), or says there is none.
+  Without Xwayland the screen has no X display and jobs get no `DISPLAY`
+  (it is removed, so X11 apps don't reach the desktop's).
+- **Test** reads `MachineStatus.screen` (field 6, `Option<bool>`) and
+  `screen_missing` (field 7, the programs and `XDG_RUNTIME_DIR` missing);
+  `remote::screen_report` words it for the page and `--check-machine`.
+  A status with neither decodes as unknown; the new fields cost an older
+  laptop nothing (a `null` and an empty array are written even when
+  unknown, since a non-optional list can't be left off the end).
+- **Show me** runs on the laptop: `waypipe --ssh-bin <sshCommand> ssh -o
+  BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2
+  <destination> "sh -c 'cd -- <dir> && exec bash -lc <command>'"`, the last
+  word quoted once for the PC's shell (ssh joins the words after the
+  destination into one line). stdin `/dev/null`, output in
+  `<runtime>/show-me/<job>.log`, a process group of its own that gets
+  SIGTERM when Kapelle quits. One that fails within 30 s shows its log's
+  last 4 lines as a problem. The button is off with a tooltip when waypipe
+  is missing here (looked for on each question, `ServiceConfig.waypipe`)
+  or, by its last status, on the PC (`MachineView.show_me`); a PC that
+  never said is tried. On a running job's row only (rows are for running
+  jobs).
+
+### Left for later
+
+- **Not tried on a real PC.** Everything ran on this laptop (Plasma 6,
+  KWin 6.6.7, Intel graphics): no NVIDIA GPU, no KWin 6.8, no service under
+  `systemd-run`, no lingering, no real ssh. Show me never ran waypipe end
+  to end: its command was checked by a stand-in waypipe and by running
+  the remote script with `sh`. To try on rtx: a project there, the agent
+  runs `vkcube --wsi wayland` in the background, Screenshot, then Show me
+  on its row.
+- **Windows can't be listed or picked**: only the whole screen or the
+  active one. KWin's scripting interface wasn't tried.
+- **No input**: the agent can't click or type on the screen.
+- **No thumbnails**: a Screenshot row opens its picture; it shows none.
+  Job rows show no screenshots either (the spec's "thumbnails" on them).
+- **An app that escaped its job** (`nohup … &` in a foreground call) dies
+  with the screen when the service idles out; nothing counts apps on the
+  screen.
+- **Show me lives with the laptop's Kapelle**, not just its connection:
+  quitting Kapelle closes the window. X11-only apps can't be shown
+  (waypipe carries Wayland only). Its log is overwritten by the next Show
+  me of the same job.
+- **App tests start the real service** (`--remote-service` through
+  `fake_ssh.sh`), which probes this computer: their Bash jobs bind a real
+  `kapelle-screen-<n>` socket and X display (`:10`, …) for as long as the
+  test service runs. Nothing connects, so no KWin starts; a test service
+  killed hard leaves a stale socket file and lock that the next one takes
+  over.
+- **The fallback's screenshot of the desktop** was not tried, nor a PC
+  without Xwayland or spectacle.
+- `codex_adapter::a_project_on_another_machine_has_a_process_of_its_own`
+  timed out once (10 s for an event) in a full `cargo test --workspace`
+  and passed alone and in the next full run; it doesn't touch screens.
+
