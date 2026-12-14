@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.11 — 2026-12-14
+
+- Secret requests: an agent that needs a password or a token calls
+  `request_secret`; a card above the composer asks for it (with the
+  focus), and the value goes into a private file in this Kapelle's
+  runtime folder, whose path is all the agent gets. Nothing of it reaches
+  the chat, the database or the logs; the file goes when the thread
+  settles or is deleted, or Kapelle quits. In a project on another
+  machine the file is written there, and that machine's Kapelle needs
+  this version too.
+
 ## 0.7.10 — 2026-12-14
 
 - Notifications: a chat that starts waiting for you, or whose agent ends
