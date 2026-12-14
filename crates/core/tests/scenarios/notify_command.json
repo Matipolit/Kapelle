@@ -1,0 +1,11 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-cmd"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "model": "m", "content": [{"type": "text", "text": "The server runs."}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1", "task_type": "local_bash", "command": "npm run dev"}]}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 600},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}},
+  {"sleep_ms": 60000}
+]}

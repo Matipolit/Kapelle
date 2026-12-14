@@ -24,6 +24,9 @@ Kirigami.Page {
         { id: "profiles", name: "Profiles", icon: "system-users", page: "ProfileSettings.qml" },
         { id: "machines", name: "Machines", icon: "computer", page: "MachinesPage.qml" }
     ]
+    // The category shown asks something: Esc, or a notification's click,
+    // leaves the page alone.
+    readonly property bool asking: pane.item?.asking ?? false
     // The window's width, not the page's: that is 0 while the page is made.
     readonly property bool narrow: (applicationWindow()?.width ?? 0) < Kirigami.Units.gridUnit * 34
 
@@ -49,7 +52,7 @@ Kirigami.Page {
     // Only while this page is the top layer and its category asks nothing.
     Shortcut {
         sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !(pane.item?.asking ?? false)
+        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
         onActivated: applicationWindow().pageStack.layers.pop()
     }
 

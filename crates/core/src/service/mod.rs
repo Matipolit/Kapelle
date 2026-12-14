@@ -8,7 +8,7 @@
 //! worked out from what is going on, and with nothing going on there is
 //! none.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use crate::model::{
 use crate::files;
 use crate::mcp;
 use crate::profiles::Profile;
-use crate::protocol::{Command, Event, FileBody, ImageBody, SettingsView, ThreadView};
+use crate::protocol::{Command, Event, FileBody, ImageBody, NotifyKind, SettingsView, ThreadView};
 use crate::remote::link::LinkEvent;
 use crate::remote::wire::{CallId, Outcome};
 use crate::store::{Store, StoreResult};
@@ -39,6 +39,7 @@ mod handover;
 mod import;
 mod lifetime;
 mod machines;
+mod notify;
 mod queue;
 mod remote_files;
 mod remote_jobs;
@@ -266,6 +267,8 @@ pub(crate) struct Service {
     sidebar_dirty: bool,
     /// What the clock said when the sidebar was last sent.
     sidebar_sent_at: Cell<Ts>,
+    /// What the last sidebar showed of each top-level thread, for noticing what changed.
+    last_seen: RefCell<HashMap<Id, notify::Seen>>,
     next_epoch: u64,
     t3_home: PathBuf,
     /// The import from T3 Code under way.
@@ -358,6 +361,7 @@ impl Service {
             persist_at: None,
             sidebar_dirty: false,
             sidebar_sent_at: Cell::new(Ts::MIN),
+            last_seen: RefCell::new(HashMap::new()),
             next_epoch: 1,
             t3_home: config.t3_home,
             importing: None,
@@ -1013,7 +1017,50 @@ impl Service {
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
         self.sidebar_sent_at.set(now);
+        let notices = self.notices(&threads);
         self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()), here: Some(self.store.machine()) });
+        for notice in notices {
+            self.emit(notice);
+        }
+    }
+
+    /// The notifications `threads`, as the sidebar is about to show them, give since the last
+    /// sidebar. The first sidebar only becomes what later ones are compared with.
+    fn notices(&self, threads: &[ThreadView]) -> Vec<Event> {
+        let mut seen = self.last_seen.borrow_mut();
+        seen.retain(|id, _| self.threads.get(id).is_some_and(|thread| thread.task.is_none()));
+        let mut notices = Vec::new();
+        for view in threads.iter().filter(|view| view.thread.task.is_none()) {
+            let id = view.thread.id;
+            let now = notify::Seen { working: self.in_turn(id), needs_user: view.needs_user, failed: view.failed };
+            let kind = notify::transition(seen.get(&id), &now);
+            seen.insert(id, now);
+            let Some(kind) = kind else { continue };
+            let project = self.projects.iter().find(|project| project.id == view.thread.project);
+            let body = if kind == NotifyKind::Waiting {
+                let pending = self.live.get(&id).and_then(Live::pending_request).map(|item| &item.body);
+                let task = self.threads.values().find_map(|known| {
+                    let link = known.task.as_ref().filter(|link| link.parent == id)?;
+                    (self.task_state(known.id) == tasks::TaskState::NeedsUser).then_some(link.title.as_str())
+                });
+                notify::waiting_body(pending, task)
+            } else {
+                let reply = self.store.last_reply(id).ok().flatten();
+                let error = if kind == NotifyKind::Failed { self.store.last_error(id).ok().flatten() } else { None };
+                notify::finished_body(kind, reply.as_deref(), error.as_deref())
+            };
+            notices.push(Event::Notify { thread: id, kind, title: notify::title(&view.thread, project), body });
+        }
+        notices
+    }
+
+    /// Whether `thread`'s agent is in a turn the user waits for the end of (`Live::in_turn`), or
+    /// one of its tasks is: what they find comes back to it in a turn of its own.
+    fn in_turn(&self, thread: Id) -> bool {
+        self.live.get(&thread).is_some_and(Live::in_turn)
+            || self.threads.values().any(|known| {
+                known.task.as_ref().is_some_and(|link| link.parent == thread) && self.live.get(&known.id).is_some_and(Live::in_turn)
+            })
     }
 
     /// A database call's result; a failure is told and logged, and `None`.

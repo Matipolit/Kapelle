@@ -239,6 +239,15 @@ Kirigami.ApplicationWindow {
         requestActivate()
     }
 
+    // Desktop notifications: shown when a thread waits or ends its turn, unless
+    // it is the one in front. Rust is told when the chat is seen: the window
+    // in front, and no layer over it. A click comes back to the chat.
+    Notifier {
+        session: window.session
+        layers: window.pageStack.layers
+        active: window.active
+    }
+
     Connections {
         target: window.session
 

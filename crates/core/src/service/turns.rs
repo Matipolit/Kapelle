@@ -24,7 +24,7 @@ pub(super) struct Live {
     pub session: Option<Session>,
     /// From a message being taken until the turn it started has ended.
     pub turn_running: bool,
-    /// The last turn failed; cleared by the next message.
+    /// The last turn failed; cleared by the next message, or the agent's next turn of its own.
     pub failed: bool,
     /// The user asked for what is running to stop.
     pub stopping: bool,
@@ -60,15 +60,37 @@ impl Live {
 
     /// The agent waits for an answer.
     pub fn needs_user(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| {
-            session.active.values().any(|item| {
+        self.pending_request().is_some()
+    }
+
+    /// The question or approval the agent waits on, the oldest if there are several.
+    pub fn pending_request(&self) -> Option<&Item> {
+        let session = self.session.as_ref()?;
+        session
+            .active
+            .values()
+            .filter(|item| {
                 matches!(
                     item.body,
                     ItemBody::Question { state: RequestState::Pending, .. }
                         | ItemBody::Approval { state: ApprovalState::Pending, .. }
                 )
             })
-        })
+            .min_by_key(|item| (item.created_at, item.id))
+    }
+
+    /// Its agent's turn isn't over: it runs, waits for an answer, or has subagents at work whose
+    /// findings the agent takes up in a turn of its own, which is about to begin once they ended;
+    /// or a note that jobs ended is on its way to the agent. Commands it left running in the
+    /// background don't count, nor do its jobs on another machine: the agent ended its turn on
+    /// them, and that is the turn the user waits for.
+    pub fn in_turn(&self) -> bool {
+        self.turn_running
+            || self.noting
+            || self.needs_user()
+            || self.session.as_ref().is_some_and(|session| {
+                session.tasks.iter().any(|task| task.kind == "subagent") || (session.turn_expected.is_some() && session.subagents_ended)
+            })
     }
 }
 
@@ -87,10 +109,14 @@ pub(super) struct Session {
     dirty: HashSet<Id>,
     /// What the agent runs in the background (subagents, commands).
     pub tasks: Vec<BackgroundTask>,
-    /// Its background work just ended: the agent is about to begin a turn
-    /// of its own on what came of it. Until then, or until this moment
-    /// passes, the thread still counts as working.
+    /// Its background work, or the last of its subagents, just ended: the
+    /// agent is about to begin a turn of its own on what came of it. Until
+    /// then, or until this moment passes, the thread still counts as
+    /// working.
     pub turn_expected: Option<Instant>,
+    /// Subagents were among the work that ended and set `turn_expected`: the turn to come takes
+    /// up what they found. After commands alone it may not come at all.
+    pub subagents_ended: bool,
     /// When it last did or was told anything.
     pub last_active: Instant,
     /// It was told to end.
@@ -544,6 +570,7 @@ impl Service {
             dirty: HashSet::new(),
             tasks: Vec::new(),
             turn_expected: None,
+            subagents_ended: false,
             last_active: Instant::now(),
             closing: false,
             owes_history,
@@ -615,8 +642,10 @@ impl Service {
                 session.turn_expected = None;
                 if !live.turn_running {
                     // One of its own, after background work: the thread
-                    // shows where it began.
+                    // shows where it began. How the last turn ended is no
+                    // longer the news.
                     live.turn_running = true;
+                    live.failed = false;
                     self.sidebar_dirty = true;
                     self.append_note(thread, ItemBody::TurnStart);
                 }
@@ -670,8 +699,12 @@ impl Service {
                 self.check(stored);
             }
             AgentEvent::Tasks { tasks } => {
-                if tasks.is_empty() && !session.tasks.is_empty() && !live.turn_running {
+                let had_subagents = session.tasks.iter().any(|task| task.kind == "subagent");
+                let has_subagents = tasks.iter().any(|task| task.subagent);
+                // The last subagent ending is expected to bring a turn even while commands run on.
+                if !live.turn_running && ((tasks.is_empty() && !session.tasks.is_empty()) || (had_subagents && !has_subagents)) {
                     session.turn_expected = Some(Instant::now() + TURN_EXPECTED);
+                    session.subagents_ended = had_subagents;
                 }
                 session.tasks = tasks.into_iter().map(|task| background_task(task, &session.keys, &session.tasks, now)).collect();
                 self.sidebar_dirty = true;
