@@ -233,6 +233,12 @@ ColumnLayout {
         root.files = fileDrafts[threadId] ?? []
         area.cursorPosition = area.length
         failure.visible = false
+        // Files Kapelle was started to attach (for pictures).
+        if (threadId !== "") {
+            const first = Backend.takeStartFiles()
+            if (first.length > 0)
+                root.attachUrls(first)
+        }
         if (threadId !== "" && !readOnly)
             area.forceActiveFocus()
     }

@@ -46,6 +46,8 @@ pub struct Start {
     pub open_file: Option<String>,
     /// Then send this message to it (`--send`, for measuring).
     pub send: Option<String>,
+    /// Files the first composer shown holds, as if picked (`--attach`).
+    pub attach: Vec<String>,
 }
 
 // ---- The models' rows
@@ -700,6 +702,8 @@ struct Ui {
     open_file: RefCell<Option<String>>,
     /// Send this once a thread is open (`--send`).
     send_first: RefCell<Option<String>>,
+    /// Files the first composer shown holds (`--attach`).
+    attach_first: RefCell<Vec<String>>,
     /// When the thread being opened was asked for, to say how long it took.
     opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
@@ -1083,6 +1087,7 @@ impl Ui {
             reading: RefCell::default(),
             open_file: RefCell::default(),
             send_first: RefCell::default(),
+            attach_first: RefCell::default(),
             opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             open: Cell::new(None),
@@ -2508,6 +2513,7 @@ impl Default for Backend {
         let ui = Rc::new(Ui {
             open_file: RefCell::new(start.open_file),
             send_first: RefCell::new(start.send),
+            attach_first: RefCell::new(start.attach),
             open_newest: Cell::new(start.open_newest),
             ..Ui::new(session.clone(), sidebar.clone(), chat.clone(), reader.clone(), start.ui_file)
         });
@@ -3232,6 +3238,13 @@ impl Backend {
     fn attach_files(&self, urls: Value) -> Value {
         let urls = urls.as_array().cloned().unwrap_or_default();
         attach_paths(urls.iter().filter_map(Value::as_str).map(path_from_url), crate::clipboard::image_file)
+    }
+
+    /// The files Kapelle was started to attach (`--attach`), once: paths,
+    /// for `attachFiles`.
+    #[qslot]
+    fn take_start_files(&self) -> Value {
+        json!(self.ui.attach_first.take())
     }
 
     /// The clipboard's image, ready for the composer to hold
