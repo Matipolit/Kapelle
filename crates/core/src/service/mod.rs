@@ -1073,7 +1073,7 @@ impl Service {
                 let pending = self.live.get(&id).and_then(Live::pending_request).map(|item| &item.body);
                 let task = self.threads.values().find_map(|known| {
                     let link = known.task.as_ref().filter(|link| link.parent == id)?;
-                    (self.task_state(known.id) == tasks::TaskState::NeedsUser).then_some(link.title.as_str())
+                    (self.task_state(known.id) == tasks::TaskState::NeedsUser).then(|| (link.title.as_str(), self.secret_asked(known.id)))
                 });
                 notify::waiting_body(self.secret_asked(id), pending, task)
             } else {
