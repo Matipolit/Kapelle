@@ -603,8 +603,11 @@ impl Service {
             switch.at = switch.at.max(now);
         }
         let Some(known) = self.threads.get(&thread) else { return (text.to_string(), false) };
+        // The agent the message goes to: the session's.
+        let provider = self.live.get(&thread).and_then(|live| live.session.as_ref()).map_or(known.provider.as_str(), |session| session.started_with.0.provider.as_str());
+        let limit = self.adapter(provider).and_then(|adapter| adapter.message_bytes());
         let speaker = |at: Ts| self.agent_name(handover::speaker(known, at));
-        match handover::history(&items, &speaker) {
+        match handover::history(&items, &speaker, handover::budget(limit, text)) {
             Some(history) => (format!("{history}{text}"), true),
             None => (text.to_string(), false),
         }

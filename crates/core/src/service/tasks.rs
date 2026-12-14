@@ -18,7 +18,7 @@ impl Service {
     /// the task tools unless it is itself a task, and `request_secret`. A thread that is gone is
     /// offered nothing, and so is every thread when the service couldn't listen for the bridges.
     pub(super) fn offer(&self, thread: Id) -> mcp::Offer {
-        let Some(known) = self.threads.get(&thread).filter(|_| self.tools_listening) else {
+        let Some(known) = self.threads.get(&thread).filter(|_| self.tools_socket.is_some()) else {
             return mcp::Offer::default();
         };
         let pc = self.projects.iter().find(|project| project.id == known.project).is_some_and(|project| project.is_remote(self.store.machine()));

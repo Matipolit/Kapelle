@@ -69,7 +69,11 @@ done, and the user carries on as if nothing happened.
   - reasoning, errors, notices and turn markers: left out.
 - **The budget**: 400,000 bytes of history (about 100k tokens). Whole
   entries are dropped from the oldest until it fits, and "(Earlier parts
-  of the thread are left out.)" says so. *(My call.)*
+  of the thread are left out.)" says so. *(My call.)* An agent that cuts
+  the end off a long message (`Adapter::message_bytes`; Antigravity keeps
+  about 192,000 bytes) gets less: what leaves room for the user's message
+  within its limit, as the end it would cut is the newest history and the
+  message itself. *(Added 2026-12-14.)*
 - **The wrapping**, ahead of the user's message:
 
   ```

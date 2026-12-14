@@ -5,6 +5,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # No label may guess the format of text that came from outside.
 "$root/tools/check-qml-text.py" || exit 1
 tmp=$(mktemp -d)
+# A runtime folder of its own: the real one is the running Kapelle's, whose
+# sockets a Kapelle with the same data name there would take.
+mkdir -m 700 "$tmp/run"
+export XDG_RUNTIME_DIR="$tmp/run"
 out=$(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 6 cargo run -q -p kapelle -- --claude "$root/crates/core/tests/fake_claude.py" "$@" 2>&1)
@@ -31,11 +35,10 @@ $(XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/machines" QT_QPA_PLATFORM=offs
     # And adding a project on a machine, from the folders it lists: the
     # "PC" is this computer through the fake ssh, with its own data and a
     # made-up home.
-    mkdir -p "$tmp/pc/kapelle" "$tmp/home/code/kapelle" "$tmp/home/notes" "$tmp/home/a b" "$tmp/home/.hidden" "$tmp/run"
-    chmod 700 "$tmp/run"
+    mkdir -p "$tmp/pc/kapelle" "$tmp/home/code/kapelle" "$tmp/home/notes" "$tmp/home/a b" "$tmp/home/.hidden"
     printf '{"sshCommand": "%s", "machines": [{"name": "PC", "ssh": "pc", "profile": "pc"}]}\n' "$root/crates/app/tests/fake_ssh.sh" > "$tmp/pc/kapelle/config.json"
     out="$out
-$(HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/pc" QT_QPA_PLATFORM=offscreen \
+$(HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/pc" QT_QPA_PLATFORM=offscreen \
       KAPELLE_BIN="$root/target/debug/kapelle" KAPELLE_REMOTE_START=direct KAPELLE_REMOTE_IDLE_SECS=1 \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --claude "$root/crates/core/tests/fake_claude.py" \
@@ -59,7 +62,7 @@ $(XDG_DATA_HOME="$tmp/away-data" XDG_CONFIG_HOME="$tmp/away" QT_QPA_PLATFORM=off
     # refused, and the Machines page offers to use the computer that answers.
     XDG_DATA_HOME="$tmp/other-data" XDG_CONFIG_HOME="$tmp/other" "$root/target/debug/kapelle" --data seeded --seed-pc "$root/crates/app/tests/fake_ssh.sh" || { rm -rf "$tmp"; exit 1; }
     out="$out
-$(HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/other-data" XDG_CONFIG_HOME="$tmp/other" QT_QPA_PLATFORM=offscreen \
+$(HOME="$tmp/home" XDG_DATA_HOME="$tmp/other-data" XDG_CONFIG_HOME="$tmp/other" QT_QPA_PLATFORM=offscreen \
       KAPELLE_BIN="$root/target/debug/kapelle" KAPELLE_REMOTE_START=direct KAPELLE_REMOTE_IDLE_SECS=1 \
       FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" \
       timeout 20 "$root/target/debug/kapelle" --data seeded --claude "$root/crates/core/tests/fake_claude.py" \
