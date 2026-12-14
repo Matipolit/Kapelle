@@ -54,7 +54,7 @@ object TcpDialer : Dialer {
                     throw e
                 }
             } catch (e: Exception) {
-                problems += "$address: ${e.message ?: e.javaClass.simpleName}"
+                problems += "$address: ${why(e)}"
             }
         }
         val relay = host.relay
@@ -64,10 +64,20 @@ object TcpDialer : Dialer {
             } catch (e: RefusedException) {
                 problems += "relay $relay: ${e.reason}"
             } catch (e: Exception) {
-                problems += "relay $relay: ${e.message ?: e.javaClass.simpleName}"
+                problems += "relay $relay: ${why(e)}"
             }
         }
         throw IOException(if (problems.isEmpty()) "No address to reach ${host.name} at." else problems.joinToString("; "))
+    }
+
+    /** What went wrong, in a few words for the user. */
+    fun why(e: Exception): String = when (e) {
+        is java.net.ConnectException -> "nothing listens there"
+        is java.net.SocketTimeoutException -> "no answer"
+        is java.net.UnknownHostException -> "unknown address"
+        is java.net.NoRouteToHostException -> "no route"
+        is NumberFormatException, is IllegalArgumentException -> "not an address"
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     /** `JOIN <key>\n`, then `OK\n` (the host is on the line) or `NO <reason>\n`. */
