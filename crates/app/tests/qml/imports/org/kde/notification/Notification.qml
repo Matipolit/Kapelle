@@ -2,7 +2,8 @@ import QtQml
 
 // In the tests, in place of KNotification's own: it only records what is
 // asked of it (`sent`, `closedByCall`), and like the real one, `close()`
-// ends in `closed`.
+// ends in `closed`; with `closesLater`, only when the test emits it, as a
+// server that answers late would.
 QtObject {
     id: self
 
@@ -17,6 +18,7 @@ QtObject {
 
     property int sent: 0
     property int closedByCall: 0
+    property bool closesLater: false
 
     signal closed
 
@@ -25,7 +27,8 @@ QtObject {
     }
     function close() {
         closedByCall++
-        closed()
+        if (!closesLater)
+            closed()
     }
 
     Component.onCompleted: NotificationLog.made = NotificationLog.made.concat([self])

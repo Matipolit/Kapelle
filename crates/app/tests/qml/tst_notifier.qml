@@ -98,6 +98,20 @@ Item {
             compare(Backend.opened[0][1], "tok-1")
         }
 
+        function test_a_late_closed_leaves_the_newer_one_tracked() {
+            session.notify("a", "waiting", "T", "first")
+            const first = NotificationLog.made[0]
+            first.closesLater = true
+            session.notify("a", "finished", "T", "second")
+            const second = NotificationLog.made[1]
+            compare(first.closedByCall, 1)
+            // The server says the first is closed only now.
+            first.closed()
+            tryCompare(NotificationLog, "destroyed", 1)
+            session.unnotify("a")
+            compare(second.closedByCall, 1)
+        }
+
         function test_one_closed_by_the_user_is_forgotten() {
             session.notify("a", "waiting", "T", "x")
             NotificationLog.made[0].closed()
