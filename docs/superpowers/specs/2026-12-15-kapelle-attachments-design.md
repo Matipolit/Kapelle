@@ -80,7 +80,9 @@ thread, and put where the agent can read them.
 - **Service, on `Send`:** after the pasted images, each file is written to
   `attached/<thread>/` and its link added after the text (before it if the
   text leaves a code block open, as for images); a failure removes what
-  was written and hands the message back whole.
+  was written and hands the message back whole. *(Built: so does any
+  later refusal, the agent not starting say: what was saved goes, and the
+  text, images and files go back as they were sent.)*
 - **Telling the agent (`attached::for_agent`):** when the message is
   handed to the agent, its attachment links (only those in the attached
   folder) are taken out of the text and a block is put after it:
@@ -98,7 +100,9 @@ thread, and put where the agent can read them.
   having written it to its own `data_dir/attached/<thread>/<name>`. The
   message goes to the agent when every file is answered, naming the PC's
   paths; a file that couldn't be copied is listed as not copied, with
-  why, and the turn goes on. A PC whose Kapelle is too old answers that it
+  why, and the turn goes on. *(Built: each file is waited for the usual
+  `ask_wait` plus a second per 100 KB sent before and with it.)* A PC
+  whose Kapelle is too old answers that it
   doesn't know the request; the file is then listed as not copied, saying
   that machine's Kapelle needs updating.
 - **Handed history:** earlier messages' files are listed after their text
@@ -107,8 +111,9 @@ thread, and put where the agent can read them.
   project it can ask for a file again.)*
 - **Reading without asking (built, after a live check):** Claude Code in
   the Ask mode asks before reading outside its folder, so a session here
-  is started with `--add-dir <data_dir>/attached`. On a PC, a `kapelle`
-  `Read` of a path a thread's file was copied to is let through unasked.
+  gets a read-only rule for `<data_dir>/attached` in its `--settings`. On
+  a PC, a `kapelle` `Read` of a path a thread's file was copied to is let
+  through unasked.
 - **Thread view (`view.rs`):** a user message's links shaped like
   attachments (a title, an absolute path whose folder's folder is named
   `attached`) are taken out of its text and shown as one row of chips

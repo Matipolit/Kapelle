@@ -1557,13 +1557,15 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
   `[Attached files: name (size) at path]`, with the path here.
 - **Claude Code asks before reading outside its folder** (seen live on
   Haiku, Claude Code 2.1.346, Ask mode: one approval for `Read` of the
-  attached file). A session here is now started with
-  `--add-dir <data_dir>/attached` (`SessionSpec::read_dirs`), and the
-  same live check read the file unasked
-  (`live::claude_reads_an_attached_file`). `--add-dir` takes every word up
-  to the next flag, so each folder gets its own flag, right before
-  `--append-system-prompt`. Codex (its sandbox reads anywhere) and
-  Antigravity weren't tried live.
+  attached file). `--add-dir <data_dir>/attached` stopped that (seen
+  live), but it makes the folder a working one, editable unasked in the
+  Accept edits mode. A session here now gets the rule
+  `"permissions": {"allow": ["Read(//<data_dir>/attached/**)"]}` in its
+  `--settings` instead (`SessionSpec::read_dirs`; an absolute path takes
+  two slashes in a rule), and the live check read the file unasked again
+  (`live::claude_reads_an_attached_file`). (`--add-dir` takes every word
+  up to the next flag, should it be wanted.) Codex (its sandbox reads
+  anywhere) and Antigravity weren't tried live.
 - **Projects on another machine:** `hand_over` first sends each file with
   `Request::PutFile` (12; answered `Reply::FilePath`, 13), waits for every
   answer (or `ask_wait`), then hands the message over naming the PC's
@@ -1572,7 +1574,10 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
   named, so sending again (a lost conversation's resend) does no harm. A
   PC too old answers that it doesn't know the request: the agent is told
   the file isn't available and why. Stop while files are on the way drops
-  the message (as a session waiting to start does). The PC paths are kept
+  the message (as a session waiting to start does); each placing has an
+  id, so a late answer for a stopped message's file never counts for the
+  next message's. Each file is waited for `ask_wait` plus a second for
+  every 100 KB sent before and with it, as files go one by one. The PC paths are kept
   in `Live::placed_files`, and a `kapelle` `Read` of exactly one of them is
   let through unasked in the Ask mode, for Claude's approvals and for
   agents whose calls Kapelle holds.
@@ -1598,8 +1603,15 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 - The PC's copies are never deleted: deleting a thread deletes
   `attached/<thread>` here only. A `DropFiles` like `DropSecrets` would do.
 - A message refused after its files were saved (the project's folder
-  missing, say) comes back to the composer as text with the links in it,
-  not as chips (as pasted images do); sent again, the files still go.
+  missing, the agent not starting) deletes them and comes back as it was
+  sent, images and files included: no longer as text with links, which
+  is what pasted images did before.
+- Removing a queued message leaves its files (as pasted images).
+- A message's chip opens its path with the system's app; in a window on
+  another computer that path means nothing there.
+- If the thread's turn ends by itself (the agent's own background turn)
+  while a message's files are being copied, a message sent meanwhile is
+  delivered at once and replaces the waiting one. Rare; not handled.
 - The handed history in a PC project names this computer's paths; the
   agent there can't read those (it can ask for the file again).
 - A resend after a lost conversation in a PC project copies the files
