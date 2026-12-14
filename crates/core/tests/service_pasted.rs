@@ -66,7 +66,7 @@ fn an_image_kapelle_cant_send_is_refused() {
     let refused = h.wait(|e| matches!(e, Event::SendFailed { .. }));
     // The images go back with the text, for the composer to hold again.
     assert!(
-        matches!(&refused, Event::SendFailed { thread, text, message, images }
+        matches!(&refused, Event::SendFailed { thread, text, message, images, .. }
             if *thread == t && text == "look" && message.contains("type") && *images == [png(), svg.clone()]),
         "{refused:?}"
     );

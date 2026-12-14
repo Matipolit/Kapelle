@@ -1,0 +1,122 @@
+//! Files attached to a message: kept with it, and listed for the agent.
+
+use crate::common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use kapelle_core::attached::FOR_AGENT;
+use kapelle_core::files::base64;
+use kapelle_core::model::{AttachedFile, Id, ItemBody, PastedImage, PermissionMode, ThreadState};
+use kapelle_core::protocol::{Command, Event};
+
+fn send_files(thread: Id, project: Id, text: &str, images: Vec<PastedImage>, files: Vec<AttachedFile>) -> Command {
+    Command::Send { thread, project, text: text.into(), images, files, model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
+}
+
+fn file(name: &str, bytes: &[u8]) -> AttachedFile {
+    AttachedFile { name: name.into(), data: base64(bytes) }
+}
+
+/// The text of the first user message the window was shown.
+fn shown_message(h: &Harness) -> String {
+    match h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::UserMessage { .. }))) {
+        Event::ItemAdded { item: kapelle_core::model::Item { body: ItemBody::UserMessage { text }, .. } } => text,
+        _ => unreachable!(),
+    }
+}
+
+fn attached_dir(h: &Harness) -> PathBuf {
+    h.pasted_dir().with_file_name("attached")
+}
+
+fn files_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map(|names| names.count()).unwrap_or(0)
+}
+
+#[test]
+fn attached_files_are_kept_and_the_agent_is_told_where() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(send_files(t, h.project(), "read these", vec![png()], vec![file("notes.txt", b"hello"), file("../notes.txt", b"again")]));
+    let text = shown_message(&h);
+    let dir = attached_dir(&h).join(t.to_string());
+    let (a, b) = (dir.join("notes.txt"), dir.join("notes (2).txt"));
+    assert_eq!(std::fs::read(&a).unwrap(), b"hello");
+    assert_eq!(std::fs::read(&b).unwrap(), b"again");
+    assert!(text.starts_with("read these\n\n![Pasted image](<"), "{text}");
+    assert!(text.ends_with(&format!("[notes\\.txt](<{}> \"5 B\")\n[notes \\(2\\)\\.txt](<{}> \"5 B\")", a.display(), b.display())), "{text}");
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    // The agent is given the paths instead of the links, and the image as ever.
+    let told = &user_texts(&h.log())[0];
+    assert!(told.ends_with(&format!("{FOR_AGENT}\n- notes.txt (5 B): {}\n- notes (2).txt (5 B): {}", a.display(), b.display())), "{told}");
+    assert!(told.starts_with("read these\n\n![Pasted image](<"), "{told}");
+    assert_eq!(user_images(&h.log())[0].len(), 1);
+}
+
+#[test]
+fn a_message_of_files_alone_is_named_by_the_first() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    h.send(send_files(t, h.project(), " ", vec![], vec![file("report.pdf", b"%PDF-1.7"), file("b.csv", b"a,b")]));
+    let thread = h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(thread.thread.title, "report.pdf");
+    let told = &user_texts(&h.log())[0];
+    assert!(told.starts_with(&format!("{FOR_AGENT}\n- report.pdf (8 B): ")), "{told}");
+}
+
+#[test]
+fn a_file_too_large_is_refused_and_nothing_is_kept() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    let big = file("big.bin", &vec![0; kapelle_core::attached::MAX_BYTES + 1]);
+    let files = vec![file("small.txt", b"x"), big];
+    h.send(send_files(t, h.project(), "look", vec![png()], files.clone()));
+    let refused = h.wait(|e| matches!(e, Event::SendFailed { .. }));
+    // Everything goes back for the composer to hold again.
+    let Event::SendFailed { thread, text, message, images, files: back } = refused else { unreachable!() };
+    assert_eq!((thread, text.as_str(), images, back), (t, "look", vec![png()], files));
+    assert_eq!(message, "big.bin is too large to attach (10.5 MB; 10.5 MB at most).");
+    assert!(h.sidebar().1.is_empty());
+    assert_eq!(files_in(&h.pasted_dir()), 0);
+    assert_eq!(files_in(&attached_dir(&h)), 0);
+}
+
+#[test]
+fn a_queued_message_keeps_its_files() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    // The second arrives while the first is being answered: it waits.
+    h.send(send(t, h.project(), "a"));
+    h.send(send_files(t, h.project(), "b", vec![], vec![file("b.log", b"oops")]));
+    h.wait(|e| matches!(e, Event::QueueChanged { queue, .. } if queue.len() == 1));
+    h.wait(|e| matches!(e, Event::QueueChanged { queue, .. } if queue.is_empty()));
+    h.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { text, streaming: false } if text == "two")));
+    let told = user_texts(&h.log());
+    let path = attached_dir(&h).join(t.to_string()).join("b.log");
+    assert_eq!(told[1], format!("b\n\n{FOR_AGENT}\n- b.log (4 B): {}", path.display()));
+}
+
+#[test]
+fn a_file_gone_from_disk_is_named_as_not_available() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    let gone = attached_dir(&h).join(t.to_string()).join("gone.txt");
+    h.send(send(t, h.project(), &format!("look\n\n[gone.txt](<{}> \"3 B\")", gone.display())));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(user_texts(&h.log())[0], format!("look\n\n{FOR_AGENT}\n- gone.txt (3 B): not available, it was deleted from Kapelle's folder"));
+}
+
+#[test]
+fn only_links_to_attached_files_are_listed() {
+    let h = Harness::new("turn");
+    let t = Id::new();
+    let elsewhere = h.project_dir().join("a.txt");
+    std::fs::write(&elsewhere, b"x").unwrap();
+    let text = format!("see\n\n[a.txt](<{}> \"1 B\")", elsewhere.display());
+    h.send(send(t, h.project(), &text));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(user_texts(&h.log())[0], text);
+}

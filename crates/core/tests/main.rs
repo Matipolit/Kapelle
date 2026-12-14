@@ -21,6 +21,7 @@ mod remote_link;
 mod remote_relay;
 mod remote_service;
 mod remote_tools;
+mod service_attached;
 mod service_codex;
 mod service_codex_pc;
 mod service_compaction;
