@@ -50,6 +50,9 @@ pub(super) struct Live {
     /// The message the agent is handed once its attached files are on the machine the project
     /// is on.
     pub placing: Option<Placing>,
+    /// The paths on the machine its project is on where files attached to its messages were
+    /// copied: its agent reads them there unasked.
+    pub placed_files: HashSet<String>,
 }
 
 impl Live {

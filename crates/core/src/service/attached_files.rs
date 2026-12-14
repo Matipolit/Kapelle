@@ -6,8 +6,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use super::Service;
 use super::machines::Asked;
+use crate::agent::remote::TOOL_PREFIX;
 use crate::attached;
 use crate::model::Id;
 use crate::remote::wire::{Outcome, Reply, Request};
@@ -103,6 +106,7 @@ impl Service {
             return;
         }
         let Some(placing) = live.placing.take() else { return };
+        live.placed_files.extend(placing.placed.values().filter_map(|placed| placed.as_ref().ok().cloned()));
         // Stopped meanwhile.
         if !live.turn_running || live.session.is_none() {
             return;
@@ -112,6 +116,13 @@ impl Service {
         } else {
             self.hand_over_placed(thread, &placing.text, placing.fresh, Some(&placing.placed));
         }
+    }
+
+    /// Whether `tool` with `input` is `thread`'s agent reading a file attached to one of its
+    /// messages where it was copied, on the machine the project is on: never asked of the user.
+    pub(super) fn reads_attached(&self, thread: Id, tool: &str, input: &Value) -> bool {
+        tool.strip_prefix(TOOL_PREFIX) == Some("Read")
+            && input["file_path"].as_str().is_some_and(|path| self.live.get(&thread).is_some_and(|live| live.placed_files.contains(path)))
     }
 
     /// The user stopped a thread whose message waits for its files to be copied: it is never
