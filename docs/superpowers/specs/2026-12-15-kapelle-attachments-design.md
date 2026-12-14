@@ -71,7 +71,7 @@ thread, and put where the agent can read them.
   command)*. The composer holds at most 14 MiB of base64 across a
   message's images and files, so a `Send` fits a frame. Empty files are
   taken. The service refuses a bigger or broken file with `SendFailed`
-  ("report.pdf is too large (12.3 MB; 10 MiB at most).") and nothing of
+  ("report.pdf is too large to attach (12.3 MB; 10.5 MB at most).") and nothing of
   the message is kept.
 - **Names:** only the name's last component, with `/`, `\`, `<`, `>`,
   control characters and newlines made `_`; an empty or dot name becomes
