@@ -96,6 +96,9 @@ struct Args {
     open_newest: bool,
     /// `--send <text>`: and sent this message (for measuring).
     send: Option<String>,
+    /// `--attach <file>`, each: the opened thread's composer holds these
+    /// files, as if picked (for pictures).
+    attach: Vec<String>,
     headless: bool,
     serve: bool,
     remote_service: bool,
@@ -115,7 +118,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -182,6 +185,7 @@ fn parse_args() -> Result<Args, String> {
             "--agy-hook" => args.agy_hook = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
+            "--attach" => args.attach.push(value("--attach")?),
             // Main.qml opens the settings page, the machines over it, or the
             // import from T3 Code (for pictures).
             "--settings" | "--machines" | "--import-t3" => {}
@@ -352,6 +356,7 @@ fn main() {
         open_newest: args.shot || args.open_newest,
         open_file: args.open_file,
         send: args.send,
+        attach: args.attach,
     });
 
     // No Qt Quick Controls style is picked here or in the QML: the
