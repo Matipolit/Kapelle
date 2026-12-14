@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Service;
-use crate::model::Id;
+use crate::model::{Id, ThreadState, thread_state};
 use crate::protocol::{Event, SecretAsk};
 use crate::secrets::{self, Secret};
 
@@ -60,12 +60,15 @@ impl Service {
         }
         let ask = SecretAsk { id: Id::new(), label, reason, placeholder: text("placeholder") };
         let until = Instant::now() + self.timings.secret_wait;
+        // A project on another machine is asked for its secrets here too, for now; that they are
+        // written on that machine, where its agent's commands run, is still to come.
         self.live.entry(thread).or_default().secrets.push(SecretWait { ask, until, reply });
         self.secrets_changed(thread);
     }
 
     /// The user gives `thread`'s ask `ask` `value`: it is written to a file, whose path the agent
-    /// is told. An ask that is gone takes nothing.
+    /// is told. An ask that is gone takes nothing. The file is on this computer, for a project on
+    /// another machine too, for now: writing it on that machine, over the link, is still to come.
     pub(super) fn give_secret(&mut self, thread: Id, ask: Id, value: Secret) {
         // There is no ask without the folder.
         let Some(dir) = self.secrets_dir.clone() else { return };
@@ -173,6 +176,24 @@ impl Service {
     pub(super) fn forget_secret_files(&mut self, thread: Id) {
         if let Some(paths) = self.secret_files.remove(&thread) {
             secrets::remove(&paths);
+        }
+    }
+
+    /// The threads given secrets that have settled by themselves, left alone long enough, lose
+    /// their files, as one settled by the user does.
+    pub(super) fn forget_settled_secret_files(&mut self) {
+        let (now, days) = (self.clock.now(), self.config.auto_settle_days);
+        let settled: Vec<Id> = self
+            .secret_files
+            .keys()
+            .copied()
+            .filter(|thread| {
+                let working = self.live.get(thread).is_some_and(|live| live.working());
+                self.threads.get(thread).is_some_and(|known| thread_state(known, working, now, days) == ThreadState::Settled)
+            })
+            .collect();
+        for thread in settled {
+            self.forget_secret_files(thread);
         }
     }
 
