@@ -88,6 +88,15 @@ class HostSession(
         _state.update { it.copy(link = Link.Idle) }
     }
 
+    /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
+    fun pause() {
+        job?.cancel()
+        job = null
+        connection?.close()
+        connection = null
+        _state.update { it.copy(link = Link.Idle) }
+    }
+
     /** Tries now instead of at the next backoff (also after a refusal). */
     fun reconnectNow() {
         if (!running) {
