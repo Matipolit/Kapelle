@@ -52,7 +52,7 @@ fn a_codex_thread_is_started_with_the_bridge() {
     let h = Harness::with_codex("turn", "service_hang");
     let thread = Id::new();
     let model = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
-    h.send(Command::Send { thread, project: h.project(), text: "count the files".into(), images: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
+    h.send(Command::Send { thread, project: h.project(), text: "count the files".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
     let start = || codex_requests(&h.codex_log()).into_iter().find(|request| request["method"] == "thread/start");
     eventually("the thread is started", || start().is_some());
     let params = start().unwrap()["params"].clone();
