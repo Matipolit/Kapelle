@@ -4113,12 +4113,14 @@ mod tests {
             assert!(read(&render));
             assert!(!read(&local));
             // The sidebar marks it as on an unknown machine.
-            let marks: Vec<(String, String, String)> =
-                ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), item.away.clone())).collect();
+            let mark = |title: &str| {
+                let items = ui.sidebar.borrow().items().to_vec();
+                items.iter().find(|item| item.title == title).map(|item| (item.machine.clone(), item.away.clone())).unwrap()
+            };
             let (unknown, problem) = (view::UNKNOWN_MACHINE.to_owned(), view::UNKNOWN_MACHINE_PROBLEM.to_owned());
-            assert_eq!(marks[1], ("Train".into(), unknown.clone(), problem.clone()));
-            assert_eq!(marks[2], ("render".into(), unknown.clone(), problem));
-            assert_eq!(marks[3], ("Billing".into(), String::new(), String::new()));
+            assert_eq!(mark("Train"), (unknown.clone(), problem.clone()));
+            assert_eq!(mark("render"), (unknown.clone(), problem));
+            assert_eq!(mark("Billing"), (String::new(), String::new()));
             // And so does the open thread's header, with nothing to reconnect.
             ui.open_thread(train.thread.id);
             let session = ui.session.borrow();
