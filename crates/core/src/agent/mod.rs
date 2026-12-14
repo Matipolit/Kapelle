@@ -269,6 +269,11 @@ pub trait Adapter: Send + Sync {
     fn asks_about_tools(&self) -> bool {
         true
     }
+    /// The longest message, in bytes, it is given whole, for one that cuts the end off a longer
+    /// one; `None`: it takes any Kapelle sends.
+    fn message_bytes(&self) -> Option<usize> {
+        None
+    }
     /// Starts a session's process. Must be called inside a tokio runtime.
     /// Whatever happens after, `events` ends with exactly one `Exited`.
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError>;
