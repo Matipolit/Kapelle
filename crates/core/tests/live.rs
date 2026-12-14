@@ -175,21 +175,34 @@ fn claude_calls_agents() {
     assert!(answer.as_deref().is_some_and(|text| text.contains("Claude")), "{answer:?}");
 }
 
-/// Everything logged at debug level and up, in this process, to look for a value in.
-struct EveryLine;
+/// The live tests' logger: everything logged at debug level and up in this process is kept, to
+/// look for a value in, and what Kapelle's Codex adapter logs (the raw messages of Codex's
+/// subagents' threads) is printed too. One for them all, as a process has a single logger and
+/// the live tests may run in one.
+struct LiveLog;
 
 static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-impl log::Log for EveryLine {
+impl log::Log for LiveLog {
     fn enabled(&self, _: &log::Metadata) -> bool {
         true
     }
 
     fn log(&self, record: &log::Record) {
+        if record.target().starts_with("kapelle_core::agent::codex") {
+            eprintln!("[{}] {}", record.level(), record.args());
+        }
         LOGGED.lock().unwrap().push(format!("[{}] {}: {}", record.level(), record.target(), record.args()));
     }
 
     fn flush(&self) {}
+}
+
+/// Makes `LiveLog` the process's logger, at debug level, unless a live test that ran before did.
+fn watch_log() {
+    static LIVE_LOG: LiveLog = LiveLog;
+    let _ = log::set_logger(&LIVE_LOG);
+    log::set_max_level(log::LevelFilter::Debug);
 }
 
 /// The real Claude Code on Haiku asks for a secret, is given one, and reads the file it is
@@ -208,10 +221,11 @@ fn claude_is_given_a_secret() {
     }
     const VALUE: &str = "kapelle-live-check-value";
     let mut h = Harness::with_program("turn", "claude".into());
-    log::set_logger(&EveryLine).expect("no other logger");
-    log::set_max_level(log::LevelFilter::Debug);
+    watch_log();
     // The logger works: this is the one line it must have.
-    log::debug!("watching the log for the secret's value");
+    const PROBE: &str = "watching the log for the secret's value";
+    log::debug!("{PROBE}");
+    assert!(LOGGED.lock().unwrap().iter().any(|line| line.contains(PROBE)), "the log isn't watched: another logger took it first");
     h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
     let t = Id::new();
     h.send(Command::OpenThread { thread: t });
@@ -271,23 +285,6 @@ fn claude_is_given_a_secret() {
     assert_eq!((in_files, in_log), (0, 0));
 }
 
-/// Prints what Kapelle's Codex adapter logs: the raw messages of Codex's subagents' threads.
-struct CodexLines;
-
-impl log::Log for CodexLines {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("kapelle_core::agent::codex")
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            eprintln!("[{}] {}", record.level(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 /// The real Codex, once, spawning a subagent of its own: its items come under the call that
 /// started it. Every raw message of a subagent's thread (routed, or of no thread Kapelle knows)
 /// is printed, and each of the thread's own in a line, as only a live run shows what Codex
@@ -302,8 +299,7 @@ fn codex_runs_a_subagent() {
         eprintln!("skipped: KAPELLE_LIVE isn't set");
         return;
     }
-    static LINES: CodexLines = CodexLines;
-    let _ = log::set_logger(&LINES).map(|()| log::set_max_level(log::LevelFilter::Debug));
+    watch_log();
     let program = std::env::var_os("KAPELLE_CODEX").map_or_else(|| "codex".into(), Into::into);
     let h = Harness::with_codex_program("turn", program);
     let listed = h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| p.id == "codex" && !p.models.is_empty())));
