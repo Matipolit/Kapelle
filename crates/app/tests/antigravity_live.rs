@@ -88,6 +88,7 @@ fn agy_calls_agents() {
         dialer: service::ssh_dialer(),
         bridge_program: env!("CARGO_BIN_EXE_kapelle").into(),
         usage: None,
+        secrets: None,
     };
     let (sender, events) = channel();
     let handle = service::spawn(config, Arc::new(move |event| {

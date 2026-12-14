@@ -15,6 +15,7 @@ pub mod profiles;
 pub mod protocol;
 pub mod remote;
 pub mod scratch;
+pub mod secrets;
 pub mod service;
 pub mod store;
 pub mod t3;
