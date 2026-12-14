@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
+use super::secrets::SecretWait;
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, Bridge, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
@@ -43,6 +44,8 @@ pub(super) struct Live {
     /// A task's: when it began to run, kept while it runs or needs the user, whatever turns end
     /// or messages come meanwhile; `None` once it has ended.
     pub since: Option<Ts>,
+    /// The secrets its agent asked the user for and waits on, oldest first.
+    pub secrets: Vec<SecretWait>,
 }
 
 impl Live {
@@ -58,9 +61,9 @@ impl Live {
             || self.session.as_ref().is_some_and(|session| !session.tasks.is_empty() || session.turn_expected.is_some())
     }
 
-    /// The agent waits for an answer.
+    /// The agent waits for an answer: to a question or an approval, or for a secret.
     pub fn needs_user(&self) -> bool {
-        self.pending_request().is_some()
+        self.pending_request().is_some() || !self.secrets.is_empty()
     }
 
     /// The question or approval the agent waits on, the oldest if there are several.
@@ -545,7 +548,7 @@ impl Service {
         // offered any of its tools.
         let offer = self.offer(thread);
         spec.tasks = offer.tasks;
-        if offer.pc || offer.tasks {
+        if offer.any() {
             let token = self.mcp_token_for(thread);
             spec.bridge = Some(Bridge::new(&self.bridge_program, &self.paths.mcp_socket(), &token));
         }
@@ -996,6 +999,7 @@ impl Service {
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
         self.emit(Event::ThreadOpened { thread, items, queue });
         self.emit_background(thread);
+        self.emit_secrets(thread);
     }
 
     /// Tells the window what a thread's agent runs in the background now, and which of its

@@ -18,6 +18,8 @@ ColumnLayout {
     required property var drafts
     // Pasted images not sent yet, by thread id, kept the same way.
     required property var imageDrafts
+    // A layer (the settings, the reader) covers the chat.
+    property bool covered: false
     // What the composer held for the thread shown before.
     property string shownThread: ""
 
@@ -117,8 +119,20 @@ ColumnLayout {
         area.text = before + quote
         area.cursorPosition = area.length
     }
+    // `thread`'s notification was clicked: if it is the one shown, to the
+    // first secret it asks for, if it does, even over a draft; the user
+    // comes to answer it.
+    function answerNotified(thread) {
+        if (thread === root.threadId)
+            secretCards.takeFocus()
+    }
+
+    // Back to the thread: to the message being written, or to the first
+    // secret asked for if nothing is.
     function focusEnd() {
         area.cursorPosition = area.length
+        if (area.text === "" && secretCards.takeFocus())
+            return
         if (!root.readOnly)
             area.forceActiveFocus()
     }
@@ -202,6 +216,18 @@ ColumnLayout {
         since: root.session.threadMachineSince
         onStopRequested: job => Backend.stopJob(job)
         onWatchRequested: (job, watch) => Backend.watchJob(job, watch)
+    }
+
+    // The secrets the agent waits for: a card each, which takes the focus
+    // from an empty composer, so the secret isn't typed into the message.
+    SecretCards {
+        id: secretCards
+
+        Layout.fillWidth: true
+        asks: root.session.secrets ?? []
+        threadId: root.threadId
+        composer: area
+        covered: root.covered
     }
 
     // What the agent runs in the background, until it ends: one line each.

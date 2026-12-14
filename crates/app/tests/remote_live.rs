@@ -164,6 +164,7 @@ impl Live {
             dialer: service::ssh_dialer(),
             bridge_program: program,
             usage: None,
+            secrets: None,
         };
         let (sender, events) = channel();
         let handle = service::spawn(config, Arc::new(move |event| {

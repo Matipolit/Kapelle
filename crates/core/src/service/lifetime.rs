@@ -72,6 +72,7 @@ impl Service {
         // held for the user never go.
         self.stop_pc_calls(thread);
         self.cancel_held(thread, "The user stopped the thread.");
+        self.withdraw_secrets(thread, "The user stopped the thread.");
         // A session waiting to start never does; the message stays as sent.
         if self.stop_starting(thread) {
             return self.end_stopped(thread);

@@ -20,7 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, NotifyKind, SettingsView, ThreadView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, NotifyKind, SecretAsk, SettingsView, ThreadView};
+use kapelle_core::secrets::Secret;
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, SubagentState, UiState};
@@ -448,6 +449,8 @@ pub struct Session {
     commands: Value,
     /// `BackgroundTask[]` the open thread's agent runs now.
     background: Value,
+    /// `SecretAsk[]` the open thread's agent waits on: the cards above the composer.
+    secrets: Value,
     /// The sidebar is narrowed to the threads matching a filter.
     filtering: bool,
     /// The open thread's provider isn't one Kapelle has (an imported Codex
@@ -549,6 +552,7 @@ impl Session {
     qproperty!("contextWindow", Member = context_window, Notify = context_changed);
     qproperty!("commands", Member = commands, Notify = commands_changed);
     qproperty!("background", Member = background, Notify = background_changed);
+    qproperty!("secrets", Member = secrets, Notify = secrets_changed);
     qproperty!("filtering", Member = filtering, Notify = filter_changed);
     qproperty!("threadReadOnly", Member = thread_read_only, Notify = thread_changed);
     qproperty!("subagentOf", Member = subagent_of, Notify = thread_changed);
@@ -643,6 +647,9 @@ impl Session {
     #[qsignal]
     fn background_changed(&mut self);
 
+    #[qsignal]
+    fn secrets_changed(&mut self);
+
     /// An image of the open thread's project was read: `url` to show it,
     /// or `problem` saying why it can't be.
     #[qsignal]
@@ -735,6 +742,8 @@ struct Ui {
     slash_asked: RefCell<std::collections::HashSet<Id>>,
     /// What each thread's agent runs in the background.
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
+    /// The secrets each thread's agent waits on, as the service last said.
+    secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     /// The tool each task used last, as its parent's strip said while it
     /// ran: its row in its parent says so after.
     task_tools: RefCell<HashMap<Id, String>>,
@@ -759,6 +768,9 @@ struct Ui {
     /// In the tests: the token the window was last asked to come forward with.
     #[cfg(test)]
     shown_with_token: RefCell<Option<String>>,
+    /// In the tests: the commands sent, in order.
+    #[cfg(test)]
+    sent: RefCell<Vec<Command>>,
 }
 
 /// A place in the window going back from a subagent's view returns to: a
@@ -1042,6 +1054,7 @@ impl Ui {
             slash: RefCell::default(),
             slash_asked: RefCell::default(),
             background: RefCell::default(),
+            secrets: RefCell::default(),
             task_tools: RefCell::default(),
             images: RefCell::default(),
             t3_chats: RefCell::default(),
@@ -1053,10 +1066,14 @@ impl Ui {
             notified: RefCell::default(),
             #[cfg(test)]
             shown_with_token: RefCell::default(),
+            #[cfg(test)]
+            sent: RefCell::default(),
         }
     }
 
     fn send(&self, command: Command) {
+        #[cfg(test)]
+        self.sent.borrow_mut().push(command.clone());
         if let Some(service) = &*self.commands.borrow() {
             service.send(command);
         }
@@ -1470,6 +1487,16 @@ impl Ui {
             }
             Event::JobOutput { .. } => {}
             Event::Notify { thread, kind, title, body } => self.notify(thread, kind, title, body),
+            Event::Secrets { thread, asks } => {
+                if asks.is_empty() {
+                    self.secrets.borrow_mut().remove(&thread);
+                } else {
+                    self.secrets.borrow_mut().insert(thread, asks);
+                }
+                if open == Some(thread) {
+                    self.refresh_secrets();
+                }
+            }
             Event::Usage { usage } => {
                 let mut session = self.session.borrow_mut();
                 session.usage = serde_json::to_value(&usage).unwrap_or_default();
@@ -1653,6 +1680,25 @@ impl Ui {
         if session.background != value {
             session.background = value;
             session.background_changed();
+        }
+    }
+
+    /// The open thread's cards of secrets asked for.
+    fn refresh_secrets(&self) {
+        let asks = self.open.get().and_then(|thread| self.secrets.borrow().get(&thread).cloned()).unwrap_or_default();
+        let value = serde_json::to_value(asks).unwrap_or_default();
+        let mut session = self.session.borrow_mut();
+        if session.secrets != value {
+            session.secrets = value;
+            session.secrets_changed();
+        }
+    }
+
+    /// The user gives the secret `ask` of the open thread. The value is only passed on: no copy is
+    /// kept here, and the card goes when the service says the ask is answered.
+    fn give_secret(&self, ask: &str, value: String) {
+        if let (Some(thread), Some(ask)) = (self.open.get(), id(ask)) {
+            self.send(Command::GiveSecret { thread, ask, value: Secret(value) });
         }
     }
 
@@ -1939,6 +1985,7 @@ impl Ui {
         self.reset_chat();
         self.refresh_thread();
         self.refresh_background();
+        self.refresh_secrets();
         self.send(Command::OpenThread { thread });
     }
 
@@ -2973,6 +3020,19 @@ impl Backend {
         }
     }
 
+    /// The user types the value of the secret `ask` asks for and gives it.
+    #[qslot]
+    fn give_secret(&self, ask: String, value: String) {
+        self.ui.give_secret(&ask, value);
+    }
+
+    #[qslot]
+    fn refuse_secret(&self, ask: String) {
+        if let (Some(thread), Some(ask)) = (self.ui.open.get(), id(&ask)) {
+            self.ui.send(Command::RefuseSecret { thread, ask });
+        }
+    }
+
     #[qslot]
     fn answer_approval(&self, item: String, allow: bool) {
         if let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) {
@@ -3334,6 +3394,50 @@ mod tests {
     /// read is in `ui.session`.
     fn bare_ui() -> Ui {
         Ui::new(Rc::default(), Rc::default(), Rc::default(), Rc::default(), PathBuf::from("/nowhere/ui.json"))
+    }
+
+    fn ask(label: &str) -> SecretAsk {
+        SecretAsk { id: Id::new(), label: label.into(), reason: "to log in".into(), placeholder: None }
+    }
+
+    #[test]
+    fn secrets_shown_are_the_open_threads() {
+        let ui = bare_ui();
+        let (mine, other) = (Id::new(), Id::new());
+        let labels = |ui: &Ui| ui.session.borrow().secrets.as_array().map(|asks| asks.iter().map(|ask| ask["label"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        ui.open_thread(mine);
+        ui.service_event(Event::Secrets { thread: mine, asks: vec![ask("sudo password")] });
+        assert_eq!(labels(&ui), ["sudo password"]);
+        // Another thread's ask isn't the open thread's.
+        ui.service_event(Event::Secrets { thread: other, asks: vec![ask("router login")] });
+        assert_eq!(labels(&ui), ["sudo password"]);
+        // Opened, it shows its own, and not the other's.
+        ui.open_thread(other);
+        ui.service_event(Event::Secrets { thread: other, asks: vec![ask("router login")] });
+        assert_eq!(labels(&ui), ["router login"]);
+        ui.open_thread(mine);
+        assert_eq!(labels(&ui), ["sudo password"]);
+        // Answered: the card goes.
+        ui.service_event(Event::Secrets { thread: mine, asks: vec![] });
+        assert!(labels(&ui).is_empty());
+    }
+
+    #[test]
+    fn giving_sends_the_value_once() {
+        let ui = bare_ui();
+        let (thread, asked) = (Id::new(), Id::new());
+        ui.open_thread(thread);
+        ui.service_event(Event::Secrets { thread, asks: vec![SecretAsk { id: asked, label: "token".into(), reason: "r".into(), placeholder: None }] });
+        ui.sent.borrow_mut().clear();
+        ui.give_secret(&asked.to_string(), "kapelle-test-value".into());
+        assert_eq!(*ui.sent.borrow(), [Command::GiveSecret { thread, ask: asked, value: Secret("kapelle-test-value".into()) }]);
+        // The session holds the ask, not what was typed, and nothing shows the value.
+        assert!(!ui.session.borrow().secrets.to_string().contains("kapelle-test-value"));
+        assert!(!format!("{:?}", ui.sent.borrow()).contains("kapelle-test-value"));
+        // Nothing is sent for an ask that is no id, or with no thread open.
+        ui.sent.borrow_mut().clear();
+        ui.give_secret("nonsense", "x".into());
+        assert!(ui.sent.borrow().is_empty());
     }
 
     fn t3_chat(id: &str, title: &str) -> ChatInfo {

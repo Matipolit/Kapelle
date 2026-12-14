@@ -312,6 +312,7 @@ fn main() {
         curl: "curl".into(),
         claude: claude.clone(),
     });
+    let secrets = kapelle_core::secrets::dir_for(&paths);
     let service = ServiceConfig {
         paths,
         adapters: vec![Arc::new(ClaudeAdapter::new(claude)) as Arc<dyn Adapter>, Arc::new(codex) as Arc<dyn Adapter>, Arc::new(antigravity) as Arc<dyn Adapter>],
@@ -324,6 +325,7 @@ fn main() {
             "kapelle".into()
         }),
         usage,
+        secrets,
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.

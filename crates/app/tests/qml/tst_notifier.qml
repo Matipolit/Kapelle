@@ -52,9 +52,13 @@ Item {
     Notifier {
         id: notifier
 
+        // The threads clicked, as it said once the layers went.
+        property var clicked: []
+
         session: session
         layers: layers
         active: false
+        onOpened: thread => clicked = clicked.concat([[thread, layers.depth]])
     }
 
     TestCase {
@@ -69,6 +73,7 @@ Item {
             NotificationLog.made = []
             NotificationLog.destroyed = 0
             Backend.opened = []
+            notifier.clicked = []
             notifier.active = false
             layers.items = [chat]
             machines.asking = false
@@ -166,6 +171,16 @@ Item {
             NotificationLog.made[0].defaultAction.activated()
             compare(layers.depth, 1)
             compare(Backend.opened.length, 1)
+        }
+
+        // The window is told after the layers went, so that what the thread
+        // waits for (a secret's card) can take the focus, even when it was
+        // open already.
+        function test_a_click_says_which_thread_was_opened() {
+            session.notify("a", "waiting", "T", "Asks for a secret: sudo password")
+            layers.items = [chat, settings]
+            NotificationLog.made[0].defaultAction.activated()
+            compare(notifier.clicked, [["a", 1]])
         }
 
         function test_a_click_leaves_a_layer_that_asks_something() {
