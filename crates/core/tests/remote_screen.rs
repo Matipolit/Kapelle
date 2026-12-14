@@ -294,6 +294,16 @@ async fn live_an_app_on_a_real_invisible_screen() {
         let session_of_kwin = kapelle_core::remote::server::screen::session_members(kwin_session);
         eprintln!("the screen's session {kwin_session}: {} processes", session_of_kwin.len());
         assert!(session_of_kwin.len() >= 3, "KWin, its bus and Xwayland at least: {session_of_kwin:?}");
+        // What it costs, by resident memory (KWin's smaps aren't readable: it has capabilities).
+        let mut total = 0;
+        for pid in &session_of_kwin {
+            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(|value| value.trim().to_owned()).unwrap_or_default();
+            let kb: u64 = field("VmRSS:").trim_end_matches(" kB").parse().unwrap_or(0);
+            total += kb;
+            eprintln!("  {:<20} {kb:>7} kB", field("Name:"));
+        }
+        eprintln!("  the screen's session: {} MB resident", total / 1024);
         // The service ends, which stops the screen; the app's job is stopped first, as the agent would.
         let Outcome::Done(Reply::Tool(listed)) = ask(&mut r, &mut w, Request::Tool { session, dir: dir.to_str().unwrap().into(), name: "Jobs".into(), input: "{}".into() }).await else { panic!() };
         eprintln!("{}", text(&listed));
