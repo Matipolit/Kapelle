@@ -755,6 +755,9 @@ struct Ui {
     window_active: Cell<bool>,
     /// The threads whose notification is up, and what it says.
     notified: RefCell<HashMap<Id, NotifyKind>>,
+    /// In the tests: the token the window was last asked to come forward with.
+    #[cfg(test)]
+    shown_with_token: RefCell<Option<String>>,
 }
 
 /// A place in the window going back from a subagent's view returns to: a
@@ -1047,6 +1050,8 @@ impl Ui {
             job_outputs: RefCell::default(),
             window_active: Cell::new(false),
             notified: RefCell::default(),
+            #[cfg(test)]
+            shown_with_token: RefCell::default(),
         }
     }
 
@@ -1144,6 +1149,11 @@ impl Ui {
     /// Asks QML to show the window and bring it forward, with the token the
     /// desktop gave for it, if any.
     fn show_window(&self, activation_token: Option<String>) {
+        // The tests look at the token here: the environment is the whole
+        // process's, and other tests read it at the same time.
+        #[cfg(test)]
+        self.shown_with_token.replace(activation_token);
+        #[cfg(not(test))]
         if let Some(token) = activation_token {
             // QML shows and activates the window right after this.
             // SAFETY: on the Qt thread, read and unset by Qt there.
@@ -3510,7 +3520,7 @@ mod tests {
         assert_eq!(ui.shown_profile(), Some(home.id));
         assert_eq!(ui.open.get(), Some(beds.thread.id));
         assert!(ui.notified.borrow().is_empty());
-        assert_eq!(std::env::var("XDG_ACTIVATION_TOKEN").as_deref(), Ok("tok"));
+        assert_eq!(ui.shown_with_token.borrow().as_deref(), Some("tok"));
     }
 
     #[test]
