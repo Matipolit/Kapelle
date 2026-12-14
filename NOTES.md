@@ -905,10 +905,6 @@ of its section, below.
   plan 3 left it.
 - **`tools/check-claude.sh` doesn't check that the `--tools` names still
   exist**; the spec asks for it. It needs a billed turn.
-- **`readOnlyHint`** is on Read, Glob, Grep, JobOutput and Jobs since plan
-  3, but whether Claude Code 2.1.332 then runs them in parallel isn't
-  checked (a billed turn). JobOutput moves the session's read offset on the
-  PC, which two calls at once could trip on.
 - **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
   start; no window listing was found; stopping the invisible screen must
   kill its whole private session (a `knighttimed` it started outlived the
@@ -1381,3 +1377,14 @@ What was seen live and what wasn't:
   kept by job id. Output pieces that pile up while the Qt thread is busy
   are joined before it takes them (`ui::enqueue`). `tst_pc_jobs.qml`
   covers both.
+- **Claude Code runs the `readOnlyHint` tools in parallel** (2.1.346, seen
+  2026-12-14): a throwaway stdio MCP server with two tools that sleep 2 s,
+  `Peek` with the hint and `Poke` without, and one Haiku turn (`claude -p
+  --tools "" --strict-mcp-config`, $0.002) told to call each twice at once.
+  The two `Peek` calls ran together (started 0.09 s apart, each 2 s), the
+  two `Poke` calls one after the other. stream-json shows each `tool_use`
+  as an assistant message of its own either way; only the times tell. So
+  Read, Glob, Grep, JobOutput and Jobs can run at once. Two JobOutput calls
+  of one session for one job then both read from the same `read_to` (it
+  moves when an answer is delivered, to the larger end): each gets the
+  same output, nothing is lost or read past.
