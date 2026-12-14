@@ -48,9 +48,9 @@ from the Plasma application launcher or run `kapelle` from a terminal.
 ### Arch Linux package
 
 The same, on Arch with the system's Qt (`qt6-base`, `qt6-declarative`,
-`kirigami`, `kirigami-addons`, `knotifications`, `syntax-highlighting`, plus `base-devel`
-for `makepkg`). Build it on the machine it is for: the package depends on
-the exact Qt Declarative it was built against.
+`kirigami`, `kirigami-addons`, `knotifications`, `syntax-highlighting`,
+plus `base-devel` for `makepkg`). Build it on the machine it is for: the
+package depends on the exact Qt Declarative it was built against.
 
 ```sh
 tools/build-arch.py
