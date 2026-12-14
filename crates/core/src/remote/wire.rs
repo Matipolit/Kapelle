@@ -1,13 +1,18 @@
 //! The protocol's messages. Every field and variant is numbered and a number is never reused; what
 //! is added after version 1 is an `Option` or has a default, and a variant this build doesn't know
 //! is skipped, not an error.
+//!
+//! A secret the user gives travels in `Request::PutSecret` as text, and in nothing else. Its
+//! `Debug` is `Secret(..)`, so no message holding it shows it, nor does `decode::describe`; a
+//! capture keeps the call without it (`ToPc::without_secret`).
 
 use std::fmt::Debug;
 
 use minicbor::bytes::ByteVec;
-use minicbor::{Decode, Encode};
+use minicbor::{Decode, Decoder, Encode, Encoder};
 
 use crate::model::{Id, Ts};
+use crate::secrets::Secret;
 
 /// The first frame each side sends. Its fields are fixed forever.
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -143,6 +148,56 @@ pub enum Request {
         #[n(1)]
         max: u64,
     },
+    /// A secret the user gave `thread`'s agent, to write to a private file in the PC's runtime
+    /// folder; answered with its path. Sent once, on the connection there is: never again.
+    #[n(10)]
+    PutSecret {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+        #[n(1)]
+        value: Secret,
+    },
+    /// The files of the secrets `thread` was given are deleted: it settled or is gone.
+    #[n(11)]
+    DropSecrets {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+    },
+}
+
+impl Request {
+    /// Whether it holds a secret's value: such a call is never sent twice.
+    pub fn holds_secret(&self) -> bool {
+        matches!(self, Request::PutSecret { .. })
+    }
+}
+
+impl ToPc {
+    /// The message as a capture keeps it, if it holds a secret's value: without the value.
+    pub fn without_secret(&self) -> Option<ToPc> {
+        match self {
+            ToPc::Call { call, request: Request::PutSecret { thread, .. } } => {
+                Some(ToPc::Call { call: *call, request: Request::PutSecret { thread: *thread, value: Secret(String::new()) } })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A secret travels as text.
+impl<C> Encode<C> for Secret {
+    fn encode<W: minicbor::encode::Write>(&self, e: &mut Encoder<W>, _: &mut C) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.str(self.expose())?;
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for Secret {
+    fn decode(d: &mut Decoder<'b>, _: &mut C) -> Result<Secret, minicbor::decode::Error> {
+        Ok(Secret(d.str()?.to_owned()))
+    }
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -221,6 +276,12 @@ pub enum Reply {
         #[n(3)]
         bytes: ByteVec,
     },
+    /// Where a secret was written: an absolute path on the PC.
+    #[n(11)]
+    SecretPath(#[n(0)] String),
+    /// Done, with nothing to say.
+    #[n(12)]
+    Done,
 }
 
 /// What a path read for the reader is.
@@ -517,6 +578,7 @@ pub mod id_vec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::Secret;
 
     fn id(n: u8) -> Id {
         Id(uuid::Uuid::from_bytes([n; 16]))
@@ -547,6 +609,8 @@ mod tests {
             Request::ProjectContext { dir: "/w".into() },
             Request::ListDir { path: "~".into() },
             Request::ReadFile { path: "~/notes.md".into(), max: 2 << 20 },
+            Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) },
+            Request::DropSecrets { thread: id(2) },
         ];
         for r in &requests {
             round(r.clone());
@@ -586,6 +650,8 @@ mod tests {
             Reply::File { path: "/w/gone".into(), kind: FileKind::Missing, size: 0, bytes: ByteVec::from(Vec::new()) },
             Reply::File { path: "/w".into(), kind: FileKind::Folder, size: 0, bytes: ByteVec::from(Vec::new()) },
             Reply::File { path: "/dev/zero".into(), kind: FileKind::Other, size: 0, bytes: ByteVec::from(Vec::new()) },
+            Reply::SecretPath("/run/user/1000/kapelle/secrets/0190".into()),
+            Reply::Done,
         ];
         for r in &replies {
             round(r.clone());
@@ -598,6 +664,27 @@ mod tests {
         }
         round(ToLaptop::Output { job: id(2), from: 0, bytes: ByteVec::from(vec![0, 255]) });
         round(ToLaptop::JobEnded { job: info(3, JobStatus::Running) });
+    }
+
+    #[test]
+    fn a_secret_travels_but_never_shows() {
+        let call = ToPc::Call { call: id(4), request: Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) } };
+        let holds = |msg: &ToPc| encode(msg).windows(7).any(|w| w == b"hunter2");
+        assert!(holds(&call));
+        for shown in [format!("{call:?}"), format!("{call:#?}"), crate::remote::decode::describe(&call)] {
+            assert!(!shown.contains("hunter2") && shown.contains("Secret(..)"), "{shown}");
+        }
+        // What a capture keeps of it: the call, without the value.
+        let kept = call.without_secret().expect("a call with a secret has one to leave out");
+        assert!(!holds(&kept));
+        assert!(matches!(&kept, ToPc::Call { call, request: Request::PutSecret { thread, .. } } if *call == id(4) && *thread == id(2)), "{kept:?}");
+        assert_eq!(ToPc::Call { call: id(4), request: Request::DropSecrets { thread: id(2) } }.without_secret(), None);
+        assert_eq!(ToPc::Ack { calls: vec![id(4)] }.without_secret(), None);
+        assert!(call_holds_secret(&call) && !call_holds_secret(&ToPc::Call { call: id(4), request: Request::Ping }));
+    }
+
+    fn call_holds_secret(msg: &ToPc) -> bool {
+        matches!(msg, ToPc::Call { request, .. } if request.holds_secret())
     }
 
     #[test]

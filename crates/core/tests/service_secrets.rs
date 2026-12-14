@@ -1,7 +1,9 @@
 //! Secrets: an agent asks the user for a password or a token through the `kapelle` server's
-//! `request_secret`, and is given a private file's path, never the value.
+//! `request_secret`, and is given a private file's path, never the value: on the PC, for a project
+//! there.
 
 use crate::common;
+use crate::remote_common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -11,6 +13,7 @@ use common::{Harness, eventually};
 use kapelle_core::model::{Id, ThreadState};
 use kapelle_core::protocol::{Command, Event, NotifyKind, SecretAsk};
 use kapelle_core::secrets::Secret;
+use remote_common::{BeforeSecrets, Gate, MACHINE, Pc};
 use serde_json::{Value, json};
 
 /// Calls `request_secret` as request `id`, without waiting for its answer.
@@ -290,4 +293,132 @@ fn a_request_needs_a_label_and_a_reason() {
     }
     h.settle(Duration::from_millis(200));
     assert!(!h.history().iter().any(|e| matches!(e, Event::Secrets { .. })));
+}
+
+// ---- Projects on another machine
+
+fn machines() -> Value {
+    json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })
+}
+
+/// A project in `folder` on the PC, once added.
+fn project_on_pc(h: &Harness, folder: &Path) -> Id {
+    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    projects.iter().find(|p| p.id != h.project()).unwrap().id
+}
+
+/// The files in a folder, none if it isn't there.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|dir| dir.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_pc_projects_secret_is_written_on_the_pc() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("hang", machines(), pc.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password for alice");
+    let ask = asked(&h, thread, "sudo password for alice");
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("pc-pa55".into()) });
+    let (text, error) = answer(&mut client, 2);
+    assert!(!error, "{text}");
+    // The PC's path, where the agent's commands run; nothing is written here.
+    let path = path_in(&text, &pc.secrets);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "pc-pa55");
+    assert!(!text.contains("pc-pa55") && text.contains("sshpass -f"), "{text}");
+    assert_eq!(files(&h), Vec::<PathBuf>::new());
+    asks(&h, thread, <[SecretAsk]>::is_empty);
+    h.wait_thread(thread, |view| !view.needs_user);
+    for event in h.history() {
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(!json.contains("pc-pa55"), "{json}");
+    }
+}
+
+#[test]
+fn settling_or_deleting_a_pc_thread_drops_its_secrets_there() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", machines(), pc.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let (settled, deleted, kept) = (idle_thread_in(&h, project), idle_thread_in(&h, project), idle_thread_in(&h, project));
+    let given = |thread: Id, label: &str| {
+        let mut client = connect(&h, thread);
+        request(&mut client, 2, label);
+        let ask = asked(&h, thread, label);
+        h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+        let (text, error) = answer(&mut client, 2);
+        assert!(!error, "{text}");
+        path_in(&text, &pc.secrets)
+    };
+    let (one, two, three) = (given(settled, "one"), given(deleted, "two"), given(kept, "three"));
+    assert!(one.exists() && two.exists() && three.exists());
+    h.send(Command::Settle { thread: settled });
+    eventually("the settled thread's file on the PC is deleted", || !one.exists());
+    h.send(Command::DeleteThread { thread: deleted });
+    eventually("the deleted thread's file on the PC is deleted", || !two.exists());
+    assert!(three.exists());
+    assert_eq!(files(&h), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_pc_too_old_to_take_a_secret_is_named() {
+    let pc = Pc::start(MACHINE);
+    // So old it skips the request without a word: the answer is given up at the ask deadline.
+    let older = BeforeSecrets::new(&pc, true);
+    let h = Harness::with_ask_wait("hang", machines(), older.dialer(), Duration::from_millis(500));
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let ask = asked(&h, thread, "sudo password");
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+    assert_eq!(answer(&mut client, 2), ("The Kapelle on PC is too old to take a secret; update it.".to_string(), true));
+    asks(&h, thread, <[SecretAsk]>::is_empty);
+    assert_eq!((files_in(&pc.secrets), files(&h)), (Vec::new(), Vec::new()));
+    // The call goes on as usual after it.
+    assert_eq!(client.request(3, "ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn a_pc_that_does_not_know_the_request_is_named_too_old() {
+    let pc = Pc::start(MACHINE);
+    let older = BeforeSecrets::new(&pc, false);
+    let h = Harness::with_config("hang", machines(), older.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let ask = asked(&h, thread, "sudo password");
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+    assert_eq!(answer(&mut client, 2), ("The Kapelle on PC is too old to take a secret; update it.".to_string(), true));
+    assert_eq!((files_in(&pc.secrets), files(&h)), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_secret_for_a_pc_that_is_away_is_not_sent() {
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let h = Harness::with_config("hang", machines(), gate.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let ask = asked(&h, thread, "sudo password");
+    // The PC goes away before the user gives it.
+    gate.close();
+    gate.cut.cut();
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && !m.connected)));
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+    let (text, error) = answer(&mut client, 2);
+    assert!(error && text.contains("PC isn't connected"), "{text}");
+    asks(&h, thread, <[SecretAsk]>::is_empty);
+    // Back, it isn't sent then either.
+    gate.open();
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    h.settle(Duration::from_millis(300));
+    assert_eq!((files_in(&pc.secrets), files(&h)), (Vec::new(), Vec::new()));
 }
