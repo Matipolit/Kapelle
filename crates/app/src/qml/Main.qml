@@ -33,6 +33,18 @@ Kirigami.ApplicationWindow {
             now[thread] = images
         imageDrafts = now
     }
+    // Attached files not sent yet, by thread, the same way.
+    property var fileDrafts: ({})
+    function setFileDraft(thread, files) {
+        if (thread === "")
+            return
+        const now = Object.assign({}, fileDrafts)
+        if (files.length === 0)
+            delete now[thread]
+        else
+            now[thread] = files
+        fileDrafts = now
+    }
 
     // Quitting for real: the service and its agents are stopped first.
     function quit() {
@@ -392,10 +404,41 @@ Kirigami.ApplicationWindow {
                         session: window.session
                         drafts: window.drafts
                         imageDrafts: window.imageDrafts
+                        fileDrafts: window.fileDrafts
                         covered: window.pageStack.layers.depth > 1
                         onDraftChanged: (thread, text) => window.setDraft(thread, text)
                         onImageDraftChanged: (thread, images) => window.setImageDraft(thread, images)
+                        onFileDraftChanged: (thread, files) => window.setFileDraft(thread, files)
                         onRevealRequested: item => chat.reveal(item)
+                    }
+                }
+
+                // Files dropped on the chat or the composer go with the message.
+                DropArea {
+                    id: fileDrop
+
+                    anchors.fill: parent
+                    enabled: composer.visible && !composer.readOnly
+                    onEntered: drag => drag.accepted = drag.hasUrls
+                    onDropped: drop => {
+                        if (!drop.hasUrls)
+                            return
+                        drop.acceptProposedAction()
+                        composer.attachUrls(Array.from(drop.urls, url => url.toString()))
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: fileDrop.containsDrag
+                        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.12)
+                        border.color: Kirigami.Theme.highlightColor
+                        border.width: 2
+
+                        Kirigami.Heading {
+                            anchors.centerIn: parent
+                            level: 3
+                            text: "Drop to attach"
+                        }
                     }
                 }
             }
