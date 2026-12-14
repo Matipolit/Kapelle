@@ -247,6 +247,13 @@ Kapelle says this only while it keeps a connection to the PC. Before it
 first needs the PC, and after it let the connection go, it doesn't know,
 and says nothing.
 
+**A project whose machine is no longer in the settings** (taken out of
+`config.json` by hand, or there without its `id`) is shown as on an
+`unknown machine`, marked red in the sidebar, with a bar saying so on its
+threads and nothing to reconnect. Its files aren't read on this computer:
+the reader says the machine isn't in the settings. Putting the machine back
+with its `id` brings the project back.
+
 **Quitting Kapelle** while commands run on a PC asks first, and says how
 many: `2 commands keep running on PC. Their threads are told when they
 end, once Kapelle runs again.` Quitting doesn't stop them.

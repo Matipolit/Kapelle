@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 use crate::agent::AgentError;
 
 /// The hook's shell command, which agy runs with `sh -c`: `program --agy-hook`, the program's path
-/// quoted for the shell.
+/// quoted for the shell, and should that fail (missing, crashed), a denial printed in its place:
+/// agy lets a call through when its hook exits non-zero with nothing said (1.5.30).
 pub fn command(program: &Path) -> String {
-    format!("'{}' --agy-hook", program.to_string_lossy().replace('\'', "'\\''"))
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let denial = json!({"decision": "deny", "reason": DENY_REASON}).to_string();
+    format!("{} --agy-hook || printf '%s\\n' {}", quoted(&program.to_string_lossy()), quoted(&denial))
 }
 
 /// agy's `.agents/hooks.json` for a stand-in: `command` before every tool call.
@@ -223,8 +226,8 @@ mod tests {
 
     #[test]
     fn the_command_quotes_the_program_for_the_shell() {
-        assert_eq!(command(Path::new("/usr/bin/kapelle")), "'/usr/bin/kapelle' --agy-hook");
-        assert_eq!(command(Path::new("/opt/my apps/it's/kapelle")), r"'/opt/my apps/it'\''s/kapelle' --agy-hook");
+        assert!(command(Path::new("/usr/bin/kapelle")).starts_with("'/usr/bin/kapelle' --agy-hook || "));
+        assert!(command(Path::new("/opt/my apps/it's/kapelle")).starts_with(r"'/opt/my apps/it'\''s/kapelle' --agy-hook || "));
         // As agy runs it: `sh -c`, the path whole.
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("my apps").join("it's");
@@ -233,6 +236,22 @@ mod tests {
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let ran = std::process::Command::new("sh").arg("-c").arg(command(&program)).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&ran.stdout), "ran with --agy-hook\n", "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    fn a_hook_that_fails_still_denies() {
+        // agy 1.5.30 lets the call through when its hook exits non-zero with nothing said.
+        let dir = tempfile::tempdir().unwrap();
+        for (program, script) in [("fails", Some("#!/bin/sh\nexit 1\n")), ("missing", None)] {
+            let program = dir.path().join(program);
+            if let Some(script) = script {
+                std::fs::write(&program, script).unwrap();
+                std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            }
+            let ran = std::process::Command::new("sh").arg("-c").arg(command(&program)).output().unwrap();
+            let answer: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&ran.stdout)));
+            denied(&answer);
+        }
     }
 
     #[test]

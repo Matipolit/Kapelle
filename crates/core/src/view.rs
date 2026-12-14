@@ -1275,8 +1275,12 @@ pub struct SideRow {
     /// Project and Working: the name of the machine the project is on;
     /// empty for this computer.
     pub machine: String,
-    /// Project and Working: that machine is disconnected (`machine_away`).
+    /// Project and Working: that machine is disconnected (`machine_away`),
+    /// or unknown.
     pub away: bool,
+    /// Project and Working: the project's machine isn't in the settings
+    /// (`Place::Unknown`); `machine` is `UNKNOWN_MACHINE`.
+    pub unknown_machine: bool,
     /// Working: what it does, when it isn't the agent: `running on {name}`
     /// for a thread whose only work is its jobs on that machine.
     pub detail: String,
@@ -1351,6 +1355,39 @@ pub fn waiting_by_profile(projects: &[Project], threads: &[ThreadView], profiles
     waiting
 }
 
+/// What the window calls the machine of a project whose machine isn't in
+/// the settings any more, or is there without an id.
+pub const UNKNOWN_MACHINE: &str = "unknown machine";
+
+/// Why such a project's machine can't be reached.
+pub const UNKNOWN_MACHINE_PROBLEM: &str = "This project's machine isn't in Kapelle's settings any more.";
+
+/// Where a project is, as the window shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place<'a> {
+    /// This computer.
+    Here,
+    /// One of the other machines in the settings.
+    On(&'a MachineView),
+    /// Another machine than this computer, but none in the settings (or
+    /// one there without an id): nothing can reach it.
+    Unknown,
+}
+
+/// Where a project on the machine with the id `machine` is. `here` is this
+/// computer's id; until it is known, a project on none of `machines` is
+/// taken to be here.
+pub fn place(machine: Id, here: Option<Id>, machines: &[MachineView]) -> Place<'_> {
+    if here == Some(machine) {
+        return Place::Here;
+    }
+    match machines.iter().find(|known| known.id == Some(machine)) {
+        Some(known) => Place::On(known),
+        None if here.is_some() => Place::Unknown,
+        None => Place::Here,
+    }
+}
+
 /// Whether `machine` is shown as disconnected: Kapelle keeps a link to it
 /// that isn't connected and has failed (a link on its first try is
 /// connecting, as the Machines page says), or it was refused.
@@ -1389,8 +1426,10 @@ pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String
 /// and its settled ones folded away. Scratch is left out while it has no
 /// chats.
 ///
-/// A project on one of `machines` (the others: this computer is none of
-/// them) and its working threads say which, and whether it is away.
+/// A project on one of `machines` (the others: this computer, `here`, is
+/// none of them) and its working threads say which, and whether it is
+/// away; one on another machine that isn't in the settings says so
+/// (`place`).
 ///
 /// With words in `filter`, only the threads whose title or project's title
 /// holds every one of them (in any case) are listed, every group with one
@@ -1398,7 +1437,7 @@ pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String
 ///
 /// Tasks have no rows: each is shown in its parent, which works and waits
 /// for the user while it does.
-pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
+pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let filtering = !words.is_empty();
     // Tasks are shown in their parents, not here.
@@ -1415,12 +1454,16 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
             words.iter().all(|word| title.contains(word.as_str()) || project_title.contains(word.as_str()))
         })
         .collect();
-    // The machine a project is on, if it is another: this computer is none
-    // of `machines`.
-    let machine_of = |project: &Project| machines.iter().find(|machine| machine.id == Some(project.machine));
+    // The machine a project is on, if it is another: its name, whether it
+    // is away, and whether it is unknown.
+    let machine_of = |project: &Project| match place(project.machine, here, machines) {
+        Place::Here => (String::new(), false, false),
+        Place::On(machine) => (machine.name.clone(), machine_away(machine), false),
+        Place::Unknown => (UNKNOWN_MACHINE.to_owned(), true, true),
+    };
     let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| {
         let project = projects.iter().find(|project| project.id == view.thread.project).filter(|_| kind == SideKind::Working);
-        let machine = project.and_then(machine_of);
+        let (machine, away, unknown_machine) = project.map(machine_of).unwrap_or_default();
         // Its jobs there are all that is going on.
         let only_jobs = view.jobs_running > 0 && !view.turn_running && !view.needs_user;
         SideRow {
@@ -1436,9 +1479,10 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
             color: project.and_then(|project| project.color).map_or(-1, i32::from),
             project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
             scratch: projects.iter().any(|project| project.id == view.thread.project && project.scratch),
-            machine: machine.map(|machine| machine.name.clone()).unwrap_or_default(),
-            away: machine.is_some_and(machine_away),
-            detail: machine.filter(|_| only_jobs).map(|machine| format!("running on {}", machine.name)).unwrap_or_default(),
+            detail: if only_jobs && !machine.is_empty() { format!("running on {machine}") } else { String::new() },
+            machine,
+            away,
+            unknown_machine,
         }
     };
     let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
@@ -1456,6 +1500,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
         scratch: false,
         machine: String::new(),
         away: false,
+        unknown_machine: false,
         detail: String::new(),
     };
     let newest_first = |list: &mut Vec<&ThreadView>| {
@@ -1486,12 +1531,13 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], machines: &[Machine
         }
         let id = project.id.to_string();
         let open = filtering || !folds.closed_projects.contains(&project.id);
-        let machine = machine_of(project);
+        let (machine, away, unknown_machine) = machine_of(project);
         rows.push(SideRow {
             color: project.color.map_or(-1, i32::from),
             scratch: project.scratch,
-            machine: machine.map(|machine| machine.name.clone()).unwrap_or_default(),
-            away: machine.is_some_and(machine_away),
+            machine,
+            away,
+            unknown_machine,
             ..header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open)
         });
         if !open {
@@ -2609,7 +2655,7 @@ mod tests {
         use SideKind::*;
         let shown = |profile| {
             let (projects, threads) = in_profile(&projects, &threads, &profiles, Some(profile));
-            sidebar(&projects, &threads, &[], &Folds::default(), "").into_iter().map(|row| (row.kind, row.title)).collect::<Vec<_>>()
+            sidebar(&projects, &threads, None, &[], &Folds::default(), "").into_iter().map(|row| (row.kind, row.title)).collect::<Vec<_>>()
         };
         let owned = |rows: &[(SideKind, &str)]| rows.iter().map(|(kind, title)| (*kind, title.to_string())).collect::<Vec<_>>();
         assert_eq!(
@@ -2637,17 +2683,17 @@ mod tests {
         let folds = Folds { closed_projects: [a.id, b.id].into(), open_settled: Default::default() };
         use SideKind::*;
         assert_eq!(
-            shape(&sidebar(&projects, &threads, &[], &folds, "MEMORY")),
+            shape(&sidebar(&projects, &threads, None, &[], &folds, "MEMORY")),
             [(WorkingHeader, "Working"), (Working, "Memory of the mixer"), (Project, "Canopy"), (Project, "Kapelle"), (Thread, "Chat memory layout")]
         );
         // Every word must be found, in the thread's or its project's title.
-        let rows = sidebar(&projects, &threads, &[], &folds, "kapelle composer");
+        let rows = sidebar(&projects, &threads, None, &[], &folds, "kapelle composer");
         assert_eq!(shape(&rows), [(Project, "Kapelle"), (SettledHeader, "Settled"), (Settled, "Port the composer")]);
         assert_eq!((rows[1].count, rows[1].open), (1, true));
-        assert_eq!(shape(&sidebar(&projects, &threads, &[], &folds, "ŻÓŁW")).last(), Some(&(Settled, "Żółw w ogrodzie")));
-        assert!(sidebar(&projects, &threads, &[], &folds, "nothing like it").is_empty());
+        assert_eq!(shape(&sidebar(&projects, &threads, None, &[], &folds, "ŻÓŁW")).last(), Some(&(Settled, "Żółw w ogrodzie")));
+        assert!(sidebar(&projects, &threads, None, &[], &folds, "nothing like it").is_empty());
         // Spaces alone are no filter.
-        assert_eq!(sidebar(&projects, &threads, &[], &folds, "  "), sidebar(&projects, &threads, &[], &folds, ""));
+        assert_eq!(sidebar(&projects, &threads, None, &[], &folds, "  "), sidebar(&projects, &threads, None, &[], &folds, ""));
     }
 
     #[test]
@@ -2664,7 +2710,7 @@ mod tests {
         ];
         let projects = vec![a.clone(), b.clone()];
         use SideKind::*;
-        let rows = sidebar(&projects, &threads, &[], &Folds::default(), "");
+        let rows = sidebar(&projects, &threads, None, &[], &Folds::default(), "");
         assert_eq!(
             shape(&rows),
             [
@@ -2686,12 +2732,12 @@ mod tests {
         assert_eq!(names.len(), rows.len());
 
         let folds = Folds { open_settled: [a.id].into(), ..Folds::default() };
-        let rows = sidebar(&projects, &threads, &[], &folds, "");
+        let rows = sidebar(&projects, &threads, None, &[], &folds, "");
         assert_eq!(shape(&rows)[7..], [(SettledHeader, "Settled"), (Settled, "s3"), (Settled, "s2"), (Settled, "s1")]);
         assert!(rows[7].open);
 
         let folds = Folds { closed_projects: [a.id].into(), open_settled: [a.id].into() };
-        let rows = sidebar(&projects, &threads, &[], &folds, "");
+        let rows = sidebar(&projects, &threads, None, &[], &folds, "");
         assert_eq!(shape(&rows)[3..], [(Project, "B"), (Project, "A")]);
         assert!(!rows[4].open);
     }
@@ -2699,12 +2745,12 @@ mod tests {
     #[test]
     fn no_working_section_when_nothing_works() {
         let a = project("A", 1);
-        let rows = sidebar(&[a.clone()], &[thread(&a, "t", 1, ThreadState::Active, false)], &[], &Folds::default(), "");
+        let rows = sidebar(&[a.clone()], &[thread(&a, "t", 1, ThreadState::Active, false)], None, &[], &Folds::default(), "");
         assert_eq!(shape(&rows), [(SideKind::Project, "A"), (SideKind::Thread, "t")]);
-        assert!(sidebar(&[], &[], &[], &Folds::default(), "").is_empty());
+        assert!(sidebar(&[], &[], None, &[], &Folds::default(), "").is_empty());
         // A thread whose project is gone isn't shown.
         let stray = thread(&project("gone", 1), "x", 1, ThreadState::Active, false);
-        assert_eq!(shape(&sidebar(&[a], &[stray], &[], &Folds::default(), "")), [(SideKind::Project, "A")]);
+        assert_eq!(shape(&sidebar(&[a], &[stray], None, &[], &Folds::default(), "")), [(SideKind::Project, "A")]);
     }
 
     #[test]
@@ -2721,11 +2767,11 @@ mod tests {
         let threads = [parent.clone(), as_task("asks", ThreadState::Working), as_task("rests", ThreadState::Active), as_task("done", ThreadState::Settled)];
         assert!(is_task(&threads[1]) && !is_task(&parent));
         use SideKind::*;
-        let rows = sidebar(&[a.clone()], &threads, &[], &Folds::default(), "");
+        let rows = sidebar(&[a.clone()], &threads, None, &[], &Folds::default(), "");
         assert_eq!(shape(&rows), [(WorkingHeader, "Working"), (Working, "parent"), (Project, "A")]);
         assert_eq!(rows[0].count, 1);
         // Nor does a filter find it.
-        assert_eq!(shape(&sidebar(&[a.clone()], &threads, &[], &Folds::default(), "asks")), []);
+        assert_eq!(shape(&sidebar(&[a.clone()], &threads, None, &[], &Folds::default(), "asks")), []);
         // Only the parent waits.
         assert_eq!(waiting_by_profile(&[a.clone()], &threads, &[work.clone()]), [(work.id, 1)].into());
         // Quitting stops the one thread the user sees.
@@ -2734,7 +2780,7 @@ mod tests {
         let scratch = crate::model::Project { scratch: true, ..project("Scratch", 5) };
         let mut chat = as_task("in scratch", ThreadState::Active);
         chat.thread.project = scratch.id;
-        assert_eq!(shape(&sidebar(&[a, scratch], &[chat], &[], &Folds::default(), "")), [(Project, "A")]);
+        assert_eq!(shape(&sidebar(&[a, scratch], &[chat], None, &[], &Folds::default(), "")), [(Project, "A")]);
     }
 
     fn machine(name: &str, id: Id) -> MachineView {
@@ -2761,7 +2807,7 @@ mod tests {
         let here = project("Here", 1);
         let render = Project { machine: pc, ..project("render", 2) };
         let threads = [thread(&render, "train", 3, ThreadState::Working, false), thread(&here, "t", 1, ThreadState::Working, false)];
-        let rows = sidebar(&[here, render], &threads, &[machine("PC", pc), machine("Lab", Id::new())], &Folds::default(), "");
+        let rows = sidebar(&[here, render], &threads, None, &[machine("PC", pc), machine("Lab", Id::new())], &Folds::default(), "");
         let named: Vec<(SideKind, &str, &str)> = rows.iter().map(|row| (row.kind, row.title.as_str(), row.machine.as_str())).collect();
         let (header, working, project) = (SideKind::WorkingHeader, SideKind::Working, SideKind::Project);
         assert_eq!(
@@ -2777,7 +2823,7 @@ mod tests {
         let on = |title: &str, machine: Id| Project { machine, ..project(title, 1) };
         let projects = [on("render", pc), on("weights", lab), on("notes", idle), on("boxed", box_), on("dialing", Id::new())];
         let away = |machine: MachineView| {
-            let rows = sidebar(&projects, &[], &[machine], &Folds::default(), "");
+            let rows = sidebar(&projects, &[], None, &[machine], &Folds::default(), "");
             rows.iter().filter(|row| row.away).map(|row| row.title.clone()).collect::<Vec<_>>()
         };
         // Linked and not connected: a try failed.
@@ -2793,6 +2839,25 @@ mod tests {
         assert!(away(machine("Box", box_)).is_empty());
         // Linked, on its first try: connecting, not disconnected.
         assert!(away(MachineView { connected: false, ..machine("PC", pc) }).is_empty());
+    }
+
+    #[test]
+    fn a_project_whose_machine_isnt_in_the_settings_is_on_an_unknown_one() {
+        // Gone from the settings, or there without an id: no machine has the project's.
+        let (here, gone) = (Id::new(), Id::new());
+        let local = Project { machine: here, ..project("Here", 1) };
+        let lost = Project { machine: gone, ..project("render", 2) };
+        let threads = [thread(&lost, "train", 3, ThreadState::Working, false)];
+        let no_id = MachineView { id: None, ..machine("PC", gone) };
+        let rows = sidebar(&[local.clone(), lost.clone()], &threads, Some(here), &[no_id], &Folds::default(), "");
+        let shown: Vec<(&str, &str, bool, bool)> = rows.iter().map(|row| (row.title.as_str(), row.machine.as_str(), row.away, row.unknown_machine)).collect();
+        assert_eq!(
+            shown,
+            [("Working", "", false, false), ("train", UNKNOWN_MACHINE, true, true), ("render", UNKNOWN_MACHINE, true, true), ("Here", "", false, false)]
+        );
+        // Until this computer is known, a project on none of the machines is taken to be here.
+        let rows = sidebar(&[local, lost], &threads, None, &[], &Folds::default(), "");
+        assert!(rows.iter().all(|row| row.machine.is_empty() && !row.away && !row.unknown_machine));
     }
 
     #[test]
@@ -2812,7 +2877,7 @@ mod tests {
             working(&render, "a turn", 0, true, false),
             working(&here, "here", 0, true, false),
         ];
-        let rows = sidebar(&[render, here], &threads, &[machine("PC", pc)], &Folds::default(), "");
+        let rows = sidebar(&[render, here], &threads, None, &[machine("PC", pc)], &Folds::default(), "");
         let mut details: Vec<(&str, &str)> =
             rows.iter().filter(|row| row.kind == SideKind::Working).map(|row| (row.title.as_str(), row.detail.as_str())).collect();
         details.sort();
@@ -2858,7 +2923,7 @@ mod tests {
     fn an_empty_scratch_project_is_not_shown() {
         let a = project("A", 1);
         let scratch = Project { scratch: true, ..project("Scratch", 5) };
-        let rows = sidebar(&[a.clone(), scratch], &[thread(&a, "t", 1, ThreadState::Active, false)], &[], &Folds::default(), "");
+        let rows = sidebar(&[a.clone(), scratch], &[thread(&a, "t", 1, ThreadState::Active, false)], None, &[], &Folds::default(), "");
         assert_eq!(shape(&rows), [(SideKind::Project, "A"), (SideKind::Thread, "t")]);
     }
 
@@ -2867,7 +2932,7 @@ mod tests {
         let a = project("A", 1);
         let scratch = Project { scratch: true, ..project("Scratch", 5) };
         let threads = [thread(&scratch, "tv", 5, ThreadState::Active, false), thread(&a, "t", 1, ThreadState::Active, false)];
-        let rows = sidebar(&[a, scratch], &threads, &[], &Folds::default(), "");
+        let rows = sidebar(&[a, scratch], &threads, None, &[], &Folds::default(), "");
         let flags: Vec<(&str, bool)> = rows.iter().map(|row| (row.title.as_str(), row.scratch)).collect();
         // A scratch chat says so too (its menu moves it between profiles).
         assert_eq!(flags, [("Scratch", true), ("tv", true), ("A", false), ("t", false)]);

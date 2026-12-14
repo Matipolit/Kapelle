@@ -3,7 +3,7 @@ import org.kde.kirigami as Kirigami
 
 // Under a thread's tool bar: the machine its project is on is disconnected,
 // since when and how many of its jobs still run there; or it was refused,
-// with what it said.
+// with what it said; or it isn't in the settings, with nothing to reconnect.
 Kirigami.InlineMessage {
     id: away
 
@@ -13,6 +13,8 @@ Kirigami.InlineMessage {
     property real since
     // The refusal; empty while it is only disconnected.
     property string problem
+    // The machine isn't in the settings: `problem` says so.
+    property bool unknown: false
     // The thread's own jobs there.
     property int jobs
 
@@ -31,6 +33,7 @@ Kirigami.InlineMessage {
           + (jobs === 1 ? " · 1 job running there" : jobs > 1 ? " · " + jobs + " jobs running there" : "")
     actions: [
         Kirigami.Action {
+            visible: !away.unknown
             text: "Reconnect"
             icon.name: "view-refresh"
             onTriggered: away.reconnectRequested()

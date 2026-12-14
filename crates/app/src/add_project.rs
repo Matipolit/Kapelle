@@ -335,7 +335,7 @@ mod tests {
     }
 
     fn sidebar(projects: Vec<Project>) -> Event {
-        Event::Sidebar { projects, threads: Vec::new(), scratch: None }
+        Event::Sidebar { projects, threads: Vec::new(), scratch: None, here: None }
     }
 
     fn machines(name: &str, id: Option<Id>, reason: Option<&str>) -> Event {

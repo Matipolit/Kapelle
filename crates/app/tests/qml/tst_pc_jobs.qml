@@ -84,6 +84,57 @@ Item {
             compare(strip.lastLines("a\r\nepoch 1 10%\repoch 1 50%\repoch 1 90%\nb", 40), "a\nepoch 1 90%\nb")
         }
 
+        // What comes is added to what is shown: the row stays, and so do
+        // a selection and where it is scrolled to.
+        function test_streaming_keeps_the_selection_and_the_scroll() {
+            const lines = n => Array.from({ length: n }, (_, i) => "line " + (i + 1)).join("\n") + "\n"
+            strip.outputs = { "j-train": lines(30) }
+            const train = strip.rows.itemAt(0)
+            const tail = train.outputView
+            waitForRendering(tail)
+            verify(tail.contentHeight > tail.height)
+            tryVerify(() => tail.atYEnd)
+            // Scrolled up a little, with a word picked.
+            tail.contentY = tail.contentHeight - tail.height - 40
+            tail.following = false
+            const at = tail.contentY
+            train.outputText.select(7, 13)
+            compare(train.outputText.selectedText, "line 2")
+            strip.outputs = { "j-train": lines(31) }
+            compare(strip.rows.itemAt(0), train)
+            verify(train.outputText.text.endsWith("line 30\nline 31"))
+            compare(train.outputText.selectedText, "line 2")
+            compare(tail.contentY, at)
+            // Past 40 lines the first go; the same lines stay in view.
+            const top = train.outputText.positionAt(0, tail.contentY)
+            const shownAt = train.outputText.getText(top, top + 7)
+            strip.outputs = { "j-train": lines(45) }
+            verify(train.outputText.text.startsWith("line 6\n"))
+            compare(train.outputText.getText(train.outputText.positionAt(0, tail.contentY), train.outputText.positionAt(0, tail.contentY) + 7), shownAt)
+            // A line redrawn with a carriage return is redrawn in place.
+            strip.outputs = { "j-train": lines(45) + "50%\r90%" }
+            verify(train.outputText.text.endsWith("line 45\n90%"))
+            compare(train.outputText.text.split("\n").length, 40)
+        }
+
+        // Another job starting or ending leaves the rows of the others as
+        // they were.
+        function test_other_jobs_coming_and_going_keep_a_row() {
+            strip.outputs = { "j-eval": "loss 0.3\nloss 0.2\n" }
+            const evalRow = strip.rows.itemAt(1)
+            evalRow.outputText.select(0, 4)
+            strip.jobs = [strip.jobs[1]]
+            compare(strip.rows.count, 1)
+            compare(strip.rows.itemAt(0), evalRow)
+            compare(evalRow.outputText.selectedText, "loss")
+            const started = { id: "j-new", label: "new", command: "make", startedAt: Date.now() }
+            strip.jobs = [started, strip.jobs[0]]
+            compare(strip.rows.count, 2)
+            compare(strip.rows.itemAt(1), evalRow)
+            compare(strip.rows.itemAt(0).label.text, "new")
+            compare(evalRow.outputText.selectedText, "loss")
+        }
+
         function test_stop_asks_first() {
             const train = strip.rows.itemAt(0)
             train.stopButton.clicked()

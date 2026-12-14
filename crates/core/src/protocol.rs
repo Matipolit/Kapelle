@@ -227,12 +227,16 @@ pub struct SettingsView {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
     /// `scratch`: the id of the project kept for scratch chats, made or
-    /// not; `None` only from a Kapelle that had none.
+    /// not; `None` only from a Kapelle that had none. `here`: this
+    /// computer's id, as its projects have it; `None` only from a Kapelle
+    /// that didn't say.
     Sidebar {
         projects: Vec<Project>,
         threads: Vec<ThreadView>,
         #[serde(default)]
         scratch: Option<Id>,
+        #[serde(default)]
+        here: Option<Id>,
     },
     ThreadOpened { thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage> },
     ItemAdded { item: Item },
@@ -535,6 +539,7 @@ mod tests {
                     jobs_running: 2,
                 }],
                 scratch: Some(id()),
+                here: Some(id()),
             },
             Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()] },
             Event::ItemAdded { item: item.clone() },
@@ -691,7 +696,7 @@ mod tests {
         let image: Command = serde_json::from_value(serde_json::json!({"type": "readImage", "project": project, "target": "a"})).unwrap();
         assert_eq!(image, Command::ReadImage { project, thread: None, target: "a".into() });
         let sidebar: Event = serde_json::from_value(serde_json::json!({"type": "sidebar", "projects": [], "threads": []})).unwrap();
-        assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None });
+        assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None, here: None });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addProject", "path": "/w/p"})).unwrap();
         assert_eq!(add, Command::AddProject { path: "/w/p".into(), profile: None, machine: None });
     }

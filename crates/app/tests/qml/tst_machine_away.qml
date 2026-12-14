@@ -28,6 +28,7 @@ Item {
 
         function init() {
             away.problem = ""
+            away.unknown = false
             away.since = Date.now() - 14 * 60000 - 30000
             away.jobs = 0
         }
@@ -54,8 +55,17 @@ Item {
 
         function test_reconnect() {
             compare(away.actions[0].text, "Reconnect")
+            verify(away.actions[0].visible)
             away.actions[0].trigger()
             compare(reconnect.count, 1)
+        }
+
+        // A machine not in the settings: nothing to reconnect to.
+        function test_unknown() {
+            away.problem = "This project's machine isn't in Kapelle's settings any more."
+            away.unknown = true
+            compare(away.text, "This project's machine isn't in Kapelle's settings any more.")
+            verify(!away.actions[0].visible)
         }
     }
 }
