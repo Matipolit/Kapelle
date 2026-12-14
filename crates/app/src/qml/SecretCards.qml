@@ -14,7 +14,7 @@ import kapelle
 // The focus goes where the user will type the secret, so that it never goes
 // into the composer and from there to the agent: a thread opened with asks
 // focuses its first card, and a new ask its card, unless something is being
-// typed in the composer.
+// typed in the composer or elsewhere, or a layer covers the chat.
 ColumnLayout {
     id: root
 
@@ -22,8 +22,19 @@ ColumnLayout {
     property var asks: []
     // The open thread.
     property string threadId: ""
-    // Whether a new ask may take the focus: not from a message being typed.
-    property bool mayTakeFocus: true
+    // The composer's text field.
+    property Item composer: null
+    // A layer (the settings, the reader) covers the chat.
+    property bool covered: false
+
+    // What has the focus in the window; while the window isn't in front,
+    // what had it last.
+    property Item lastFocus: null
+    readonly property Item focusNow: Window.activeFocusItem
+    onFocusNowChanged: {
+        if (focusNow && focusNow !== Window.contentItem)
+            lastFocus = focusNow
+    }
 
     // The ids of the asks shown when the focus was last seen to.
     property var seen: []
@@ -38,6 +49,22 @@ ColumnLayout {
     }
     onAsksChanged: Qt.callLater(root.placeFocus)
 
+    // Whether a new ask may take the focus: from the composer, empty, or
+    // when nothing has it; never from another field being typed in (a title
+    // being renamed, a dialog) or from a layer over the chat.
+    function mayTakeFocus() {
+        if (covered || (composer && composer.text !== ""))
+            return false
+        const at = lastFocus?.visible ? lastFocus : null
+        if (at === null || at === composer)
+            return true
+        for (let item = at; item; item = item.parent) {
+            if (item === root)
+                return true
+        }
+        return false
+    }
+
     // Focuses the first card's field, if there is a card: true then.
     function takeFocus() {
         const first = cards.count > 0 ? cards.itemAt(0) : null
@@ -51,8 +78,9 @@ ColumnLayout {
         const ids = asks.map(ask => ask.id)
         if (opened) {
             opened = false
-            takeFocus()
-        } else if (mayTakeFocus) {
+            if (!covered)
+                takeFocus()
+        } else if (mayTakeFocus()) {
             // The newest of the asks not shown before.
             let newest = -1
             ids.forEach((id, index) => {

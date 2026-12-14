@@ -246,6 +246,7 @@ Kirigami.ApplicationWindow {
         session: window.session
         layers: window.pageStack.layers
         active: window.active
+        onOpened: thread => composer.answerNotified(thread)
     }
 
     Connections {
@@ -391,6 +392,7 @@ Kirigami.ApplicationWindow {
                         session: window.session
                         drafts: window.drafts
                         imageDrafts: window.imageDrafts
+                        covered: window.pageStack.layers.depth > 1
                         onDraftChanged: (thread, text) => window.setDraft(thread, text)
                         onImageDraftChanged: (thread, images) => window.setImageDraft(thread, images)
                         onRevealRequested: item => chat.reveal(item)
