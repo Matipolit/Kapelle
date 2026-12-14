@@ -252,7 +252,10 @@ usual.
 - **The agent sees it with Screenshot**: the whole screen, or only the
   active window (the newest, usually). Before any program has opened a
   window, Screenshot says there's nothing to see yet. The screen has no
-  pointer or keyboard: the agent can look, not click.
+  pointer or keyboard: the agent can look, not click. The PC keeps each
+  picture (the newest 100, in Kapelle's data there, `screenshots/`), and
+  the call's row in the chat is named after it: click it to see what the
+  agent saw, in the reader.
 - **Show me**, on a running job's row, starts the same command again in
   the project's folder through waypipe, with its window on the laptop, for
   you to watch and use. It is a second run, not the agent's: it isn't one
@@ -383,8 +386,8 @@ the connection go; the next thing that needs the PC connects again.
   invisible screen isn't streamed to the laptop.
 - **Clicking and typing on the invisible screen.** The agent can only
   look at it.
-- **Screenshots in the chat.** The agent sees them; the chat shows the
-  Screenshot call as a row without the picture.
+- **Thumbnails in the chat.** A Screenshot's row opens its picture in the
+  reader, but shows none itself.
 
 `NOTES.md`, "Projects on another machine", has the details behind all of
 this, including what plans 3 and 4 left for later.
