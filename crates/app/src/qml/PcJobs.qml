@@ -4,9 +4,10 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // The open thread's jobs on the machine its project is on, until they end:
-// one line each, with how long it has run, its output when asked for, and
-// Stop. While the machine is disconnected each says how long it had run
-// then, and nothing can be done with it.
+// one line each, with how long it has run, its output when asked for, Show
+// me (the command again through waypipe, its window here) and Stop. While
+// the machine is disconnected each says how long it had run then, and
+// nothing can be done with it.
 ColumnLayout {
     id: root
 
@@ -16,6 +17,8 @@ ColumnLayout {
     property var outputs: ({})
     property string machine
     property bool away: false
+    // Why Show me can't start the jobs' apps here; empty when it can.
+    property string showMeMissing
     // When it was disconnected (ms since the epoch).
     property real since
     // The repeater, for the tests.
@@ -23,6 +26,7 @@ ColumnLayout {
     readonly property alias stopping: stopping
 
     signal stopRequested(string job)
+    signal showMeRequested(string job)
     signal watchRequested(string job, bool watch)
 
     // The last `count` lines of `text`, each as a terminal leaves it: what
@@ -158,6 +162,7 @@ ColumnLayout {
             readonly property string ran: root.away ? root.ranUntilAway(modelData.startedAt) : elapsed.duration
             readonly property alias label: label
             readonly property alias showButton: show
+            readonly property alias showMeButton: showMe
             readonly property alias stopButton: stop
             readonly property alias outputView: tail
             readonly property alias outputText: tailText
@@ -233,6 +238,25 @@ ColumnLayout {
                         icon.name: job.shown ? "go-up" : "go-down"
                         text: job.shown ? "Hide output" : "Show output"
                         onClicked: root.watchRequested(job.modelData.id, !job.shown)
+                    }
+
+                    // Its tooltip says what it does, or what it lacks.
+                    QQC2.ToolButton {
+                        id: showMe
+
+                        enabled: !root.away && root.showMeMissing === ""
+                        icon.name: "window-new"
+                        text: "Show me"
+                        onClicked: root.showMeRequested(job.modelData.id)
+
+                        HoverHandler {
+                            id: showMeHover
+                        }
+
+                        QQC2.ToolTip.text: root.showMeMissing !== "" ? "Show me: " + root.showMeMissing
+                            : "Show me: start this command again on " + root.machine + ", with its window here"
+                        QQC2.ToolTip.visible: !root.away && showMeHover.hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
 
                     QQC2.ToolButton {

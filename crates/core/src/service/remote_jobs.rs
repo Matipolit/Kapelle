@@ -615,6 +615,12 @@ impl Service {
         self.remote_jobs.watched.insert(job, Watch { thread, machine, sizing: Some(call), held: Vec::new() });
     }
 
+    /// The machine `thread`'s job `job` runs on, and the job, if it runs.
+    pub(super) fn running_job_info(&self, thread: Id, job: JobId) -> Option<(String, JobInfo)> {
+        let running = self.remote_jobs.running.get(&job)?;
+        (running.thread == thread && !running.ended).then(|| (running.machine.clone(), running.info.clone()))
+    }
+
     /// The machine `thread`'s job `job` runs on, if it does.
     fn running_job(&self, thread: Id, job: JobId) -> Option<String> {
         let running = self.remote_jobs.running.get(&job)?;
