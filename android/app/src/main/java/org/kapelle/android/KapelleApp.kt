@@ -90,7 +90,15 @@ class KapelleApp : Application() {
     private fun watchWork() {
         scope.launch {
             _session.flatMapLatest { s ->
-                s?.state?.map { it.anyWorking && it.link !is Link.Idle && it.link !is Link.Refused } ?: flowOf(false)
+                s?.state?.map { st ->
+                    // A host gone for long isn't waited for in the foreground.
+                    val link = st.link
+                    st.anyWorking && when (link) {
+                        is Link.Online, is Link.Connecting -> true
+                        is Link.Retrying -> System.currentTimeMillis() - link.since < KEEP_WHILE_DOWN_MS
+                        else -> false
+                    }
+                } ?: flowOf(false)
             }.distinctUntilChanged().collect { working ->
                 if (working) startKeeping() else stopService(Intent(this@KapelleApp, ConnectionService::class.java))
             }
@@ -225,5 +233,6 @@ class KapelleApp : Application() {
 
     companion object {
         const val IDLE_MS = 5 * 60_000L
+        const val KEEP_WHILE_DOWN_MS = 10 * 60_000L
     }
 }
