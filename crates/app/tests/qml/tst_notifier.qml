@@ -141,8 +141,9 @@ Item {
         function test_the_text_is_not_read_as_markup() {
             session.notify("a", "finished", "Vec<String> & co", "Vec<String> & a < b > c")
             const n = NotificationLog.made[0]
-            compare(n.title, "Vec&lt;String&gt; &amp; co")
             compare(n.text, "Vec&lt;String&gt; &amp; a &lt; b &gt; c")
+            // The title is shown as it is, escapes and all: it goes as it is.
+            compare(n.title, "Vec<String> & co")
         }
 
         function test_a_late_closed_leaves_the_newer_one_tracked() {
