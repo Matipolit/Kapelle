@@ -24,7 +24,7 @@ pub(super) struct Live {
     pub session: Option<Session>,
     /// From a message being taken until the turn it started has ended.
     pub turn_running: bool,
-    /// The last turn failed; cleared by the next message.
+    /// The last turn failed; cleared by the next message, or the agent's next turn of its own.
     pub failed: bool,
     /// The user asked for what is running to stop.
     pub stopping: bool,
@@ -642,8 +642,10 @@ impl Service {
                 session.turn_expected = None;
                 if !live.turn_running {
                     // One of its own, after background work: the thread
-                    // shows where it began.
+                    // shows where it began. How the last turn ended is no
+                    // longer the news.
                     live.turn_running = true;
+                    live.failed = false;
                     self.sidebar_dirty = true;
                     self.append_note(thread, ItemBody::TurnStart);
                 }

@@ -193,3 +193,14 @@ fn a_subagent_ending_beside_a_command_is_waited_on_for_the_agents_turn() {
     h.settle(Duration::from_millis(500));
     assert_eq!(notified(&h).len(), 1);
 }
+
+#[test]
+fn a_turn_of_the_agents_own_after_a_failure_is_not_a_failure() {
+    let h = Harness::new("notify_recovers");
+    let t = Id::new();
+    h.send(send(t, h.project(), "a"));
+    let Event::Notify { kind, body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!((kind, body.as_str()), (NotifyKind::Failed, "Stopped with an error: rate limited"));
+    let Event::Notify { kind, body, .. } = wait_notify(&h, |e| matches!(e, Event::Notify { kind, .. } if *kind != NotifyKind::Failed)) else { unreachable!() };
+    assert_eq!((kind, body.as_str()), (NotifyKind::Finished, "Recovered."));
+}
