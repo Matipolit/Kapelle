@@ -185,6 +185,26 @@ fn read_image(path: &Path, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> 
     Ok(ToolOutput { blocks: vec![Block::Image { mime, data: ByteVec::from(data) }], is_error: false, job: None, job_info: None })
 }
 
+/// An image's bytes as a block the API takes: as they are when small enough, else re-encoded
+/// smaller, as Read does with a file.
+pub(super) fn image_block(bytes: Vec<u8>) -> Result<Block, String> {
+    let not_image = || "The screenshot isn't a picture Kapelle can read.".to_owned();
+    let format = image::guess_format(&bytes).map_err(|_| not_image())?;
+    let mime = match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        _ => return Err(not_image()),
+    };
+    let (w, h) = image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions().map_err(|_| not_image())?;
+    let (mime, data) = if bytes.len() <= MAX_IMAGE_BYTES && w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE {
+        (mime.to_owned(), bytes)
+    } else {
+        let img = image::load_from_memory_with_format(&bytes, format).map_err(|_| not_image())?;
+        smaller(img, format == ImageFormat::Jpeg).ok_or_else(|| "The screenshot could not be made small enough to send.".to_owned())?
+    };
+    Ok(Block::Image { mime, data: ByteVec::from(data) })
+}
+
 /// The image encoded to fit: as a PNG (unless it was a photo), then as a JPEG, each time smaller
 /// by a quarter until one fits.
 fn smaller(img: DynamicImage, photo: bool) -> Option<(String, Vec<u8>)> {

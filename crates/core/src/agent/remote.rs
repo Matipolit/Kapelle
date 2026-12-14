@@ -47,10 +47,15 @@ fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> Stri
         }
         None => String::new(),
     };
+    // Apps with a window open on the project's invisible screen, unless the machine said it has none.
+    let screen = match status.and_then(|status| status.screen) {
+        Some(false) => " There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop.",
+        _ => " Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.",
+    };
     format!(
         "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
-(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); \
-every path they take is on that machine. This computer's folder is a stand-in; don't use it."
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); \
+every path they take is on that machine. This computer's folder is a stand-in; don't use it.{screen}"
     )
 }
 
@@ -131,7 +136,7 @@ Read them with the `kapelle` Read tool before starting.",
 /// they are asked, as Claude Code asks before its own tools reach out of its folder.
 pub fn allowed_unasked(mode: PermissionMode, tool: &str, input: &Value, dir: &str) -> bool {
     let Some(tool) = tool.strip_prefix(TOOL_PREFIX) else { return false };
-    let reads = matches!(tool, "Read" | "Glob" | "Grep" | "JobOutput" | "Jobs");
+    let reads = matches!(tool, "Read" | "Glob" | "Grep" | "JobOutput" | "Jobs" | "Screenshot");
     let allowed = match mode {
         PermissionMode::Ask => reads,
         PermissionMode::AcceptEdits => reads || matches!(tool, "Edit" | "Write"),
@@ -173,6 +178,7 @@ pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
         "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
         "JobOutput" | "JobStop" => (ToolKind::Command, field("job_id")),
         "Jobs" => (ToolKind::Command, "jobs"),
+        "Screenshot" => (ToolKind::Other, if field("window") == "active" { "active window" } else { "screen" }),
         "Read" => (ToolKind::FileRead, field("file_path")),
         "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
         "Grep" | "Glob" => (ToolKind::Search, field("pattern")),
@@ -231,13 +237,13 @@ mod tests {
     #[test]
     fn what_each_mode_allows_unasked() {
         let allowed = |mode| {
-            ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write", "Bash", "JobStop"]
+            ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Screenshot", "Edit", "Write", "Bash", "JobStop"]
                 .into_iter()
                 .filter(|tool| allowed_unasked(mode, &format!("{TOOL_PREFIX}{tool}"), &json!({ "file_path": "src/main.rs" }), DIR))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(allowed(PermissionMode::Ask), ["Read", "Glob", "Grep", "JobOutput", "Jobs"]);
-        assert_eq!(allowed(PermissionMode::AcceptEdits), ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Edit", "Write"]);
+        assert_eq!(allowed(PermissionMode::Ask), ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Screenshot"]);
+        assert_eq!(allowed(PermissionMode::AcceptEdits), ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Screenshot", "Edit", "Write"]);
         // Claude Code's own, and other servers', are the user's to answer.
         assert!(!allowed_unasked(PermissionMode::Ask, "Read", &json!({ "file_path": "a" }), DIR));
         assert!(!allowed_unasked(PermissionMode::AcceptEdits, "mcp__other__Read", &json!({ "file_path": "a" }), DIR));
