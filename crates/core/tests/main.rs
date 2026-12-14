@@ -28,6 +28,7 @@ mod service_files;
 mod service_import;
 mod service_lifetime;
 mod service_machines;
+mod service_notify;
 mod service_mcp;
 mod service_pasted;
 mod service_profiles;

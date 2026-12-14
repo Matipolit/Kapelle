@@ -1375,6 +1375,7 @@ impl Ui {
                 }
             }
             Event::JobOutput { .. } => {}
+            Event::Notify { .. } => {}
             Event::Usage { usage } => {
                 let mut session = self.session.borrow_mut();
                 session.usage = serde_json::to_value(&usage).unwrap_or_default();

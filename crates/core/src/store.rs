@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Id, Item, Project, ProviderInfo, QueuedMessage, Thread};
+use crate::model::{Id, Item, ItemBody, Project, ProviderInfo, QueuedMessage, Thread};
 
 /// What `PRAGMA user_version` says of a database this code wrote.
 const SCHEMA_VERSION: i64 = 1;
@@ -191,6 +191,27 @@ impl Store {
     /// In the order they were appended.
     pub fn items(&self, thread: Id) -> StoreResult<Vec<Item>> {
         self.bodies("SELECT body FROM items WHERE thread = ?1 ORDER BY position", [thread.to_string()])
+    }
+
+    /// The text of the thread's latest assistant message, among its last items.
+    pub fn last_reply(&self, thread: Id) -> StoreResult<Option<String>> {
+        Ok(self.latest(thread)?.into_iter().find_map(|item| match item.body {
+            ItemBody::AssistantMessage { text, .. } => Some(text),
+            _ => None,
+        }))
+    }
+
+    /// The message of the thread's latest error, among its last items.
+    pub fn last_error(&self, thread: Id) -> StoreResult<Option<String>> {
+        Ok(self.latest(thread)?.into_iter().find_map(|item| match item.body {
+            ItemBody::Error { message } => Some(message),
+            _ => None,
+        }))
+    }
+
+    /// The last items of a thread, newest first: as far back as anything looks for the last of a kind.
+    fn latest(&self, thread: Id) -> StoreResult<Vec<Item>> {
+        self.bodies("SELECT body FROM items WHERE thread = ?1 ORDER BY position DESC LIMIT 200", [thread.to_string()])
     }
 
     /// Puts the item at the end of its thread.
