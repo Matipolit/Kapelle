@@ -3,6 +3,15 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.10 — 2026-12-14
+
+- Notifications: a chat that starts waiting for you, or whose agent ends
+  its turn, says so on the desktop, unless you're looking at it. A click
+  opens it (in its profile); answering or opening it takes the
+  notification away. Plasma's settings turn "Waiting for you" and "Turn
+  finished" on or off apiece. A development build needs
+  `data/kapelle.notifyrc` in `~/.local/share/knotifications6/`.
+
 ## 0.7.9 — 2026-12-14
 
 - In projects on another machine, Antigravity is kept off this computer
