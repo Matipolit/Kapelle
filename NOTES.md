@@ -1569,7 +1569,9 @@ live test.
 - **The private session's settings are its own.** Run with the user's
   `XDG_CONFIG_HOME`, a virtual KWin and what its bus starts rewrote this
   laptop's desktop settings during the spike and the first live runs
-  (2026-12-15 00:16 to 00:46): `~/.config/kwinoutputconfig.json` gained a
+  (2026-12-15 00:16 to 00:46, and once more at 00:51 by a throwaway
+  measuring script whose private folders were misspelt):
+  `~/.config/kwinoutputconfig.json` gained a
   `Virtual-0` output and setups, and `kglobalshortcutsrc`, `kwinrc`,
   `spectaclerc`, `gtkrc`, `gtkrc-2.0`, `Trolltech.conf` and
   `~/.local/state/kwinstaterc` were written (their sections looked intact;
