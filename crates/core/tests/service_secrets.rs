@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, eventually};
-use kapelle_core::model::Id;
+use kapelle_core::model::{Id, ThreadState};
 use kapelle_core::protocol::{Command, Event, NotifyKind, SecretAsk};
 use kapelle_core::secrets::Secret;
 use serde_json::{Value, json};
@@ -204,9 +204,9 @@ fn a_stopped_turn_or_a_deleted_thread_takes_the_card_away() {
     let ask = asked(&h, deleted, "API token");
     h.send(Command::DeleteThread { thread: deleted });
     asks(&h, deleted, <[SecretAsk]>::is_empty);
-    if let Some(response) = client.try_read() {
-        assert_eq!((&response["id"], &response["result"]["isError"]), (&json!(2), &json!(true)), "{response}");
-    }
+    // The connection outlives the thread: the call is answered, not left hanging.
+    let (text, error) = answer(&mut client, 2);
+    assert!(error && text.contains("deleted"), "{text}");
     // Given after all, too late: nothing is written.
     h.send(Command::GiveSecret { thread: deleted, ask: ask.id, value: Secret("late".into()) });
     h.settle(Duration::from_millis(200));
@@ -239,9 +239,31 @@ fn settling_deleting_and_quitting_remove_the_files() {
     assert!(quitting.elapsed() < Duration::from_secs(3), "{:?}", quitting.elapsed());
     assert!(!three.exists());
     assert_eq!(files(&h), Vec::<PathBuf>::new());
+    // The call is answered that Kapelle quits, unless the connection's task ended with the
+    // service's runtime before it wrote that: then the connection is closed. Either way it doesn't
+    // hang, which `try_read` would fail on (it gives up after 10 s).
     if let Some(response) = client.try_read() {
         assert_eq!((&response["id"], &response["result"]["isError"]), (&json!(2), &json!(true)), "{response}");
     }
+}
+
+#[test]
+fn a_thread_that_settles_by_itself_loses_its_files() {
+    let h = Harness::new("turn");
+    let (first, second) = (idle_thread_in(&h, h.project()), idle_thread_in(&h, h.project()));
+    let given = |thread: Id, label: &str| {
+        let mut client = connect(&h, thread);
+        request(&mut client, 2, label);
+        give(&h, &mut client, thread, 2, label, "s3cret")
+    };
+    let (one, two) = (given(first, "one"), given(second, "two"));
+    // Eight days later both have settled by themselves; the next thing that happens shows it.
+    h.clock.advance(Duration::from_secs(8 * 86_400));
+    h.send(Command::CloseThread);
+    h.wait_thread(first, |view| view.state == ThreadState::Settled);
+    h.wait_thread(second, |view| view.state == ThreadState::Settled);
+    eventually("the settled threads' files are deleted", || !one.exists() && !two.exists());
+    assert_eq!(files(&h), Vec::<PathBuf>::new());
 }
 
 #[test]

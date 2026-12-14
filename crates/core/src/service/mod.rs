@@ -432,6 +432,8 @@ impl Service {
                 self.follow_task_strips();
             }
             if std::mem::take(&mut self.sidebar_dirty) {
+                // A thread that settles by itself has the sidebar sent: then its secrets go.
+                self.forget_settled_secret_files();
                 self.emit_sidebar();
             }
         }
