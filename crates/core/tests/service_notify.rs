@@ -152,3 +152,44 @@ fn a_pc_project_whose_link_drops_mid_turn_is_not_finished() {
     assert_eq!((thread, kind), (t, NotifyKind::Finished));
     assert!(!h.sidebar().1.iter().find(|v| v.thread.id == t).unwrap().turn_running);
 }
+
+#[test]
+fn a_turn_that_leaves_a_command_running_is_finished() {
+    let h = Harness::new("notify_command");
+    let t = Id::new();
+    h.send(send(t, h.project(), "start the server"));
+    let Event::Notify { thread, kind, body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!((thread, kind, body.as_str()), (t, NotifyKind::Finished, "The server runs."));
+    // The thread works on while the command runs, but the agent's turn is over.
+    assert_eq!(h.sidebar().1.iter().find(|v| v.thread.id == t).unwrap().state, ThreadState::Working);
+    // The command ending, with no turn after it, is told of no more.
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    h.settle(Duration::from_millis(500));
+    assert_eq!(notified(&h).len(), 1);
+}
+
+#[test]
+fn a_turn_whose_subagent_works_on_is_finished_only_after_the_agents_own_turn() {
+    let h = Harness::new("background");
+    let t = Id::new();
+    h.send(send(t, h.project(), "use a subagent"));
+    h.wait_thread(t, |v| v.state == ThreadState::Working);
+    // The first turn ends 600 ms before the subagent does.
+    h.settle(Duration::from_millis(450));
+    assert_eq!(notified(&h), []);
+    let Event::Notify { thread, kind, body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!((thread, kind, body.as_str()), (t, NotifyKind::Finished, "The subagent's output was `from-subagent`."));
+    h.settle(Duration::from_millis(500));
+    assert_eq!(notified(&h).len(), 1);
+}
+
+#[test]
+fn a_subagent_ending_beside_a_command_is_waited_on_for_the_agents_turn() {
+    let h = Harness::new("notify_mixed");
+    let t = Id::new();
+    h.send(send(t, h.project(), "look around and start the server"));
+    let Event::Notify { kind, body, .. } = wait_notify(&h, |_| true) else { unreachable!() };
+    assert_eq!((kind, body.as_str()), (NotifyKind::Finished, "The subagent found it."));
+    h.settle(Duration::from_millis(500));
+    assert_eq!(notified(&h).len(), 1);
+}

@@ -23,7 +23,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::{Adapter, AgentError, AgentEvent};
 use crate::config::{Config, Paths};
 use crate::model::{
-    BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, ThreadState, Ts, next_project_color, thread_state,
+    BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
 };
 use crate::files;
 use crate::mcp;
@@ -1032,7 +1032,7 @@ impl Service {
         let mut notices = Vec::new();
         for view in threads.iter().filter(|view| view.thread.task.is_none()) {
             let id = view.thread.id;
-            let now = notify::Seen { working: view.state == ThreadState::Working, needs_user: view.needs_user, failed: view.failed };
+            let now = notify::Seen { working: self.in_turn(id), needs_user: view.needs_user, failed: view.failed };
             let kind = notify::transition(seen.get(&id), &now);
             seen.insert(id, now);
             let Some(kind) = kind else { continue };
@@ -1052,6 +1052,15 @@ impl Service {
             notices.push(Event::Notify { thread: id, kind, title: notify::title(&view.thread, project), body });
         }
         notices
+    }
+
+    /// Whether `thread`'s agent is in a turn the user waits for the end of (`Live::in_turn`), or
+    /// one of its tasks is: what they find comes back to it in a turn of its own.
+    fn in_turn(&self, thread: Id) -> bool {
+        self.live.get(&thread).is_some_and(Live::in_turn)
+            || self.threads.values().any(|known| {
+                known.task.as_ref().is_some_and(|link| link.parent == thread) && self.live.get(&known.id).is_some_and(Live::in_turn)
+            })
     }
 
     /// A database call's result; a failure is told and logged, and `None`.
