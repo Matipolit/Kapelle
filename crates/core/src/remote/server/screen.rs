@@ -229,7 +229,7 @@ impl Screen {
             fds.push(x.abstract_socket.as_fd().try_clone_to_owned()?);
         }
         // SAFETY: each AsyncFd owns its copy, which stays open and the same until it is dropped.
-        let watched = fds.into_iter().map(|fd| unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }).collect::<io::Result<Vec<AsyncFd<OwnedFd>>>>()?;
+        let watched = fds.into_iter().map(|fd| unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.map_err(io::Error::from)).collect::<io::Result<Vec<AsyncFd<OwnedFd>>>>()?;
         Ok(async move {
             std::future::poll_fn(|cx| {
                 // Readiness isn't cleared: the connection is KWin's to take.
@@ -311,6 +311,13 @@ impl Screen {
         }
         let child = command.spawn().map_err(|err| io::Error::new(err.kind(), format!("Couldn't start {program}: {err}")))?;
         self.session = child.id().and_then(|pid| i32::try_from(pid).ok());
+        // For a later service, should this one die without stopping it.
+        if let Some(pid) = self.session
+            && let Some(start) = super::jobs::start_time(pid)
+            && let Err(err) = std::fs::write(self.session_file(), format!("{pid} {start}\n"))
+        {
+            log::warn!("remote: couldn't note the invisible screen's session: {err}");
+        }
         log::info!("remote: the invisible screen {} started (session {:?})", self.name, self.session);
         Ok(child)
     }
@@ -318,19 +325,37 @@ impl Screen {
     /// KWin's session leader ended (it crashed, or was stopped): what is left of its session is
     /// the returned session's, to kill off the service's task. The sockets stay, for the next start.
     pub fn ended(&mut self) -> Option<i32> {
+        let _ = std::fs::remove_file(self.session_file());
         self.session.take()
+    }
+
+    fn session_file(&self) -> PathBuf {
+        self.bus_file.with_extension("session")
+    }
+
+    /// Turns away the apps waiting on the screen's sockets, when KWin couldn't start: their
+    /// connections close, rather than wait for ever.
+    pub fn refuse_waiting(&self) {
+        let mut listeners = vec![&self.wayland];
+        if let Some(x) = &self.x {
+            listeners.extend([&x.socket, &x.abstract_socket]);
+        }
+        for listener in listeners {
+            if listener.set_nonblocking(true).is_ok() {
+                while listener.accept().is_ok() {}
+                let _ = listener.set_nonblocking(false);
+            }
+        }
     }
 
     /// The private bus's address, once KWin's session has written it.
     pub fn bus(&self) -> Option<String> {
-        std::fs::read_to_string(&self.bus_file).ok().filter(|bus| !bus.is_empty())
+        read_bus(&self.bus_file)
     }
 
-    /// What spectacle needs to shoot this screen: its bus and display, the desktop's removed.
-    pub fn shot_env(&self) -> Option<ShotEnv> {
-        let bus = self.bus()?;
-        let set = vec![("DBUS_SESSION_BUS_ADDRESS".to_owned(), bus), ("WAYLAND_DISPLAY".into(), self.name.clone()), ("QT_QPA_PLATFORM".into(), "wayland".into())];
-        Some(ShotEnv { set, remove: DESKTOP_VARS.to_vec() })
+    /// Where a screenshot of this screen finds what it needs, once KWin is up.
+    pub fn shot_source(&self) -> ShotSource {
+        ShotSource { bus_file: self.bus_file.clone(), name: self.name.clone() }
     }
 
     /// The last lines of KWin's log, for saying why it didn't start.
@@ -348,7 +373,7 @@ impl Drop for Screen {
         if let Some(session) = self.session.take() {
             kill_session(session);
         }
-        for path in [&self.wayland_path, &self.bus_file, &self.wayland_lock.0] {
+        for path in [&self.wayland_path, &self.bus_file, &self.session_file(), &self.wayland_lock.0] {
             let _ = std::fs::remove_file(path);
         }
         if let Some(x) = &self.x {
@@ -356,6 +381,58 @@ impl Drop for Screen {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+fn read_bus(file: &Path) -> Option<String> {
+    std::fs::read_to_string(file).ok().filter(|bus| !bus.is_empty())
+}
+
+/// A running screen's bus and display, for a screenshot taken off the service's task.
+#[derive(Clone, Debug)]
+pub struct ShotSource {
+    bus_file: PathBuf,
+    name: String,
+}
+
+impl ShotSource {
+    /// What spectacle needs to shoot the screen, its bus and display with the desktop's removed;
+    /// waits up to `wait` for KWin's session to write its bus's address. Blocks.
+    pub fn env(&self, wait: Duration) -> Option<ShotEnv> {
+        let deadline = Instant::now() + wait;
+        let bus = loop {
+            match read_bus(&self.bus_file) {
+                Some(bus) => break bus,
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                None => return None,
+            }
+        };
+        let set = vec![("DBUS_SESSION_BUS_ADDRESS".to_owned(), bus), ("WAYLAND_DISPLAY".into(), self.name.clone()), ("QT_QPA_PLATFORM".into(), "wayland".into())];
+        Some(ShotEnv { set, remove: DESKTOP_VARS.to_vec() })
+    }
+}
+
+/// Kills the screens' sessions a service that died left running: each noted in a `.session` file
+/// in `config.files` whose socket's lock no service holds, if its leader is still the process
+/// noted (by its start time). Blocks while they end.
+pub fn sweep_stale(config: &ScreenConfig) {
+    let Ok(entries) = std::fs::read_dir(&config.files) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".session")) else { continue };
+        let lock = config.runtime_dir.join(format!("{name}.lock"));
+        // A live service's screen: its lock is held.
+        let Some(_held) = lock_file(&lock) else { continue };
+        let noted = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut fields = noted.split_whitespace().map(str::parse::<u64>);
+        if let (Some(Ok(pid)), Some(Ok(start))) = (fields.next(), fields.next())
+            && let Ok(pid) = i32::try_from(pid)
+            && super::jobs::start_time(pid) == Some(start)
+        {
+            log::info!("remote: the invisible screen {name} was left running by a service that ended; it is stopped");
+            kill_session(pid);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -613,6 +690,8 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
     use super::*;
 
     fn config(dir: &Path) -> ScreenConfig {
@@ -740,6 +819,37 @@ mod tests {
         assert_eq!(quote("/run/user/1000/kapelle/screens/a.bus"), "/run/user/1000/kapelle/screens/a.bus");
         assert_eq!(quote("/home/me/my files/it's"), "'/home/me/my files/it'\\''s'");
         assert_eq!(quote(""), "''");
+    }
+
+    #[test]
+    fn a_session_a_dead_service_left_is_killed_and_a_live_ones_left() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        std::fs::create_dir_all(&config.files).unwrap();
+        let start = |name: &str| {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("300");
+            // SAFETY: setsid alone between fork and exec.
+            unsafe {
+                command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+            }
+            let child = command.spawn().unwrap();
+            let pid = child.id() as i32;
+            let start = super::super::jobs::start_time(pid).unwrap();
+            std::fs::write(config.files.join(format!("{name}.session")), format!("{pid} {start}\n")).unwrap();
+            child
+        };
+        let mut left = start("kapelle-screen-1");
+        let mut live = start("kapelle-screen-2");
+        // Screen 2's service still runs: it holds its lock.
+        let _held = lock_file(&config.runtime_dir.join("kapelle-screen-2.lock")).unwrap();
+        sweep_stale(&config);
+        assert!(left.wait().unwrap().signal().is_some());
+        assert!(!config.files.join("kapelle-screen-1.session").exists());
+        assert!(live.try_wait().unwrap().is_none());
+        let _ = live.kill();
+        let _ = live.wait();
     }
 
     /// A stand-in KWin: it says whether it was started with its socket open, leaves a process

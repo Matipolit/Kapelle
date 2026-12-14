@@ -11,6 +11,10 @@
 //!
 //! The secrets a laptop puts here are written to private files in the runtime folder, kept by
 //! thread, and deleted when the laptop drops the thread's, and all of them when the service ends.
+//!
+//! Each project folder has an invisible screen (`screen`), made at its first Bash call: from then on
+//! its Bash jobs have `WAYLAND_DISPLAY` and `DISPLAY` for it. Its KWin starts when an app first
+//! connects, and is stopped (its whole session) when the service ends.
 
 pub mod jobs;
 pub mod screen;
@@ -49,6 +53,7 @@ use crate::service::{Clock, SystemClock};
 use crate::tools::bash::{self, JobCall};
 use crate::tools::{ReadRecords, ToolContext, context, run_file_tool};
 use jobs::{JobOutput, Jobs, Script};
+use screen::{Screen, ScreenConfig, ShotEnv, Support};
 use store::{CallRecord, JobStore};
 
 /// The answer to a call whose job was running when the service stopped.
@@ -99,12 +104,21 @@ pub struct ServerConfig {
     /// Where the secrets a laptop puts here are written: `secrets::dir_for(&paths)`, in the
     /// service's own runtime folder. `None`: nowhere, and a secret put here is refused.
     pub secrets: Option<PathBuf>,
+    /// What this machine has for an invisible screen, as the status says.
+    pub screen_support: Support,
+    /// Where projects' invisible screens go and what runs them; `None`: there are none, and apps
+    /// open where the service's own environment says (the desktop, if one is logged in).
+    pub screens: Option<ScreenConfig>,
+    /// What takes screenshots.
+    pub spectacle: String,
 }
 
 impl ServerConfig {
     /// Quits after 30 idle minutes; keeps 7 days and 1 GiB of logs; waits 30 s for a hello.
     pub fn new(paths: Paths, machine: Id) -> ServerConfig {
         let secrets = secrets::dir_for(&paths);
+        let screen_support = Support::probe();
+        let screens = screen_support.usable().then(|| ScreenConfig::new(paths.runtime_dir.join("screens"), screen_support.xwayland)).flatten();
         ServerConfig {
             paths,
             machine,
@@ -119,6 +133,9 @@ impl ServerConfig {
             hello_wait: Duration::from_secs(30),
             home: None,
             secrets,
+            screen_support,
+            screens,
+            spectacle: "spectacle".into(),
         }
     }
 }
@@ -166,6 +183,9 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let gpus = find_gpus(config.find_gpus.clone());
     let waypipe = (config.has_waypipe)();
     jobs.adopt_on_start();
+    if let Some(screens) = &config.screens {
+        screen::sweep_stale(screens);
+    }
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
     }
@@ -200,6 +220,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         sweep_at: None,
         accept_paused_until: None,
         secret_files: HashMap::new(),
+        screens: HashMap::new(),
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
@@ -261,6 +282,17 @@ enum Event {
     OutputTimeout { job: JobId, call: CallId },
     /// The end of the time a job moved to the background may run there.
     BackgroundLimit { job: JobId },
+    /// An app connected to the invisible screen of the project in `dir` while its KWin wasn't running.
+    ScreenWanted { dir: String },
+    /// The KWin of the invisible screen of the project in `dir` ended.
+    ScreenEnded { dir: String },
+}
+
+/// A project's invisible screen, with what waits for an app to want it or for its KWin to end.
+struct ScreenSlot {
+    waiting: Option<AbortOnDrop>,
+    running: Option<AbortOnDrop>,
+    screen: Screen,
 }
 
 /// How far a session has read a job's output.
@@ -347,6 +379,8 @@ struct Server {
     accept_paused_until: Option<Instant>,
     /// The files of the secrets put here, by the thread they were given to.
     secret_files: HashMap<Id, Vec<PathBuf>>,
+    /// Each project folder's invisible screen, from its first Bash call or screenshot on.
+    screens: HashMap<String, ScreenSlot>,
 }
 
 impl Server {
@@ -426,6 +460,8 @@ impl Server {
                     self.jobs.stop(job);
                 }
             }
+            Event::ScreenWanted { dir } => self.start_screen(&dir),
+            Event::ScreenEnded { dir } => self.screen_ended(&dir),
             Event::OutputTimeout { job, call } => {
                 let Some(waits) = self.output_waits.get_mut(&job) else { return };
                 let Some(at) = waits.iter().position(|wait| wait.call == call) else { return };
@@ -518,7 +554,7 @@ impl Server {
         let outcome = match request {
             Request::Ping => Outcome::Done(Reply::Pong),
             // At once, with the GPUs found so far.
-            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default(), self.waypipe))),
+            Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default(), self.waypipe, &self.config.screen_support))),
             Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
@@ -541,12 +577,12 @@ impl Server {
             }
             Request::Tool { session, dir, name, input } => return self.tool(call, session, dir, &name, &input),
             Request::ProjectContext { dir } => {
-                let (kapelle, gpus, waypipe) = (self.config.kapelle.clone(), self.gpus.clone(), self.waypipe);
+                let (kapelle, gpus, waypipe, support) = (self.config.kapelle.clone(), self.gpus.clone(), self.waypipe, self.config.screen_support.clone());
                 return self.off_task(call, move || {
                     let files = context::instructions(Path::new(&dir));
                     // The agent's prompt says which GPUs there are: it waits for them to be found
                     // (seconds at most, once per service), on this thread, not the service's task.
-                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait(), waypipe) }), None)
+                    (Outcome::Done(Reply::ProjectContext { files, status: machine_status(&kapelle, gpus.wait(), waypipe, &support) }), None)
                 });
             }
             Request::ListDir { path } => {
@@ -759,6 +795,9 @@ impl Server {
         if name == "Bash" {
             return self.start_bash(call, session, dir, &input);
         }
+        if name == "Screenshot" {
+            return self.screenshot(call, &dir, &input);
+        }
         if let Some(job_call) = bash::job_call(name, &input) {
             return match job_call {
                 Ok(job_call) => self.job_tool(call, session, &dir, job_call),
@@ -810,7 +849,8 @@ impl Server {
         } else {
             bash::wrap(&bash.command, &cwd_file, &self.job_cwd_file(id), &dir)
         };
-        let script = Script { id, command: &bash.command, runs: &runs };
+        let (env, unset) = self.screen(&dir).map(Screen::job_env).unwrap_or_default();
+        let script = Script { id, command: &bash.command, runs: &runs, env: &env, unset: &unset };
         let info = match self.jobs.start_script(&dir, script, &bash.label, Some(session), !bash.background, Some(call)) {
             Ok(info) => info,
             Err(message) => return self.deliver(call, failed(message)),
@@ -821,6 +861,120 @@ impl Server {
         } else {
             self.wait_for_bash(call, session, info.id, bash.timeout);
         }
+    }
+
+    /// The invisible screen of the project in `dir`, made (its sockets bound) if it has none; `None`
+    /// if this machine has none, or it couldn't be made.
+    fn screen(&mut self, dir: &str) -> Option<&Screen> {
+        let config = self.config.screens.as_ref()?;
+        if !self.screens.contains_key(dir) {
+            let screen = Screen::open(config).inspect_err(|err| log::warn!("remote: couldn't make an invisible screen for {dir}: {err}")).ok()?;
+            log::info!("remote: the invisible screen of {dir} is {} ({})", screen.name(), screen.display().unwrap_or_else(|| "no X display".into()));
+            self.screens.insert(dir.to_owned(), ScreenSlot { waiting: None, running: None, screen });
+            self.wait_for_app(dir);
+        }
+        self.screens.get(dir).map(|slot| &slot.screen)
+    }
+
+    /// Watches the screen of `dir` for an app connecting while its KWin isn't running.
+    fn wait_for_app(&mut self, dir: &str) {
+        let events = self.events.clone();
+        let Some(slot) = self.screens.get_mut(dir) else { return };
+        match slot.screen.wanted() {
+            Ok(wanted) => {
+                let dir = dir.to_owned();
+                slot.waiting = Some(AbortOnDrop(spawn_local(async move {
+                    wanted.await;
+                    let _ = events.send(Event::ScreenWanted { dir });
+                })));
+            }
+            Err(err) => log::warn!("remote: can't watch the invisible screen of {dir}, so nothing will start it: {err}"),
+        }
+    }
+
+    /// An app wants the screen of `dir`: its KWin starts and takes the app's connection. If it
+    /// can't start, the apps waiting are turned away.
+    fn start_screen(&mut self, dir: &str) {
+        let (Some(config), Some(slot)) = (self.config.screens.as_ref(), self.screens.get_mut(dir)) else { return };
+        slot.waiting = None;
+        match slot.screen.start(config) {
+            Ok(mut child) => {
+                let (events, dir) = (self.events.clone(), dir.to_owned());
+                slot.running = Some(AbortOnDrop(spawn_local(async move {
+                    let _ = child.wait().await;
+                    let _ = events.send(Event::ScreenEnded { dir });
+                })));
+            }
+            Err(err) => {
+                log::error!("remote: the invisible screen of {dir} couldn't start: {err}");
+                slot.screen.refuse_waiting();
+                self.wait_for_app(dir);
+            }
+        }
+    }
+
+    /// The KWin of the screen of `dir` ended: what is left of its session is killed, and the next
+    /// app to connect starts it again.
+    fn screen_ended(&mut self, dir: &str) {
+        let Some(slot) = self.screens.get_mut(dir) else { return };
+        slot.running = None;
+        log::warn!("remote: the invisible screen {} of {dir} ended; its log ends:\n{}", slot.screen.name(), slot.screen.log_tail());
+        if let Some(session) = slot.screen.ended() {
+            tokio::task::spawn_blocking(move || screen::kill_session(session));
+        }
+        self.wait_for_app(dir);
+    }
+
+    /// A Screenshot call: a picture of the invisible screen of the project in `dir`, taken off the
+    /// task; with no screen on this machine, of its desktop.
+    fn screenshot(&mut self, call: CallId, dir: &str, input: &serde_json::Value) {
+        use crate::tools::screenshot as answer;
+        let done = |out: ToolOutput| Outcome::Done(Reply::Tool(out));
+        let shot = match answer::parse(input) {
+            Ok(shot) => shot,
+            Err(out) => return self.deliver(call, done(out)),
+        };
+        let (spectacle, out) = (self.config.spectacle.clone(), self.config.paths.runtime_dir.join("screens").join(format!("shot-{}.png", Id::new())));
+        let (env, what) = match self.config.screens.clone() {
+            Some(config) => {
+                let Some(screen) = self.screen(dir) else {
+                    return self.deliver(call, done(ToolOutput::error("Kapelle couldn't make an invisible screen for this project on the PC; its service's log says why.")));
+                };
+                let (name, display) = (screen.name().to_owned(), screen.display());
+                if !screen.is_running() {
+                    return self.deliver(call, done(answer::nothing_yet(&name, display.as_deref())));
+                }
+                (Some(screen.shot_source()), answer::of_screen(&name, display.as_deref(), config.width, config.height))
+            }
+            None => {
+                let missing = self.config.screen_support.missing();
+                let desktop = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()));
+                if !desktop {
+                    return self.deliver(call, done(answer::no_screen(&missing)));
+                }
+                (None, answer::of_desktop(&missing))
+            }
+        };
+        self.off_task(call, move || {
+            let env = match env {
+                // KWin may have only just started.
+                Some(source) => match source.env(Duration::from_secs(10)) {
+                    Some(env) => env,
+                    None => return (done(ToolOutput::error("The invisible screen is still starting; try again in a moment.")), None),
+                },
+                None => ShotEnv::desktop(),
+            };
+            if let Some(folder) = out.parent()
+                && let Err(err) = ensure_private_dir(folder)
+            {
+                return (done(ToolOutput::error(format!("Couldn't make {}: {err}", folder.display()))), None);
+            }
+            let out = match screen::screenshot(&spectacle, &env, shot, &out) {
+                Ok(png) => answer::taken(png, shot, &what),
+                Err(message) => ToolOutput::error(message),
+            };
+            (done(out), None)
+        });
     }
 
     fn wait_for_bash(&mut self, call: CallId, session: Id, job: JobId, timeout: Duration) {
@@ -1117,11 +1271,11 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn machine_status(kapelle: &str, gpus: &[String], waypipe: bool) -> MachineStatus {
+fn machine_status(kapelle: &str, gpus: &[String], waypipe: bool, screen: &Support) -> MachineStatus {
     let os = std::fs::read_to_string("/etc/os-release").ok().and_then(|text| pretty_name(&text)).unwrap_or_else(|| "Linux".to_owned());
     let cpus = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
     let lingering = std::env::var_os("USER").is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists());
-    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec(), waypipe: Some(waypipe) }
+    MachineStatus { kapelle: kapelle.to_owned(), os, cpus, lingering, gpus: gpus.to_vec(), waypipe: Some(waypipe), screen: Some(screen.usable()), screen_missing: screen.missing() }
 }
 
 /// Runs `find` on a thread of its own; what it finds goes into the cell returned, empty if it can't run.

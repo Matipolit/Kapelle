@@ -1241,6 +1241,8 @@ mod tests {
         assert_eq!(ours("JobOutput", json!({"job_id": "j-7"})), (ToolKind::Command, "j-7".into()));
         assert_eq!(ours("JobStop", json!({"job_id": "j-8"})), (ToolKind::Command, "j-8".into()));
         assert_eq!(ours("Jobs", json!({})), (ToolKind::Command, "jobs".into()));
+        assert_eq!(ours("Screenshot", json!({})), (ToolKind::Other, "screen".into()));
+        assert_eq!(ours("Screenshot", json!({"window": "active"})), (ToolKind::Other, "active window".into()));
         // Another server's tools aren't ours.
         assert_eq!(describe_tool("mcp__other__Read", &json!({"file_path": "/x"})), (ToolKind::Other, "mcp__other__Read".into()));
 
