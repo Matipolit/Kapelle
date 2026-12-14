@@ -11,6 +11,7 @@ use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
 use super::secrets::SecretWait;
 use super::{Internal, Service, handover};
+use crate::access::host::ClientId;
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, Bridge, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
     AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
@@ -456,7 +457,7 @@ impl Service {
                 return Err(start_failed(&self.threads[&thread].provider, &err));
             }
         };
-        if self.open == Some(thread) {
+        if self.sink.is_open(thread) {
             self.emit(Event::ItemAdded { item });
         }
         let live = self.live.entry(thread).or_default();
@@ -615,7 +616,7 @@ impl Service {
 
     /// Something from a thread's agent.
     pub(super) fn agent_event(&mut self, thread: Id, epoch: u64, event: AgentEvent) {
-        let is_open = self.open == Some(thread);
+        let is_open = self.sink.is_open(thread);
         let now = self.clock.now();
         let Some(live) = self.live.get_mut(&thread) else { return };
         // From a process this thread no longer uses.
@@ -687,7 +688,7 @@ impl Service {
                 // appended is always the whole of what streamed.
                 for (id, delta) in std::mem::take(&mut session.pending) {
                     if id == item.id {
-                        (self.sink)(Event::TextAppended { thread, item: id, delta });
+                        self.sink.emit(Event::TextAppended { thread, item: id, delta });
                     } else {
                         session.pending.push((id, delta));
                     }
@@ -700,7 +701,7 @@ impl Service {
                 self.link_task_item(thread, item.id, &item.body);
                 self.task_tool_used(thread, &item.body);
                 if is_open {
-                    (self.sink)(Event::ItemChanged { item });
+                    self.sink.emit(Event::ItemChanged { item });
                 }
                 self.check(stored);
             }
@@ -741,7 +742,7 @@ impl Service {
 
     /// An item `thread`'s session started, by its key there, under the item keyed `parent`.
     pub(super) fn add_item(&mut self, thread: Id, key: String, parent: Option<String>, body: ItemBody) {
-        let is_open = self.open == Some(thread);
+        let is_open = self.sink.is_open(thread);
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let item = Item {
@@ -764,7 +765,7 @@ impl Service {
         self.link_task_item(thread, item.id, &item.body);
         self.task_tool_used(thread, &item.body);
         if is_open {
-            (self.sink)(Event::ItemAdded { item });
+            self.sink.emit(Event::ItemAdded { item });
         }
         self.check(stored);
     }
@@ -819,7 +820,7 @@ impl Service {
     /// Brings those of a thread's unfinished items to rest that `which` picks. A call held for the
     /// user's answer to an approval brought to rest is refused with `why`.
     pub(super) fn settle_matching(&mut self, thread: Id, completed: bool, which: impl Fn(&Item) -> bool, why: &str) {
-        let is_open = self.open == Some(thread);
+        let is_open = self.sink.is_open(thread);
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let mut settled = Vec::new();
@@ -843,7 +844,7 @@ impl Service {
             }
             let stored = self.store.update_item(&item);
             if is_open {
-                (self.sink)(Event::ItemChanged { item });
+                self.sink.emit(Event::ItemChanged { item });
             }
             if let Err(err) = stored {
                 log::error!("{err}");
@@ -878,7 +879,7 @@ impl Service {
     /// Answers a waiting item: `resolve` marks it answered and says what
     /// to tell the agent, or `None` if the item isn't waiting for this.
     fn answer(&mut self, thread: Id, item: Id, resolve: impl FnOnce(&mut ItemBody) -> Option<(String, Answer)>) {
-        let is_open = self.open == Some(thread);
+        let is_open = self.sink.is_open(thread);
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let Some(waiting) = session.active.get_mut(&item) else { return };
@@ -894,7 +895,7 @@ impl Service {
         }
         let stored = self.store.update_item(&answered);
         if is_open {
-            (self.sink)(Event::ItemChanged { item: answered });
+            self.sink.emit(Event::ItemChanged { item: answered });
         }
         self.check(stored);
         self.sidebar_dirty = true;
@@ -953,15 +954,18 @@ impl Service {
         let item = Item { id: Id::new(), thread, parent: None, created_at: now, updated_at: now, body };
         let stored = self.store.append_item(&item);
         self.check(stored);
-        if self.open == Some(thread) {
+        if self.sink.is_open(thread) {
             self.emit(Event::ItemAdded { item });
         }
     }
 
-    /// The window shows this thread now: here is all of it.
-    pub(super) fn open_thread(&mut self, thread: Id) {
-        self.open = Some(thread);
-        self.thread_shown(self.open);
+    /// `client` shows this thread now: here is all of it.
+    pub(super) fn open_thread(&mut self, client: ClientId, thread: Id) {
+        // Text gathered for others showing it goes to them first: what this client gets is
+        // whole, and theirs isn't cut.
+        self.flush();
+        self.sink.view(client, Some(thread));
+        self.thread_shown();
         let mut items = self.check(self.store.items(thread)).unwrap_or_default();
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
             // What is still changing is newer in memory.
@@ -1000,7 +1004,7 @@ impl Service {
             items.push(notice);
         }
         let queue = self.check(self.store.queue(thread)).unwrap_or_default();
-        self.emit(Event::ThreadOpened { thread, items, queue });
+        self.sink.emit_to(client, Event::ThreadOpened { thread, items, queue });
         self.emit_background(thread);
         self.emit_secrets(thread);
     }
@@ -1013,20 +1017,27 @@ impl Service {
         self.emit(Event::Background { thread, tasks });
     }
 
-    pub(super) fn close_thread(&mut self) {
-        self.thread_shown(None);
-        if let Some(session) = self.open.take().and_then(|thread| self.live.get_mut(&thread)).and_then(|live| live.session.as_mut()) {
-            session.pending.clear();
-        }
+    /// `client` shows no thread now.
+    pub(super) fn close_thread_for(&mut self, client: ClientId) {
+        self.flush();
+        self.sink.view(client, None);
+        self.thread_shown();
     }
 
-    /// Hands the window the text gathered since the last time.
+    /// Hands those showing a thread the text gathered since the last time.
     pub(super) fn flush(&mut self) {
         self.flush_at = None;
-        let Some(thread) = self.open else { return };
-        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
-        for (item, delta) in std::mem::take(&mut session.pending) {
-            (self.sink)(Event::TextAppended { thread, item, delta });
+        for (thread, live) in &mut self.live {
+            let Some(session) = live.session.as_mut() else { continue };
+            if session.pending.is_empty() {
+                continue;
+            }
+            let shown = self.sink.is_open(*thread);
+            for (item, delta) in std::mem::take(&mut session.pending) {
+                if shown {
+                    self.sink.emit(Event::TextAppended { thread: *thread, item, delta });
+                }
+            }
         }
     }
 

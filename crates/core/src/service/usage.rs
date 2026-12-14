@@ -149,6 +149,13 @@ impl Service {
         self.send_usage();
     }
 
+    /// Sends the usage last sent again: to a client just let in.
+    pub(super) fn emit_usage_now(&self) {
+        if let Some(sent) = &self.usage.sent {
+            self.emit(Event::Usage { usage: sent.clone() });
+        }
+    }
+
     /// Sends the window the usage if it changed. Nothing while there is no reading for any
     /// provider.
     fn send_usage(&mut self) {
