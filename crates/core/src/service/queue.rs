@@ -13,13 +13,14 @@ use crate::protocol::Event;
 impl Service {
     // ---- Settled
 
-    /// The user is done with a thread. Not while it is working.
+    /// The user is done with a thread. Not while it is working. The secrets it was given go.
     pub(super) fn settle(&mut self, thread: Id) {
         if self.live.get(&thread).is_some_and(|live| live.working()) {
             return;
         }
         let now = self.clock.now();
         self.change_thread(thread, |known| known.settled_at = Some(now));
+        self.forget_secret_files(thread);
     }
 
     pub(super) fn unsettle(&mut self, thread: Id) {

@@ -37,6 +37,7 @@ mod service_remote_jobs;
 mod service_remote_turns;
 mod service_requests;
 mod service_scratch;
+mod service_secrets;
 mod service_tasks;
 mod service_turns;
 mod service_usability;

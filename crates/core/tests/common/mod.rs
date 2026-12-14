@@ -225,6 +225,9 @@ const ASK_WAIT: Duration = Duration::from_secs(35);
 /// How long a link is kept with nothing of its machine left, unless a test says: Kapelle's own.
 const LINK_GRACE: Duration = Duration::from_secs(300);
 
+/// How long an agent's request for a secret waits for the user, unless a test says: Kapelle's own.
+const SECRET_WAIT: Duration = Duration::from_secs(30 * 60);
+
 /// The model a test sends with unless it says otherwise.
 pub fn default_model() -> ModelChoice {
     ModelChoice { provider: "claude".into(), model: "default".into(), options: [("effort".into(), "high".into())].into() }
@@ -262,7 +265,8 @@ pub struct Harness {
     antigravity: Option<PathBuf>,
 }
 
-/// How long the service waits for other machines.
+/// How long the service waits for other machines and for the user's secrets, and whether it has
+/// a runtime folder to write secrets in.
 #[derive(Clone, Copy)]
 struct Waits {
     /// For the project's instructions, a session of a project on another machine.
@@ -271,10 +275,14 @@ struct Waits {
     ask: Duration,
     /// To close a link once nothing of its machine is left.
     link_grace: Duration,
+    /// For the user to give or refuse a secret an agent asked for.
+    secret: Duration,
+    /// Secrets are written in `Harness::secrets_dir`; without, there is no runtime folder.
+    secrets: bool,
 }
 
 /// Unless a test says.
-const WAITS: Waits = Waits { context: CONTEXT_WAIT, ask: ASK_WAIT, link_grace: LINK_GRACE };
+const WAITS: Waits = Waits { context: CONTEXT_WAIT, ask: ASK_WAIT, link_grace: LINK_GRACE, secret: SECRET_WAIT, secrets: true };
 
 impl Harness {
     pub fn new(scenario: &str) -> Harness {
@@ -321,6 +329,16 @@ impl Harness {
     /// As `with_config`, a link kept `link_grace` once nothing of its machine is left.
     pub fn with_link_grace(scenario: &str, config: Value, dialer: Dialer, link_grace: Duration) -> Harness {
         Harness::starting(scenario, fake_program(), Some(config), dialer, Waits { link_grace, ..WAITS }, None, None, None)
+    }
+
+    /// An agent's request for a secret waiting `secret_wait` for the user.
+    pub fn with_secret_wait(scenario: &str, secret_wait: Duration) -> Harness {
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), Waits { secret: secret_wait, ..WAITS }, None, None, None)
+    }
+
+    /// With no runtime folder to write secrets in, as without `XDG_RUNTIME_DIR`.
+    pub fn without_runtime_dir(scenario: &str) -> Harness {
+        Harness::starting(scenario, fake_program(), None, service::ssh_dialer(), Waits { secrets: false, ..WAITS }, None, None, None)
     }
 
     /// With Codex too, on the fake following `codex`, and the plan's usage kept, its shared reading
@@ -429,6 +447,11 @@ impl Harness {
 
     pub fn send(&self, command: Command) {
         self.handle.as_ref().expect("the service is running").send(command);
+    }
+
+    /// Where the service writes the secrets the user gives agents.
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.dir.path().join("secrets")
     }
 
     /// Where the service listens for the `kapelle` MCP tools' bridges.
@@ -558,9 +581,11 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
             context_wait: waits.context,
             ask_wait: waits.ask,
             link_grace: waits.link_grace,
+            secret_wait: waits.secret,
         },
         dialer,
         bridge_program: PathBuf::from("/usr/bin/kapelle"),
+        secrets: waits.secrets.then(|| dir.join("secrets")),
         // Only where a test put a reading: see `with_codex_and_usage`.
         usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
             shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },

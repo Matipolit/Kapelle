@@ -44,6 +44,7 @@ mod queue;
 mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
+mod secrets;
 mod tasks;
 pub mod titles;
 mod turns;
@@ -85,6 +86,10 @@ pub struct Timings {
     /// How long a link to another machine is kept once nothing of that
     /// machine is left, so that what comes back to it soon finds it open.
     pub link_grace: Duration,
+    /// How long an agent's request for a secret waits for the user before
+    /// it is answered that none came: under the time Claude Code and Codex
+    /// give a call of the `kapelle` server.
+    pub secret_wait: Duration,
 }
 
 impl Default for Timings {
@@ -96,6 +101,7 @@ impl Default for Timings {
             context_wait: Duration::from_secs(15),
             ask_wait: Duration::from_secs(35),
             link_grace: Duration::from_secs(5 * 60),
+            secret_wait: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -118,6 +124,9 @@ pub struct ServiceConfig {
     pub bridge_program: PathBuf,
     /// How the plan's usage is fetched; `None`: it isn't.
     pub usage: Option<crate::usage::Fetcher>,
+    /// Where the secrets the user gives agents are written: `secrets::runtime_dir()`. `None`:
+    /// nowhere, and an agent's request for one is refused.
+    pub secrets: Option<PathBuf>,
 }
 
 /// Where events go. Called on the service's thread.
@@ -218,7 +227,8 @@ pub(crate) enum Internal {
     /// Whether the call of `name`, with `input`, by the session with `token` may go to its machine:
     /// at once, or once the user has answered; or why not.
     McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<Result<(), String>> },
-    /// A call held for the user went away: the held calls no one waits for any more are cancelled.
+    /// A call held for the user, or a call of a task tool, went away: the held calls no one waits
+    /// for any more are cancelled, and the secrets no one waits for any more aren't asked for.
     McpLetGo,
     /// The hook of the session with `token` asks, after a tool call of its agent's, for the notes
     /// waiting for it: their text, to go into the turn, or `None`.
@@ -289,6 +299,10 @@ pub(crate) struct Service {
     usage: usage::Usage,
     /// The `task_wait` calls not answered yet.
     waits: Vec<tasks::Wait>,
+    /// Where the secrets the user gives agents are written; `None`: nowhere.
+    secrets_dir: Option<PathBuf>,
+    /// The files of the secrets each thread was given, until it settles or is deleted.
+    secret_files: HashMap<Id, Vec<PathBuf>>,
     /// Whether the service listens for the bridges: without, no session is given one.
     tools_listening: bool,
     /// The tasks that need the user whose parents have been told so, until they no longer do.
@@ -374,6 +388,8 @@ impl Service {
             usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
             waits: Vec::new(),
+            secrets_dir: config.secrets,
+            secret_files: HashMap::new(),
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),
@@ -448,6 +464,8 @@ impl Service {
             Command::Stop { thread } => self.stop(thread),
             Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
             Command::AnswerApproval { thread, item, allow } => self.answer_approval(thread, item, allow),
+            Command::GiveSecret { thread, ask, value } => self.give_secret(thread, ask, value),
+            Command::RefuseSecret { thread, ask } => self.refuse_secret(thread, ask),
             Command::SetThreadOptions { thread, model, permission_mode } => {
                 self.set_thread_options(thread, model, permission_mode);
             }
@@ -513,7 +531,10 @@ impl Service {
                 let _ = reply.send(self.machine_away(&token));
             }
             Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
-            Internal::McpLetGo => self.let_go_of_held(),
+            Internal::McpLetGo => {
+                self.let_go_of_held();
+                self.let_go_of_secrets();
+            }
             // A hook that went away (its time was up) leaves the notes in the queue.
             Internal::McpNotes { token, reply } if !reply.is_closed() => {
                 if let Err(Some(_)) = reply.send(self.take_notes(&token)) {
@@ -542,6 +563,7 @@ impl Service {
             self.ask_deadline(),
             self.link_deadline(),
             self.wait_deadline(),
+            self.secret_deadline(),
         ]
             .into_iter()
             .flatten()
@@ -560,6 +582,7 @@ impl Service {
         self.start_without_context(now);
         self.gather_notes(now);
         self.give_up_asks(now);
+        self.withdraw_late_secrets(now);
         self.close_idle(now);
         self.close_unused_links(now);
         // Waits that time out, and what a wait dropped unanswered leaves untold.
@@ -570,6 +593,7 @@ impl Service {
     /// Ends every agent and waits for them to be gone.
     async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>) {
         self.stop_for_quitting();
+        self.secrets_for_quitting();
         self.persist();
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.
@@ -702,6 +726,8 @@ impl Service {
     /// Drops what is held in memory for a thread; its agent is closed.
     fn forget_thread(&mut self, thread: Id) {
         self.cancel_held(thread, "The thread was deleted.");
+        self.withdraw_secrets(thread, "The thread was deleted.");
+        self.forget_secret_files(thread);
         if let Some(starting) = self.live.remove(&thread).and_then(|live| live.starting) {
             starting.give_up();
         }
@@ -1043,7 +1069,7 @@ impl Service {
                     let link = known.task.as_ref().filter(|link| link.parent == id)?;
                     (self.task_state(known.id) == tasks::TaskState::NeedsUser).then_some(link.title.as_str())
                 });
-                notify::waiting_body(pending, task)
+                notify::waiting_body(self.secret_asked(id), pending, task)
             } else {
                 let reply = self.store.last_reply(id).ok().flatten();
                 let error = if kind == NotifyKind::Failed { self.store.last_error(id).ok().flatten() } else { None };

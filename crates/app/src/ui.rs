@@ -1470,6 +1470,8 @@ impl Ui {
             }
             Event::JobOutput { .. } => {}
             Event::Notify { thread, kind, title, body } => self.notify(thread, kind, title, body),
+            // The card above the composer comes with the window's part of secrets.
+            Event::Secrets { .. } => {}
             Event::Usage { usage } => {
                 let mut session = self.session.borrow_mut();
                 session.usage = serde_json::to_value(&usage).unwrap_or_default();

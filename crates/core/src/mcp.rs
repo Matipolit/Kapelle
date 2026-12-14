@@ -1,6 +1,7 @@
 //! The `kapelle` MCP server: how an agent's session reaches Kapelle's own tools. A session of a
 //! project on another machine is offered the nine tools of that machine; a session that isn't
-//! itself a task is offered the task tools, to hand work to another agent. The agent starts
+//! itself a task is offered the task tools, to hand work to another agent; every session is
+//! offered `request_secret`, to ask the user for a password or a token. The agent starts
 //! `kapelle --mcp-bridge <socket> <token>` as a stdio MCP server ([`bridge`]). The bridge connects
 //! to the service's socket, shows the token of the thread's session on the first line, and from
 //! then on carries MCP's JSON-RPC both ways, one message a line.
@@ -11,7 +12,7 @@
 //! one of the nine goes to the thread's machine over the service's link: the service is asked
 //! where the session's calls go and whether each may go (for an agent that doesn't ask the user
 //! itself, it may hold the call until the user answers), and hears when each starts and ends. A
-//! call of a task tool is the service's to answer.
+//! call of a task tool, or of `request_secret`, is the service's to answer.
 
 use std::collections::HashMap;
 use std::io;
@@ -54,6 +55,8 @@ const INVALID_PARAMS: i64 = -32602;
 static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/schemas.json")).expect("schemas.json is JSON"));
 /// The five task tools, as `tools/list` gives them.
 static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/task_schemas.json")).expect("task_schemas.json is JSON"));
+/// `request_secret`, as `tools/list` gives it.
+static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/secret_schema.json")).expect("secret_schema.json is JSON"));
 
 /// What a session's connection is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -62,13 +65,21 @@ pub(crate) struct Offer {
     pub pc: bool,
     /// The task tools: the thread isn't itself a task.
     pub tasks: bool,
+    /// `request_secret`: every thread is.
+    pub secrets: bool,
 }
 
 impl Offer {
-    /// The tools offered, as `tools/list` gives them: the nine first, then the task tools.
+    /// The tools offered, as `tools/list` gives them: the nine first, then the task tools, then
+    /// `request_secret`.
     fn tools(self) -> impl Iterator<Item = &'static Value> {
         let listed = |offered: bool, tools: &'static Value| tools.as_array().filter(|_| offered).into_iter().flatten();
-        listed(self.pc, &TOOLS).chain(listed(self.tasks, &TASK_TOOLS))
+        listed(self.pc, &TOOLS).chain(listed(self.tasks, &TASK_TOOLS)).chain(listed(self.secrets, &SECRET_TOOLS))
+    }
+
+    /// Whether any tool is: the session is given the server.
+    pub(crate) fn any(self) -> bool {
+        self.pc || self.tasks || self.secrets
     }
 
     fn offers(self, name: &str) -> bool {
@@ -81,9 +92,10 @@ pub(crate) fn is_pc_tool(name: &str) -> bool {
     TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
 }
 
-/// Whether `name` is one of the task tools, which the service answers itself.
+/// Whether `name` is one of the tools the service answers itself: a task tool, or
+/// `request_secret`. None of them is ever asked about: `request_secret` asks the user itself.
 pub(crate) fn is_task_tool(name: &str) -> bool {
-    TASK_TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
+    [&TASK_TOOLS, &SECRET_TOOLS].into_iter().any(|listed| listed.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name)))
 }
 
 /// Where a session's tool calls go.
@@ -230,7 +242,8 @@ enum Waiting {
     Held { _let_go: oneshot::Sender<()> },
     /// A call of one of the nine, sent to the thread's machine.
     Pc,
-    /// A task tool's call. Dropped, it lets go of the service's answer, which the service sees.
+    /// A task tool's call, or `request_secret`'s. Dropped, it lets go of the service's answer,
+    /// which the service sees.
     Task { _let_go: oneshot::Sender<()> },
 }
 
@@ -340,12 +353,18 @@ impl Connection {
     }
 
     /// Has the service answer a task tool's call, and answers with that if the request is still
-    /// waiting. Once `gone`, the request isn't: the service's answer is let go of.
+    /// waiting. Once `gone`, the request isn't: the service's answer is let go of, and the service
+    /// is told to look (what it shows the user for the call, a secret's card, goes).
     async fn run_task_tool(self: Arc<Self>, id: Value, key: String, name: String, input: Value, gone: oneshot::Receiver<()>) {
         let asked = ask(&self.service, |reply| Internal::TaskTool { token: self.token.clone(), name, input, reply });
+        // The question is dropped with the select: the service's answer is let go of before it looks.
         let answer = tokio::select! {
-            answer = asked => answer,
-            _ = gone => return,
+            answer = asked => Some(answer),
+            _ = gone => None,
+        };
+        let Some(answer) = answer else {
+            let _ = self.service.send(Internal::McpLetGo);
+            return;
         };
         let result = match answer.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
             Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
@@ -628,7 +647,7 @@ mod tests {
             while let Some(question) = asked.recv().await {
                 match question {
                     Internal::McpHello { token, reply } => {
-                        let _ = reply.send((token == "good").then_some(Offer { pc: true, tasks: true }));
+                        let _ = reply.send((token == "good").then_some(Offer { pc: true, tasks: true, secrets: true }));
                     }
                     Internal::TaskTool { token, name, input, reply } => {
                         assert_eq!(token, "good");
@@ -788,8 +807,9 @@ mod tests {
         let Some(Internal::TaskTool { name, mut reply, .. }) = heard.recv().await else { panic!("not the task tool's call") };
         assert_eq!(name, "task_wait");
         client.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "gave up" } })).await;
-        // The service sees no one waits for the answer any more.
+        // The service sees no one waits for the answer any more, and is told to look.
         timeout(Duration::from_secs(5), reply.closed()).await.expect("the answer let go of in time");
+        assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
         // Nothing came for the call: the next line is this ping's.
         client.ping(2).await;
     }
@@ -895,9 +915,13 @@ mod tests {
     fn an_offer_lists_its_tools_in_order() {
         let names = |offer: Offer| offer.tools().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(names(Offer::default()), Vec::<&str>::new());
-        assert_eq!(names(Offer { pc: false, tasks: true }), ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
-        assert_eq!(names(Offer { pc: true, tasks: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
-        assert!(Offer { pc: true, tasks: false }.offers("Read") && !Offer { pc: true, tasks: false }.offers("agents"));
+        assert!(!Offer::default().any());
+        assert_eq!(names(Offer { pc: false, tasks: true, secrets: true }), ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
+        assert_eq!(names(Offer { pc: true, tasks: false, secrets: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+        assert_eq!(names(Offer { pc: false, tasks: false, secrets: true }), ["request_secret"]);
+        let pc = Offer { pc: true, tasks: false, secrets: true };
+        assert!(pc.offers("Read") && pc.offers("request_secret") && !pc.offers("agents"));
+        assert!(is_task_tool("request_secret") && !is_pc_tool("request_secret"));
     }
 
     #[tokio::test]

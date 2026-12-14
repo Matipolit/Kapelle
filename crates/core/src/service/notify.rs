@@ -42,9 +42,12 @@ pub(super) fn title(thread: &Thread, project: Option<&Project>) -> String {
     }
 }
 
-/// What a thread that needs the user waits on: the question, the tool to run, or which of its
-/// tasks waits.
-pub(super) fn waiting_body(pending: Option<&ItemBody>, task_title: Option<&str>) -> String {
+/// What a thread that needs the user waits on: the secret its agent asks for, the question, the
+/// tool to run, or which of its tasks waits.
+pub(super) fn waiting_body(secret: Option<&str>, pending: Option<&ItemBody>, task_title: Option<&str>) -> String {
+    if let Some(label) = secret {
+        return format!("Asks for a secret: {label}");
+    }
     match (pending, task_title) {
         (Some(ItemBody::Question { questions, .. }), _) if !questions.is_empty() => questions[0].question.clone(),
         (Some(ItemBody::Approval { tool, .. }), _) => format!("Asks to run {tool}"),
@@ -133,11 +136,13 @@ mod tests {
 
     #[test]
     fn a_waiting_body_says_what_it_waits_on() {
-        assert_eq!(waiting_body(Some(&question("Tea or water?")), None), "Tea or water?");
+        assert_eq!(waiting_body(None, Some(&question("Tea or water?")), None), "Tea or water?");
         let approval = ItemBody::Approval { request: "r".into(), tool: "Bash".into(), summary: "ls".into(), state: ApprovalState::Pending };
-        assert_eq!(waiting_body(Some(&approval), None), "Asks to run Bash");
-        assert_eq!(waiting_body(None, Some("Count files")), "Count files waits for you");
-        assert_eq!(waiting_body(None, None), "Waits for you");
+        assert_eq!(waiting_body(None, Some(&approval), None), "Asks to run Bash");
+        assert_eq!(waiting_body(None, None, Some("Count files")), "Count files waits for you");
+        assert_eq!(waiting_body(None, None, None), "Waits for you");
+        // A secret asked for comes first.
+        assert_eq!(waiting_body(Some("sudo password"), Some(&approval), Some("Count files")), "Asks for a secret: sudo password");
     }
 
     #[test]
