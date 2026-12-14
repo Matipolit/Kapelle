@@ -23,7 +23,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::{Adapter, AgentError, AgentEvent};
 use crate::config::{Config, Paths};
 use crate::model::{
-    ApprovalState, BackgroundTask, Id, ItemBody, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, RequestState, SlashCommand, Thread, ThreadState, Ts, next_project_color, thread_state,
+    BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, ThreadState, Ts, next_project_color, thread_state,
 };
 use crate::files;
 use crate::mcp;
@@ -1038,11 +1038,7 @@ impl Service {
             let Some(kind) = kind else { continue };
             let project = self.projects.iter().find(|project| project.id == view.thread.project);
             let body = if kind == NotifyKind::Waiting {
-                let pending = self.live.get(&id).and_then(|live| live.session.as_ref()).and_then(|session| {
-                    session.active.values().map(|item| &item.body).find(|body| {
-                        matches!(body, ItemBody::Question { state: RequestState::Pending, .. } | ItemBody::Approval { state: ApprovalState::Pending, .. })
-                    })
-                });
+                let pending = self.live.get(&id).and_then(Live::pending_request).map(|item| &item.body);
                 let task = self.threads.values().find_map(|known| {
                     let link = known.task.as_ref().filter(|link| link.parent == id)?;
                     (self.task_state(known.id) == tasks::TaskState::NeedsUser).then_some(link.title.as_str())
