@@ -19,6 +19,7 @@ mod live_antigravity;
 mod remote_jobs;
 mod remote_link;
 mod remote_relay;
+mod remote_screen;
 mod remote_service;
 mod remote_tools;
 mod service_codex;
