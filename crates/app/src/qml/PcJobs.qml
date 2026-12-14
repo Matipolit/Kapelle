@@ -34,6 +34,72 @@ ColumnLayout {
         }).join("\n")
     }
 
+    // Makes `edit`, showing `had`, show `want` by editing it in place: the
+    // lines gone from the start are removed, the last line is added to or
+    // redrawn, and new lines are appended, so that a selection survives.
+    // `cutting(count)` is called before the first `count` characters are
+    // removed. Replaced whole when `want` doesn't follow from `had`.
+    function bringUp(edit, had, want, cutting) {
+        if (had === want)
+            return
+        const old = had.split("\n")
+        const now = want.split("\n")
+        // The fewest first lines gone after which every line but the last
+        // is still there, in place.
+        for (let gone = 0; gone < old.length; gone++) {
+            const kept = old.length - gone
+            if (kept > now.length)
+                continue
+            let same = true
+            for (let at = 0; at < kept - 1 && same; at++)
+                same = old[gone + at] === now[at]
+            if (!same)
+                continue
+            // The end is edited before the start is cut: cut first, the text
+            // could be shorter than the view for a moment, which would move
+            // the view.
+            const last = old[old.length - 1]
+            const rest = now.slice(kept - 1).join("\n")
+            if (rest.startsWith(last)) {
+                edit.insert(edit.length, rest.slice(last.length))
+            } else {
+                const start = edit.length - last.length
+                edit.remove(start, edit.length)
+                edit.insert(start, rest)
+            }
+            const cut = gone === 0 ? 0 : old.slice(0, gone).join("\n").length + 1
+            if (cut > 0) {
+                cutting(cut)
+                edit.remove(0, cut)
+            }
+            return
+        }
+        edit.text = want
+    }
+
+    // Brings `shownJobs` to `jobs` a row at a time, so that the rows of the
+    // jobs still running stay as they were (their selection and scroll)
+    // when another starts or ends.
+    function syncRows() {
+        for (let at = shownJobs.count - 1; at >= 0; at--) {
+            if (!jobs.some(job => job.id === shownJobs.get(at).jobId))
+                shownJobs.remove(at)
+        }
+        jobs.forEach((job, at) => {
+            const row = { jobId: job.id, jobLabel: job.label, jobCommand: job.command, jobStartedAt: job.startedAt }
+            let was = at
+            while (was < shownJobs.count && shownJobs.get(was).jobId !== job.id)
+                was++
+            if (was === shownJobs.count) {
+                shownJobs.insert(at, row)
+                return
+            }
+            if (was !== at)
+                shownJobs.move(was, at, 1)
+            shownJobs.set(at, row)
+        })
+    }
+
     // How long a job started at `startedAt` had run when the machine was
     // disconnected.
     function ranUntilAway(startedAt) {
@@ -51,11 +117,19 @@ ColumnLayout {
     onJobsChanged: {
         if (!jobs.some(job => job.id === stopping.job.id))
             stopping.close()
+        syncRows()
     }
+    // Jobs given from the start aren't a change.
+    Component.onCompleted: syncRows()
 
     // Its `describe` only; it keeps no time.
     Elapsed {
         id: clock
+    }
+
+    // The rows: `jobs`, kept by `syncRows`.
+    ListModel {
+        id: shownJobs
     }
 
     Kirigami.Separator {
@@ -65,21 +139,30 @@ ColumnLayout {
     Repeater {
         id: rows
 
-        model: root.jobs
+        model: shownJobs
 
         ColumnLayout {
             id: job
 
-            required property var modelData
+            required property string jobId
+            required property string jobLabel
+            required property string jobCommand
+            required property real jobStartedAt
+            // As `jobs` has it.
+            readonly property var modelData: ({ id: jobId, label: jobLabel, command: jobCommand, startedAt: jobStartedAt })
 
             readonly property bool shown: root.outputs[modelData.id] !== undefined
             readonly property string output: shown ? root.outputs[modelData.id] : ""
+            // What the tail shows: its last lines.
+            readonly property string tailLines: root.lastLines(output, 40)
             readonly property string ran: root.away ? root.ranUntilAway(modelData.startedAt) : elapsed.duration
             readonly property alias label: label
             readonly property alias showButton: show
             readonly property alias stopButton: stop
             readonly property alias outputView: tail
             readonly property alias outputText: tailText
+
+            onTailLinesChanged: tail.update()
 
             Layout.fillWidth: true
             spacing: 0
@@ -164,15 +247,35 @@ ColumnLayout {
             }
 
             // Its output's last lines, kept at the newest unless scrolled up.
+            // What comes is edited in rather than the text replaced, so that a
+            // selection and the place scrolled to survive it.
             Flickable {
                 id: tail
 
                 // Follows what comes, unless scrolled away from the end.
                 property bool following: true
+                // What `tailText` shows, as it was given: its `text` is read
+                // back from the document, which may change some characters.
+                property string shownLines: ""
 
                 function toEnd() {
                     if (following)
                         contentY = Math.max(0, contentHeight - height)
+                }
+
+                // Shows the job's last lines as they are now.
+                function update() {
+                    // Scrolled up, the view moves up by as much as goes from
+                    // the start, to keep showing the same lines.
+                    let gone = 0
+                    root.bringUp(tailText, shownLines, job.tailLines, cut => {
+                        if (!following)
+                            gone = tailText.positionToRectangle(cut).y
+                    })
+                    shownLines = job.tailLines
+                    if (gone > 0)
+                        contentY = Math.max(0, contentY - gone)
+                    Qt.callLater(toEnd)
                 }
 
                 Layout.fillWidth: true
@@ -189,6 +292,7 @@ ColumnLayout {
                 QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
                 onMovementEnded: following = atYEnd
                 onHeightChanged: Qt.callLater(toEnd)
+                Component.onCompleted: update()
 
                 TextEdit {
                     id: tailText
@@ -198,12 +302,10 @@ ColumnLayout {
                     selectByMouse: true
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.WrapAnywhere
-                    text: root.lastLines(job.output, 40)
                     color: Kirigami.Theme.textColor
                     selectionColor: Kirigami.Theme.highlightColor
                     selectedTextColor: Kirigami.Theme.highlightedTextColor
                     font: Qt.font({ family: "monospace", pointSize: Kirigami.Theme.smallFont.pointSize })
-                    onTextChanged: Qt.callLater(tail.toEnd)
 
                     HoverHandler {
                         cursorShape: Qt.IBeamCursor

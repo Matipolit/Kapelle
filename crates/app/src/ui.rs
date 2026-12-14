@@ -2246,6 +2246,25 @@ enum UiEvent {
     Instance(instance::Request),
 }
 
+/// Adds `event` to what waits for the Qt thread. A job's output joins the
+/// piece of the same job still waiting, when only other jobs' output came
+/// after it: the window takes it in at once rather than a piece at a time.
+fn enqueue(queue: &mut Vec<UiEvent>, event: UiEvent) {
+    if let UiEvent::Service(Event::JobOutput { thread, job, text }) = &event {
+        for waiting in queue.iter_mut().rev() {
+            match waiting {
+                UiEvent::Service(Event::JobOutput { thread: held_thread, job: held_job, text: held }) if held_thread == thread && held_job == job => {
+                    held.push_str(text);
+                    return;
+                }
+                UiEvent::Service(Event::JobOutput { .. }) => {}
+                _ => break,
+            }
+        }
+    }
+    queue.push(event);
+}
+
 /// Applies what the service says, on the Qt thread.
 pub struct Pump {
     queue: Arc<Mutex<Vec<UiEvent>>>,
@@ -2298,7 +2317,7 @@ impl Default for Backend {
         // Qt's event loop: it is caught here and said.
         let handle = pump.borrow().get_thread_handle();
         let deliver: Arc<dyn Fn(UiEvent) + Send + Sync> = Arc::new(move |event: UiEvent| {
-            queue.lock().unwrap().push(event);
+            enqueue(&mut queue.lock().unwrap(), event);
             if !scheduled.swap(true, Ordering::AcqRel) {
                 handle.invoke(|pump| {
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pump.pump())).is_err() {
@@ -4048,6 +4067,26 @@ mod tests {
         ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc))] });
         assert!(read(&render));
         assert!(!read(&local));
+    }
+
+    #[test]
+    fn a_jobs_output_waiting_for_the_window_is_taken_in_at_once() {
+        let (thread, train, eval) = (Id::new(), Id::new(), Id::new());
+        let output = |job: Id, text: &str| UiEvent::Service(Event::JobOutput { thread, job, text: text.into() });
+        let mut queue = Vec::new();
+        let problem = UiEvent::Service(Event::Problem { message: "p".into() });
+        for event in [output(train, "a"), output(eval, "x"), output(train, "b"), problem, output(train, "c"), output(train, "d")] {
+            enqueue(&mut queue, event);
+        }
+        let waiting: Vec<String> = queue
+            .iter()
+            .map(|event| match event {
+                UiEvent::Service(Event::JobOutput { job, text, .. }) => format!("{}:{text}", if *job == train { "train" } else { "eval" }),
+                _ => "other".into(),
+            })
+            .collect();
+        // Not past anything else.
+        assert_eq!(waiting, ["train:ab", "eval:x", "other", "train:cd"]);
     }
 
     #[test]
