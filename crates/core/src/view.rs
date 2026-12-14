@@ -2645,6 +2645,14 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_message_names_its_files() {
+        let files = "[a](</d/attached/t/a.txt> \"5 B\")\n[b](</d/attached/t/b.log> \"1 B\")";
+        let view = ChatView::open("Claude", vec![], vec![queued(&format!("look\n\n{files}"), false), queued(files, true)]);
+        let rows = view.rows();
+        assert_eq!((rows[0].text.as_str(), rows[1].text.as_str()), ("look\nAttached: a.txt, b.log", "Attached: a.txt, b.log"));
+    }
+
+    #[test]
     fn copy_gives_the_markdown_source() {
         let (said, reply, call) = (user("**hi**"), assistant("# Yes\n\n`x`", false), item(tool(ToolKind::Command, "ls", "", "")));
         let view = ChatView::open("Claude", vec![said.clone(), reply.clone(), call.clone()], vec![]);
