@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
 use kapelle_core::agent::TASKS_PROMPT;
+use kapelle_core::agent::antigravity::hook;
 use kapelle_core::agent::claude::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
@@ -121,7 +122,8 @@ fn an_antigravity_thread_on_the_pc_is_started_with_the_stand_ins_hook() {
     assert!(message.starts_with("Couldn't start Antigravity: Kapelle looked for `/nonexistent/agy` and didn't find it."), "{message}");
     assert!(!h.history().iter().any(|e| matches!(e, Event::SendFailed { .. })));
     let hooks: Value = serde_json::from_str(&std::fs::read_to_string(h.stand_in(project).join(".agents/hooks.json")).unwrap()).unwrap();
-    assert_eq!(hooks, json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "'/usr/bin/kapelle' --agy-hook", "timeout": 10}]}]}}));
+    let command = hook::command(Path::new("/usr/bin/kapelle"));
+    assert_eq!(hooks, json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command, "timeout": 10}]}]}}));
 }
 
 #[test]

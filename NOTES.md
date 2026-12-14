@@ -1283,7 +1283,7 @@ its own, so no run has seen the hook (or Codex's missing tools) turn one
 down. `agy_is_kept_off_this_computer`, `codex_is_kept_off_this_computer`
 and `agy_with_a_failing_hook_is_refused_or_kept_off` (the hook replaced
 by `false`) tell the model to make `made-here.txt` with its own tools and
-check that nothing landed here; they are for that, and not yet run.
+check that nothing landed here; they were run on 2026-12-14 (below).
 
 ## One view for every subagent (subagents plan 3, 2026-12-04)
 
@@ -1388,3 +1388,17 @@ What was seen live and what wasn't:
   of one session for one job then both read from the same `read_to` (it
   moves when an answer is delivered, to the larger end): each gets the
   same output, nothing is lost or read past.
+- **The live checks that keep agents' own tools off this computer** were
+  run against rtx (agy 1.5.30 on Gemini 4 Neon, codex-cli 0.175 on
+  gpt-6-luna, both low). `agy_is_kept_off_this_computer`: agy tried its
+  own `write_file` in the stand-in, the hook denied it with
+  `DENY_REASON`, and it stopped. `codex_is_kept_off_this_computer`: Codex
+  said it had no shell or file tool of its own and stopped; nothing was
+  tried. `agy_with_a_failing_hook_is_refused_or_kept_off` failed: **agy
+  lets a call through when its hook exits non-zero with nothing on
+  stdout** (`write_file` ran, `made-here.txt` landed in the stand-in). A
+  missing or crashing `kapelle` would have opened the stand-in the same
+  way. The hook's command is now `'kapelle' --agy-hook || printf '%s\n'
+  '<deny>'`, so a failure prints the denial itself; run again, agy was
+  denied. Still open: what agy does when the hook outlives its 10 s
+  `timeout` (not tried).
