@@ -1,6 +1,7 @@
 # Kapelle: attaching files to a message
 
-Date: 2026-12-15 · Status: built overnight, for review
+Date: 2026-12-15 · Status: built overnight, for review (what building it
+changed is marked "Built:")
 
 ## Intent
 
@@ -39,8 +40,9 @@ thread, and put where the agent can read them.
 - Document blocks for PDFs (the API has them; Claude Code's stream-json
   input isn't documented to pass them on, and Codex/agy have no
   equivalent). Claude Code reads PDFs with Read anyway.
-- Deleting attached files with their thread (pasted images and scratch
-  folders stay too).
+- Deleting the copies on another machine with their thread. *(Built:
+  the thread's folder here is deleted with it, as it is the thread's
+  alone; pasted images, in one folder for all threads, still stay.)*
 - Attaching a folder.
 
 ## Approaches
@@ -99,10 +101,14 @@ thread, and put where the agent can read them.
   why, and the turn goes on. A PC whose Kapelle is too old answers that it
   doesn't know the request; the file is then listed as not copied, saying
   that machine's Kapelle needs updating.
-- **Handed history:** user messages go as their text, so earlier
-  attachments appear as their links: name, size and path (on this
-  computer). *(My call: good enough for the agent to know what was
-  attached; in a PC project it can ask for a file again.)*
+- **Handed history:** earlier messages' files are listed after their text
+  as `[Attached files: name (size) at path]`, the path on this computer.
+  *(My call: good enough for the agent to know what was attached; in a PC
+  project it can ask for a file again.)*
+- **Reading without asking (built, after a live check):** Claude Code in
+  the Ask mode asks before reading outside its folder, so a session here
+  is started with `--add-dir <data_dir>/attached`. On a PC, a `kapelle`
+  `Read` of a path a thread's file was copied to is let through unasked.
 - **Thread view (`view.rs`):** a user message's links shaped like
   attachments (a title, an absolute path whose folder's folder is named
   `attached`) are taken out of its text and shown as one row of chips
@@ -117,6 +123,8 @@ thread, and put where the agent can read them.
   images or files. `Backend.send(text, images, files)`.
 - **Titles:** a first message that is only files is titled by the first
   file's name.
+- **Queued messages** show their files' names on a last line
+  (`Attached: a.txt, b.log`).
 
 ## Left to the builder
 
