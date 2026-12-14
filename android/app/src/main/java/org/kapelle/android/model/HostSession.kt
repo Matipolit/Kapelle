@@ -1,0 +1,236 @@
+package org.kapelle.android.model
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import org.kapelle.android.protocol.Commands
+import org.kapelle.android.protocol.Event
+import org.kapelle.android.protocol.Message
+import org.kapelle.android.transport.Connection
+import org.kapelle.android.transport.Dialer
+import org.kapelle.android.transport.Identity
+import org.kapelle.android.transport.RefusedException
+import org.kapelle.android.transport.TcpDialer
+import org.kapelle.android.transport.WrongKeyException
+import java.util.UUID
+
+/** Something to tell the user once: a problem, or a message handed back. */
+sealed interface Notice {
+    data class Problem(val message: String) : Notice
+    data class SendFailed(val thread: String, val text: String, val message: String) : Notice
+}
+
+/**
+ * The app's link to one host: connects (and reconnects with a backoff),
+ * keeps the host's state from its events, and sends the user's commands.
+ */
+class HostSession(
+    host: Host,
+    private val identity: Identity,
+    private var pairSecret: String?,
+    private val scope: CoroutineScope,
+    /** A pairing went through: the host to keep. */
+    private val onPaired: (Host) -> Unit = {},
+    private val onNotify: (HostSession, Event.Notify) -> Unit = { _, _ -> },
+    private val dialer: Dialer = TcpDialer,
+    private val backoff: Backoff = Backoff(),
+) {
+    private val _state = MutableStateFlow(HostState(host, pairing = pairSecret != null))
+    val state: StateFlow<HostState> = _state.asStateFlow()
+    private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
+    val notices: SharedFlow<Notice> = _notices.asSharedFlow()
+
+    val host get() = _state.value.host
+    private var job: Job? = null
+    @Volatile private var connection: Connection? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
+
+    val running get() = job?.isActive == true
+
+    fun start() {
+        if (running) return
+        job = scope.launch(Dispatchers.IO) { run() }
+        scope.launch(Dispatchers.IO) {
+            for (command in outbox) {
+                val conn = connection
+                if (conn == null || !conn.isOpen) continue
+                try {
+                    conn.send(command)
+                } catch (e: Exception) {
+                    conn.close()
+                }
+            }
+        }
+    }
+
+    /** Ends the connection and stops trying. */
+    fun stop() {
+        job?.cancel()
+        job = null
+        connection?.close()
+        connection = null
+        outbox.close()
+        _state.update { it.copy(link = Link.Idle) }
+    }
+
+    /** Tries now instead of at the next backoff (also after a refusal). */
+    fun reconnectNow() {
+        if (!running) {
+            job = scope.launch(Dispatchers.IO) { run() }
+        } else {
+            wake.trySend(Unit)
+        }
+    }
+
+    private suspend fun run() {
+        var attempt = 0
+        while (scope.isActive) {
+            attempt++
+            _state.update { it.copy(link = Link.Connecting(attempt)) }
+            val conn = try {
+                runInterruptible { Connection.open(host, identity, pairSecret, dialer) }
+            } catch (e: RefusedException) {
+                _state.update { it.copy(link = Link.Refused(e.reason), pairing = false) }
+                return
+            } catch (e: WrongKeyException) {
+                _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
+                return
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                val wait = backoff.next()
+                _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName)) }
+                withTimeoutOrNull(wait) { wake.receive() }
+                continue
+            }
+            backoff.reset()
+            attempt = 0
+            if (pairSecret != null) {
+                pairSecret = null
+                val paired = host.copy(name = conn.welcome.name.ifBlank { host.name })
+                _state.update { it.copy(host = paired, pairing = false) }
+                onPaired(paired)
+            }
+            connection = conn
+            _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle)) }
+            val closed = CompletableDeferred<Throwable?>()
+            conn.start(onMessage = ::received, onClosed = { closed.complete(it) })
+            // The thread shown is opened again: its rows come anew and
+            // replace the ones shown meanwhile.
+            _state.value.chat?.let { chat -> outbox.trySend(Commands.openThread(chat.thread)) }
+            val why = try {
+                closed.await()
+            } finally {
+                conn.close()
+                connection = null
+            }
+            if (why is RefusedException) {
+                _state.update { it.copy(link = Link.Refused(why.reason)) }
+                return
+            }
+            val wait = backoff.next()
+            _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.")) }
+            withTimeoutOrNull(wait) { wake.receive() }
+        }
+    }
+
+    private fun received(message: Message) {
+        val event = (message as? Message.EventMessage)?.event ?: return
+        _state.update { it.apply(event) }
+        when (event) {
+            is Event.Problem -> _notices.tryEmit(Notice.Problem(event.message))
+            is Event.SendFailed -> _notices.tryEmit(Notice.SendFailed(event.thread, event.text, event.message))
+            is Event.Notify -> onNotify(this, event)
+            else -> {}
+        }
+    }
+
+    val online get() = _state.value.link is Link.Online
+
+    private fun command(json: JsonObject): Boolean {
+        if (!online) return false
+        outbox.trySend(json)
+        return true
+    }
+
+    fun openThread(thread: String) {
+        _state.update { it.copy(chat = ChatState(thread)) }
+        command(Commands.openThread(thread))
+    }
+
+    /** An empty thread in `project`; it is made by its first message. */
+    fun newThread(project: String): String {
+        val thread = UUID.randomUUID().toString()
+        _state.update { it.copy(chat = ChatState(thread, newIn = project, loaded = true)) }
+        command(Commands.openThread(thread))
+        return thread
+    }
+
+    fun closeThread() {
+        if (_state.value.chat == null) return
+        _state.update { it.copy(chat = null) }
+        command(Commands.closeThread())
+    }
+
+    /**
+     * Sends `text` in the open thread, with the thread's own model and
+     * permission mode, or for a new one the settings' defaults. False, with
+     * a notice, when it can't go.
+     */
+    fun send(text: String): Boolean {
+        val s = _state.value
+        val chat = s.chat ?: return false
+        val view = s.thread(chat.thread)
+        val project = view?.project ?: chat.newIn
+        val model = view?.model ?: s.settings?.defaultModel
+        val mode = view?.permissionMode ?: s.settings?.defaultPermissionMode
+        if (project == null || model == null || mode == null) {
+            _notices.tryEmit(Notice.Problem("Kapelle isn't ready yet."))
+            return false
+        }
+        if (!command(Commands.send(chat.thread, project, text, model, mode))) {
+            _notices.tryEmit(Notice.Problem("Not connected to ${s.host.name}."))
+            return false
+        }
+        return true
+    }
+
+    private fun act(json: JsonObject) {
+        if (!command(json)) _notices.tryEmit(Notice.Problem("Not connected to ${host.name}."))
+    }
+
+    fun stopThread(thread: String) = act(Commands.stop(thread))
+    fun answerQuestion(thread: String, item: String, answers: Map<String, List<String>>) = act(Commands.answerQuestion(thread, item, answers))
+    fun answerApproval(thread: String, item: String, allow: Boolean) = act(Commands.answerApproval(thread, item, allow))
+    fun giveSecret(thread: String, ask: String, value: String) = act(Commands.giveSecret(thread, ask, value))
+    fun refuseSecret(thread: String, ask: String) = act(Commands.refuseSecret(thread, ask))
+    fun settle(thread: String) = act(Commands.settle(thread))
+    fun unsettle(thread: String) = act(Commands.unsettle(thread))
+    fun sendQueuedNow(thread: String, queued: String) = act(Commands.sendQueuedNow(thread, queued))
+    fun removeQueued(thread: String, queued: String) = act(Commands.removeQueued(thread, queued))
+}
+
+/** 1 s, doubling, to 30 s. */
+class Backoff(private val first: Long = 1_000, private val most: Long = 30_000) {
+    private var next = first
+
+    fun next(): Long = next.also { next = minOf(most, next * 2) }
+
+    fun reset() {
+        next = first
+    }
+}
