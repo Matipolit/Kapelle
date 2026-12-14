@@ -139,3 +139,26 @@ fn in_a_project_on_another_machine_files_are_copied_there_first() {
     assert_eq!(user_texts(&h.log()), [format!("read it\n\n{FOR_AGENT}\n- data.csv (8 B): {}", there.display())]);
     assert!(attached_dir(&h).join(t.to_string()).join("data.csv").is_file());
 }
+
+#[test]
+fn a_deleted_thread_takes_its_files_with_it() {
+    let h = Harness::new("turn");
+    let (t, other) = (Id::new(), Id::new());
+    h.send(send_files(t, h.project(), "a", vec![], vec![file("a.txt", b"a")]));
+    h.send(send_files(other, h.project(), "b", vec![], vec![file("b.txt", b"b")]));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    h.wait_thread(other, |v| v.state == ThreadState::Active);
+    let folder = attached_dir(&h).join(t.to_string());
+    assert!(folder.join("a.txt").is_file());
+    h.send(Command::DeleteThread { thread: t });
+    eventually_gone(&folder);
+    assert!(attached_dir(&h).join(other.to_string()).join("b.txt").is_file());
+}
+
+fn eventually_gone(path: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while path.exists() {
+        assert!(std::time::Instant::now() < deadline, "{} is still there", path.display());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
