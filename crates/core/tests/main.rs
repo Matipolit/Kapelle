@@ -12,6 +12,7 @@ mod common;
 mod remote_common;
 
 mod adapter;
+
 mod codex_adapter;
 mod codex_server;
 mod live;
@@ -21,6 +22,7 @@ mod remote_link;
 mod remote_relay;
 mod remote_service;
 mod remote_tools;
+mod service_access;
 mod service_codex;
 mod service_codex_pc;
 mod service_compaction;

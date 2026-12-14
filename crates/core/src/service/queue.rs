@@ -199,7 +199,7 @@ impl Service {
 
     /// Tells the window a thread's queue, if it is the one it shows.
     fn emit_queue(&self, thread: Id) {
-        if self.open == Some(thread) {
+        if self.sink.is_open(thread) {
             let queue = self.check(self.store.queue(thread)).unwrap_or_default();
             self.emit(Event::QueueChanged { thread, queue });
         }

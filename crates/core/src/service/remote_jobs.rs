@@ -601,7 +601,7 @@ impl Service {
             }
             return;
         }
-        let Some(machine) = self.running_job(thread, job).filter(|_| self.open == Some(thread)) else {
+        let Some(machine) = self.running_job(thread, job).filter(|_| self.sink.is_open(thread)) else {
             log::info!("job {job} isn't running for thread {thread}, open, so its output isn't shown");
             return;
         };
@@ -679,9 +679,10 @@ impl Service {
         self.unwatch(job);
     }
 
-    /// Another thread is opened, or none: the jobs of the others are no longer watched.
-    pub(super) fn thread_shown(&mut self, open: Option<Id>) {
-        self.unwatch_jobs(|watch| Some(watch.thread) != open);
+    /// Another thread is opened, or none: the jobs of threads nobody has open are no longer watched.
+    pub(super) fn thread_shown(&mut self) {
+        let open = self.sink.open_threads();
+        self.unwatch_jobs(|watch| !open.contains(&watch.thread));
     }
 
     fn unwatch_jobs(&mut self, which: impl Fn(&Watch) -> bool) {
