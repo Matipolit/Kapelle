@@ -219,3 +219,42 @@ fn a_thread_stopped_while_its_files_are_on_the_way_never_sends_the_message() {
     h.settle(std::time::Duration::from_millis(300));
     assert!(user_texts(&h.log()).is_empty());
 }
+
+#[test]
+fn a_message_refused_after_its_files_were_saved_leaves_nothing_and_goes_back_whole() {
+    let h = Harness::with_program("turn", "/nonexistent/claude".into());
+    let t = Id::new();
+    let files = vec![file("notes.txt", b"hello")];
+    h.send(send_files(t, h.project(), "look", vec![png()], files.clone()));
+    let Event::SendFailed { text, message, images, files: back, .. } = h.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
+    assert!(message.starts_with("Couldn't start Claude Code:"), "{message}");
+    // As it was sent, for the composer to hold again: not its links.
+    assert_eq!((text.as_str(), images, back), ("look", vec![png()], files));
+    assert_eq!(files_in(&h.pasted_dir()), 0);
+    assert_eq!(files_in(&attached_dir(&h)), 0);
+}
+
+#[test]
+fn answers_for_a_stopped_messages_files_are_not_the_next_ones() {
+    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let silent = BeforeSecrets::files(&pc, true);
+    let h = Harness::with_ask_wait("hang", pc_config(), silent.dialer(), std::time::Duration::from_secs(2));
+    let project = project_on_pc(&h, &pc);
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(send_files(t, project, "first", vec![], vec![file("a.txt", b"a")]));
+    // Its process started, and with it the copy of its file, which goes unanswered.
+    common::eventually("the session started", || !common::session_argvs(&h.log()).is_empty());
+    h.send(Command::Stop { thread: t });
+    h.wait_thread(t, |v| !v.turn_running);
+    // The first file's call is given up while the second's still waits: that answer isn't the
+    // second message's.
+    h.send(send_files(t, project, "second", vec![], vec![file("b.txt", b"b")]));
+    h.wait_thread(t, |v| v.turn_running);
+    common::eventually("the second message went", || !user_texts(&h.log()).is_empty());
+    let told = user_texts(&h.log());
+    assert_eq!(told.len(), 1, "{told:?}");
+    // After the history the session owed, the first message among it.
+    assert!(told[0].ends_with(&format!("</thread-history>\n\nsecond\n\n{FOR_AGENT}\n- b.txt (1 B): not available, PC didn't answer in time.")), "{told:?}");
+}

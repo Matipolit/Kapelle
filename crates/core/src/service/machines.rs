@@ -81,7 +81,7 @@ pub(super) enum Asked {
     /// on `reply`.
     Secret { thread: Id, machine: String, label: String, reply: oneshot::Sender<Result<String, String>> },
     /// Where the file attached to `thread`'s message, at `path` here, was written there.
-    PutFile { thread: Id, machine: String, path: PathBuf },
+    PutFile { thread: Id, placing: Id, machine: String, path: PathBuf },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -364,7 +364,7 @@ impl Service {
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));
                 }
-                Asked::PutFile { thread, machine, path } => self.file_put(thread, &machine, &path, Some(Outcome::Failed { message })),
+                Asked::PutFile { thread, placing, machine, path } => self.file_put(thread, placing, &machine, &path, Some(Outcome::Failed { message })),
                 // Nobody waits for these in the window: they go on as without an answer.
                 Asked::Status { .. } => {}
                 Asked::Context { thread } => self.context_answered(thread, call, None),
@@ -420,7 +420,7 @@ impl Service {
             (Asked::File { request, machine, folder, path, line }, outcome) => self.file_read(request, &machine, &folder, path, line, outcome),
             (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
             (Asked::Secret { thread, machine, label, reply }, outcome) => self.secret_put(thread, &machine, &label, reply, outcome),
-            (Asked::PutFile { thread, machine, path }, outcome) => self.file_put(thread, &machine, &path, outcome),
+            (Asked::PutFile { thread, placing, machine, path }, outcome) => self.file_put(thread, placing, &machine, &path, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -731,7 +731,7 @@ impl Service {
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));
                 }
-                Asked::PutFile { thread, path, .. } => self.file_put(thread, name, &path, Some(Outcome::Failed { message })),
+                Asked::PutFile { thread, placing, path, .. } => self.file_put(thread, placing, name, &path, Some(Outcome::Failed { message })),
                 // Nobody waits for the rest in the window.
                 _ => {}
             }
