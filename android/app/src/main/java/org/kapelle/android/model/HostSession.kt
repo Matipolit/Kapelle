@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.kapelle.android.protocol.Commands
@@ -108,11 +108,18 @@ class HostSession(
 
     private suspend fun run() {
         var attempt = 0
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive) {
             attempt++
             _state.update { it.copy(link = Link.Connecting(attempt)) }
             val conn = try {
-                runInterruptible { Connection.open(host, identity, pairSecret, dialer) }
+                // Blocks (at most the dial and handshake timeouts); a pause
+                // meanwhile is seen right after.
+                Connection.open(host, identity, pairSecret, dialer).also {
+                    if (!currentCoroutineContext().isActive) {
+                        it.close()
+                        return
+                    }
+                }
             } catch (e: RefusedException) {
                 _state.update { it.copy(link = Link.Refused(e.reason), pairing = false) }
                 return

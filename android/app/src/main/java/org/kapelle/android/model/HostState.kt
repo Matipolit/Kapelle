@@ -82,7 +82,6 @@ fun HostState.apply(event: Event): HostState = when (event) {
             val body = when (val b = item.body) {
                 is ItemBody.AssistantMessage -> b.copy(text = b.text + event.delta)
                 is ItemBody.Reasoning -> b.copy(text = b.text + event.delta)
-                is ItemBody.ToolCall -> b.copy(output = b.output + event.delta)
                 else -> b
             }
             chat.copy(items = chat.items.replaced(at, item.copy(body = body)))
