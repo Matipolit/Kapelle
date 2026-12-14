@@ -289,6 +289,66 @@ fn claude_is_given_a_secret() {
     assert_eq!((in_files, in_log), (0, 0));
 }
 
+/// The real Claude Code reads a file attached to a message, from where Kapelle kept it, in the
+/// Ask mode, without asking to: Kapelle's folder for them is one it may read (`--add-dir`). An
+/// approval it asks for anyway is allowed, printed, and fails the test once the turn is done.
+///
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::claude_reads_an_attached_file -- --ignored --nocapture
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn claude_reads_an_attached_file() {
+    if std::env::var_os("KAPELLE_LIVE").is_none() {
+        eprintln!("skipped: KAPELLE_LIVE isn't set");
+        return;
+    }
+    let h = Harness::with_program("turn", "claude".into());
+    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::Send {
+        thread: t,
+        project: h.project(),
+        text: "What is the word in the attached file? Reply with the word alone.".into(),
+        images: Vec::new(),
+        files: vec![kapelle_core::model::AttachedFile { name: "word.txt".into(), data: kapelle_core::files::base64(b"pelican-42\n") }],
+        model: ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() },
+        permission_mode: PermissionMode::Ask,
+        profile: None,
+    });
+    let mut asked = Vec::new();
+    let mut done = None;
+    for _ in 0..120 {
+        h.settle(Duration::from_millis(500));
+        for event in h.history() {
+            if let Event::ItemAdded { item } | Event::ItemChanged { item } = &event
+                && let ItemBody::Approval { tool, state: kapelle_core::model::ApprovalState::Pending, .. } = &item.body
+                && !asked.contains(&item.id)
+            {
+                eprintln!("asked to run {tool}: {:?}", item.body);
+                asked.push(item.id);
+                h.send(Command::AnswerApproval { thread: t, item: item.id, allow: true });
+            }
+        }
+        if let Some(view) = h.sidebar().1.into_iter().find(|v| v.thread.id == t && v.state != ThreadState::Working) {
+            done = Some(view);
+            break;
+        }
+    }
+    assert!(done.is_some_and(|view| !view.failed), "{:#?}", h.history());
+    h.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
+    for item in &items {
+        eprintln!("{:?}", item.body);
+    }
+    eprintln!("approvals asked: {}", asked.len());
+    let replied = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::AssistantMessage { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(replied.as_deref().is_some_and(|text| text.contains("pelican-42")), "{replied:?}");
+    assert!(asked.is_empty(), "Claude Code asked before reading the file");
+}
+
 /// The real Codex, once, spawning a subagent of its own: its items come under the call that
 /// started it. Every raw message of a subagent's thread (routed, or of no thread Kapelle knows)
 /// is printed, and each of the thread's own in a line, as only a live run shows what Codex
