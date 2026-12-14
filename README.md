@@ -115,7 +115,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   the value: it is not in the chat, the database, the logs or the history a
   new session gets. The file is deleted when the thread settles or is
   deleted, and when Kapelle quits. For a project on another machine the
-  file is written there. An unanswered request ends after 30 minutes.
+  file is written there, and deleted there likewise; one left when Kapelle
+  quit without reaching that machine goes when Kapelle's service there
+  ends. An unanswered request ends after 30 minutes.
 - **Usage**: a meter at the foot of the sidebar shows how much of the
   Claude plan's 5-hour and weekly limits is used, every limit on hover
   (Codex's too, once it said them). It turns amber at 90% and red at 97%.

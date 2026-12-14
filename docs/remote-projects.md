@@ -226,9 +226,12 @@ When the agent in a PC thread asks for a password or a token
 value is sent through the link and written on the PC, in its service's
 runtime folder (`$XDG_RUNTIME_DIR/kapelle/default/secrets/`, or
 `kapelle/<name>/secrets/` for the machine's **Data on it**), because that
-is where the agent's commands run. The agent is given the PC's path. The PC's Kapelle must be
-this version or newer: an older one doesn't know the request, and the call
-fails with "The Kapelle on PC is too old to take a secret; update it."
+is where the agent's commands run. The agent is given the PC's path. The
+file is deleted there when the thread settles or is deleted, and when
+Kapelle quits; if the PC can't be reached then, the PC's service deletes
+it when it ends. The PC's Kapelle must be this version or newer: an
+older one doesn't know the request, and the call fails with "The Kapelle
+on PC is too old to take a secret; update it."
 
 ## When the laptop goes away
 

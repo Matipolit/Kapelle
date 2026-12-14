@@ -421,6 +421,27 @@ fn settling_or_deleting_a_pc_thread_drops_its_secrets_there() {
 }
 
 #[test]
+fn quitting_drops_the_secrets_on_the_pc() {
+    let pc = Pc::start(MACHINE);
+    let mut h = Harness::with_config("turn", machines(), pc.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = idle_thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let ask = asked(&h, thread, "sudo password");
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+    let (text, error) = answer(&mut client, 2);
+    assert!(!error, "{text}");
+    let path = path_in(&text, &pc.secrets);
+    assert!(path.exists());
+    // The PC's service goes on: its file goes because Kapelle told it to before it quit.
+    let quitting = Instant::now();
+    h.stop();
+    assert!(quitting.elapsed() < Duration::from_secs(4), "{:?}", quitting.elapsed());
+    assert!(!path.exists(), "the PC's file outlived Kapelle");
+}
+
+#[test]
 fn a_pc_too_old_to_take_a_secret_is_named() {
     let pc = Pc::start(MACHINE);
     // So old it skips the request without a word: the answer is given up at the ask deadline.

@@ -599,7 +599,7 @@ impl Service {
     /// Ends every agent and waits for them to be gone.
     async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>) {
         self.stop_for_quitting();
-        self.secrets_for_quitting();
+        let drops = self.secrets_for_quitting();
         self.persist();
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.
@@ -609,6 +609,8 @@ impl Service {
         {
             log::warn!("couldn't remove {}: {err}", self.paths.mcp_socket().display());
         }
+        // While the agents end.
+        secrets::wait_for_drops(drops).await;
         while !ending.is_empty() {
             match tokio::time::timeout(Duration::from_secs(30), internal.recv()).await {
                 Ok(Some(Internal::Agent { epoch, event: AgentEvent::Exited { .. }, .. })) => ending.retain(|e| *e != epoch),
