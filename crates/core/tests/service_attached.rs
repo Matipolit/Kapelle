@@ -120,3 +120,22 @@ fn only_links_to_attached_files_are_listed() {
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     assert_eq!(user_texts(&h.log())[0], text);
 }
+
+#[test]
+fn in_a_project_on_another_machine_files_are_copied_there_first() {
+    use crate::remote_common::{MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", serde_json::json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    let t = Id::new();
+    h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b\n1,2\n")]));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let there = pc.paths.attached_dir().join(t.to_string()).join("data.csv");
+    assert_eq!(std::fs::read(&there).unwrap(), b"a,b\n1,2\n");
+    // The agent, whose tools run there, is told the path there, not the one here.
+    assert_eq!(user_texts(&h.log()), [format!("read it\n\n{FOR_AGENT}\n- data.csv (8 B): {}", there.display())]);
+    assert!(attached_dir(&h).join(t.to_string()).join("data.csv").is_file());
+}
