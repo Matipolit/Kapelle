@@ -936,6 +936,7 @@ impl Server {
         };
         let (spectacle, out) = (self.config.spectacle.clone(), self.config.paths.runtime_dir.join("screens").join(format!("shot-{}.png", Id::new())));
         let kept = self.config.paths.data_dir.join("screenshots");
+        let desktop_home = self.config.paths.runtime_dir.join("screens").join("desktop.home");
         let (env, what) = match self.config.screens.clone() {
             Some(config) => {
                 let Some(screen) = self.screen(dir) else {
@@ -963,7 +964,10 @@ impl Server {
                     Some(env) => env,
                     None => return (done(ToolOutput::error("The invisible screen is still starting; try again in a moment.")), None),
                 },
-                None => ShotEnv::desktop(),
+                None => match ShotEnv::desktop(&desktop_home) {
+                    Ok(env) => env,
+                    Err(err) => return (done(ToolOutput::error(format!("Couldn't make {}: {err}", desktop_home.display()))), None),
+                },
             };
             if let Some(folder) = out.parent()
                 && let Err(err) = ensure_private_dir(folder)

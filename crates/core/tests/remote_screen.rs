@@ -133,7 +133,8 @@ async fn an_app_starts_the_screen_a_screenshot_shows_it_and_the_service_stops_it
         assert_eq!(out.blocks[1], Block::Image { mime: "image/png".into(), data: shot_png().into() });
         // spectacle ran in the screen's own bus, on its display, with none of the desktop's.
         let env = fs::read_to_string(tmp.path().join("spectacle.env")).unwrap();
-        for wanted in ["DBUS_SESSION_BUS_ADDRESS=unix:path=/stand-in/bus", "WAYLAND_DISPLAY=kapelle-screen-1", "QT_QPA_PLATFORM=wayland"] {
+        let config_home = format!("XDG_CONFIG_HOME={}", tmp.path().join("screen-files/kapelle-screen-1.home/config").display());
+        for wanted in ["DBUS_SESSION_BUS_ADDRESS=unix:path=/stand-in/bus", "WAYLAND_DISPLAY=kapelle-screen-1", "QT_QPA_PLATFORM=wayland", config_home.as_str()] {
             assert!(env.lines().any(|line| line == wanted), "{wanted} in\n{env}");
         }
         for unwanted in ["DISPLAY=", "XAUTHORITY=", "KDE_FULL_SESSION=", "XDG_CURRENT_DESKTOP="] {
@@ -235,6 +236,14 @@ async fn live_an_app_on_a_real_invisible_screen() {
     assert!(support.usable() && support.spectacle, "this computer lacks {:?}", support.missing());
     // An X11 app if Xwayland is there (it starts Xwayland too), else a Wayland one.
     let app = ["glxgears", "xmessage", "kcalc", "vkcube"].into_iter().find(|app| kapelle_core::remote::on_path(app)).expect("an app to run: glxgears, xmessage, kcalc or vkcube");
+    // What a virtual KWin run with the user's own settings folder rewrote: they must stay as they are.
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let desktop_files: Vec<PathBuf> = [".config/kwinoutputconfig.json", ".config/kglobalshortcutsrc", ".config/kwinrc", ".config/spectaclerc", ".config/gtkrc", ".config/Trolltech.conf", ".local/state/kwinstaterc"]
+        .iter()
+        .map(|file| home.join(file))
+        .collect();
+    let stamps = |files: &[PathBuf]| files.iter().map(|file| fs::metadata(file).and_then(|meta| meta.modified()).ok()).collect::<Vec<_>>();
+    let before = stamps(&desktop_files);
     local(async move {
         let tmp = pc_dir();
         let mut config = config_in(tmp.path());
@@ -300,6 +309,8 @@ async fn live_an_app_on_a_real_invisible_screen() {
         eprintln!("nothing of the screen's session is left");
     })
     .await;
+    assert_eq!(stamps(&desktop_files), before, "the desktop's settings were written: {desktop_files:?}");
+    eprintln!("the desktop's settings are as they were");
 }
 
 /// A process's session, field 6 of `/proc/<pid>/stat`.

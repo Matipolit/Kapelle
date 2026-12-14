@@ -11,6 +11,12 @@
 //! (`dbus-run-session`), with the desktop's variables removed, in a session of its own (`setsid`),
 //! so stopping it kills every process of that session ([`kill_session`]): KWin, Xwayland, the
 //! private bus and what the bus started (a `knighttimed` outlived the spike by two hours).
+//!
+//! The private session has folders of its own for settings, state and data (`XDG_CONFIG_HOME` and
+//! the like), and so has spectacle: run as the user with theirs, a virtual KWin and the services
+//! its bus starts write the desktop's settings (`kwinoutputconfig.json` gained a `Virtual-0`
+//! output, `kglobalshortcutsrc` and `gtkrc` were rewritten). It runs without a lock screen, which
+//! would cover the screen after the idle timeout, global shortcuts or activities.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -148,6 +154,8 @@ pub struct Screen {
     x: Option<XDisplay>,
     /// Where the private bus's address is written as KWin starts.
     bus_file: PathBuf,
+    /// The private session's own settings, state and data folders' parent.
+    home: PathBuf,
     log: PathBuf,
     /// KWin's session (the pid of `dbus-run-session`, which leads it), while it runs.
     session: Option<i32>,
@@ -181,6 +189,7 @@ impl Screen {
         };
         Ok(Screen {
             bus_file: config.files.join(format!("{name}.bus")),
+            home: config.files.join(format!("{name}.home")),
             log: config.files.join(format!("{name}.log")),
             name,
             wayland,
@@ -254,6 +263,9 @@ impl Screen {
             self.wayland.as_raw_fd().to_string(),
             "--socket".into(),
             self.name.clone(),
+            "--no-lockscreen".into(),
+            "--no-global-shortcuts".into(),
+            "--no-kactivities".into(),
         ];
         if let Some(x) = &self.x {
             kwin.extend([
@@ -293,6 +305,7 @@ impl Screen {
         for var in DESKTOP_VARS {
             command.env_remove(var);
         }
+        command.envs(private_folders(&self.home)?);
         let fds = self.fds();
         // SAFETY: only async-signal-safe calls (setsid, fcntl) between fork and exec.
         unsafe {
@@ -355,7 +368,7 @@ impl Screen {
 
     /// Where a screenshot of this screen finds what it needs, once KWin is up.
     pub fn shot_source(&self) -> ShotSource {
-        ShotSource { bus_file: self.bus_file.clone(), name: self.name.clone() }
+        ShotSource { bus_file: self.bus_file.clone(), name: self.name.clone(), home: self.home.clone() }
     }
 
     /// The last lines of KWin's log, for saying why it didn't start.
@@ -376,12 +389,26 @@ impl Drop for Screen {
         for path in [&self.wayland_path, &self.bus_file, &self.session_file(), &self.wayland_lock.0] {
             let _ = std::fs::remove_file(path);
         }
+        let _ = std::fs::remove_dir_all(&self.home);
         if let Some(x) = &self.x {
             for path in [&x.path, &x.lock, &x.xauthority] {
                 let _ = std::fs::remove_file(path);
             }
         }
     }
+}
+
+/// The settings, state and data folders of a private session in `home`, made if missing, as the
+/// variables that name them.
+pub fn private_folders(home: &Path) -> io::Result<Vec<(String, String)>> {
+    crate::config::ensure_private_dir(home)?;
+    let mut vars = Vec::new();
+    for (var, folder) in [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_DATA_HOME", "data")] {
+        let path = home.join(folder);
+        crate::config::ensure_private_dir(&path)?;
+        vars.push((var.to_owned(), path.to_string_lossy().into_owned()));
+    }
+    Ok(vars)
 }
 
 fn read_bus(file: &Path) -> Option<String> {
@@ -393,6 +420,7 @@ fn read_bus(file: &Path) -> Option<String> {
 pub struct ShotSource {
     bus_file: PathBuf,
     name: String,
+    home: PathBuf,
 }
 
 impl ShotSource {
@@ -407,7 +435,8 @@ impl ShotSource {
                 None => return None,
             }
         };
-        let set = vec![("DBUS_SESSION_BUS_ADDRESS".to_owned(), bus), ("WAYLAND_DISPLAY".into(), self.name.clone()), ("QT_QPA_PLATFORM".into(), "wayland".into())];
+        let mut set = vec![("DBUS_SESSION_BUS_ADDRESS".to_owned(), bus), ("WAYLAND_DISPLAY".into(), self.name.clone()), ("QT_QPA_PLATFORM".into(), "wayland".into())];
+        set.extend(private_folders(&self.home).ok()?);
         Some(ShotEnv { set, remove: DESKTOP_VARS.to_vec() })
     }
 }
@@ -444,9 +473,10 @@ pub struct ShotEnv {
 }
 
 impl ShotEnv {
-    /// The service's own environment: the desktop's, when there is no invisible screen.
-    pub fn desktop() -> ShotEnv {
-        ShotEnv { set: Vec::new(), remove: Vec::new() }
+    /// The service's own environment: the desktop's, when there is no invisible screen; spectacle's
+    /// settings and state go in `home`, not the desktop's.
+    pub fn desktop(home: &Path) -> io::Result<ShotEnv> {
+        Ok(ShotEnv { set: private_folders(home)?, remove: Vec::new() })
     }
 }
 
@@ -797,7 +827,7 @@ mod tests {
             args[3],
             format!(
                 "printf '%s' \"$DBUS_SESSION_BUS_ADDRESS\" > {} && exec kwin_wayland --virtual --width 1920 --height 1080 --wayland-fd {} --socket kapelle-screen-1 \
---xwayland --xwayland-fd {} --xwayland-fd {} --xwayland-display :10 --xwayland-xauthority {}",
+--no-lockscreen --no-global-shortcuts --no-kactivities --xwayland --xwayland-fd {} --xwayland-fd {} --xwayland-display :10 --xwayland-xauthority {}",
                 bus.display(),
                 fds[0],
                 fds[1],
@@ -871,6 +901,7 @@ mod tests {
             &format!(
                 "fd=$7\n[ -e /proc/self/fd/$fd ] && echo \"open $fd\" > {said} || echo \"closed $fd\" > {said}\n\
                  env | grep -q '^WAYLAND_DISPLAY=' && echo desktop >> {said}\n\
+                 echo \"config $XDG_CONFIG_HOME\" >> {said}\n\
                  sh -c 'exec sleep 301' >/dev/null 2>&1 < /dev/null &\nexec sleep 302\n",
                 said = said.display()
             ),
@@ -899,6 +930,9 @@ mod tests {
         let said_text = std::fs::read_to_string(&said).unwrap();
         assert!(said_text.starts_with("open "), "{said_text}");
         assert!(!said_text.contains("desktop"), "{said_text}");
+        // Settings of its own, not the desktop's.
+        let config_home = dir.path().join("files/kapelle-screen-1.home/config");
+        assert!(said_text.contains(&format!("config {}", config_home.display())), "{said_text}");
         drop(screen);
         assert!(session_members(session).is_empty());
         let _ = child.wait().await;
