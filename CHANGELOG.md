@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.7.12 — 2026-12-15
+
+- A second Kapelle using the same runtime folder (a test run, a picture)
+  no longer takes the running one's socket, which left its agents
+  without their `kapelle` tools.
+- A history handed to Antigravity leaves room for the user's message:
+  agy cuts a long message's end off, the message itself with it.
+
 ## 0.7.11 — 2026-12-14
 
 - Secret requests: an agent that needs a password or a token calls
