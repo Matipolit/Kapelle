@@ -54,6 +54,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -80,6 +82,10 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val project = (view?.project ?: chat?.newIn)?.let { state.project(it) }
     val snackbar = remember { SnackbarHostState() }
     var draft by rememberSaveable(thread) { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    var stick by remember(thread) { mutableStateOf(true) }
+    /** Counts the user's sends: each brings the list back to the bottom. */
+    var sent by remember(thread) { mutableStateOf(0) }
     LaunchedEffect(session, thread) {
         session.notices.collect { notice ->
             when (notice) {
@@ -157,7 +163,13 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     onText = { draft = it },
                     canSend = state.link is Link.Online && draft.isNotBlank() && (view != null || state.settings != null),
                     running = running,
-                    onSend = { if (session.send(draft.trim())) draft = "" },
+                    onSend = {
+                        if (session.send(draft.trim())) {
+                            draft = ""
+                            stick = true
+                            sent++
+                        }
+                    },
                     onStop = { session.stopThread(thread) },
                 )
             }
@@ -177,8 +189,16 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     )
                 }
                 else -> {
-                    val listState = rememberLazyListState()
-                    // Newest at the bottom, kept there while the user is.
+                    // Newest at the bottom, kept there while the user is:
+                    // only the user's own scrolling unsticks it.
+                    LaunchedEffect(listState) {
+                        snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
+                            stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
+                        }
+                    }
+                    LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
+                        if (stick && top.isNotEmpty()) listState.scrollToItem(0)
+                    }
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,

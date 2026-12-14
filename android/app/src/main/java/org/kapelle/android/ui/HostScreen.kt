@@ -277,7 +277,7 @@ fun dotLabel(dot: Dot): String = when (dot) {
 fun ThreadLine(thread: ThreadView, project: Project?, indent: Boolean, onClick: () -> Unit) {
     val dot = dotOf(thread)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = if (indent) 26.dp else 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = if (indent) 18.dp else 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) { StateDot(dot) }
