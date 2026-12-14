@@ -178,7 +178,8 @@ ColumnLayout {
         }
     }
 
-    // The machine the thread's project is on is disconnected, or refused.
+    // The machine the thread's project is on is disconnected, refused, or
+    // not in the settings.
     MachineAway {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
@@ -186,6 +187,7 @@ ColumnLayout {
         machine: root.session.threadMachine
         since: root.session.threadMachineSince
         problem: root.session.threadMachineProblem
+        unknown: root.session.threadMachineUnknown
         jobs: root.session.threadJobs
         onReconnectRequested: Backend.reconnectMachine(root.session.threadMachine)
     }

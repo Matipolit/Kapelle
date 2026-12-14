@@ -245,7 +245,7 @@ ColumnLayout {
                         required property int color
                         required property bool scratch
                         required property string machine
-                        required property bool away
+                        required property string away
                         required property int index
 
                         // Room above every project but the first, which sets
@@ -305,16 +305,18 @@ ColumnLayout {
                             }
 
                             // The other machine it is on; marked while that
-                            // is disconnected. A long title gives way to it,
-                            // and a long name of its own is cut.
+                            // is disconnected, or when it isn't in the
+                            // settings (`away` says which). A long title
+                            // gives way to it, and a long name of its own is
+                            // cut.
                             RowLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: implicitWidth
                                 visible: projectRow.machine !== "" && root.renaming !== projectRow.row_id
                                 spacing: Kirigami.Units.smallSpacing
 
-                                QQC2.ToolTip.text: projectRow.machine + " is disconnected"
-                                QQC2.ToolTip.visible: projectRow.away && machineHover.hovered
+                                QQC2.ToolTip.text: projectRow.away
+                                QQC2.ToolTip.visible: projectRow.away !== "" && machineHover.hovered
                                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
 
                                 HoverHandler {
@@ -322,7 +324,7 @@ ColumnLayout {
                                 }
 
                                 Kirigami.Icon {
-                                    visible: projectRow.away
+                                    visible: projectRow.away !== ""
                                     source: "network-disconnect"
                                     color: Kirigami.Theme.negativeTextColor
                                     implicitWidth: Kirigami.Units.iconSizes.small
@@ -338,7 +340,7 @@ ColumnLayout {
                                     Layout.preferredWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6)
                                     Layout.minimumWidth: Layout.preferredWidth
                                     text: projectRow.machine
-                                    color: projectRow.away ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                                    color: projectRow.away !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                                     elide: Text.ElideRight
                                 }
                             }
@@ -414,7 +416,7 @@ ColumnLayout {
                         required property string project_title
                         required property bool scratch
                         required property string machine
-                        required property bool away
+                        required property string away
                         required property string detail
 
                         readonly property bool working: kind === "working"
@@ -494,15 +496,16 @@ ColumnLayout {
                                 implicitHeight: Kirigami.Units.iconSizes.small
                             }
 
-                            // Its project's machine is disconnected.
+                            // Its project's machine is disconnected, or not
+                            // in the settings.
                             Kirigami.Icon {
-                                visible: threadRow.working && threadRow.away
+                                visible: threadRow.working && threadRow.away !== ""
                                 source: "network-disconnect"
                                 color: Kirigami.Theme.negativeTextColor
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: Kirigami.Units.iconSizes.small
 
-                                QQC2.ToolTip.text: threadRow.machine + " is disconnected"
+                                QQC2.ToolTip.text: threadRow.away
                                 QQC2.ToolTip.visible: awayHover.hovered
                                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
 

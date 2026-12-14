@@ -71,14 +71,21 @@ pub struct SideItem {
     /// Project and working rows: the other machine the project is on; empty
     /// for this computer.
     machine: String,
-    /// That machine is disconnected (`view::machine_away`).
-    away: bool,
+    /// Why that machine is marked: it is disconnected
+    /// (`view::machine_away`), or it isn't in the settings; empty when it
+    /// isn't.
+    away: String,
     /// Working rows: `running on {name}` when its jobs there are all it does.
     detail: String,
 }
 
 impl From<SideRow> for SideItem {
     fn from(row: SideRow) -> SideItem {
+        let away = match (row.away, row.unknown_machine) {
+            (_, true) => view::UNKNOWN_MACHINE_PROBLEM.to_owned(),
+            (true, false) => format!("{} is disconnected", row.machine),
+            (false, false) => String::new(),
+        };
         SideItem {
             row_id: row.id,
             kind: match row.kind {
@@ -101,7 +108,7 @@ impl From<SideRow> for SideItem {
             project_title: row.project_title,
             scratch: row.scratch,
             machine: row.machine,
-            away: row.away,
+            away,
             detail: row.detail,
         }
     }
@@ -484,6 +491,9 @@ pub struct Session {
     thread_machine_away: bool,
     thread_machine_since: f64,
     thread_machine_problem: String,
+    /// That machine isn't in the settings (`view::Place::Unknown`): there
+    /// is nothing to reconnect.
+    thread_machine_unknown: bool,
     /// How many of the open thread's jobs run on that machine.
     thread_jobs: i32,
     /// The open thread's jobs on that machine that haven't ended:
@@ -556,6 +566,7 @@ impl Session {
     qproperty!("threadMachineAway", Member = thread_machine_away, Notify = thread_machine_changed);
     qproperty!("threadMachineSince", Member = thread_machine_since, Notify = thread_machine_changed);
     qproperty!("threadMachineProblem", Member = thread_machine_problem, Notify = thread_machine_changed);
+    qproperty!("threadMachineUnknown", Member = thread_machine_unknown, Notify = thread_machine_changed);
     qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
     qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
     qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
@@ -683,6 +694,8 @@ struct Ui {
     new_in: Cell<Option<Id>>,
     /// The project kept for scratch chats, made or not.
     scratch: Cell<Option<Id>>,
+    /// This computer's id, as the service last said.
+    here: Cell<Option<Id>>,
     new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
@@ -993,6 +1006,7 @@ impl Ui {
             focus_when_open: Cell::new(None),
             new_in: Cell::new(None),
             scratch: Cell::new(None),
+            here: Cell::new(None),
             new_threads: RefCell::default(),
             projects: RefCell::default(),
             threads: RefCell::default(),
@@ -1120,10 +1134,11 @@ impl Ui {
     fn service_event(&self, event: Event) {
         let open = self.open.get();
         match event {
-            Event::Sidebar { projects, threads, scratch } => {
+            Event::Sidebar { projects, threads, scratch, here } => {
                 // The open thread's parent, if it is a task.
                 let parent = open.and_then(|open| self.threads.borrow().iter().find(|view| view.thread.id == open)?.thread.task.as_ref().map(|task| task.parent));
                 self.scratch.set(scratch);
+                self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
                 self.sidebar_known.set(true);
@@ -1565,21 +1580,21 @@ impl Ui {
         }
     }
 
-    /// This computer's id, as its projects have it: the scratch chats'
-    /// project is on it.
+    /// This computer's id, as its projects have it: as the service said,
+    /// or from a Kapelle that didn't say, the scratch chats' project's.
     fn here(&self) -> Option<Id> {
+        if let Some(here) = self.here.get() {
+            return Some(here);
+        }
         let scratch = self.scratch.get()?;
         self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
     }
 
-    /// Whether `project` is on another machine than this computer: unless
-    /// this computer is known, one with a machine in the settings.
+    /// Whether `project` is on another machine than this computer, in the
+    /// settings or not (`view::place`).
     fn on_another_machine(&self, project: Id) -> bool {
         let Some(machine) = self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.machine) else { return false };
-        match self.here() {
-            Some(here) => machine != here,
-            None => self.machines.borrow().iter().any(|known| known.id == Some(machine)),
-        }
+        view::place(machine, self.here(), &self.other_machines()) != view::Place::Here
     }
 
     /// The machines other than this computer that Kapelle knows the id of:
@@ -1596,20 +1611,20 @@ impl Ui {
         let known = open.and_then(|id| self.threads.borrow().iter().find(|view| view.thread.id == id).map(|view| (view.thread.project, view.jobs_running)));
         // A thread not sent to yet is in the project it was started in.
         let place = known.or_else(|| open.and(self.new_in.get()).map(|project| (project, 0)));
-        let machines = self.other_machines();
-        let machine = place
-            .and_then(|(project, _)| self.projects.borrow().iter().find(|known| known.id == project).map(|project| project.machine))
-            .and_then(|id| machines.iter().find(|machine| machine.id == Some(id)));
+        let (machines, here) = (self.other_machines(), self.here());
+        let machine = place.and_then(|(project, _)| self.projects.borrow().iter().find(|known| known.id == project).map(|project| project.machine));
         let jobs = place.map_or(0, |(_, jobs)| jobs.min(i32::MAX as u32) as i32);
-        let shown = match machine {
-            Some(machine) => (
+        let shown = match machine.map(|machine| view::place(machine, here, &machines)) {
+            Some(view::Place::On(machine)) => (
                 machine.name.clone(),
                 view::machine_away(machine),
                 machine.since as f64,
                 if machine.refused { machine.reason.clone().unwrap_or_default() } else { String::new() },
+                false,
                 jobs,
             ),
-            None => (String::new(), false, 0.0, String::new(), jobs),
+            Some(view::Place::Unknown) => (view::UNKNOWN_MACHINE.to_owned(), true, 0.0, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true, jobs),
+            Some(view::Place::Here) | None => (String::new(), false, 0.0, String::new(), false, jobs),
         };
         let mut session = self.session.borrow_mut();
         let now = (
@@ -1617,10 +1632,18 @@ impl Ui {
             session.thread_machine_away,
             session.thread_machine_since,
             session.thread_machine_problem.clone(),
+            session.thread_machine_unknown,
             session.thread_jobs,
         );
         if now != shown {
-            (session.thread_machine, session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem, session.thread_jobs) = shown;
+            (
+                session.thread_machine,
+                session.thread_machine_away,
+                session.thread_machine_since,
+                session.thread_machine_problem,
+                session.thread_machine_unknown,
+                session.thread_jobs,
+            ) = shown;
             session.thread_machine_changed();
         }
     }
@@ -1670,7 +1693,7 @@ impl Ui {
         let shown = self.shown_profile();
         let rows = {
             let (projects, threads) = view::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            view::sidebar(&projects, &threads, &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
+            view::sidebar(&projects, &threads, self.here(), &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
         };
         let waiting = view::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
         let listed: Vec<Value> = profiles
@@ -3291,7 +3314,7 @@ mod tests {
     }
 
     fn sidebar_with(projects: &[&Project], threads: &[&ThreadView]) -> Event {
-        Event::Sidebar { projects: projects.iter().map(|p| (*p).clone()).collect(), threads: threads.iter().map(|t| (*t).clone()).collect(), scratch: None }
+        Event::Sidebar { projects: projects.iter().map(|p| (*p).clone()).collect(), threads: threads.iter().map(|t| (*t).clone()).collect(), scratch: None, here: None }
     }
 
     #[test]
@@ -3766,7 +3789,7 @@ mod tests {
             permission_modes: Vec::new(),
         };
         ui.service_event(Event::Providers { providers: vec![claude_info.clone()] });
-        ui.service_event(Event::Sidebar { projects: Vec::new(), threads: vec![codex.clone(), claude.clone()], scratch: None });
+        ui.service_event(Event::Sidebar { projects: Vec::new(), threads: vec![codex.clone(), claude.clone()], scratch: None, here: None });
         ui.open_thread(codex.thread.id);
         assert!(ui.session.borrow().thread_read_only);
         ui.open_thread(claude.thread.id);
@@ -3838,6 +3861,7 @@ mod tests {
             scratch: false,
             machine: String::new(),
             away: false,
+            unknown_machine: false,
             detail: String::new(),
         });
         assert_eq!((side.kind.as_str(), side.count, side.key()), ("settledHeader", 4, "settled:x"));
@@ -3856,10 +3880,11 @@ mod tests {
             scratch: true,
             machine: "PC".into(),
             away: true,
+            unknown_machine: false,
             detail: String::new(),
         });
         assert!(scratch.scratch);
-        assert_eq!((scratch.machine.as_str(), scratch.away), ("PC", true));
+        assert_eq!((scratch.machine.as_str(), scratch.away.as_str()), ("PC", "PC is disconnected"));
         assert_eq!(permission_name(PermissionMode::AcceptEdits), "acceptEdits");
     }
 
@@ -3914,7 +3939,7 @@ mod tests {
         // A machine set up as this very computer has none of its projects.
         let machines = vec![away, machine("Lab", None), machine("Self", Some(here))];
         ui.service_event(Event::Machines { machines: machines.clone() });
-        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local, notes], threads: Vec::new(), scratch: Some(scratch.id) });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local, notes], threads: Vec::new(), scratch: Some(scratch.id), here: None });
         assert_eq!(*ui.machines.borrow(), machines);
         let shown = ui.session.borrow().machines.clone();
         assert_eq!(
@@ -3960,7 +3985,7 @@ mod tests {
         let scratch = Project { machine: here, scratch: true, ..project("Scratch", None) };
         let (away, home) = (profile_thread(&render, "train", false), profile_thread(&local, "fix", false));
         let threads = vec![away.clone(), home.clone()];
-        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local], threads, scratch: Some(scratch.id) });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render, local], threads, scratch: Some(scratch.id), here: None });
         (away, home)
     }
 
@@ -3986,7 +4011,7 @@ mod tests {
     fn an_image_reaches_the_reader() {
         let ui = bare_ui();
         let project = project("render", None);
-        ui.service_event(Event::Sidebar { projects: vec![project.clone()], threads: Vec::new(), scratch: None });
+        ui.service_event(Event::Sidebar { projects: vec![project.clone()], threads: Vec::new(), scratch: None, here: None });
         let read = |body: FileBody| {
             let request = Id::new();
             *ui.reading.borrow_mut() = Some((request, project.id, "a.png".into()));
@@ -4014,15 +4039,53 @@ mod tests {
             ui.handle(UiEvent::File { request, path, display, line: None, markdown: false, body: FileBody::Missing, rows: Vec::new() });
             ui.session.borrow().reader_remote
         };
-        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id), here: None });
         assert!(read(&render));
         assert!(!read(&local));
         // Before Scratch is made, this computer isn't known: a machine in the settings is another.
-        ui.service_event(Event::Sidebar { projects: vec![render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id) });
+        ui.service_event(Event::Sidebar { projects: vec![render.clone(), local.clone()], threads: Vec::new(), scratch: Some(scratch.id), here: None });
         assert!(!read(&render));
         ui.service_event(Event::Machines { machines: vec![machine("PC", Some(pc))] });
         assert!(read(&render));
         assert!(!read(&local));
+    }
+
+    #[test]
+    fn a_project_on_a_machine_not_in_the_settings_isnt_taken_for_one_here() {
+        let ui = bare_ui();
+        let (gone, here) = (Id::new(), Id::new());
+        let render = Project { machine: gone, ..project("render", None) };
+        let local = Project { machine: here, ..project("Billing", None) };
+        let train = ThreadView { state: ThreadState::Working, ..profile_thread(&render, "Train", false) };
+        // Scratch isn't made yet: the service says which computer this is.
+        let projects = vec![render.clone(), local.clone()];
+        ui.service_event(Event::Sidebar { projects, threads: vec![train.clone()], scratch: Some(Id::new()), here: Some(here) });
+        // Its machine is in the settings without an id, or not at all.
+        for machines in [vec![machine("PC", None)], Vec::new()] {
+            ui.service_event(Event::Machines { machines });
+            // The reader doesn't take its files for files here.
+            let read = |project: &Project| {
+                let request = Id::new();
+                *ui.reading.borrow_mut() = Some((request, project.id, "notes.md".into()));
+                let (path, display) = (PathBuf::from("/w/notes.md"), "notes.md".to_owned());
+                ui.handle(UiEvent::File { request, path, display, line: None, markdown: false, body: FileBody::Missing, rows: Vec::new() });
+                ui.session.borrow().reader_remote
+            };
+            assert!(read(&render));
+            assert!(!read(&local));
+            // The sidebar marks it as on an unknown machine.
+            let marks: Vec<(String, String, String)> =
+                ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), item.away.clone())).collect();
+            let (unknown, problem) = (view::UNKNOWN_MACHINE.to_owned(), view::UNKNOWN_MACHINE_PROBLEM.to_owned());
+            assert_eq!(marks[1], ("Train".into(), unknown.clone(), problem.clone()));
+            assert_eq!(marks[2], ("render".into(), unknown.clone(), problem));
+            assert_eq!(marks[3], ("Billing".into(), String::new(), String::new()));
+            // And so does the open thread's header, with nothing to reconnect.
+            ui.open_thread(train.thread.id);
+            let session = ui.session.borrow();
+            let shown = (session.thread_machine.clone(), session.thread_machine_away, session.thread_machine_problem.clone(), session.thread_machine_unknown);
+            assert_eq!(shown, (unknown, true, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true));
+        }
     }
 
     #[test]
@@ -4035,13 +4098,13 @@ mod tests {
         let local = Project { machine: here, ..project("Billing", None) };
         let train = ThreadView { state: ThreadState::Working, jobs_running: 2, ..profile_thread(&render, "Train", false) };
         let invoice = profile_thread(&local, "Invoice", false);
-        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local], threads: vec![train.clone(), invoice.clone()], scratch: Some(scratch.id) });
+        ui.service_event(Event::Sidebar { projects: vec![scratch.clone(), render.clone(), local], threads: vec![train.clone(), invoice.clone()], scratch: Some(scratch.id), here: None });
         let shown = |ui: &Ui| {
             let session = ui.session.borrow();
             (session.thread_machine.clone(), session.thread_machine_away, session.thread_machine_since, session.thread_machine_problem.clone(), session.thread_jobs)
         };
         let marks = |ui: &Ui| {
-            ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), item.away, item.detail.clone())).collect::<Vec<_>>()
+            ui.sidebar.borrow().items().iter().map(|item| (item.title.clone(), item.machine.clone(), !item.away.is_empty(), item.detail.clone())).collect::<Vec<_>>()
         };
         // A machine set up as this very computer is no other machine.
         let connected = MachineView { connected: true, linked: true, ..machine("PC", Some(pc)) };
