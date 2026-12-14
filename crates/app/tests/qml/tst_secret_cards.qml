@@ -17,11 +17,19 @@ Item {
         width: parent.width
     }
 
+    // Another field of the window: a thread's title being renamed, say.
+    QQC2.TextField {
+        id: rename
+
+        y: 450
+        width: parent.width
+    }
+
     SecretCards {
         id: cards
 
         width: parent.width
-        mayTakeFocus: composer.text === ""
+        composer: composer
     }
 
     TestCase {
@@ -34,7 +42,9 @@ Item {
         function init() {
             cards.asks = []
             cards.threadId = ""
+            cards.covered = false
             composer.text = ""
+            rename.text = ""
             composer.forceActiveFocus()
             Backend.given = []
             Backend.refused = []
@@ -211,6 +221,48 @@ Item {
             composer.forceActiveFocus()
             verify(cards.takeFocus())
             verify(field(0).activeFocus)
+        }
+
+        // Typing elsewhere, the user goes on typing there: a title being
+        // renamed would lose its focus, be cancelled, and the rest of it go
+        // into the card.
+        function test_a_new_ask_leaves_another_field_being_typed_in() {
+            cards.threadId = "t1"
+            wait(0)
+            rename.forceActiveFocus()
+            keyClick("a")
+            cards.asks = [sudo]
+            wait(50)
+            verify(rename.activeFocus)
+            verify(!field(0).activeFocus)
+            keyClick("b")
+            compare(rename.text, "ab")
+        }
+
+        // Nothing has the focus (the card given went with it): the new one
+        // takes it.
+        function test_a_new_ask_takes_the_focus_no_one_has() {
+            cards.threadId = "t1"
+            cards.asks = [sudo]
+            tryVerify(() => field(0).activeFocus)
+            cards.asks = []
+            wait(0)
+            cards.asks = [router]
+            tryVerify(() => field(0).activeFocus)
+        }
+
+        // With the settings or the reader over the chat, the cards are on a
+        // page out of sight: the focus stays on the layer.
+        function test_a_covered_card_takes_no_focus() {
+            cards.covered = true
+            cards.threadId = "t1"
+            composer.forceActiveFocus()
+            cards.asks = [sudo]
+            wait(50)
+            verify(composer.activeFocus)
+            cards.asks = [sudo, router]
+            wait(50)
+            verify(composer.activeFocus)
         }
 
         // A thread opened with asks: its first card, even over a draft.
