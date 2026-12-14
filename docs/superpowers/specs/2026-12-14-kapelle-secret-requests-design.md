@@ -30,8 +30,9 @@ conversation.
   as waiting for the user (the sidebar's waiting state, and a "Waiting for
   you" notification whose body is "Asks for a secret: <label>").
 - **The value never enters the conversation.** It goes into a file only
-  the user can read (mode 0600, in a 0700 folder) under
-  `$XDG_RUNTIME_DIR/kapelle/secrets/` — memory, not disk. The tool's
+  the user can read (mode 0600, in a 0700 folder) under the instance's
+  runtime folder, `$XDG_RUNTIME_DIR/kapelle/<data>/secrets/` — memory,
+  not disk. (Changed in review from a folder all instances shared.) The tool's
   result gives the agent the file's path and how to use it without
   printing it (`sshpass -f <path>`, `SSH_ASKPASS` with a script that
   `cat`s it, `sudo -S < <path>`, reading it from a script), and says not
@@ -39,8 +40,8 @@ conversation.
   logs, the chat, or the history handed to a new session; the card
   records only "Given" or "Refused".
 - **Projects on another machine.** There the agent's commands run on the
-  PC, so the file is written on the PC, under the PC's
-  `$XDG_RUNTIME_DIR/kapelle/secrets/`, through the link, and the path
+  PC, so the file is written on the PC, under the runtime folder of the
+  PC's service, through the link, and the path
   given is the PC's.
 - **Refused or stopped.** Refuse answers the agent "The user refused to
   give <label>." Stopping the turn, or the call being cancelled, takes the

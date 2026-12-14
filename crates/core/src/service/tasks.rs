@@ -15,17 +15,18 @@ use crate::model::{BackgroundTask, Id, Item, ItemBody, ModelChoice, Project, Pro
 
 impl Service {
     /// The tools `thread`'s session is offered: the nine if its project is on another machine,
-    /// the task tools unless it is itself a task. A thread that is gone is offered nothing, and so
-    /// is every thread when the service couldn't listen for the bridges.
+    /// the task tools unless it is itself a task, and `request_secret`. A thread that is gone is
+    /// offered nothing, and so is every thread when the service couldn't listen for the bridges.
     pub(super) fn offer(&self, thread: Id) -> mcp::Offer {
         let Some(known) = self.threads.get(&thread).filter(|_| self.tools_listening) else {
             return mcp::Offer::default();
         };
         let pc = self.projects.iter().find(|project| project.id == known.project).is_some_and(|project| project.is_remote(self.store.machine()));
-        mcp::Offer { pc, tasks: known.task.is_none() }
+        mcp::Offer { pc, tasks: known.task.is_none(), secrets: true }
     }
 
-    /// A call of the task tool `name` by the session with `token`, answered on `reply`.
+    /// A call of the task tool `name`, or of `request_secret`, by the session with `token`,
+    /// answered on `reply`.
     pub(super) fn task_tool(&mut self, token: &str, name: &str, input: Value, reply: oneshot::Sender<Result<String, String>>) {
         let Some(&thread) = self.mcp_tokens.get(token) else {
             let _ = reply.send(Err("This session has ended in Kapelle.".into()));
@@ -37,6 +38,7 @@ impl Service {
             "task_status" => self.task_status(thread, &input),
             "task_cancel" => self.task_cancel(thread, &input),
             "task_wait" => return self.task_wait(thread, &input, reply),
+            "request_secret" => return self.request_secret(thread, &input, reply),
             _ => Err(format!("Kapelle has no task tool `{name}`.")),
         };
         let _ = reply.send(answer);

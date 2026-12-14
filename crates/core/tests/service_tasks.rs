@@ -15,13 +15,13 @@ use remote_common::{MACHINE, Pc};
 use serde_json::{Value, json};
 
 #[test]
-fn a_local_thread_is_offered_the_task_tools_only() {
+fn a_local_thread_is_offered_the_task_tools_and_request_secret() {
     let h = Harness::new("turn");
     let thread = idle_thread_in(&h, h.project());
     let mut client = connect(&h, thread);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"]);
+    assert_eq!(names, ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
     // A tool it isn't offered is unknown to it.
     assert_eq!(client.request(3, "tools/call", json!({ "name": "Read", "arguments": { "file_path": "a" } }))["error"]["code"], -32602);
 }
@@ -63,7 +63,7 @@ fn a_codex_thread_is_started_with_the_bridge() {
 }
 
 #[test]
-fn a_task_in_a_local_project_is_given_no_server() {
+fn a_task_in_a_local_project_is_given_the_server_without_the_task_tools() {
     let h = Harness::new("turn");
     models_known(&h, 1);
     let parent = idle_thread_in(&h, h.project());
@@ -72,7 +72,8 @@ fn a_task_in_a_local_project_is_given_no_server() {
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
     eventually("the task's session is started", || session_argvs(&h.log()).len() > before);
     let argv = &session_argvs(&h.log())[before];
-    assert!(!argv.iter().any(|arg| arg == "--mcp-config"), "{argv:?}");
+    let config: Value = serde_json::from_str(&value_after(argv, "--mcp-config")).unwrap();
+    assert_eq!(config["mcpServers"]["kapelle"]["args"][0], "--mcp-bridge");
     assert!(!value_after(argv, "--append-system-prompt").contains(TASKS_PROMPT));
     ended(&h, task);
 }
@@ -215,9 +216,10 @@ fn delegate_task_starts_a_thread_of_another_agent() {
     assert_eq!(task.permission_mode, h.thread(parent).permission_mode);
     // Codex was sent the task's text as its first message.
     eventually("codex is given the task", || codex_requests(&h.codex_log()).iter().any(|request| request["method"] == "turn/start" && request.to_string().contains("count the files")));
-    // A task gets no task tools: its thread has no server.
+    // A task gets no task tools: its thread has the server for `request_secret` alone, and isn't
+    // told of the task tools.
     let start = codex_requests(&h.codex_log()).into_iter().find(|request| request["method"] == "thread/start").unwrap();
-    assert!(start["params"]["config"].get("mcp_servers").is_none(), "{start}");
+    assert_eq!(start["params"]["config"]["mcp_servers"]["kapelle"]["args"][0], "--mcp-bridge", "{start}");
     assert!(!start["params"]["developerInstructions"].as_str().unwrap().contains(TASKS_PROMPT));
 }
 
@@ -272,14 +274,16 @@ fn delegate_task_refuses_what_cant_run() {
 }
 
 #[test]
-fn a_task_is_offered_no_task_tools() {
+fn a_task_is_offered_request_secret_and_no_task_tools() {
     let h = Harness::new("turn");
     models_known(&h, 1);
     let parent = idle_thread_in(&h, h.project());
     let mut client = connect(&h, parent);
     let task = task_id(&text_of(&client.call(2, "delegate_task", json!({ "title": "Count files", "task": "count the files" }))));
     let mut client = connect(&h, task);
-    assert_eq!(client.request(2, "tools/list", json!({}))["result"]["tools"], json!([]));
+    let listed = client.request(2, "tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["request_secret"]);
     assert_eq!(client.request(3, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "t", "task": "x" } }))["error"]["code"], -32602);
 }
 
@@ -342,11 +346,11 @@ fn delegate_task_in_a_project_on_another_machine_hands_codex_the_task() {
     let said = params["developerInstructions"].as_str().unwrap();
     assert!(said.contains("You are working on the machine `PC`") && !said.contains(TASKS_PROMPT), "{said}");
 
-    // Its session is offered the PC tools and no task tools.
+    // Its session is offered the PC tools and `request_secret`, and no task tools.
     let mut client = connect(&h, task);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "request_secret"]);
     assert_eq!(client.request(3, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "t", "task": "x" } }))["error"]["code"], -32602);
 }
 
@@ -407,11 +411,11 @@ fn delegate_task_in_a_project_on_another_machine_hands_antigravity_the_task() {
     let said = params["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
     assert!(said.contains("You are working on the machine `PC`") && !said.contains(TASKS_PROMPT), "{said}");
 
-    // Its session is offered the PC tools and no task tools.
+    // Its session is offered the PC tools and `request_secret`, and no task tools.
     let mut client = connect(&h, task);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "request_secret"]);
 }
 
 /// Delegates a task for the client's thread and returns its id.

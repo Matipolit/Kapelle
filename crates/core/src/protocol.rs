@@ -13,6 +13,7 @@ use crate::model::{
     ThreadState, Ts,
 };
 use crate::profiles::Profile;
+use crate::secrets::Secret;
 use crate::t3::ChatInfo;
 use crate::usage::Limit;
 
@@ -66,6 +67,10 @@ pub enum Command {
     /// `answers`: by question text, the chosen labels or one free text.
     AnswerQuestion { thread: Id, item: Id, answers: BTreeMap<String, Vec<String>> },
     AnswerApproval { thread: Id, item: Id, allow: bool },
+    /// The user gives `thread`'s agent the secret `ask` asked for. Its `Debug` never shows `value`.
+    GiveSecret { thread: Id, ask: Id, value: Secret },
+    /// The user won't give the secret `ask` asked for.
+    RefuseSecret { thread: Id, ask: Id },
     /// From the next message on.
     SetThreadOptions { thread: Id, model: ModelChoice, permission_mode: PermissionMode },
     RenameThread { thread: Id, title: String },
@@ -306,6 +311,20 @@ pub enum Event {
     /// A top-level thread just started waiting for the user or ended its turn, sent right after
     /// the sidebar that shows it. The window decides whether the user needs telling.
     Notify { thread: Id, kind: NotifyKind, title: String, body: String },
+    /// The secrets `thread`'s agent asks the user for and waits on, oldest first; empty when none.
+    /// Sent when they change, and after `ThreadOpened`.
+    Secrets { thread: Id, asks: Vec<SecretAsk> },
+}
+
+/// A secret an agent asks the user for: what it is, why it is needed, and a hint for the field.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretAsk {
+    pub id: Id,
+    pub label: String,
+    pub reason: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
 }
 
 /// Why a thread wants the user.
@@ -466,6 +485,8 @@ mod tests {
                 answers: [("Tea or coffee?".to_string(), vec!["Tea".to_string(), "Water".to_string()])].into(),
             },
             Command::AnswerApproval { thread: id(), item: id(), allow: true },
+            Command::GiveSecret { thread: id(), ask: id(), value: Secret("hunter2".into()) },
+            Command::RefuseSecret { thread: id(), ask: id() },
             Command::SetThreadOptions { thread: id(), model: model.clone(), permission_mode: PermissionMode::Ask },
             Command::RenameThread { thread: id(), title: "t".into() },
             Command::RegenerateTitle { thread: id() },
@@ -499,7 +520,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 45);
         commands.iter().for_each(round_trip);
     }
 
@@ -687,10 +708,17 @@ mod tests {
             Event::Folders { request: id(), machine: "PC".into(), path: "/home/u".into(), folders: vec!["a b".into(), ".dot".into()], problem: None },
             Event::Folders { request: id(), machine: "PC".into(), path: String::new(), folders: Vec::new(), problem: Some("PC didn't answer in time.".into()) },
             Event::JobOutput { thread: thread.id, job: id(), text: "epoch 3\n".into() },
+            Event::Secrets {
+                thread: thread.id,
+                asks: vec![
+                    SecretAsk { id: id(), label: "sudo password".into(), reason: "To install a package.".into(), placeholder: Some("password".into()) },
+                    SecretAsk { id: id(), label: "Router login".into(), reason: "To read its logs.".into(), placeholder: None },
+                ],
+            },
         ];
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 22);
+        assert_eq!(names.len(), 23);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

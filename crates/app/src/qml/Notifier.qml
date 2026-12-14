@@ -4,8 +4,8 @@ import kapelle
 
 // Desktop notifications, one per thread at most. What notifies, and when, is
 // decided in Rust; this only shows what `session.notify` says, closes what
-// `session.unnotify` says, reports a click on a notification, and tells
-// Rust whether the user sees the chat.
+// `session.unnotify` says, reports a click on a notification (to Rust, and
+// as `opened`), and tells Rust whether the user sees the chat.
 QtObject {
     id: notifier
 
@@ -20,6 +20,10 @@ QtObject {
     readonly property bool looking: active && (layers?.depth ?? 1) <= 1
     onLookingChanged: Backend.setWindowActive(looking)
     Component.onCompleted: Backend.setWindowActive(looking)
+
+    // A notification of `thread` was clicked: the thread is open, and the
+    // layers that could go are gone.
+    signal opened(string thread)
 
     // The notification each thread has now, by thread.
     property var shown: ({})
@@ -83,6 +87,7 @@ QtObject {
                 onActivated: {
                     Backend.openNotified(notification.thread, notification.xdgActivationToken)
                     notifier.closeLayers()
+                    notifier.opened(notification.thread)
                 }
             }
             onClosed: {

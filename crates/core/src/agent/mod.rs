@@ -71,13 +71,14 @@ impl Bridge {
 }
 
 /// Whether `name`, as an agent reports a tool (`mcp__kapelle__agents`, or the bare name), is one of
-/// the `kapelle` server's task tools.
+/// the `kapelle` server's task tools, or its `request_secret`.
 pub fn is_task_tool(name: &str) -> bool {
     crate::mcp::is_task_tool(name.strip_prefix(remote::TOOL_PREFIX).unwrap_or(name))
 }
 
-/// Whether `name` is one of the `kapelle` server's task tools as Claude reports them, by their full
-/// name (`mcp__kapelle__agents`): a bare `agents` may be another server's.
+/// Whether `name` is one of the `kapelle` server's task tools, or its `request_secret`, as Claude
+/// reports them, by their full name (`mcp__kapelle__agents`): a bare `agents` may be another
+/// server's.
 pub fn is_kapelle_task_tool(name: &str) -> bool {
     name.strip_prefix(remote::TOOL_PREFIX).is_some_and(crate::mcp::is_task_tool)
 }
@@ -85,7 +86,9 @@ pub fn is_kapelle_task_tool(name: &str) -> bool {
 /// Said to a session offered the task tools, after Kapelle's prompt.
 pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \
 with them you can hand a task to another agent (Claude, Codex or Antigravity, any of their models), which works on its own in this folder \
-in a thread the user can see. Use them when the user asks for another agent or model, or for work that can run beside yours.";
+in a thread the user can see. Use them when the user asks for another agent or model, or for work that can run beside yours. \
+When you need a password or a token, call the `kapelle` tool `request_secret` instead of asking the user to paste it into the chat: \
+the user gives it to Kapelle, which tells you the path of a private file that holds it.";
 
 /// How an agent learns of the plan's usage: a hook that tells it when a limit is near (Claude's),
 /// and the file it can read when asked.
@@ -293,7 +296,7 @@ mod tests {
 
     #[test]
     fn the_task_tools_by_any_name() {
-        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"] {
+        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"] {
             assert!(is_task_tool(tool) && is_task_tool(&format!("mcp__kapelle__{tool}")), "{tool}");
         }
         for tool in ["mcp__kapelle__Read", "Read", "mcp__other__agents", "Task", ""] {
@@ -303,7 +306,7 @@ mod tests {
 
     #[test]
     fn kapelles_task_tools_by_their_full_name_only() {
-        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel"] {
+        for tool in ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"] {
             assert!(is_kapelle_task_tool(&format!("mcp__kapelle__{tool}")) && !is_kapelle_task_tool(tool), "{tool}");
         }
         for tool in ["mcp__kapelle__Read", "mcp__other__agents", ""] {

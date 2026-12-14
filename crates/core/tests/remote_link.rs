@@ -17,6 +17,7 @@ use kapelle_core::remote::decode::decode_stream;
 use kapelle_core::remote::link::{Dial, LinkConfig, LinkEvent, SshDial, Streams, spawn_link};
 use kapelle_core::remote::server::store::JobStore;
 use kapelle_core::remote::wire::{Decoded, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, decode};
+use kapelle_core::secrets::Secret;
 use remote_common::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
@@ -719,6 +720,98 @@ async fn reconfigure_forgetting_talks_to_the_computer_that_answers_next() {
         link.reconfigure("PC".into(), Some(Cut::new(&other_paths)), true);
         assert!(matches!(event_where(&mut events, |e| !matches!(e, LinkEvent::Disconnected { .. })).await, LinkEvent::Connected { machine, .. } if machine == other_id));
         assert_eq!(timeout(Duration::from_secs(3), result).await.expect("a result in time").expect("an outcome"), Outcome::Done(Reply::Pong));
+    })
+    .await;
+}
+
+fn put_secret(value: &str) -> Request {
+    Request::PutSecret { thread: Id::new(), value: Secret(value.into()) }
+}
+
+#[tokio::test]
+async fn a_secret_is_sent_once_and_never_again() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, w) = answer(&mut ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let (call, result) = link.call(put_secret("s3cret"));
+    assert!(matches!(r.laptop_says().await, Some(ToPc::Call { call: sent, request: Request::PutSecret { .. } }) if sent == call));
+    // The connection ends before the answer: the call fails at once, with why.
+    drop((r, w));
+    let outcome = timeout(Duration::from_millis(500), result).await.expect("failed at once").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "The connection to PC ended.".into() });
+    event_where(&mut events, disconnected).await;
+    // It isn't sent after the next hello; the result the PC kept is taken, acked, and goes nowhere.
+    link.reconnect_now();
+    let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
+    let (ping, _) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+    w.reply(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::SecretPath("/run/user/1000/kapelle/secrets/0190".into())) }).await;
+    assert_eq!(r.laptop_says().await, Some(ToPc::Ack { calls: vec![call] }));
+}
+
+#[tokio::test]
+async fn a_secret_never_waits_for_a_connection() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    // On its first dial, not connected yet.
+    let (_, result) = link.call(put_secret("s3cret"));
+    let outcome = timeout(Duration::from_millis(500), result).await.expect("failed at once").expect("an outcome");
+    assert_eq!(outcome, Outcome::Failed { message: "Kapelle isn't connected to PC, so it wasn't sent.".into() });
+    let (mut r, _w) = answer(&mut ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let (ping, _) = link.call(Request::Ping);
+    assert_eq!(r.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+}
+
+#[tokio::test]
+async fn a_secret_sent_before_a_new_way_is_never_sent_again() {
+    let (pc, mut ends) = FakePc::new();
+    let (sender, mut events) = unbounded_channel();
+    let link = spawn_link(LinkConfig::new("PC", Id::new(), None), pc, sender);
+    let (mut r, w) = answer(&mut ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let (_, result) = link.call(put_secret("s3cret"));
+    assert!(matches!(r.laptop_says().await, Some(ToPc::Call { request: Request::PutSecret { .. }, .. })));
+    // Reached another way before the answer: the call sent on the connection before fails, and
+    // isn't sent on the new one.
+    let (other, mut other_ends) = FakePc::new();
+    link.reconfigure("PC".into(), Some(other), false);
+    let outcome = timeout(Duration::from_millis(500), result).await.expect("failed at once").expect("an outcome");
+    assert!(matches!(&outcome, Outcome::Failed { message } if message.contains("PC")), "{outcome:?}");
+    let (mut r2, _w2) = answer(&mut other_ends, pc_hello()).await;
+    event_where(&mut events, connected).await;
+    let (ping, _) = link.call(Request::Ping);
+    assert_eq!(r2.laptop_says().await, Some(ToPc::Call { call: ping, request: Request::Ping }));
+    drop((r, w));
+}
+
+#[tokio::test]
+async fn a_capture_never_holds_a_secret() {
+    local(async {
+        let dir = pc_dir();
+        let captures = pc_dir();
+        let (paths, _service) = start_service(dir.path());
+        let mut config = LinkConfig::new("PC", Id::new(), None);
+        config.capture = Some(captures.path().to_owned());
+        let (sender, mut events) = unbounded_channel();
+        let link = spawn_link(config, Cut::new(&paths), sender);
+        event_where(&mut events, connected).await;
+        let (_, result) = link.call(put_secret("hunter2-captured"));
+        let outcome = timeout(Duration::from_secs(5), result).await.expect("a result in time").expect("an outcome");
+        let Outcome::Done(Reply::SecretPath(path)) = outcome else { panic!("{outcome:?}") };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hunter2-captured");
+        let names: Vec<_> = std::fs::read_dir(captures.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        for name in &names {
+            let bytes = std::fs::read(name).unwrap();
+            assert!(!bytes.windows(7).any(|w| w == b"hunter2"), "the value is in {}", name.display());
+        }
+        let out = names.iter().find(|name| name.extension().is_some_and(|ext| ext == "out")).unwrap();
+        let lines = decode_stream(&std::fs::read(out).unwrap());
+        assert!(lines[1].contains("PutSecret") && lines[1].contains("Secret(..)"), "{lines:?}");
     })
     .await;
 }

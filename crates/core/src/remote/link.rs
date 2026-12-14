@@ -1,6 +1,8 @@
 //! The laptop's end of the link to the Kapelle service on another machine: it reaches the service
 //! (through ssh), says hello, and keeps calls, their results and watched output going across lost
-//! connections. A call waits for its result however often the connection drops and comes back.
+//! connections. A call waits for its result however often the connection drops and comes back,
+//! but for one holding a secret: that is written once, on the connection there is, and fails with
+//! the connection rather than be sent again, so the value is never kept for later.
 //!
 //! All its state lives on one task. Nothing wakes it but a handle's order, a frame from the PC, the
 //! end of a dial, or the time of the next reconnect.
@@ -305,6 +307,17 @@ struct Pending {
     cancelled: bool,
 }
 
+impl Pending {
+    /// Fails it with `message`, which says why. One that was sent is taken as answered, so its
+    /// result, if the PC sends it later, is acknowledged and dropped.
+    fn fail(self, message: &str, done: &mut HashMap<CallId, Ts>, now: Ts) {
+        if self.sent {
+            done.insert(self.call, now);
+        }
+        let _ = self.reply.send(Outcome::Failed { message: message.to_owned() });
+    }
+}
+
 /// A connection that said hello.
 struct Opened {
     reader: Box<dyn AsyncRead + Unpin + Send>,
@@ -385,6 +398,7 @@ impl Link {
     /// failure. The waits start over only after a connection that lasted: a PC that says hello and
     /// then breaks at once would otherwise be dialed every second.
     fn lost(&mut self, reason: String) {
+        self.fail_secrets(&reason);
         if let Some(connection) = self.connection.take() {
             self.disconnected_at = Some(self.config.clock.now());
             if connection.since.elapsed() >= self.config.healthy {
@@ -401,6 +415,7 @@ impl Link {
     /// The PC can't be talked to: nothing is tried again until asked.
     fn refuse(&mut self, message: String, answered: Option<Id>) {
         log::warn!("remote: {message}");
+        self.fail_secrets(&message);
         self.connection = None;
         self.retry_at = None;
         let _ = self.events.send(LinkEvent::Refused { message, answered });
@@ -435,6 +450,8 @@ impl Link {
     async fn catch_up(&mut self, away_since: Option<Ts>) {
         let now = self.config.clock.now();
         self.forget_old_results(now);
+        // Failed as their connection ended; none is ever sent again.
+        self.fail_secrets(&format!("The connection to {} ended.", self.config.name));
         let away_too_long = away_since.is_some_and(|at| now - at > Ts::from(CALL_ID_DAYS) * DAY_MS);
         let (gone, waiting) = std::mem::take(&mut self.calls).into_iter().partition::<Vec<_>, _>(|pending| away_too_long && pending.sent);
         self.calls = waiting;
@@ -482,7 +499,13 @@ impl Link {
                     return;
                 }
                 let sent = self.write(&msg, &body).await;
-                self.calls.push(Pending { call, request, reply, sent, cancelled: false });
+                let pending = Pending { call, request, reply, sent, cancelled: false };
+                // A secret isn't kept for a connection to come.
+                if !sent && pending.request.holds_secret() {
+                    let message = format!("Kapelle isn't connected to {}, so it wasn't sent.", self.config.name);
+                    return pending.fail(&message, &mut self.done, self.config.clock.now());
+                }
+                self.calls.push(pending);
             }
             Order::Cancel(call) => {
                 let Some(at) = self.calls.iter().position(|pending| pending.call == call) else { return };
@@ -524,6 +547,7 @@ impl Link {
                 let Some(dial) = dial else { return };
                 log::info!("remote: {} is reached another way now", self.config.name);
                 self.dial = dial;
+                self.fail_secrets(&format!("The connection to {} was closed to reach it another way.", self.config.name));
                 if self.connection.take().is_some() {
                     self.disconnected_at = Some(self.config.clock.now());
                 }
@@ -531,6 +555,18 @@ impl Link {
                 self.failures = 0;
                 self.dial_now();
             }
+        }
+    }
+
+    /// The connection the calls holding a secret were sent on ended, for `reason`: they fail
+    /// with it, and are never sent again.
+    fn fail_secrets(&mut self, reason: &str) {
+        let (secrets, others) = std::mem::take(&mut self.calls).into_iter().partition::<Vec<_>, _>(|pending| pending.request.holds_secret());
+        self.calls = others;
+        let now = self.config.clock.now();
+        for pending in secrets {
+            log::info!("remote: call {} to {} fails, and isn't sent again: {reason}", pending.call, self.config.name);
+            pending.fail(reason, &mut self.done, now);
         }
     }
 
@@ -548,7 +584,11 @@ impl Link {
         match write_frame(writer, body).await {
             Ok(()) => {
                 if let Some(capture) = &mut connection.capture {
-                    capture.out(body);
+                    // A capture never holds a secret's value.
+                    match msg.without_secret() {
+                        Some(kept) => capture.out(&wire::encode(&kept)),
+                        None => capture.out(body),
+                    }
                 }
                 true
             }

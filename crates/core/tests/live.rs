@@ -11,6 +11,7 @@ use std::time::Duration;
 use common::*;
 use kapelle_core::model::{Id, ItemBody, ModelChoice, PermissionMode, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
+use kapelle_core::secrets::Secret;
 
 #[test]
 #[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
@@ -174,21 +175,114 @@ fn claude_calls_agents() {
     assert!(answer.as_deref().is_some_and(|text| text.contains("Claude")), "{answer:?}");
 }
 
-/// Prints what Kapelle's Codex adapter logs: the raw messages of Codex's subagents' threads.
-struct CodexLines;
+/// The live tests' logger: everything logged at debug level and up in this process is kept, to
+/// look for a value in, and what Kapelle's Codex adapter logs (the raw messages of Codex's
+/// subagents' threads) is printed too. One for them all, as a process has a single logger and
+/// the live tests may run in one.
+struct LiveLog;
 
-impl log::Log for CodexLines {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("kapelle_core::agent::codex")
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl log::Log for LiveLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
     }
 
     fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
+        if record.target().starts_with("kapelle_core::agent::codex") {
             eprintln!("[{}] {}", record.level(), record.args());
         }
+        LOGGED.lock().unwrap().push(format!("[{}] {}: {}", record.level(), record.target(), record.args()));
     }
 
     fn flush(&self) {}
+}
+
+/// Makes `LiveLog` the process's logger, at debug level, unless a live test that ran before did.
+fn watch_log() {
+    static LIVE_LOG: LiveLog = LiveLog;
+    let _ = log::set_logger(&LIVE_LOG);
+    log::set_max_level(log::LevelFilter::Debug);
+}
+
+/// The real Claude Code on Haiku asks for a secret, is given one, and reads the file it is
+/// told of with `wc -c`. The value must be in that file and nowhere else: not in the database,
+/// not in what was logged at debug level, and the file goes when the thread settles. Costs a
+/// cent. (The window's part, the card, was seen in a real run of the app; here the give is the
+/// command the card sends.)
+///
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::claude_is_given_a_secret -- --ignored --nocapture
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn claude_is_given_a_secret() {
+    if std::env::var_os("KAPELLE_LIVE").is_none() {
+        eprintln!("skipped: KAPELLE_LIVE isn't set");
+        return;
+    }
+    const VALUE: &str = "kapelle-live-check-value";
+    let mut h = Harness::with_program("turn", "claude".into());
+    watch_log();
+    // The logger works: this is the one line it must have.
+    const PROBE: &str = "watching the log for the secret's value";
+    log::debug!("{PROBE}");
+    assert!(LOGGED.lock().unwrap().iter().any(|line| line.contains(PROBE)), "the log isn't watched: another logger took it first");
+    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::Send {
+        thread: t,
+        project: h.project(),
+        text: "Call the kapelle request_secret tool with label \"test secret\" and reason \"live check of Kapelle\". When it answers, run `wc -c` on the file path it gives (never print the file), then reply with the path and the number wc printed.".into(),
+        images: Vec::new(),
+        model: ModelChoice { provider: "claude".into(), model: "haiku".into(), options: [("effort".into(), "low".into())].into() },
+        permission_mode: PermissionMode::FullAccess,
+        profile: None,
+    });
+    let Event::Secrets { asks, .. } = h.wait(|e| matches!(e, Event::Secrets { thread, asks } if *thread == t && !asks.is_empty())) else { unreachable!() };
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].label, "test secret");
+    assert_eq!(asks[0].reason, "live check of Kapelle");
+    h.send(Command::GiveSecret { thread: t, ask: asks[0].id, value: Secret(VALUE.into()) });
+    let mut done = None;
+    for _ in 0..24 {
+        h.settle(Duration::from_secs(5));
+        if let Some(view) = h.sidebar().1.into_iter().find(|v| v.thread.id == t && v.state != ThreadState::Working) {
+            done = Some(view);
+            break;
+        }
+    }
+    assert!(done.is_some_and(|view| !view.failed), "{:#?}", h.history());
+    h.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
+    for item in &items {
+        eprintln!("{:?}", item.body);
+    }
+    // What the agent saw of the call, and of `wc -c`.
+    let secrets = h.secrets_dir();
+    let outputs: Vec<&str> = items.iter().filter_map(|item| match &item.body {
+        ItemBody::ToolCall { output, .. } => Some(output.as_str()),
+        _ => None,
+    }).collect();
+    let told = outputs.iter().find(|output| output.contains(secrets.to_str().unwrap())).expect("the call's answer names a path in the secrets folder");
+    eprintln!("the call's answer: {told}");
+    let wc = format!("{} ", VALUE.len());
+    assert!(outputs.iter().any(|output| output.trim_start().starts_with(&wc) || output.contains(&format!("{} {}", VALUE.len(), secrets.display()))), "wc -c said nothing of {} bytes: {outputs:?}", VALUE.len());
+    // The file held the value while the agent read it; nothing else does.
+    let wrote = std::fs::read_dir(&secrets).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    assert_eq!(wrote.len(), 1, "{wrote:?}");
+    assert_eq!(std::fs::read_to_string(&wrote[0]).unwrap(), VALUE);
+    assert!(!outputs.iter().any(|output| output.contains(VALUE)) && !items.iter().any(|item| format!("{:?}", item.body).contains(VALUE)));
+    assert!(!h.history().iter().any(|e| format!("{e:?}").contains(VALUE)));
+    h.send(Command::Settle { thread: t });
+    h.settle(Duration::from_secs(2));
+    assert!(std::fs::read_dir(&secrets).map_or(true, |mut dir| dir.next().is_none()), "the file outlived the thread");
+    h.stop();
+    let count = |path: &std::path::Path| std::fs::read(path).map_or(0, |bytes| bytes.windows(VALUE.len()).filter(|window| *window == VALUE.as_bytes()).count());
+    let database = h.database();
+    let in_files: usize = ["", "-wal", "-shm"].iter().map(|ext| count(&std::path::PathBuf::from(format!("{}{ext}", database.display())))).sum();
+    let in_log = LOGGED.lock().unwrap().iter().filter(|line| line.contains(VALUE)).count();
+    eprintln!("occurrences of the value: database files {in_files}, debug log ({} lines) {in_log}", LOGGED.lock().unwrap().len());
+    assert_eq!((in_files, in_log), (0, 0));
 }
 
 /// The real Codex, once, spawning a subagent of its own: its items come under the call that
@@ -205,8 +299,7 @@ fn codex_runs_a_subagent() {
         eprintln!("skipped: KAPELLE_LIVE isn't set");
         return;
     }
-    static LINES: CodexLines = CodexLines;
-    let _ = log::set_logger(&LINES).map(|()| log::set_max_level(log::LevelFilter::Debug));
+    watch_log();
     let program = std::env::var_os("KAPELLE_CODEX").map_or_else(|| "codex".into(), Into::into);
     let h = Harness::with_codex_program("turn", program);
     let listed = h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| p.id == "codex" && !p.models.is_empty())));

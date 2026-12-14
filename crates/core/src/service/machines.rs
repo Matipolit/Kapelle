@@ -26,7 +26,7 @@ use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spaw
 use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
 use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
-use super::{Internal, Service};
+use super::{Internal, Service, secrets};
 
 /// How a machine is reached, given it and the program that runs ssh.
 pub type Dialer = Arc<dyn Fn(&MachineConfig, &str) -> Result<Arc<dyn Dial>, String> + Send + Sync>;
@@ -77,6 +77,9 @@ pub(super) enum Asked {
     File { request: Id, machine: String, folder: PathBuf, path: PathBuf, line: Option<u32> },
     /// An image there, which an agent showed in `project`'s `thread` as `target`.
     Image { project: Id, thread: Option<Id>, target: String, machine: String },
+    /// Where the secret `label` the user gave `thread`'s agent was written there: its call waits
+    /// on `reply`.
+    Secret { thread: Id, machine: String, label: String, reply: oneshot::Sender<Result<String, String>> },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -100,7 +103,7 @@ impl Asked {
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
             Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
-            Asked::File { machine, .. } | Asked::Image { machine, .. } => Some(machine),
+            Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
         }
     }
@@ -234,7 +237,7 @@ impl Service {
         let session = self.live.iter().any(|(thread, live)| (live.session.is_some() || live.starting.is_some()) && there(thread));
         let asked = self.machines.asked.iter().any(|waiting| match &waiting.asked {
             Asked::Folder { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
         });
         session || asked || self.jobs_use(machine)
@@ -328,7 +331,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
                 Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
-                Asked::File { machine, .. } | Asked::Image { machine, .. } => Some(machine.clone()),
+                Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
             };
             // Its thread is gone, and with it the way to its machine.
@@ -340,7 +343,12 @@ impl Service {
                 Asked::Folder { path, .. } => Some(path.as_path()),
                 _ => None,
             };
-            let message = self.no_answer(&machine, path);
+            let message = match &asked {
+                // A PC that took the secret answers at once, and a link that drops fails it: one
+                // still waiting reached a Kapelle that skipped the request.
+                Asked::Secret { .. } => secrets::too_old(&machine),
+                _ => self.no_answer(&machine, path),
+            };
             log::info!("remote: {message}");
             if let Some(link) = self.machines.link(&machine) {
                 link.fail(call, message.clone());
@@ -351,6 +359,9 @@ impl Service {
                 Asked::Folders { request, machine } => self.no_folders(request, machine, message),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
                 Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
+                Asked::Secret { reply, .. } => {
+                    let _ = reply.send(Err(message));
+                }
                 // Nobody waits for these in the window: they go on as without an answer.
                 Asked::Status { .. } => {}
                 Asked::Context { thread } => self.context_answered(thread, call, None),
@@ -405,6 +416,7 @@ impl Service {
             (Asked::OutputSize { job, .. }, outcome) => self.output_sized(job, call, outcome),
             (Asked::File { request, machine, folder, path, line }, outcome) => self.file_read(request, &machine, &folder, path, line, outcome),
             (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
+            (Asked::Secret { thread, machine, label, reply }, outcome) => self.secret_put(thread, &machine, &label, reply, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -539,7 +551,7 @@ impl Service {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
             Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
@@ -712,6 +724,9 @@ impl Service {
                 Asked::Folders { request, .. } => self.no_folders(request, name.to_owned(), message),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
                 Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
+                Asked::Secret { reply, .. } => {
+                    let _ = reply.send(Err(message));
+                }
                 // Nobody waits for the rest in the window.
                 _ => {}
             }
