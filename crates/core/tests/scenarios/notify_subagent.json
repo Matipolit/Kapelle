@@ -1,0 +1,12 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-sub"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "model": "m", "content": [{"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "Look around", "prompt": "look"}}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a1", "task_type": "local_agent", "description": "Look around"}]}},
+  {"send": {"type": "assistant", "message": {"id": "m2", "model": "m", "content": [{"type": "text", "text": "Launched it."}]}}},
+  {"send": {"type": "assistant", "parent_tool_use_id": "agent1", "message": {"id": "m3", "model": "m", "content": [{"type": "text", "text": "from-subagent"}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 60000}
+]}

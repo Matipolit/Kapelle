@@ -1,0 +1,8 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}}, {"replay": "turns", "until": {"type": "result"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-quiet"}},
+  {"send": {"type": "assistant", "message": {"id": "m2", "model": "m", "content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls"}}]}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}}
+]}
