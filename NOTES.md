@@ -1493,3 +1493,44 @@ What was seen live and what wasn't:
 - Afterwards the throwaway data and config folders, its socket folder and
   the scratch folder were removed; no file was left in
   `$XDG_RUNTIME_DIR/kapelle/secrets/`.
+
+## Notifications and secret requests: left for later (2026-12-14)
+
+From the reviews of both, small and not fixed there.
+
+- **Notifications:**
+  - A thread reached while looking at the window by going back from a
+    task, by a deleted task's fallback to its parent, or by the profile
+    switcher keeps its notification: only picking a thread, a click on
+    the notification, or the window coming to the front on it closes
+    one. Closing it in `open_thread` when looking would bring back a
+    worse bug (a click in another profile opens that profile's
+    remembered thread through `show_profile`, closing its notification
+    unseen); it needs a flag for the click's path.
+  - `Store::last_reply` parses up to 200 item bodies per finished turn
+    on the service thread; a `kind` filter in SQL with `LIMIT 1` would do.
+  - A click on a notification in Plasma's history after its popup timed
+    out was not tried (the popup's expiry sends no `NotificationClosed`,
+    so the object is still there).
+- **Secret requests:**
+  - A change of a thread's asks rebuilds every card (a Repeater over a JS
+    array): text half-typed in one card is lost when another ask comes or
+    goes. A `ListModel` kept by ask id would keep the others.
+  - Files left by a crash stay until logout (tmpfs); with the folder now
+    per instance, a sweep at start would be safe.
+  - On the PC: "too old" is told from the PC's message text, and a
+    stalled link to an up-to-date PC is also called too old at the
+    deadline (the PC's version from its hello would be surer);
+    `DropSecrets` to a PC that skips it waits, re-sent, until the link
+    closes; settling during a `PutSecret` in flight can give the agent a
+    path already deleted; `put_secret` writes on the state task rather
+    than a blocking thread; a PC whose call went away while its secret
+    was in flight keeps the file until the thread settles.
+  - `Secret`'s field is public; a private field with `Secret::new` would
+    leave `expose()` the only way in. Its serde form is the plain value
+    (nothing serializes a `Command` outside tests).
+  - Not tested: `refuse_secret` on the Rust side, `give_secret` with the
+    ask listed but its call closed, auto-settle of a PC thread dropping
+    its files, and the focus while the window is in the background.
+  - Not seen live: clicking Give in a real window, and the log of the
+    `kapelle --mcp-bridge` process.
