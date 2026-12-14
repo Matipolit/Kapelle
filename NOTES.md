@@ -1083,9 +1083,7 @@ From the reviews of plan 3, small and not fixed there:
     very narrow sidebar row's minimum width may exceed what there is.
   - "disconnected {ago}" counts from when the link was opened for a PC
     that never connected, not from the last try.
-  - Job rows: streaming output loses the selection and the scroll state
-    (the Repeater is rebuilt); output pieces aren't coalesced; a failed
-    size question leaves `Hide output` over nothing, and a refusal is shown
+  - Job rows: a failed size question leaves `Hide output` over nothing, and a refusal is shown
     twice; Stop gives no feedback while it waits in the link, and a refusal
     doesn't fail it; the tail can start with U+FFFD (leading continuation
     bytes); `JobNoteRow` has no accessible name (like `ToolRow`).
@@ -1371,3 +1369,15 @@ What was seen live and what wasn't:
   doesn't send it. A sidebar row (`SideItem`) is at qtbridge's limit of 15
   fields, so its `away` became the tooltip's text (empty: not away) rather
   than gaining a field.
+- **Job rows keep a selection and the scroll while output streams in.**
+  The Repeater wasn't rebuilt by output, as the review thought: the tail's
+  `text` was bound to the output, and every piece replaced it, which drops
+  a selection (and lines leaving the 40 shown moved the view). `PcJobs`
+  now edits the tail in place (`bringUp`: the end first, then the lines
+  gone from the start, the view moved up by as much when scrolled up; cut
+  first, the text is shorter than the view for a moment and Flickable pulls
+  the view back into it). The Repeater *was* rebuilt when another job
+  started or ended (its model a JS array); its rows are now a `ListModel`
+  kept by job id. Output pieces that pile up while the Qt thread is busy
+  are joined before it takes them (`ui::enqueue`). `tst_pc_jobs.qml`
+  covers both.
