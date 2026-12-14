@@ -124,11 +124,14 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// The Markdown that links attached files: one line each.
+/// The Markdown that links attached files: one line each. In the path,
+/// what Markdown would read as an escape or a character reference is
+/// escaped itself.
 pub fn markdown(saved: &[Saved]) -> String {
     let link = |file: &Saved| {
         let name = file.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        format!("[{}](<{}> \"{}\")", escaped(&name), file.path.display(), size_text(file.size))
+        let path = file.path.display().to_string().replace('\\', "\\\\").replace('&', "\\&");
+        format!("[{}](<{path}> \"{}\")", escaped(&name), size_text(file.size))
     };
     saved.iter().map(link).collect::<Vec<_>>().join("\n")
 }
@@ -329,6 +332,17 @@ mod tests {
         let text = attach(open, &saved[1..], root);
         assert_eq!(text, format!("[b\\.log](</d/attached/t/b.log> \"3 B\")\n\n{open}"));
         assert_eq!(found_in(&text, root).len(), 1);
+    }
+
+    #[test]
+    fn a_name_markdown_would_read_otherwise_is_found_as_it_is() {
+        let root = Path::new("/d/attached");
+        for name in ["x&amp;y.txt", "a\\*b.txt", "&#65;.log", "[a](b).txt"] {
+            let saved = [Saved { path: root.join("t").join(name), size: 1 }];
+            let found = found_in(&attach("look", &saved, root), root);
+            assert_eq!(found.iter().map(|found| found.path.clone()).collect::<Vec<_>>(), [root.join("t").join(name)], "{name}");
+            assert_eq!(found[0].name, name);
+        }
     }
 
     #[test]

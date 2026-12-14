@@ -887,12 +887,11 @@ fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) 
     let (mut images, mut files, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-        if let Some(encoded) = image(&path) {
-            images.push(pasted_image(encoded));
-            continue;
-        }
+        // Nothing but a file is read: a pipe or a device could never end.
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => problems.push(format!("{name} is a folder; attach the files in it instead.")),
+            Ok(metadata) if !metadata.is_file() => problems.push(format!("{name} isn't a file Kapelle can attach.")),
+            Ok(_) if let Some(encoded) = image(&path) => images.push(pasted_image(encoded)),
             Ok(metadata) if metadata.len() > attached::MAX_BYTES as u64 => problems.push(format!(
                 "{name} is too large to attach ({}; {} at most).",
                 attached::size_text(metadata.len()),
@@ -3422,12 +3421,13 @@ mod tests {
         std::fs::File::create(&big).unwrap().set_len(attached::MAX_BYTES as u64 + 1).unwrap();
         std::fs::create_dir(&folder).unwrap();
         let image = |path: &Path| (path.extension()? == "png").then(|| crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() });
-        let held = attach_paths([shot, notes, big, folder, dir.path().join("gone.txt")], image);
+        let held = attach_paths([shot, notes, big, folder, dir.path().join("gone.txt"), PathBuf::from("/dev/null")], image);
         assert_eq!(held["images"], json!([{"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}]));
         assert_eq!(held["files"], json!([{"name": "notes.txt", "size": "3 B", "data": "Zm9v"}]));
         let problems: Vec<&str> = held["problem"].as_str().unwrap().lines().collect();
         assert_eq!(problems[..2], ["big.bin is too large to attach (10.5 MB; 10.5 MB at most).", "logs is a folder; attach the files in it instead."]);
         assert!(problems[2].starts_with("Kapelle couldn't read gone.txt: "), "{problems:?}");
+        assert_eq!(problems[3], "null isn't a file Kapelle can attach.");
         assert_eq!(attach_paths([], image), json!({"images": [], "files": [], "problem": ""}));
     }
 

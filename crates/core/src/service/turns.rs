@@ -223,9 +223,6 @@ impl Service {
         permission_mode: PermissionMode,
         profile: Option<Id>,
     ) {
-        let refuse = |service: &Service, text: String, message: String| {
-            service.emit(Event::SendFailed { thread, text, message, images: Vec::new(), files: Vec::new() });
-        };
         // Pasted images and attached files are kept as files the message
         // links to: from here on its text carries them, wherever it goes.
         let written = text.clone();
@@ -244,6 +241,20 @@ impl Service {
         };
         let text = pasted::attach(&text, &pasted, &self.paths.pasted_dir());
         let text = attached::attach(&text, &saved, &self.paths.attached_dir());
+        // A message not taken leaves nothing: what was saved for it goes, and
+        // it goes back as it came, its images and files for the composer to
+        // hold again.
+        let refuse = |service: &Service, message: String| {
+            for path in &pasted {
+                let _ = std::fs::remove_file(path);
+            }
+            for file in &saved {
+                let _ = std::fs::remove_file(&file.path);
+            }
+            // Only if empty: the thread's earlier files stay.
+            let _ = std::fs::remove_dir(service.paths.attached_dir().join(thread.to_string()));
+            service.emit(Event::SendFailed { thread, text: written.clone(), message, images: images.clone(), files: files.clone() });
+        };
         let now = self.clock.now();
         // Scratch is made by its first chat; undone if that chat's message isn't taken.
         let made_scratch = project == self.store.scratch() && !self.projects.iter().any(|known| known.id == project);
@@ -251,7 +262,7 @@ impl Service {
             self.make_scratch_project(now);
         }
         let Some(project) = self.projects.iter().find(|known| known.id == project).cloned() else {
-            return refuse(self, text, "This project isn't in Kapelle any more.".into());
+            return refuse(self, "This project isn't in Kapelle any more.".into());
         };
         let unmake_scratch = |service: &mut Service| {
             if made_scratch {
@@ -263,14 +274,14 @@ impl Service {
         if project.scratch {
             if let Err(err) = std::fs::create_dir_all(&project.path) {
                 unmake_scratch(self);
-                return refuse(self, text, format!("Kapelle couldn't make {}: {err}", project.path.display()));
+                return refuse(self, format!("Kapelle couldn't make {}: {err}", project.path.display()));
             }
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
-            return refuse(self, text, format!("The project's folder is missing: {}", project.path.display()));
+            return refuse(self, format!("The project's folder is missing: {}", project.path.display()));
         }
         if project.is_remote(self.store.machine()) && self.adapter(&model.provider).is_some_and(|adapter| !adapter.works_on_other_machines()) {
             let name = self.agent_name(&model.provider);
-            return refuse(self, text, format!("{name} doesn't work in projects on another machine; pick another agent for this thread."));
+            return refuse(self, format!("{name} doesn't work in projects on another machine; pick another agent for this thread."));
         }
         let is_new = !self.threads.contains_key(&thread);
         if is_new {
@@ -294,7 +305,7 @@ impl Service {
             Some(folder) if folder.is_dir() => Ok(()),
             Some(folder) if project.scratch => std::fs::create_dir_all(&folder).map_err(|err| (folder, err)),
             Some(folder) => {
-                return refuse(self, text, format!("The chat's folder is missing: {}", folder.display()));
+                return refuse(self, format!("The chat's folder is missing: {}", folder.display()));
             }
             None if project.scratch => match scratch::make_folder(&project.path, now, &written, thread) {
                 Ok(folder) => {
@@ -311,7 +322,7 @@ impl Service {
                 self.threads.remove(&thread);
             }
             unmake_scratch(self);
-            return refuse(self, text, format!("Kapelle couldn't make {}: {err}", folder.display()));
+            return refuse(self, format!("Kapelle couldn't make {}: {err}", folder.display()));
         }
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
@@ -331,7 +342,7 @@ impl Service {
                 }
                 unmake_scratch(self);
             }
-            return refuse(self, text, message);
+            return refuse(self, message);
         }
         if is_new {
             self.request_title(thread, super::titles::first_message_input(&text), false);

@@ -290,7 +290,7 @@ fn claude_is_given_a_secret() {
 }
 
 /// The real Claude Code reads a file attached to a message, from where Kapelle kept it, in the
-/// Ask mode, without asking to: Kapelle's folder for them is one it may read (`--add-dir`). An
+/// Ask mode, without asking to: a rule in its settings lets it read Kapelle's folder for them. An
 /// approval it asks for anyway is allowed, printed, and fails the test once the turn is done.
 ///
 ///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live::claude_reads_an_attached_file -- --ignored --nocapture

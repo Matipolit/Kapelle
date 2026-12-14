@@ -3,8 +3,9 @@
 //! before the agent is handed the message, which then names the paths there. A file that can't
 //! be copied is named as not available, with why, and the turn goes on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -18,16 +19,22 @@ use crate::remote::wire::{Outcome, Reply, Request};
 /// Where each attached file of a message is for the agent, by its path here; or why it isn't.
 pub(super) type Placed = HashMap<PathBuf, Result<String, String>>;
 
+/// How fast a file is taken to go to another machine, at the slowest, beyond the usual wait for
+/// an answer: about 1 Mbit/s. Files go one after another on the link.
+const SLOWEST_BYTES_PER_SECOND: u64 = 100_000;
+
 /// A message whose files are being copied to the machine its thread's project is on.
 pub(super) struct Placing {
+    /// Answers for the files of another message (stopped, or whose session ended) are not its.
+    id: Id,
     text: String,
     /// The session was started for it.
     fresh: bool,
     /// The session carries on a conversation that was lost.
     missing: bool,
     placed: Placed,
-    /// How many files it has.
-    count: usize,
+    /// The files whose answer it waits for, by their paths here.
+    waiting: HashSet<PathBuf>,
 }
 
 impl Service {
@@ -55,20 +62,22 @@ impl Service {
             None if !self.machine_connected(&name) => Err(format!("{name} isn't connected")),
             None => self.link(project.machine),
         };
-        let mut placing = Placing { text: text.to_string(), fresh, missing, placed: Placed::new(), count: 0 };
-        let mut asked = Vec::new();
+        let mut placing = Placing { id: Id::new(), text: text.to_string(), fresh, missing, placed: Placed::new(), waiting: HashSet::new() };
+        // Each is waited for longer than the one before it, which goes first.
+        let mut sent: u64 = 0;
         for file in files {
-            if placing.placed.contains_key(&file.path) || asked.contains(&file.path) {
+            if placing.placed.contains_key(&file.path) || placing.waiting.contains(&file.path) {
                 continue;
             }
-            placing.count += 1;
             let result = match (&link, std::fs::read(&file.path)) {
                 (_, Err(_)) => Err("it was deleted from Kapelle's folder".to_owned()),
                 (Err(why), _) => Err(format!("it couldn't be copied to {name}: {why}")),
                 (Ok(link), Ok(bytes)) => {
+                    sent += bytes.len() as u64;
+                    let wait = self.timings.ask_wait + Duration::from_secs(sent / SLOWEST_BYTES_PER_SECOND);
                     let (call, outcome) = link.call(Request::PutFile { thread, name: file.name.clone(), data: bytes.into() });
-                    self.ask_until(call, Asked::PutFile { thread, machine: name.clone(), path: file.path.clone() }, outcome, self.timings.ask_wait);
-                    asked.push(file.path);
+                    self.ask_until(call, Asked::PutFile { thread, placing: placing.id, machine: name.clone(), path: file.path.clone() }, outcome, wait);
+                    placing.waiting.insert(file.path);
                     continue;
                 }
             };
@@ -80,8 +89,8 @@ impl Service {
     }
 
     /// The machine named `machine` answered, or not, where it wrote the file attached to
-    /// `thread`'s message that is at `path` here.
-    pub(super) fn file_put(&mut self, thread: Id, machine: &str, path: &Path, outcome: Option<Outcome>) {
+    /// `thread`'s message that is at `path` here, for the message's placing `id`.
+    pub(super) fn file_put(&mut self, thread: Id, id: Id, machine: &str, path: &Path, outcome: Option<Outcome>) {
         let result = match outcome {
             Some(Outcome::Done(Reply::FilePath(there))) => Ok(there),
             Some(Outcome::Failed { message }) if super::secrets::unknown_request(&message) => {
@@ -94,21 +103,23 @@ impl Service {
             }
             None => Err(format!("it didn't reach {machine}")),
         };
-        let Some(placing) = self.live.get_mut(&thread).and_then(|live| live.placing.as_mut()) else { return };
-        placing.placed.insert(path.to_path_buf(), result);
-        self.placing_done(thread);
+        let Some(placing) = self.live.get_mut(&thread).and_then(|live| live.placing.as_mut()).filter(|placing| placing.id == id) else { return };
+        if placing.waiting.remove(path) {
+            placing.placed.insert(path.to_path_buf(), result);
+            self.placing_done(thread);
+        }
     }
 
     /// Hands the agent `thread`'s message if all its files are answered for.
     fn placing_done(&mut self, thread: Id) {
         let Some(live) = self.live.get_mut(&thread) else { return };
-        if live.placing.as_ref().is_none_or(|placing| placing.placed.len() < placing.count) {
+        if live.placing.as_ref().is_none_or(|placing| !placing.waiting.is_empty()) {
             return;
         }
         let Some(placing) = live.placing.take() else { return };
         live.placed_files.extend(placing.placed.values().filter_map(|placed| placed.as_ref().ok().cloned()));
-        // Stopped meanwhile.
-        if !live.turn_running || live.session.is_none() {
+        // Its session ended meanwhile (a stop takes the placing away).
+        if live.session.is_none() {
             return;
         }
         if placing.missing {
