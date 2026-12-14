@@ -9,15 +9,16 @@ use tokio::time::Instant;
 
 use super::remote_jobs::agent_note;
 use super::remote_sessions::{Starting, Then};
+use super::attached_files::{Placed, Placing};
 use super::secrets::SecretWait;
 use super::{Internal, Service, handover};
 use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, Bridge, SessionCommand, SessionHandle, SessionSpec, TurnOutcome};
 use crate::model::{
-    AgentSwitch, ApprovalState, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
+    AgentSwitch, ApprovalState, AttachedFile, BackgroundTask, ContextUse, Id, Item, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, RequestState, TaskEnd,
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
-use crate::{pasted, scratch};
+use crate::{attached, pasted, scratch};
 
 /// What a thread is doing right now. Threads with nothing going on have none.
 #[derive(Default)]
@@ -46,6 +47,9 @@ pub(super) struct Live {
     pub since: Option<Ts>,
     /// The secrets its agent asked the user for and waits on, oldest first.
     pub secrets: Vec<SecretWait>,
+    /// The message the agent is handed once its attached files are on the machine the project
+    /// is on.
+    pub placing: Option<Placing>,
 }
 
 impl Live {
@@ -211,20 +215,32 @@ impl Service {
         project: Id,
         text: String,
         images: Vec<PastedImage>,
+        files: Vec<AttachedFile>,
         model: ModelChoice,
         permission_mode: PermissionMode,
         profile: Option<Id>,
     ) {
         let refuse = |service: &Service, text: String, message: String| {
-            service.emit(Event::SendFailed { thread, text, message, images: Vec::new() });
+            service.emit(Event::SendFailed { thread, text, message, images: Vec::new(), files: Vec::new() });
         };
-        // Pasted images are kept as files the message links to: from here
-        // on its text carries them, wherever it goes.
+        // Pasted images and attached files are kept as files the message
+        // links to: from here on its text carries them, wherever it goes.
         let written = text.clone();
-        let text = match self.save_pasted(&images) {
-            Ok(paths) => pasted::attach(&text, &paths, &self.paths.pasted_dir()),
-            Err(message) => return self.emit(Event::SendFailed { thread, text, message, images }),
+        let pasted = match self.save_pasted(&images) {
+            Ok(paths) => paths,
+            Err(message) => return self.emit(Event::SendFailed { thread, text, message, images, files }),
         };
+        let saved = match self.save_attached(thread, &files) {
+            Ok(saved) => saved,
+            Err(message) => {
+                for path in pasted {
+                    let _ = std::fs::remove_file(path);
+                }
+                return self.emit(Event::SendFailed { thread, text, message, images, files });
+            }
+        };
+        let text = pasted::attach(&text, &pasted, &self.paths.pasted_dir());
+        let text = attached::attach(&text, &saved, &self.paths.attached_dir());
         let now = self.clock.now();
         // Scratch is made by its first chat; undone if that chat's message isn't taken.
         let made_scratch = project == self.store.scratch() && !self.projects.iter().any(|known| known.id == project);
@@ -255,8 +271,14 @@ impl Service {
         }
         let is_new = !self.threads.contains_key(&thread);
         if is_new {
-            // Named by what was written, before the images it shows.
-            let title = first_line_title(if written.trim().is_empty() { &text } else { &written });
+            // Named by what was written, before the images and files it
+            // shows; without words, by its first image or file.
+            let first_file = saved.first().and_then(|file| file.path.file_name()).map(|name| name.to_string_lossy().into_owned());
+            let title = match first_file {
+                _ if !written.trim().is_empty() => first_line_title(&written),
+                Some(name) if pasted.is_empty() => first_line_title(&name),
+                _ => first_line_title(&text),
+            };
             let made = Thread { profile: if project.scratch { profile } else { None }, ..self.new_thread(thread, &project, title, model.clone(), permission_mode, now) };
             self.threads.insert(thread, made);
         }
@@ -352,6 +374,26 @@ impl Service {
                     for path in saved {
                         let _ = std::fs::remove_file(path);
                     }
+                    return Err(message);
+                }
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Saves attached files in `thread`'s folder; if one can't be, none is kept.
+    fn save_attached(&self, thread: Id, files: &[AttachedFile]) -> Result<Vec<attached::Saved>, String> {
+        let dir = self.paths.attached_dir().join(thread.to_string());
+        let mut saved = Vec::new();
+        for file in files {
+            match attached::save(&dir, file) {
+                Ok(file) => saved.push(file),
+                Err(message) => {
+                    for file in saved {
+                        let _ = std::fs::remove_file(file.path);
+                    }
+                    // Only if empty: the thread's earlier files stay.
+                    let _ = std::fs::remove_dir(&dir);
                     return Err(message);
                 }
             }
@@ -480,7 +522,16 @@ impl Service {
     /// Hands a thread's agent a message, after the thread's history if its
     /// session owes it. `fresh`: the session was started for it.
     pub(super) fn hand_over(&mut self, thread: Id, text: &str, fresh: bool) {
-        let (outgoing, handed) = self.outgoing(thread, text);
+        if !self.place_files(thread, text, fresh, false) {
+            self.hand_over_placed(thread, text, fresh, None);
+        }
+    }
+
+    /// `hand_over`, with the files the message has attached where `placed` says, for a project
+    /// on another machine; here if `None`.
+    pub(super) fn hand_over_placed(&mut self, thread: Id, text: &str, fresh: bool, placed: Option<&Placed>) {
+        let for_agent = self.for_agent(text, placed);
+        let (outgoing, handed) = self.outgoing(thread, &for_agent);
         let images = self.attachments(text);
         if handed {
             // The first history a new agent gets says who it took over from.

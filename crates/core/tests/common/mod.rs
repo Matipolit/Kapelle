@@ -236,11 +236,11 @@ pub fn default_model() -> ModelChoice {
 /// A first or further message to `thread`.
 /// A message with pasted images.
 pub fn send_images(thread: Id, project: Id, text: &str, images: Vec<PastedImage>) -> Command {
-    Command::Send { thread, project, text: text.into(), images, model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
+    Command::Send { thread, project, text: text.into(), images, files: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
 }
 
 pub fn send(thread: Id, project: Id, text: &str) -> Command {
-    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
+    Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model: default_model(), permission_mode: PermissionMode::FullAccess, profile: None }
 }
 
 /// A service on throwaway folders, its agent the fake `claude` following

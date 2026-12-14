@@ -327,7 +327,7 @@ pub(super) fn too_old(machine: &str) -> String {
 
 /// Whether a machine's failure says its service doesn't know the request, as one older than the
 /// request answers it.
-fn unknown_request(message: &str) -> bool {
+pub(super) fn unknown_request(message: &str) -> bool {
     message.ends_with("doesn't know this request; update it.")
 }
 

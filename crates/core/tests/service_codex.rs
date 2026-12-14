@@ -17,7 +17,7 @@ fn codex_model() -> ModelChoice {
 
 /// A message to `thread` on Codex.
 fn send_codex(thread: Id, project: Id, text: &str) -> Command {
-    Command::Send { thread, project, text: text.into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::FullAccess, profile: None }
+    Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::FullAccess, profile: None }
 }
 
 fn items(h: &Harness, thread: Id) -> Vec<Item> {
@@ -123,7 +123,7 @@ fn imported_codex_chat_carries_on() {
     let thread = found(&threads).unwrap().thread;
     assert_eq!(thread.provider, "codex");
     let model = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
-    h.send(Command::Send { thread: thread.id, project: thread.project, text: "shorter".into(), images: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
+    h.send(Command::Send { thread: thread.id, project: thread.project, text: "shorter".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
     h.wait_thread(thread.id, |v| v.state == ThreadState::Working);
     h.wait_thread(thread.id, |v| v.state == ThreadState::Active);
     let forked = sent(&h.codex_log(), "thread/fork");
@@ -192,17 +192,17 @@ fn switching_twice_labels_each_speaker() {
 fn accept_edits_becomes_ask_on_codex() {
     let h = Harness::with_codex("turn", "service");
     let t = Id::new();
-    h.send(Command::Send { thread: t, project: h.project(), text: "hello".into(), images: Vec::new(), model: default_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.send(Command::Send { thread: t, project: h.project(), text: "hello".into(), images: Vec::new(), files: Vec::new(), model: default_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     h.send(Command::SetThreadOptions { thread: t, model: codex_model(), permission_mode: PermissionMode::AcceptEdits });
-    h.send(Command::Send { thread: t, project: h.project(), text: "more".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.send(Command::Send { thread: t, project: h.project(), text: "more".into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
     h.wait_thread(t, |v| v.state == ThreadState::Working);
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     assert_eq!(h.thread(t).permission_mode, PermissionMode::Ask);
     assert_eq!(sent(&h.codex_log(), "thread/start")[0]["params"]["approvalPolicy"], "untrusted");
     // A new thread on Codex in it, too.
     let fresh = Id::new();
-    h.send(Command::Send { thread: fresh, project: h.project(), text: "hi".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
+    h.send(Command::Send { thread: fresh, project: h.project(), text: "hi".into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::AcceptEdits, profile: None });
     h.wait_thread(fresh, |v| v.state == ThreadState::Active);
     assert_eq!(h.thread(fresh).permission_mode, PermissionMode::Ask);
 }
