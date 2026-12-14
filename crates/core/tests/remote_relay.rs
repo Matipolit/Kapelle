@@ -149,9 +149,22 @@ fn the_systemd_starter_runs_what_the_spike_recorded() {
     let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].0, "systemd-run");
-    // A unit per start, named after the relay, and only the service's own process stopped with it, so its jobs outlive it.
-    let unit = format!("--unit=kapelle-remote-work-{}", std::process::id());
+    // A unit per start, and only the service's own process stopped with it, so its jobs outlive it.
+    let unit = attempts[0].1[1].clone();
+    assert!(unit.starts_with("--unit=kapelle-remote-work-"), "{unit}");
     assert_eq!(attempts[0].1, args(&["--user", &unit, "-p", "KillMode=process", "--collect", "--quiet", "/opt/kapelle", "--remote-service", "--profile", "work"]));
     assert_eq!(attempts[1].0, "setsid");
     assert_eq!(attempts[1].1, args(&["-f", "/opt/kapelle", "--remote-service", "--profile", "work"]));
+}
+
+#[test]
+fn each_start_of_the_service_has_a_unit_name_of_its_own() {
+    // A leftover job keeps its unit loaded after the relay that named it is gone, and a later relay
+    // can have the same pid: the name mustn't come from the pid alone.
+    let starter = SystemdStarter { exe: "/opt/kapelle".into(), profile: "work".into() };
+    let unit = |attempts: Vec<(String, Vec<String>)>| attempts[0].1[1].clone();
+    let first = unit(starter.commands());
+    let second = unit(starter.commands());
+    assert!(second.starts_with("--unit=kapelle-remote-work-"), "{second}");
+    assert_ne!(first, second);
 }
