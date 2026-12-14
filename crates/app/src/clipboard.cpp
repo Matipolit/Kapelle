@@ -6,6 +6,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QImage>
+#include <QImageReader>
 #include <QMimeData>
 #include <QPainter>
 
@@ -89,6 +90,14 @@ rust::Vec<std::uint8_t> image_from_offer(rust::Str text, bool with_image, rust::
         data.setImageData(image);
     }
     return image_of(&data, media_type);
+}
+
+rust::Vec<std::uint8_t> image_file(rust::Str path, rust::String &media_type)
+{
+    QImageReader reader(QString::fromUtf8(path.data(), qsizetype(path.size())));
+    // A photo turned as its camera says.
+    reader.setAutoTransform(true);
+    return encode(reader.read(), media_type);
 }
 
 rust::Vec<std::uint8_t> encode_rgba(std::uint32_t width, std::uint32_t height, rust::Slice<const std::uint8_t> pixels, rust::String &media_type)
