@@ -19,6 +19,7 @@ RUNTIME_DEPENDS = (
     "qml6-module-org-kde-kirigami",
     "qml6-module-org-kde-kirigamiaddons-delegates",
     "qml6-module-org-kde-kirigamiaddons-formcard",
+    "qml6-module-org-kde-notifications",
     "qml6-module-org-kde-syntaxhighlighting",
     "qml6-module-qt-labs-qmlmodels",
     "qml6-module-qtquick",
@@ -55,6 +56,7 @@ def main():
         files = (
             (target / "release/kapelle", "usr/bin/kapelle", 0o755),
             (ROOT / "data/kapelle.desktop", "usr/share/applications/kapelle.desktop", 0o644),
+            (ROOT / "data/kapelle.notifyrc", "usr/share/knotifications6/kapelle.notifyrc", 0o644),
             (ROOT / "crates/app/src/icons/kapelle.svg",
              "usr/share/icons/hicolor/scalable/apps/kapelle.svg", 0o644),
         )
