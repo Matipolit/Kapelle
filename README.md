@@ -109,8 +109,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   appears above the message field with what it is and why; you type the
   value into a hidden field and press Give (or Refuse), and the thread
   counts as waiting for you meanwhile. The value goes into a file only you
-  can read, in `$XDG_RUNTIME_DIR/kapelle/secrets/` (memory, not disk; no
-  runtime folder, no secrets), and the agent is told the file's path, never
+  can read, in `$XDG_RUNTIME_DIR/kapelle/default/secrets/` (with
+  `--data <name>`, `kapelle/<name>/secrets/`; memory, not disk; no runtime
+  folder, no secrets), and the agent is told the file's path, never
   the value: it is not in the chat, the database, the logs or the history a
   new session gets. The file is deleted when the thread settles or is
   deleted, and when Kapelle quits. For a project on another machine the

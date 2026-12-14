@@ -124,8 +124,8 @@ pub struct ServiceConfig {
     pub bridge_program: PathBuf,
     /// How the plan's usage is fetched; `None`: it isn't.
     pub usage: Option<crate::usage::Fetcher>,
-    /// Where the secrets the user gives agents are written: `secrets::runtime_dir()`. `None`:
-    /// nowhere, and an agent's request for one is refused.
+    /// Where the secrets the user gives agents are written: `secrets::dir_for(&paths)`, in this
+    /// instance's runtime folder. `None`: nowhere, and an agent's request for one is refused.
     pub secrets: Option<PathBuf>,
 }
 

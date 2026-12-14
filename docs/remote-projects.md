@@ -223,9 +223,10 @@ at most 1 GB in all, oldest first.
 
 When the agent in a PC thread asks for a password or a token
 (`request_secret`), the card appears on the laptop as always, but the
-value is sent through the link and written on the PC, in its
-`$XDG_RUNTIME_DIR/kapelle/secrets/`, because that is where the agent's
-commands run. The agent is given the PC's path. The PC's Kapelle must be
+value is sent through the link and written on the PC, in its service's
+runtime folder (`$XDG_RUNTIME_DIR/kapelle/default/secrets/`, or
+`kapelle/<name>/secrets/` for the machine's **Data on it**), because that
+is where the agent's commands run. The agent is given the PC's path. The PC's Kapelle must be
 this version or newer: an older one doesn't know the request, and the call
 fails with "The Kapelle on PC is too old to take a secret; update it."
 

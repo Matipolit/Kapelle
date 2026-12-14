@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ensure_private_dir;
+use crate::config::{Paths, ensure_private_dir};
 
 /// A secret's value. Its `Debug` says only that it is one.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -30,10 +30,17 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Where given secrets are written: `$XDG_RUNTIME_DIR/kapelle/secrets`. `None` without a runtime
-/// folder: a secret is never written to disk.
-pub fn runtime_dir() -> Option<PathBuf> {
-    dirs::runtime_dir().map(|dir| dir.join("kapelle").join("secrets"))
+/// Where the instance whose places are `paths` writes given secrets: `secrets` in its own runtime
+/// folder, `$XDG_RUNTIME_DIR/kapelle/<name>/secrets`. `None` without `XDG_RUNTIME_DIR`: the
+/// runtime folder is on disk then, and a secret is never written to disk.
+pub fn dir_for(paths: &Paths) -> Option<PathBuf> {
+    dir_in(paths, dirs::runtime_dir().as_deref())
+}
+
+/// Like `dir_for`, with the runtime folder in memory given: `None` if there is none, or if the
+/// instance's runtime folder isn't in it.
+fn dir_in(paths: &Paths, runtime_base: Option<&Path>) -> Option<PathBuf> {
+    runtime_base.filter(|base| paths.runtime_dir.starts_with(base)).map(|_| paths.runtime_dir.join("secrets"))
 }
 
 /// Writes `value` to a new file in `dir`, which is made the user's alone (0700) if it isn't: the
@@ -82,6 +89,22 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn each_instance_has_its_own_folder_in_memory() {
+        let run = PathBuf::from("/run/user/1000");
+        let default = Paths::for_data_in("default", Some(run.clone()));
+        assert_eq!(dir_in(&default, Some(&run)), Some(run.join("kapelle/default/secrets")));
+        let work = Paths::for_data_in("work", Some(run.clone()));
+        assert_eq!(dir_in(&work, Some(&run)), Some(run.join("kapelle/work/secrets")));
+        // Data named `secrets` has its own, apart from every other's.
+        let named = Paths::for_data_in("secrets", Some(run.clone()));
+        assert_eq!(dir_in(&named, Some(&run)), Some(run.join("kapelle/secrets/secrets")));
+        // Without a runtime folder the instance's is on disk, beside its data: none then.
+        let on_disk = Paths::for_data_in("work", None);
+        assert_eq!(dir_in(&on_disk, None), None);
+        assert_eq!(dir_in(&on_disk, Some(&run)), None);
     }
 
     #[test]
