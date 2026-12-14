@@ -1438,3 +1438,22 @@ What was seen live and what wasn't:
   `Notifier.qml` forgets and destroys the object on `closed` either way
   (`autoDelete: false`), so `unnotify` for a thread whose notification the
   user already dismissed touches nothing.
+- **Seen again after the review's fixes** (Plasma 6.6.7, Wayland, `dbus-monitor
+  --session "interface='org.freedesktop.Notifications'"`, a throwaway
+  `--data notifyfix` seeded with `--seed-demo 1`, then `--settings
+  --open-newest --send …` with a fake claude whose reply was `Returns
+  Option<String> & Vec<u8>; if a < b > c it stops.`). `--settings` is the
+  easy way to see one stay now: with a layer over the chat the chat isn't
+  looked at, though the window is in front. The `Notify` body went as
+  `Returns Option&lt;String&gt; &amp; Vec&lt;u8&gt;; if a &lt; b &gt; c it
+  stops.` and Plasma's popup showed the reply whole. Plasma lists
+  `body-markup` among its capabilities and reads the body as markup, but
+  shows the summary as plain text: a summary sent by hand as
+  `Vec&lt;String&gt;` showed the `&lt;` as written, and `Vec<String> & a <
+  b` showed whole. So only the text is escaped, not the title.
+- **A popup that expires sends nothing.** Left alone, the popup went to the
+  history after a few seconds with no `NotificationClosed`; the object in
+  `Notifier.qml` stays, so the history's Open still reaches Kapelle (not
+  clicked here: see above). `NotificationClosed` with reason 1 (expired)
+  came only when that Kapelle quit, within 10 ms of its exit, twice (ids
+  12 and 13, 38 s and 48 s after their `Notify`). Nothing to change for it.
