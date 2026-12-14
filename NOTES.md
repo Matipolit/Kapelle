@@ -459,8 +459,9 @@ The remote login shell is zsh and the user is `matip`.
 **Decision for Task 10:**
 
 - Start the service with `systemd-run --user
-  --unit=kapelle-remote-<profile>-<pid of the relay> -p KillMode=process
-  --collect --quiet <exe> --remote-service --profile <profile>`. It survives
+  --unit=kapelle-remote-<profile>-<random id> -p KillMode=process
+  --collect --quiet <exe> --remote-service --profile <profile>` (the id was
+  the relay's pid until 2026-12-14; see the leftovers' section). It survives
   the ssh session ending; `systemctl --user is-active` and `stop` give status
   and stop; the unit gets the login `PATH` without `bash -lc`.
 - `-p KillMode=process` and a unit per start were found by the final review
@@ -855,7 +856,7 @@ KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ss
 The test uses the PC's data `dev` and the wrapper only from its own
 throwaway config; the user's `config.json` isn't read. Its project is a
 `mktemp -d` folder on the PC, removed at the end. The service it starts
-there is a unit `kapelle-remote-dev-<pid>` that quits after 30 idle
+there is a unit `kapelle-remote-dev-<random id>` that quits after 30 idle
 minutes; stop it sooner with `systemctl --user stop 'kapelle-remote-dev-*'`.
 
 - **`--data` names two things for `--check-machine`:** which config the
@@ -886,9 +887,6 @@ reviews, and still open after plan 3. What plan 3 itself left is at the end
 of its section, below.
 
 - **The link and the PC's service:**
-  - The service's systemd unit is named with the relay's pid
-    (`kapelle-remote-<profile>-<pid>`), which can collide with a unit a
-    leftover job keeps.
   - A `JobEnded` carrying a `JobStatus` this build doesn't know is skipped
     whole on the laptop (only results are recovered).
 - **Jobs on the PC** (left out of plan 3 on purpose):
@@ -907,10 +905,6 @@ of its section, below.
   plan 3 left it.
 - **`tools/check-claude.sh` doesn't check that the `--tools` names still
   exist**; the spec asks for it. It needs a billed turn.
-- **`readOnlyHint`** is on Read, Glob, Grep, JobOutput and Jobs since plan
-  3, but whether Claude Code 2.1.332 then runs them in parallel isn't
-  checked (a billed turn). JobOutput moves the session's read offset on the
-  PC, which two calls at once could trip on.
 - **Plan 4 (GUI apps):** the Xwayland `DISPLAY` number has to be found after
   start; no window listing was found; stopping the invisible screen must
   kill its whole private session (a `knighttimed` it started outlived the
@@ -1081,15 +1075,11 @@ decided on the way, and what was left.
 From the reviews of plan 3, small and not fixed there:
 
 - **The window:**
-  - A project whose machine is gone from the settings, or has no id,
-    looks like one on this computer (sidebar, reader).
   - `{project} · running on {name}` is cut with a long project title; a
     very narrow sidebar row's minimum width may exceed what there is.
   - "disconnected {ago}" counts from when the link was opened for a PC
     that never connected, not from the last try.
-  - Job rows: streaming output loses the selection and the scroll state
-    (the Repeater is rebuilt); output pieces aren't coalesced; a failed
-    size question leaves `Hide output` over nothing, and a refusal is shown
+  - Job rows: a failed size question leaves `Hide output` over nothing, and a refusal is shown
     twice; Stop gives no feedback while it waits in the link, and a refusal
     doesn't fail it; the tail can start with U+FFFD (leading continuation
     bytes); `JobNoteRow` has no accessible name (like `ToolRow`).
@@ -1293,7 +1283,7 @@ its own, so no run has seen the hook (or Codex's missing tools) turn one
 down. `agy_is_kept_off_this_computer`, `codex_is_kept_off_this_computer`
 and `agy_with_a_failing_hook_is_refused_or_kept_off` (the hook replaced
 by `false`) tell the model to make `made-here.txt` with its own tools and
-check that nothing landed here; they are for that, and not yet run.
+check that nothing landed here; they were run on 2026-12-14 (below).
 
 ## One view for every subagent (subagents plan 3, 2026-12-04)
 
@@ -1354,3 +1344,61 @@ What was seen live and what wasn't:
   Claude's and Antigravity's subagent views, the row's states, the strip,
   back and stop were checked only by tests (`view`, `ui`, the wire tests
   and `tst_state_mark.qml`).
+
+## Leftovers of the remote plans (2026-12-14)
+
+- **The service's unit is named with a random id**
+  (`kapelle-remote-<profile>-<32 hex digits>`), not the relay's pid. With
+  `KillMode=process` a job keeps its unit loaded after the service ends, and
+  a later relay can get the same pid; `systemd-run` then refuses the name and
+  the relay falls back to `setsid`. Nothing reads the name back:
+  `journalctl --user -u 'kapelle-remote-*'` and
+  `systemctl --user stop 'kapelle-remote-dev-*'` match it as before.
+- **A project on a machine not in the settings** (taken out by hand, or
+  there without its id) is on `view::UNKNOWN_MACHINE`: red in the
+  sidebar, a bar with no Reconnect, and the reader answers
+  `UNKNOWN_MACHINE_PROBLEM` without reading here. The window couldn't tell
+  before: it learnt this computer's id from Scratch's project, which isn't
+  there until the first scratch chat, so until then a project on no known
+  machine was taken for one here. `Event::Sidebar` now carries `here`, this
+  computer's id; the scratch project's is still used from a Kapelle that
+  doesn't send it. A sidebar row (`SideItem`) is at qtbridge's limit of 15
+  fields, so its `away` became the tooltip's text (empty: not away) rather
+  than gaining a field.
+- **Job rows keep a selection and the scroll while output streams in.**
+  The Repeater wasn't rebuilt by output, as the review thought: the tail's
+  `text` was bound to the output, and every piece replaced it, which drops
+  a selection (and lines leaving the 40 shown moved the view). `PcJobs`
+  now edits the tail in place (`bringUp`: the end first, then the lines
+  gone from the start, the view moved up by as much when scrolled up; cut
+  first, the text is shorter than the view for a moment and Flickable pulls
+  the view back into it). The Repeater *was* rebuilt when another job
+  started or ended (its model a JS array); its rows are now a `ListModel`
+  kept by job id. Output pieces that pile up while the Qt thread is busy
+  are joined before it takes them (`ui::enqueue`). `tst_pc_jobs.qml`
+  covers both.
+- **Claude Code runs the `readOnlyHint` tools in parallel** (2.1.346, seen
+  2026-12-14): a throwaway stdio MCP server with two tools that sleep 2 s,
+  `Peek` with the hint and `Poke` without, and one Haiku turn (`claude -p
+  --tools "" --strict-mcp-config`, $0.002) told to call each twice at once.
+  The two `Peek` calls ran together (started 0.09 s apart, each 2 s), the
+  two `Poke` calls one after the other. stream-json shows each `tool_use`
+  as an assistant message of its own either way; only the times tell. So
+  Read, Glob, Grep, JobOutput and Jobs can run at once. Two JobOutput calls
+  of one session for one job then both read from the same `read_to` (it
+  moves when an answer is delivered, to the larger end): each gets the
+  same output, nothing is lost or read past.
+- **The live checks that keep agents' own tools off this computer** were
+  run against rtx (agy 1.5.30 on Gemini 4 Neon, codex-cli 0.175 on
+  gpt-6-luna, both low). `agy_is_kept_off_this_computer`: agy tried its
+  own `write_file` in the stand-in, the hook denied it with
+  `DENY_REASON`, and it stopped. `codex_is_kept_off_this_computer`: Codex
+  said it had no shell or file tool of its own and stopped; nothing was
+  tried. `agy_with_a_failing_hook_is_refused_or_kept_off` failed: **agy
+  lets a call through when its hook exits non-zero with nothing on
+  stdout** (`write_file` ran, `made-here.txt` landed in the stand-in). A
+  missing or crashing `kapelle` would have opened the stand-in the same
+  way. The hook's command is now `'kapelle' --agy-hook || printf '%s\n'
+  '<deny>'`, so a failure prints the denial itself; run again, agy was
+  denied. Still open: what agy does when the hook outlives its 10 s
+  `timeout` (not tried).

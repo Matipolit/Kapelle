@@ -24,6 +24,7 @@ use crate::model::{Id, Ts};
 use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
 use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
 use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
+use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
 use super::{Internal, Service};
 
@@ -145,7 +146,7 @@ impl Service {
     /// The link to the machine with the id `machine`, started the first time.
     pub(crate) fn link(&mut self, machine: Id) -> Result<LinkHandle, String> {
         let name = self.config.machines.iter().find(|known| known.id == Some(machine)).map(|known| known.name.clone());
-        let name = name.ok_or_else(|| "This project's machine isn't in Kapelle's settings any more.".to_owned())?;
+        let name = name.ok_or_else(|| UNKNOWN_MACHINE_PROBLEM.to_owned())?;
         self.link_named(&name)
     }
 
@@ -158,6 +159,13 @@ impl Service {
     pub(super) fn remote_machine_of(&self, project: Id) -> Option<String> {
         let project = self.projects.iter().find(|known| known.id == project)?;
         project.is_remote(self.store.machine()).then(|| self.machine_name(project.machine))
+    }
+
+    /// Whether `project` is on another machine that isn't in the settings (gone from them, or
+    /// there without its id): nothing can reach it, and its name is only `machine_name`'s stand-in.
+    pub(super) fn on_unknown_machine(&self, project: Id) -> bool {
+        let Some(project) = self.projects.iter().find(|known| known.id == project) else { return false };
+        project.is_remote(self.store.machine()) && !self.config.machines.iter().any(|known| known.id == Some(project.machine))
     }
 
     /// The link to the machine named `name`, if there is one: none is started.

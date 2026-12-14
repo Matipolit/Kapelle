@@ -17,6 +17,17 @@ fn commands_for_an_unsent_scratch_chat_are_listed_in_the_scratch_root() {
     assert!(read_log(&h.log()).iter().any(|entry| entry["cwd"] == root.to_str().unwrap()), "{:?}", read_log(&h.log()));
 }
 
+#[test]
+fn the_sidebar_names_this_computer_before_scratch_is_made() {
+    // The window can't learn it from Scratch's project until a scratch chat is sent.
+    let h = Harness::new("turn");
+    h.send(Command::AddProject { path: h.project_dir().parent().unwrap().join("t3"), profile: None, machine: None });
+    let event = h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let Event::Sidebar { projects, here, .. } = event else { unreachable!() };
+    assert!(!projects.iter().any(|p| p.scratch));
+    assert_eq!(here, Some(projects.iter().find(|p| p.id == h.project()).unwrap().machine));
+}
+
 fn answered(h: &Harness, thread: Id) {
     h.wait_thread(thread, |view| view.thread.session.is_some() && !view.turn_running && view.state != ThreadState::Working);
 }

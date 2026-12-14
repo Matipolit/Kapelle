@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,6 +33,7 @@ use crate::remote::link::LinkEvent;
 use crate::remote::wire::{CallId, Outcome};
 use crate::store::{Store, StoreResult};
 use crate::t3;
+use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
 mod handover;
 mod import;
@@ -734,6 +735,10 @@ impl Service {
                 body: FileBody::Missing,
             });
         };
+        if self.on_unknown_machine(project) {
+            let found = files::resolve_target(&folder, Path::new("~"), target);
+            return self.file_opened(request, &folder, found.path, found.line, FileBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() });
+        }
         if let Some(machine) = self.remote_machine_of(project) {
             return self.read_remote_file(request, machine, folder, target);
         }
@@ -752,6 +757,7 @@ impl Service {
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
     fn read_image(&mut self, project: Id, thread: Option<Id>, target: String) {
         let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
+            (Some(_), _) if self.on_unknown_machine(project) => ImageBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() },
             (Some(machine), Some(folder)) => return self.read_remote_image(project, thread, target, machine, folder),
             (None, Some(folder)) => {
                 let home = dirs::home_dir().unwrap_or_default();
@@ -1007,7 +1013,7 @@ impl Service {
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
         self.sidebar_sent_at.set(now);
-        self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()) });
+        self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()), here: Some(self.store.machine()) });
     }
 
     /// A database call's result; a failure is told and logged, and `None`.
