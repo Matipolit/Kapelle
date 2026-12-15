@@ -216,19 +216,11 @@ so Kapelle can't take its `apply_patch` tool away ({why})."
 
     /// That folder, made if it wasn't there.
     fn scratch_folder(&self) -> std::io::Result<&std::path::Path> {
-        std::fs::create_dir_all(&self.scratch)?;
-        Ok(&self.scratch)
+        super::made(&self.scratch)
     }
 
     fn start_error(&self, err: std::io::Error) -> AgentError {
-        let program = self.program.display();
-        AgentError(match err.kind() {
-            std::io::ErrorKind::NotFound if self.program.components().count() == 1 => {
-                format!("Kapelle looked for `{program}` on PATH and didn't find it.")
-            }
-            std::io::ErrorKind::NotFound => format!("Kapelle looked for `{program}` and didn't find it."),
-            _ => format!("`{program}` couldn't be started: {err}"),
-        })
+        super::start_error(&self.program, err)
     }
 }
 

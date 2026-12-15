@@ -53,6 +53,26 @@ pub struct SessionSpec {
     pub read_dirs: Vec<PathBuf>,
 }
 
+impl SessionSpec {
+    /// A new conversation of `model` in `cwd`, in Full access, with nothing else.
+    pub fn new(cwd: &Path, model: &str) -> SessionSpec {
+        SessionSpec {
+            cwd: cwd.to_path_buf(),
+            model: model.into(),
+            options: BTreeMap::new(),
+            permission_mode: PermissionMode::FullAccess,
+            resume: None,
+            fork: false,
+            new_session: Id::new(),
+            remote: None,
+            usage: None,
+            bridge: None,
+            tasks: false,
+            read_dirs: Vec::new(),
+        }
+    }
+}
+
 /// The `kapelle` MCP server, for the agent to start as a stdio server named `kapelle`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bridge {
@@ -303,6 +323,22 @@ pub(crate) fn cut(mut text: String, max: usize) -> String {
         text.push_str("\n… (truncated)");
     }
     text
+}
+
+/// Why `program` couldn't be started, in words for the user.
+pub(crate) fn start_error(program: &Path, err: std::io::Error) -> AgentError {
+    let shown = program.display();
+    AgentError(match err.kind() {
+        std::io::ErrorKind::NotFound if program.components().count() == 1 => format!("Kapelle looked for `{shown}` on PATH and didn't find it."),
+        std::io::ErrorKind::NotFound => format!("Kapelle looked for `{shown}` and didn't find it."),
+        _ => format!("`{shown}` couldn't be started: {err}"),
+    })
+}
+
+/// `folder`, made first if it isn't there: an adapter's scratch folder.
+pub(crate) fn made(folder: &Path) -> std::io::Result<&Path> {
+    std::fs::create_dir_all(folder)?;
+    Ok(folder)
 }
 
 #[cfg(test)]

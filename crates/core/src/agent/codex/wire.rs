@@ -927,7 +927,7 @@ mod tests {
     use crate::agent::rpc::RpcError;
     use crate::agent::prompt::TASKS_PROMPT;
     use crate::agent::{AgentEvent, Answer, Bridge, SessionSpec, TurnOutcome};
-    use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
+    use crate::model::{ApprovalState, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
 
 
 
@@ -960,20 +960,8 @@ mod tests {
     }
 
     fn spec(resume: Option<&str>, fork: bool, effort: Option<&str>) -> SessionSpec {
-        SessionSpec {
-            cwd: "/w".into(),
-            model: "gpt-6.2-sol".into(),
-            options: effort.map(|effort| BTreeMap::from([("effort".to_string(), effort.to_string())])).unwrap_or_default(),
-            permission_mode: PermissionMode::FullAccess,
-            resume: resume.map(String::from),
-            fork,
-            new_session: Id::new(),
-            remote: None,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        let options = effort.map(|effort| BTreeMap::from([("effort".to_string(), effort.to_string())])).unwrap_or_default();
+        SessionSpec { options, resume: resume.map(String::from), fork, ..SessionSpec::new(std::path::Path::new("/w"), "gpt-6.2-sol") }
     }
 
     #[test]

@@ -647,23 +647,9 @@ mod tests {
     use std::path::Path;
     use crate::agent::approval_summary;
     use crate::agent::{Bridge, MachineSession};
-    use crate::model::Id;
 
     fn spec(resume: Option<&str>) -> SessionSpec {
-        SessionSpec {
-            cwd: "/work".into(),
-            model: String::new(),
-            options: Default::default(),
-            permission_mode: PermissionMode::Ask,
-            resume: resume.map(String::from),
-            fork: false,
-            new_session: Id::new(),
-            remote: None,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        SessionSpec { permission_mode: PermissionMode::Ask, resume: resume.map(String::from), ..SessionSpec::new(std::path::Path::new("/work"), "") }
     }
 
     fn appended(params: &Value) -> &str {
