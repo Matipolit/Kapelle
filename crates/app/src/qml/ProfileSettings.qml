@@ -127,7 +127,7 @@ FormCard.FormCardPage {
             : "The sidebar shows the projects of the profile picked in it."
     }
 
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: removeProfile
 
         property var profile: null
@@ -142,21 +142,7 @@ FormCard.FormCardPage {
 
         title: profile ? "Remove the profile “" + profile.name + "”?" : ""
         subtitle: heir ? "Its projects and scratch chats go to “" + heir.name + "”. Nothing is deleted." : "Nothing is deleted; with no profiles, the sidebar shows every project."
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Remove"
-                icon.name: "edit-delete"
-                onTriggered: {
-                    removeProfile.close()
-                    Backend.removeProfile(removeProfile.profile.id)
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: removeProfile.close()
-            }
-        ]
+        actionText: "Remove"
+        onConfirmed: Backend.removeProfile(removeProfile.profile.id)
     }
 }

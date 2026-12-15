@@ -339,7 +339,7 @@ ColumnLayout {
         }
     }
 
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: stopping
 
         property var job: ({ id: "", label: "" })
@@ -354,21 +354,9 @@ ColumnLayout {
         parent: QQC2.Overlay.overlay
         title: "Stop job `" + job.label + "` on " + root.machine + "?"
         subtitle: "It is stopped there, and the agent is told."
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Stop job"
-                icon.name: "media-playback-stop"
-                onTriggered: {
-                    stopping.close()
-                    root.stopRequested(stopping.job.id)
-                }
-            },
-            Kirigami.Action {
-                text: "Keep it running"
-                icon.name: "dialog-cancel"
-                onTriggered: stopping.close()
-            }
-        ]
+        actionText: "Stop job"
+        actionIcon: "media-playback-stop"
+        cancelText: "Keep it running"
+        onConfirmed: root.stopRequested(stopping.job.id)
     }
 }
