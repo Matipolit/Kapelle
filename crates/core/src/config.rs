@@ -176,13 +176,15 @@ pub struct RemoteAccessConfig {
     pub listen: Option<String>,
     /// `host:port` of a relay to be reachable through; `None`: none.
     pub relay: Option<String>,
+    /// The relay's password, if it wants one of the hosts it registers.
+    pub relay_password: Option<String>,
     /// The clients let in.
     pub devices: Vec<Device>,
 }
 
 impl Default for RemoteAccessConfig {
     fn default() -> RemoteAccessConfig {
-        RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, devices: Vec::new() }
+        RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, relay_password: None, devices: Vec::new() }
     }
 }
 
@@ -383,6 +385,7 @@ mod tests {
                 enabled: true,
                 listen: None,
                 relay: Some("relay.example.org:47101".into()),
+                relay_password: Some("hunter2".into()),
                 devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800 }],
             },
             remote_hosts: vec![RemoteHost { name: "laptop".into(), key: crate::access::Identity::generate().key(), direct: vec!["192.168.1.20:47100".into()], relay: None }],

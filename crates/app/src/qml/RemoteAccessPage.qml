@@ -87,6 +87,34 @@ FormCard.FormCardPage {
             onEditingFinished: if (value !== (page.access.relay ?? "")) page.save(enabled.checked)
         }
 
+        // The password itself never comes back from the service: the field is empty, and
+        // says whether one is kept. Enter saves what is typed; emptied with one kept, the
+        // button below forgets it.
+        NameField {
+            id: relayPassword
+
+            visible: relay.value.trim() !== ""
+            label: "Relay password"
+            echoMode: TextInput.Password
+            placeholderText: (page.access.relayPasswordSet ?? false) ? "Kept; type a new one to change it" : "Only if the relay wants one"
+            onAccepted: if (value !== "") {
+                Backend.setRelayPassword(value)
+                value = ""
+            }
+            onEditingFinished: if (value !== "") {
+                Backend.setRelayPassword(value)
+                value = ""
+            }
+        }
+
+        FormCard.FormButtonDelegate {
+            visible: relay.value.trim() !== "" && (page.access.relayPasswordSet ?? false)
+            icon.name: "edit-clear"
+            text: "Forget the relay's password"
+            trailingLogo.visible: false
+            onClicked: Backend.setRelayPassword("")
+        }
+
         FormCard.FormTextDelegate {
             visible: (page.access.relay ?? "") !== "" && page.access.enabled === true
             text: page.access.relayUp === true ? "Reachable through the relay"

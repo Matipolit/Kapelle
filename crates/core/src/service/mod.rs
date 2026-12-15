@@ -544,6 +544,7 @@ impl Service {
             Command::ShowJob { thread, job } => self.show_job(thread, job),
             Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
             Command::SetRemoteAccess { enabled, listen, relay } => self.set_remote_access(enabled, listen, relay),
+            Command::SetRelayPassword { password } => self.set_relay_password(password.map(|password| password.expose().to_string())),
             Command::PairDevice => self.pair_device(),
             Command::CancelPairing => self.cancel_pairing(),
             Command::RemoveDevice { key } => self.remove_device(&key),

@@ -171,7 +171,11 @@ impl Service {
         match self.identity() {
             Err(err) => self.access.problem = Some(err),
             Ok(identity) => {
-                let places = Places { listen: settings.listen.filter(|a| !a.trim().is_empty()), relay: settings.relay.filter(|a| !a.trim().is_empty()) };
+                let places = Places {
+                    listen: settings.listen.filter(|a| !a.trim().is_empty()),
+                    relay: settings.relay.filter(|a| !a.trim().is_empty()),
+                    relay_password: settings.relay_password,
+                };
                 if places.listen.is_none() && places.relay.is_none() {
                     self.access.problem = Some("Give an address to listen on or a relay, or nothing can reach this Kapelle.".into());
                 }
@@ -300,6 +304,18 @@ impl Service {
         self.start_access();
     }
 
+    pub(super) fn set_relay_password(&mut self, password: Option<String>) {
+        let password = password.filter(|password| !password.is_empty());
+        if self.config.remote_access.relay_password == password {
+            return;
+        }
+        self.config.remote_access.relay_password = password;
+        self.save_config();
+        // Registered again, with the new one.
+        self.access.relay = None;
+        self.start_access();
+    }
+
     pub(super) fn pair_device(&mut self) {
         if !self.config.remote_access.enabled {
             return self.emit(Event::Problem { message: "Turn remote access on first.".into() });
@@ -383,6 +399,7 @@ impl Service {
             problem: self.access.problem.clone(),
             relay_up: self.access.relay.as_ref().map(|(up, _)| *up),
             relay_reason: self.access.relay.as_ref().and_then(|(_, reason)| reason.clone()),
+            relay_password_set: settings.relay_password.as_deref().is_some_and(|password| !password.is_empty()),
             devices: settings
                 .devices
                 .iter()

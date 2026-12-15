@@ -173,6 +173,12 @@ pub enum Command {
         #[serde(default)]
         relay: Option<String>,
     },
+    /// The password this Kapelle shows its relay to be registered there; `None` or empty: none.
+    /// Its `Debug` never shows it.
+    SetRelayPassword {
+        #[serde(default)]
+        password: Option<Secret>,
+    },
     /// A pairing link good for one device, for 10 minutes, shown in `Event::RemoteAccess`.
     PairDevice,
     /// The pairing link shown is good no more.
@@ -372,6 +378,9 @@ pub struct RemoteAccessView {
     /// Why it isn't.
     #[serde(default)]
     pub relay_reason: Option<String>,
+    /// A password is kept for the relay (the password itself is never sent to a window).
+    #[serde(default)]
+    pub relay_password_set: bool,
     #[serde(default)]
     pub devices: Vec<DeviceView>,
     /// The pairing link in force, with its QR code.
