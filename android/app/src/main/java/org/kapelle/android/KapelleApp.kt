@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -58,6 +59,11 @@ class KapelleApp : Application() {
     val session: StateFlow<HostSession?> = _session.asStateFlow()
     private val _screen = MutableStateFlow<Screen>(Screen.Hosts)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
+    /**
+     * A `kapelle://pair` link the phone opened, waiting for the user to take it: kept here, not in
+     * the activity, so a rotation (which makes the activity anew) doesn't lose it.
+     */
+    val incomingLink = MutableStateFlow<String?>(null)
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
@@ -117,13 +123,32 @@ class KapelleApp : Application() {
                     }
                 } ?: flowOf(false)
             }.distinctUntilChanged().collect { working ->
-                if (working) startKeeping() else stopService(Intent(this@KapelleApp, ConnectionService::class.java))
+                keeping = working
+                if (working) startKeeping() else stopKeeping()
             }
         }
         scope.launch {
             combine(_session.flatMapLatest { s -> s?.state?.map { st -> st.threads.count { it.state == "working" } to st.host.name } ?: flowOf(0 to "") }, _foreground) { a, _ -> a }
                 .distinctUntilChanged()
                 .collect { (count, name) -> if (count > 0) notifications.updateKeeping(name, count) }
+        }
+    }
+
+    /** Whether the keeping service is wanted now: it reads this as it starts. */
+    @Volatile var keeping = false
+        private set
+
+    /**
+     * Asks the service to stop itself. Never `stopService`: a service started with
+     * `startForegroundService` that is stopped before it called `startForeground` crashes the app,
+     * and work that starts and ends within milliseconds did just that. The service goes to the
+     * foreground first, then stops.
+     */
+    private fun stopKeeping() {
+        try {
+            startService(Intent(this, ConnectionService::class.java).setAction(ConnectionService.ACTION_STOP))
+        } catch (e: Exception) {
+            // Not running, and not allowed to start from the background: nothing to stop.
         }
     }
 
@@ -146,16 +171,24 @@ class KapelleApp : Application() {
         (screen.value as? Screen.Thread)?.let { notifications.cancel(it.thread) }
     }
 
-    /** With nothing working, the link is dropped after a while away; it comes back with the app. */
+    /**
+     * After a while away the link is dropped, once nothing works; it comes back with the app. Work
+     * going on then is waited for, not judged once; and a host gone for long counts as working no
+     * more (its last sidebar's "working" is stale), so the app stops retrying it in the background.
+     */
     private fun wentBackground() {
         _foreground.value = false
         idleJob?.cancel()
         idleJob = scope.launch {
             delay(IDLE_MS)
             val s = _session.value ?: return@launch
-            if (!_foreground.value && !s.state.value.anyWorking) s.pause()
+            s.state.first { !it.anyWorking || goneTooLong(it.link) }
+            if (!_foreground.value && _session.value === s) s.pause()
         }
     }
+
+    /** The host has been unreachable for longer than a working thread is waited for. */
+    private fun goneTooLong(link: Link) = link is Link.Retrying && System.currentTimeMillis() - link.since >= KEEP_WHILE_DOWN_MS
 
     private fun newSession(host: Host, secret: String?): HostSession {
         _session.value?.stop()

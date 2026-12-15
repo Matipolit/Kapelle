@@ -19,12 +19,21 @@ class ConnectionService : Service() {
         val state = app.session.value?.state?.value
         val working = state?.threads?.count { it.state == "working" } ?: 0
         val notification = app.notifications.keeping(state?.host?.name ?: "", maxOf(1, working))
+        // Always first, whatever is asked: a start that is waiting for it would crash the app.
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(Notifications.KEEPING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         } else {
             startForeground(Notifications.KEEPING_ID, notification)
         }
+        if (intent?.action == ACTION_STOP || !app.keeping) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         return START_NOT_STICKY
+    }
+
+    companion object {
+        const val ACTION_STOP = "org.kapelle.android.STOP_KEEPING"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
