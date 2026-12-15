@@ -1,19 +1,11 @@
 //! The agent compacting its conversation: the thread says so while it runs
 //! and how it went, and the context it fills shrinks at once.
 
-use crate::common;
+use crate::common::{self, items};
 
 use common::*;
-use kapelle_core::model::{Id, Item, ItemBody, ThreadState};
+use kapelle_core::model::{Id, ItemBody, ThreadState};
 use kapelle_core::protocol::{Command, Event};
-
-fn items(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { .. })) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
-}
 
 fn working(body: &ItemBody) -> bool {
     matches!(body, ItemBody::Notice { working: true, .. })

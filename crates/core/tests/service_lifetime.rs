@@ -1,7 +1,7 @@
 //! How long an agent's process lives, and what happens when it stops,
 //! is stopped, loses its conversation or dies.
 
-use crate::common;
+use crate::common::{self, items};
 
 use std::time::{Duration, Instant};
 
@@ -12,15 +12,6 @@ use kapelle_core::store::Store;
 
 const HANDED_LOST: &str = "Claude Code no longer had this conversation; Kapelle gave the agent the thread's history.";
 const HANDED: &str = "Kapelle gave the agent the thread's history.";
-
-/// The thread's items as the service has them now.
-fn items(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { .. })) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
-}
 
 fn closed_processes(h: &Harness) -> usize {
     closed_sessions(&h.log())

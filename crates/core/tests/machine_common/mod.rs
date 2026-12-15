@@ -200,6 +200,16 @@ pub fn stand_in_screens(config: &mut ServerConfig, dir: &Path) {
     });
 }
 
+/// Runs `body` on a `LocalSet` of its own, as the service on a machine needs.
+pub async fn local<F: Future>(body: F) -> F::Output {
+    LocalSet::new().run_until(body).await
+}
+
+/// A job of `command` in `dir`, as `Request::RunJob` asks for one.
+pub fn run_job(dir: &Path, command: &str, foreground: bool) -> Request {
+    Request::RunJob { dir: dir.to_str().unwrap().to_owned(), command: command.to_owned(), label: "test".into(), thread: None, foreground }
+}
+
 /// Runs `serve` on the current `LocalSet`.
 pub fn spawn_service(config: ServerConfig) -> JoinHandle<Result<(), ServeError>> {
     tokio::task::spawn_local(serve(config))

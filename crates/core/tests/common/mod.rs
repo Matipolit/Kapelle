@@ -625,6 +625,13 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
     (handle, events)
 }
 
+/// The items of `thread`, as opening it shows them.
+pub fn items(h: &Harness, thread: Id) -> Vec<kapelle_core::model::Item> {
+    h.send(Command::OpenThread { thread });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) else { unreachable!() };
+    items
+}
+
 /// Waits, for up to two seconds, until `done` says so.
 pub fn eventually(what: &str, done: impl Fn() -> bool) {
     eventually_within(what, Duration::from_secs(2), done);

@@ -1,6 +1,6 @@
 //! Codex threads through the whole service, on the fake `codex` beside the fake `claude`.
 
-use crate::common;
+use crate::common::{self, items};
 use crate::machine_common;
 
 use std::path::Path;
@@ -18,14 +18,6 @@ fn codex_model() -> ModelChoice {
 /// A message to `thread` on Codex.
 fn send_codex(thread: Id, project: Id, text: &str) -> Command {
     Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::FullAccess, profile: None }
-}
-
-fn items(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
 }
 
 /// The requests of `method` Kapelle sent the fake Codex.

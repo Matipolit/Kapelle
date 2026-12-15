@@ -1,11 +1,11 @@
 //! T3 Code's chats, listed and imported by the service.
 
-use crate::common;
+use crate::common::{self, items};
 
 use std::path::PathBuf;
 
 use common::*;
-use kapelle_core::model::{Id, Imported, Item, ItemBody, PermissionMode, ThreadState, TitleSource};
+use kapelle_core::model::{Imported, ItemBody, PermissionMode, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event, ImportFailure, ThreadView};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::t3::fixture::T3Home;
@@ -77,14 +77,6 @@ fn imported(h: &Harness, id: &str) -> ThreadView {
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { threads, .. } if found(threads).is_some()));
     let Event::Sidebar { threads, .. } = event else { unreachable!() };
     found(&threads).unwrap()
-}
-
-fn items(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
 }
 
 #[test]
