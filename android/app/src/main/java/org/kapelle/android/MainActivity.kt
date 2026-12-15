@@ -8,14 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.kapelle.android.ui.App
 import org.kapelle.android.ui.KapelleTheme
 
 class MainActivity : ComponentActivity() {
-    /** A `kapelle://pair` link the phone opened, waiting for the user to take it. */
-    val incomingLink = MutableStateFlow<String?>(null)
-
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,7 +24,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             KapelleTheme {
-                App(app, incomingLink, onExit = { finish() })
+                App(app, app.incomingLink, onExit = { finish() })
             }
         }
     }
@@ -42,7 +38,7 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val app = application as KapelleApp
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.startsWith("kapelle://pair") }?.let { incomingLink.value = it }
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.startsWith("kapelle://pair") }?.let { app.incomingLink.value = it }
             Notifications.ACTION_OPEN_THREAD -> {
                 val host = intent.getStringExtra(Notifications.EXTRA_HOST)
                 val thread = intent.getStringExtra(Notifications.EXTRA_THREAD)

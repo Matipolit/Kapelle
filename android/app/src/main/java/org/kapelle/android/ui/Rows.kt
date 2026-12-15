@@ -76,6 +76,7 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
             Markdown(body.text.ifEmpty { if (body.streaming) "…" else "" })
         }
         is ItemBody.Reasoning -> Foldable(
+            item.id,
             pad,
             icon = Icons.Default.Psychology,
             title = if (body.streaming) "Thinking…" else "Thought",
@@ -99,7 +100,7 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
             Text("The agent began a turn of its own", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
             HorizontalDivider(Modifier.weight(1f))
         }
-        is ItemBody.JobNote -> Foldable(pad, icon = Icons.Default.Build, title = "Kapelle · ${body.title}", running = false) {
+        is ItemBody.JobNote -> Foldable(item.id, pad, icon = Icons.Default.Build, title = "Kapelle · ${body.title}", running = false) {
             CodeBlock(body.text)
         }
         is ItemBody.Unknown -> Text(
@@ -125,6 +126,8 @@ private fun UserMessage(text: String) {
 /** A one-line row that opens to show more. */
 @Composable
 private fun Foldable(
+    /** What keeps it open: its item, so a title that changes ("Thinking…", "Thought") doesn't fold it. */
+    key: String,
     modifier: Modifier,
     icon: ImageVector,
     title: String,
@@ -133,7 +136,7 @@ private fun Foldable(
     titleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     content: @Composable () -> Unit,
 ) {
-    var open by rememberSaveable(title) { mutableStateOf(false) }
+    var open by rememberSaveable(key) { mutableStateOf(false) }
     Column(modifier) {
         Row(
             Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
@@ -175,6 +178,7 @@ private fun toolIcon(tool: String): ImageVector = when (tool) {
 private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, childrenOf: (String) -> List<Item>, actions: RowActions, depth: Int, modifier: Modifier) {
     val failed = body.status == "failed"
     Foldable(
+        item.id,
         modifier,
         icon = toolIcon(body.tool),
         title = body.title.ifEmpty { body.tool },

@@ -163,7 +163,7 @@ fun HostsScreen(app: KapelleApp) {
 @Composable
 fun AddHostDialog(initial: String, onDismiss: () -> Unit, onPair: (PairingLink) -> Unit) {
     val clipboard = LocalClipboardManager.current
-    var text by remember { mutableStateOf(initial.ifEmpty { clipboard.getText()?.text?.trim()?.takeIf { it.startsWith("kapelle://pair") } ?: "" }) }
+    var text by remember(initial) { mutableStateOf(initial.ifEmpty { clipboard.getText()?.text?.trim()?.takeIf { it.startsWith("kapelle://pair") } ?: "" }) }
     val parsed = remember(text) { if (text.isBlank()) null else PairingLink.parse(text) }
     AlertDialog(
         onDismissRequest = onDismiss,
