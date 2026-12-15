@@ -23,6 +23,7 @@ use server::{FromServer, Server};
 #[derive(Clone)]
 pub struct AntigravityAdapter {
     program: PathBuf,
+    env: Vec<(String, String)>,
     graces: Graces,
     /// How long the shared process lives with no session on it.
     idle: Duration,
@@ -42,6 +43,7 @@ impl AntigravityAdapter {
         let scratch = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("kapelle").join("empty");
         AntigravityAdapter {
             program,
+            env: Vec::new(),
             graces: Graces::default(),
             idle: Duration::from_secs(10 * 60),
             start_wait: Duration::from_secs(30),
@@ -49,6 +51,12 @@ impl AntigravityAdapter {
             version: env!("CARGO_PKG_VERSION").into(),
             server: Arc::default(),
         }
+    }
+
+    /// More environment for the process.
+    pub fn env(mut self, key: &str, value: &str) -> AntigravityAdapter {
+        self.env.push((key.to_string(), value.to_string()));
+        self
     }
 
     pub fn graces(mut self, graces: Graces) -> AntigravityAdapter {
@@ -68,6 +76,12 @@ impl AntigravityAdapter {
         self
     }
 
+    /// How long the process is given to answer when it starts.
+    pub fn start_wait(mut self, wait: Duration) -> AntigravityAdapter {
+        self.start_wait = wait;
+        self
+    }
+
     /// The shared `agy acp` process: the running one, or a new one if there is none or it is ending.
     pub fn server(&self) -> Result<Server, AgentError> {
         let mut shared = self.server.lock().expect("not poisoned");
@@ -75,7 +89,7 @@ impl AntigravityAdapter {
             return Ok(server.clone());
         }
         let mut command = Command::new(&self.program);
-        command.arg("acp");
+        command.arg("acp").envs(self.env.iter().map(|(key, value)| (key, value)));
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }

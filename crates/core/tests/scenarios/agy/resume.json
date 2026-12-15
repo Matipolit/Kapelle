@@ -1,0 +1,6 @@
+{"on": [
+  {"method": "initialize", "times": 99, "result": {"protocolVersion": 1, "agentCapabilities": {}}},
+  {"method": "session/resume", "match": {"sessionId": "s-gone"}, "times": 99, "error": {"code": -32603, "message": "session not found"}, "then": [{"request": {"jsonrpc": "2.0", "method": "session/request_permission", "params": {"sessionId": "$THREAD", "toolCall": {"toolCallId": "c-1"}, "options": []}}}]},
+  {"method": "session/resume", "times": 99, "first": [{"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "$THREAD", "update": {"sessionUpdate": "usage_update", "used": 1, "size": 2}}}}], "result": {}},
+  {"method": "session/close", "times": 99, "result": {}}
+]}

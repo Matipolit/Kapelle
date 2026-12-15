@@ -59,6 +59,18 @@ pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
         .start_wait(CODEX_START_WAIT)
 }
 
+/// An Antigravity adapter on the fake Codex, which stands in for `agy acp` too, following
+/// `scenarios/agy/<name>.json`, logging to `log`.
+pub fn fake_agy_adapter(name: &str, log: &Path) -> AntigravityAdapter {
+    AntigravityAdapter::new(fake_codex())
+        .env("FAKE_CODEX_SCENARIO", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios/agy").join(format!("{name}.json")).to_str().unwrap())
+        .env("FAKE_CODEX_LOG", log.to_str().unwrap())
+        .scratch(log.with_file_name("agy-scratch"))
+        .graces(Graces { stop: GRACE, close: GRACE })
+        .idle(CODEX_IDLE)
+        .start_wait(CODEX_START_WAIT)
+}
+
 /// The JSON-RPC requests Kapelle sent the fake Codex, in order, every process's.
 pub fn codex_requests(log: &Path) -> Vec<Value> {
     read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).filter(|line| line.get("method").is_some() && line.get("id").is_some()).collect()

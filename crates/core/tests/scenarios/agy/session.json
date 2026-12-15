@@ -1,0 +1,14 @@
+{"on": [
+  {"method": "initialize", "times": 99, "result": {"protocolVersion": 1, "agentCapabilities": {}}},
+  {"method": "session/new", "times": 99, "result": {"sessionId": "$THREAD"}},
+  {"method": "session/resume", "match": {"sessionId": "s-gone"}, "times": 99, "error": {"code": -32603, "message": "Session not found: s-gone"}},
+  {"method": "session/resume", "match": {"sessionId": "s-hangs"}, "times": 99},
+  {"method": "session/resume", "times": 99, "result": {}},
+  {"method": "session/set_config_option", "times": 99, "result": {}},
+  {"method": "session/prompt", "match": {"prompt": [{"type": "text", "text": "talk"}]}, "times": 99, "first": [{"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "$THREAD", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello"}}}}}, {"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "$THREAD", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " there.\n"}}}}}], "result": {"stopReason": "end_turn"}},
+  {"method": "session/prompt", "match": {"prompt": [{"type": "text", "text": "late"}]}, "times": 99, "first": [{"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "$THREAD", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Thinking"}}}}}, {"sleep_ms": 700}], "result": {"stopReason": "end_turn"}},
+  {"method": "session/prompt", "match": {"prompt": [{"type": "text", "text": "hang"}]}, "times": 99, "then": [{"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "$THREAD", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still"}}}}}]},
+  {"method": "session/prompt", "match": {"prompt": [{"type": "text", "text": "ask"}]}, "times": 99, "first": [{"request": {"jsonrpc": "2.0", "method": "session/request_permission", "params": {"sessionId": "$THREAD", "toolCall": {"toolCallId": "c-1", "name": "run_command", "kind": "execute", "status": "pending", "rawInput": {"CommandLine": "ls"}}, "options": [{"optionId": "yes", "kind": "allow_once", "name": "Allow"}, {"optionId": "no", "kind": "reject_once", "name": "Deny"}]}}}], "result": {"stopReason": "end_turn"}},
+  {"method": "session/prompt", "match": {"prompt": [{"type": "text", "text": "odd"}]}, "times": 99, "first": [{"request": {"jsonrpc": "2.0", "method": "fs/read_text_file", "params": {"sessionId": "$THREAD", "path": "/etc/passwd"}}}], "result": {"stopReason": "end_turn"}},
+  {"method": "session/close", "times": 99, "result": {}}
+]}
