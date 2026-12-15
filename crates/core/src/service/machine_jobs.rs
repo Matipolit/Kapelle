@@ -53,7 +53,7 @@ const CLOCKS_DIFFER: Ts = 1_000;
 const SHOWN_BYTES: u64 = 64 * 1024;
 
 #[derive(Default)]
-pub(super) struct RemoteJobs {
+pub(super) struct MachineJobs {
     /// The `kapelle` tool calls sent and not ended.
     calls: HashMap<CallId, Call>,
     /// The jobs threads have running on other machines.
@@ -81,7 +81,7 @@ struct Queued {
     jobs: Vec<(JobInfo, Vec<u8>)>,
 }
 
-impl RemoteJobs {
+impl MachineJobs {
     /// The machine named `from` is named `to` now.
     pub(super) fn machine_renamed(&mut self, from: &str, to: &str) {
         for running in self.running.values_mut().filter(|running| running.machine == from) {
@@ -154,7 +154,7 @@ impl Service {
     pub(super) fn tool_call_started(&mut self, thread: Id, call: CallId, name: String) {
         // A command running there: the settings say how many.
         let command = name == BASH;
-        self.remote_jobs.calls.insert(call, Call { thread, name, stopped: false, sent_at: self.clock.now() });
+        self.machine_jobs.calls.insert(call, Call { thread, name, stopped: false, sent_at: self.clock.now() });
         if command {
             self.emit_machines();
         }
@@ -169,13 +169,13 @@ impl Service {
 
     /// The `kapelle` tool calls waiting for the machine named `machine`.
     pub(super) fn pc_tool_calls(&self, machine: &str) -> Vec<CallId> {
-        self.remote_jobs.calls.iter().filter(|(_, call)| self.machine_of(call.thread).as_deref() == Some(machine)).map(|(id, _)| *id).collect()
+        self.machine_jobs.calls.iter().filter(|(_, call)| self.machine_of(call.thread).as_deref() == Some(machine)).map(|(id, _)| *id).collect()
     }
 
     /// A `kapelle` tool call ended. A Bash call's job may run on; or, if Claude Code wasn't there
     /// for the answer any more, its end is told in a note.
     pub(super) fn tool_call_ended(&mut self, thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool) {
-        let Some(Call { name, stopped, .. }) = self.remote_jobs.calls.remove(&call) else { return };
+        let Some(Call { name, stopped, .. }) = self.machine_jobs.calls.remove(&call) else { return };
         if name == BASH && !stopped {
             self.emit_machines();
         }
@@ -203,7 +203,7 @@ impl Service {
     /// jobs go on.
     pub(super) fn stop_pc_calls(&mut self, thread: Id) {
         let mut stopping = Vec::new();
-        for (id, call) in &mut self.remote_jobs.calls {
+        for (id, call) in &mut self.machine_jobs.calls {
             if call.thread == thread && call.name == BASH && !call.stopped {
                 call.stopped = true;
                 stopping.push(*id);
@@ -235,18 +235,18 @@ impl Service {
     /// `thread` has `info` running on its machine.
     fn pc_job_running(&mut self, thread: Id, info: JobInfo) {
         // Its end came first, by the other way.
-        if self.remote_jobs.ended.contains(&info.id) {
+        if self.machine_jobs.ended.contains(&info.id) {
             return;
         }
         let Some(machine) = self.machine_of(thread) else { return };
-        self.remote_jobs.running.insert(info.id, Running { thread, machine, info, ended: false });
+        self.machine_jobs.running.insert(info.id, Running { thread, machine, info, ended: false });
         self.count_jobs(thread);
     }
 
     /// The machine named `machine` says `info` ended.
     pub(super) fn pc_job_ended(&mut self, machine: &str, info: JobInfo) {
         self.watch_ended(info.id);
-        let ended = &mut self.remote_jobs.ended;
+        let ended = &mut self.machine_jobs.ended;
         // Heard of already: by the other way (its machine's list, or a late answer's end).
         if ended.contains(&info.id) {
             return;
@@ -255,7 +255,7 @@ impl Service {
             ended.pop_front();
         }
         ended.push_back(info.id);
-        let running = self.remote_jobs.running.remove(&info.id);
+        let running = self.machine_jobs.running.remove(&info.id);
         // A foreground command's end is its call's answer; unless no call waits for it, since a
         // restart: then it is tracked as a job.
         if let Some(thread) = info.thread.filter(|_| !info.foreground || running.is_some()) {
@@ -279,9 +279,9 @@ impl Service {
     /// are being put into one, or that ended before a restart and aren't listed yet. It is working
     /// meanwhile.
     fn tally_jobs(&mut self, thread: Id) {
-        let ours = self.remote_jobs.running.values().filter(|running| running.thread == thread);
+        let ours = self.machine_jobs.running.values().filter(|running| running.thread == thread);
         let (count, ended) = ours.fold((0, false), |(count, ended), running| (count + u32::from(!running.ended), ended || running.ended));
-        let noting = ended || self.remote_jobs.notes.contains_key(&thread);
+        let noting = ended || self.machine_jobs.notes.contains_key(&thread);
         if count > 0 || noting {
             let live = self.live.entry(thread).or_default();
             (live.pc_jobs, live.noting) = (count, noting);
@@ -294,9 +294,9 @@ impl Service {
     fn save_pc_jobs(&mut self, thread: Id) {
         let Some(known) = self.threads.get(&thread) else { return };
         let job = |info: &JobInfo, ended| PcJob { id: info.id, label: info.label.clone(), command: info.command.clone(), started_at: info.started_at, ended };
-        let running = self.remote_jobs.running.values().filter(|running| running.thread == thread);
+        let running = self.machine_jobs.running.values().filter(|running| running.thread == thread);
         let mut jobs: Vec<PcJob> = running.map(|running| job(&running.info, running.ended)).collect();
-        if let Some(note) = self.remote_jobs.notes.get(&thread) {
+        if let Some(note) = self.machine_jobs.notes.get(&thread) {
             jobs.extend(note.jobs.iter().map(|ended| job(&ended.info, true)));
         }
         jobs.sort_by_key(|job| (job.started_at, job.id));
@@ -348,10 +348,10 @@ impl Service {
                 known.pc_calls.clear();
             });
         }
-        self.remote_jobs.owed_calls.extend(owed);
+        self.machine_jobs.owed_calls.extend(owed);
         let threads: HashSet<Id> = restored.iter().map(|running| running.thread).collect();
         for running in restored {
-            self.remote_jobs.running.insert(running.info.id, running);
+            self.machine_jobs.running.insert(running.info.id, running);
         }
         for thread in threads {
             self.tally_jobs(thread);
@@ -367,7 +367,7 @@ impl Service {
     /// down, to be told of when they end. Not those of a thread the user stopped: that isn't news.
     pub(super) fn save_pc_calls(&mut self) {
         let mut waiting: HashMap<Id, Vec<PcCall>> = HashMap::new();
-        for (id, call) in self.remote_jobs.calls.iter().filter(|(_, call)| call.name == BASH && !call.stopped) {
+        for (id, call) in self.machine_jobs.calls.iter().filter(|(_, call)| call.name == BASH && !call.stopped) {
             waiting.entry(call.thread).or_default().push(PcCall { call: *id, sent_at: call.sent_at });
         }
         for (thread, calls) in waiting {
@@ -382,13 +382,13 @@ impl Service {
 
     /// How many jobs the threads have running on the machine named `machine`.
     pub(super) fn jobs_running_on(&self, machine: &str) -> u32 {
-        self.remote_jobs.running.values().filter(|running| running.machine == machine && !running.ended).count() as u32
+        self.machine_jobs.running.values().filter(|running| running.machine == machine && !running.ended).count() as u32
     }
 
     /// How many commands the threads have running on the machine named `machine` whose answer
     /// Kapelle waits for: not those the user stopped.
     pub(super) fn calls_running_on(&self, machine: &str) -> u32 {
-        let calls = self.remote_jobs.calls.values().filter(|call| call.name == BASH && !call.stopped);
+        let calls = self.machine_jobs.calls.values().filter(|call| call.name == BASH && !call.stopped);
         calls.filter(|call| self.machine_of(call.thread).as_deref() == Some(machine)).count() as u32
     }
 
@@ -396,7 +396,7 @@ impl Service {
     /// tracked, a note, a tool call, output watched, its jobs being listed, or commands from
     /// before a restart to find among them.
     pub(super) fn jobs_use(&self, machine: &str) -> bool {
-        let jobs = &self.remote_jobs;
+        let jobs = &self.machine_jobs;
         let there = |thread: &Id| self.machine_of(*thread).as_deref() == Some(machine);
         jobs.running.values().any(|running| running.machine == machine)
             || jobs.notes.values().any(|note| note.machine == machine)
@@ -409,13 +409,13 @@ impl Service {
     /// `thread` is gone, and with it what is known of its jobs.
     pub(super) fn forget_jobs_of(&mut self, thread: Id) {
         self.unwatch_jobs(|watch| watch.thread == thread);
-        self.remote_jobs.notes.remove(&thread);
-        self.remote_jobs.queued.retain(|_, queued| queued.thread != thread);
-        self.remote_jobs.told.retain(|(known, _)| *known != thread);
-        self.remote_jobs.owed_calls.remove(&thread);
-        let before = self.remote_jobs.running.len();
-        self.remote_jobs.running.retain(|_, running| running.thread != thread);
-        if self.remote_jobs.running.len() != before {
+        self.machine_jobs.notes.remove(&thread);
+        self.machine_jobs.queued.retain(|_, queued| queued.thread != thread);
+        self.machine_jobs.told.retain(|(known, _)| *known != thread);
+        self.machine_jobs.owed_calls.remove(&thread);
+        let before = self.machine_jobs.running.len();
+        self.machine_jobs.running.retain(|_, running| running.thread != thread);
+        if self.machine_jobs.running.len() != before {
             self.emit_machines();
         }
     }
@@ -430,7 +430,7 @@ impl Service {
     /// them, their output watched and the commands the threads `owed` waited for from before a
     /// restart lived on the one before, and nothing more will be heard of them.
     pub(super) fn forget_jobs_on(&mut self, machine: &str, owed: Vec<Id>) {
-        let jobs = &mut self.remote_jobs;
+        let jobs = &mut self.machine_jobs;
         let mut threads: HashSet<Id> = HashSet::new();
         jobs.running.retain(|job, running| {
             let gone = running.machine == machine;
@@ -452,7 +452,7 @@ impl Service {
         jobs.listings.remove(machine);
         for thread in owed {
             log::info!("remote: the commands thread {thread} waited for were on the computer {machine} was before, so they are dropped");
-            self.remote_jobs.owed_calls.remove(&thread);
+            self.machine_jobs.owed_calls.remove(&thread);
             self.change_thread(thread, |known| known.pc_calls.clear());
         }
         for thread in threads {
@@ -465,10 +465,10 @@ impl Service {
     /// `thread` is to be told that `info` ended on the machine named `machine`: in a note with the
     /// other jobs that end soon after, once their output's ends are read.
     fn note_due(&mut self, thread: Id, machine: &str, info: JobInfo) {
-        if !self.threads.contains_key(&thread) || self.remote_jobs.told.contains(&(thread, info.id)) {
+        if !self.threads.contains_key(&thread) || self.machine_jobs.told.contains(&(thread, info.id)) {
             return;
         }
-        let note = self.remote_jobs.notes.entry(thread).or_insert_with(|| Note { machine: machine.to_owned(), until: Some(Instant::now() + GATHER), jobs: Vec::new() });
+        let note = self.machine_jobs.notes.entry(thread).or_insert_with(|| Note { machine: machine.to_owned(), until: Some(Instant::now() + GATHER), jobs: Vec::new() });
         if note.jobs.iter().any(|ended| ended.info.id == info.id) {
             return;
         }
@@ -490,7 +490,7 @@ impl Service {
 
     /// The end of `job`'s output, or `None` if it couldn't be read.
     pub(super) fn tail_read(&mut self, thread: Id, job: JobId, outcome: Option<Outcome>) {
-        let Some(note) = self.remote_jobs.notes.get_mut(&thread) else { return };
+        let Some(note) = self.machine_jobs.notes.get_mut(&thread) else { return };
         let Some(ended) = note.jobs.iter_mut().find(|ended| ended.info.id == job) else { return };
         ended.tail = Some(match outcome {
             Some(Outcome::Done(Reply::Output { bytes, .. })) => bytes.into(),
@@ -504,13 +504,13 @@ impl Service {
 
     /// When the first note stops gathering jobs.
     pub(super) fn note_deadline(&self) -> Option<Instant> {
-        self.remote_jobs.notes.values().filter_map(|note| note.until).min()
+        self.machine_jobs.notes.values().filter_map(|note| note.until).min()
     }
 
     /// The notes done gathering jobs are sent, those whose output is read.
     pub(super) fn gather_notes(&mut self, now: Instant) {
         let mut done = Vec::new();
-        for (thread, note) in &mut self.remote_jobs.notes {
+        for (thread, note) in &mut self.machine_jobs.notes {
             if note.until.is_some_and(|until| until <= now) {
                 note.until = None;
                 done.push(*thread);
@@ -523,18 +523,18 @@ impl Service {
 
     /// Queues `thread`'s note if it is done gathering jobs and has their output.
     fn send_note(&mut self, thread: Id) {
-        let Some(note) = self.remote_jobs.notes.get(&thread) else { return };
+        let Some(note) = self.machine_jobs.notes.get(&thread) else { return };
         if note.until.is_some() || note.jobs.iter().any(|ended| ended.tail.is_none()) {
             return;
         }
-        let Some(note) = self.remote_jobs.notes.remove(&thread) else { return };
+        let Some(note) = self.machine_jobs.notes.remove(&thread) else { return };
         let jobs: Vec<(JobInfo, Vec<u8>)> = note.jobs.into_iter().map(|ended| (ended.info, ended.tail.unwrap_or_default())).collect();
         self.count_jobs(thread);
         if let Some(queued) = self.enqueue_note(thread, note_title(&jobs), note_text(&jobs), false) {
             // The thread's notes that have left the queue since are let go of.
             let waiting: HashSet<Id> = self.check(self.store.queue(thread)).unwrap_or_default().into_iter().map(|message| message.id).collect();
-            self.remote_jobs.queued.retain(|id, queued| queued.thread != thread || waiting.contains(id));
-            self.remote_jobs.queued.insert(queued, Queued { thread, jobs });
+            self.machine_jobs.queued.retain(|id, queued| queued.thread != thread || waiting.contains(id));
+            self.machine_jobs.queued.insert(queued, Queued { thread, jobs });
         }
     }
 
@@ -542,27 +542,27 @@ impl Service {
     /// it. No note is put together for it from now on; the note being put together leaves it out,
     /// and so does one waiting in the queue, which goes if it told of nothing else.
     fn job_told(&mut self, thread: Id, job: JobId) {
-        let told = &mut self.remote_jobs.told;
+        let told = &mut self.machine_jobs.told;
         if !told.contains(&(thread, job)) {
             if told.len() == ENDED_KEPT {
                 told.pop_front();
             }
             told.push_back((thread, job));
         }
-        if let Some(note) = self.remote_jobs.notes.get_mut(&thread)
+        if let Some(note) = self.machine_jobs.notes.get_mut(&thread)
             && let Some(at) = note.jobs.iter().position(|ended| ended.info.id == job)
         {
             note.jobs.remove(at);
             if note.jobs.is_empty() {
-                self.remote_jobs.notes.remove(&thread);
+                self.machine_jobs.notes.remove(&thread);
             }
             self.count_jobs(thread);
             // It may have been the one whose output's end the note waited for.
             self.send_note(thread);
         }
-        let queued: Vec<Id> = self.remote_jobs.queued.iter().filter(|(_, queued)| queued.thread == thread && queued.jobs.iter().any(|(info, _)| info.id == job)).map(|(id, _)| *id).collect();
+        let queued: Vec<Id> = self.machine_jobs.queued.iter().filter(|(_, queued)| queued.thread == thread && queued.jobs.iter().any(|(info, _)| info.id == job)).map(|(id, _)| *id).collect();
         for id in queued {
-            let Some(mut queued) = self.remote_jobs.queued.remove(&id) else { continue };
+            let Some(mut queued) = self.machine_jobs.queued.remove(&id) else { continue };
             // Gone from the queue: the agent was told already.
             let Some(mut message) = self.queued_message(thread, id) else { continue };
             queued.jobs.retain(|(info, _)| info.id != job);
@@ -573,7 +573,7 @@ impl Service {
             message.note = Some(note_title(&queued.jobs));
             message.text = note_text(&queued.jobs);
             self.requeue(message);
-            self.remote_jobs.queued.insert(id, queued);
+            self.machine_jobs.queued.insert(id, queued);
         }
     }
 
@@ -598,7 +598,7 @@ impl Service {
     /// starts over. Only a job running for the open thread is watched.
     pub(super) fn watch_job(&mut self, thread: Id, job: JobId, watch: bool) {
         if !watch {
-            if self.remote_jobs.watched.get(&job).is_some_and(|watched| watched.thread == thread) {
+            if self.machine_jobs.watched.get(&job).is_some_and(|watched| watched.thread == thread) {
                 self.unwatch(job);
             }
             return;
@@ -614,18 +614,18 @@ impl Service {
         };
         let (call, outcome) = link.call(Request::ReadOutput { job, from: u64::MAX, max: 0 });
         self.ask_until(call, Asked::OutputSize { thread, job }, outcome, self.timings.ask_wait);
-        self.remote_jobs.watched.insert(job, Watch { thread, machine, sizing: Some(call), held: Vec::new() });
+        self.machine_jobs.watched.insert(job, Watch { thread, machine, sizing: Some(call), held: Vec::new() });
     }
 
     /// The machine `thread`'s job `job` runs on, and the job, if it runs.
     pub(super) fn running_job_info(&self, thread: Id, job: JobId) -> Option<(String, JobInfo)> {
-        let running = self.remote_jobs.running.get(&job)?;
+        let running = self.machine_jobs.running.get(&job)?;
         (running.thread == thread && !running.ended).then(|| (running.machine.clone(), running.info.clone()))
     }
 
     /// The machine `thread`'s job `job` runs on, if it does.
     fn running_job(&self, thread: Id, job: JobId) -> Option<String> {
-        let running = self.remote_jobs.running.get(&job)?;
+        let running = self.machine_jobs.running.get(&job)?;
         (running.thread == thread && !running.ended).then(|| running.machine.clone())
     }
 
@@ -635,33 +635,33 @@ impl Service {
     /// A PC older than the question doesn't say: what it last listed the job as having written is
     /// the least it is. Knowing nothing, the output isn't shown: all of it would cross.
     pub(super) fn output_sized(&mut self, job: JobId, call: CallId, outcome: Option<Outcome>) {
-        let Some(watch) = self.remote_jobs.watched.get(&job).filter(|watch| watch.sizing == Some(call)) else { return };
+        let Some(watch) = self.machine_jobs.watched.get(&job).filter(|watch| watch.sizing == Some(call)) else { return };
         let machine = watch.machine.clone();
         match outcome {
             Some(Outcome::Done(Reply::Output { size, .. })) => {
-                let listed = self.remote_jobs.running.get(&job).map(|running| running.info.output_bytes).filter(|written| *written > 0);
+                let listed = self.machine_jobs.running.get(&job).map(|running| running.info.output_bytes).filter(|written| *written > 0);
                 let Some(size) = size.or(listed) else {
-                    self.remote_jobs.watched.remove(&job);
+                    self.machine_jobs.watched.remove(&job);
                     return self.emit(Event::Problem { message: format!("Update Kapelle on {machine} to see a job's output.") });
                 };
-                if let Some(watch) = self.remote_jobs.watched.get_mut(&job) {
+                if let Some(watch) = self.machine_jobs.watched.get_mut(&job) {
                     watch.sizing = None;
                 }
                 match self.link_named(&machine) {
                     Ok(link) => link.watch(job, size.saturating_sub(SHOWN_BYTES)),
                     Err(message) => {
-                        self.remote_jobs.watched.remove(&job);
+                        self.machine_jobs.watched.remove(&job);
                         self.emit(Event::Problem { message });
                     }
                 }
             }
             Some(Outcome::Failed { message }) => {
-                self.remote_jobs.watched.remove(&job);
+                self.machine_jobs.watched.remove(&job);
                 self.emit(Event::Problem { message });
             }
             other => {
                 log::warn!("{machine} didn't say how long job {job}'s output is: {other:?}");
-                self.remote_jobs.watched.remove(&job);
+                self.machine_jobs.watched.remove(&job);
             }
         }
     }
@@ -669,7 +669,7 @@ impl Service {
     /// More of a watched job's output: the window is shown it.
     pub(super) fn job_output(&mut self, job: JobId, bytes: Vec<u8>) {
         // Not watched, or watched anew and not from here yet.
-        let Some(watch) = self.remote_jobs.watched.get_mut(&job).filter(|watch| watch.sizing.is_none()) else { return };
+        let Some(watch) = self.machine_jobs.watched.get_mut(&job).filter(|watch| watch.sizing.is_none()) else { return };
         let text = decode(&mut watch.held, bytes);
         if !text.is_empty() {
             let thread = watch.thread;
@@ -679,7 +679,7 @@ impl Service {
 
     /// `job` ended: all of its output has come, and it is no longer watched.
     fn watch_ended(&mut self, job: JobId) {
-        let Some(watch) = self.remote_jobs.watched.get(&job) else { return };
+        let Some(watch) = self.machine_jobs.watched.get(&job) else { return };
         if !watch.held.is_empty() {
             let text = String::from_utf8_lossy(&watch.held).into_owned();
             self.emit(Event::JobOutput { thread: watch.thread, job, text });
@@ -694,14 +694,14 @@ impl Service {
     }
 
     fn unwatch_jobs(&mut self, which: impl Fn(&Watch) -> bool) {
-        let jobs: Vec<JobId> = self.remote_jobs.watched.iter().filter(|(_, watch)| which(watch)).map(|(job, _)| *job).collect();
+        let jobs: Vec<JobId> = self.machine_jobs.watched.iter().filter(|(_, watch)| which(watch)).map(|(job, _)| *job).collect();
         for job in jobs {
             self.unwatch(job);
         }
     }
 
     fn unwatch(&mut self, job: JobId) {
-        let Some(watch) = self.remote_jobs.watched.remove(&job) else { return };
+        let Some(watch) = self.machine_jobs.watched.remove(&job) else { return };
         // One still being sized isn't watched on its link yet.
         if watch.sizing.is_none()
             && let Some(link) = self.link_if_any(&watch.machine)
@@ -716,7 +716,7 @@ impl Service {
     /// was away, and those running there that this Kapelle doesn't know of yet.
     pub(super) fn list_jobs(&mut self, machine: &str) {
         let Ok(link) = self.link_named(machine) else { return };
-        let ours: Vec<&Running> = self.remote_jobs.running.values().filter(|running| running.machine == machine).collect();
+        let ours: Vec<&Running> = self.machine_jobs.running.values().filter(|running| running.machine == machine).collect();
         // Every job known here ended after it started, by the machine's own clock; a command
         // waited for before a restart, after it was sent.
         let owed = self.owed_calls_on(machine).into_iter().map(|(_, sent_at)| sent_at - CLOCKS_DIFFER);
@@ -724,7 +724,7 @@ impl Service {
         let before = ours.iter().map(|running| running.info.id).collect();
         let (call, outcome) = link.call(Request::ListJobs { ended_since: Some(since), page: Some(0) });
         self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
-        if let Some(earlier) = self.remote_jobs.listings.insert(machine.to_owned(), Listing { call, since, page: 0, before, seen: HashSet::new() }) {
+        if let Some(earlier) = self.machine_jobs.listings.insert(machine.to_owned(), Listing { call, since, page: 0, before, seen: HashSet::new() }) {
             link.cancel(earlier.call);
         }
     }
@@ -732,35 +732,35 @@ impl Service {
     /// The threads on the machine named `machine` that had commands waiting when Kapelle last
     /// quit, and when the first was sent.
     fn owed_calls_on(&self, machine: &str) -> Vec<(Id, Ts)> {
-        self.remote_jobs.owed_calls.iter().filter(|(thread, _)| self.machine_of(**thread).as_deref() == Some(machine)).map(|(thread, sent_at)| (*thread, *sent_at)).collect()
+        self.machine_jobs.owed_calls.iter().filter(|(thread, _)| self.machine_of(**thread).as_deref() == Some(machine)).map(|(thread, sent_at)| (*thread, *sent_at)).collect()
     }
 
     /// A page of the jobs on the machine named `machine`.
     pub(super) fn jobs_listed(&mut self, machine: &str, call: CallId, outcome: Option<Outcome>) {
-        if self.remote_jobs.listings.get(machine).is_none_or(|listing| listing.call != call) {
+        if self.machine_jobs.listings.get(machine).is_none_or(|listing| listing.call != call) {
             return;
         }
         let (jobs, more) = match outcome {
             Some(Outcome::Done(Reply::Jobs { jobs, more })) => (jobs, more),
             other => {
                 log::warn!("{machine} didn't list its jobs: {other:?}");
-                self.remote_jobs.listings.remove(machine);
+                self.machine_jobs.listings.remove(machine);
                 return;
             }
         };
         for info in jobs {
-            if let Some(listing) = self.remote_jobs.listings.get_mut(machine) {
+            if let Some(listing) = self.machine_jobs.listings.get_mut(machine) {
                 listing.seen.insert(info.id);
             }
             let Some(thread) = info.thread.filter(|thread| self.threads.contains_key(thread)) else { continue };
-            let known = self.remote_jobs.running.contains_key(&info.id);
+            let known = self.machine_jobs.running.contains_key(&info.id);
             // A command Kapelle was waiting for when it quit: no call waits for it now.
-            let owed = !known && info.foreground && self.remote_jobs.owed_calls.get(&thread).is_some_and(|sent_at| info.started_at >= sent_at - CLOCKS_DIFFER);
+            let owed = !known && info.foreground && self.machine_jobs.owed_calls.get(&thread).is_some_and(|sent_at| info.started_at >= sent_at - CLOCKS_DIFFER);
             match info.status {
                 JobStatus::Running if !known && (!info.foreground || owed) => self.pc_job_running(thread, info),
                 // What it has written so far: the least its output is, for a PC that can't say.
                 JobStatus::Running => {
-                    if let Some(running) = self.remote_jobs.running.get_mut(&info.id) {
+                    if let Some(running) = self.machine_jobs.running.get_mut(&info.id) {
                         running.info.output_bytes = running.info.output_bytes.max(info.output_bytes);
                     }
                 }
@@ -776,21 +776,21 @@ impl Service {
         }
         if more {
             let Ok(link) = self.link_named(machine) else { return };
-            let Some(listing) = self.remote_jobs.listings.get_mut(machine) else { return };
+            let Some(listing) = self.machine_jobs.listings.get_mut(machine) else { return };
             listing.page += 1;
             let (call, outcome) = link.call(Request::ListJobs { ended_since: Some(listing.since), page: Some(listing.page) });
             listing.call = call;
             return self.ask(call, Asked::Jobs { machine: machine.to_owned() }, outcome);
         }
-        let Some(listing) = self.remote_jobs.listings.remove(machine) else { return };
+        let Some(listing) = self.machine_jobs.listings.remove(machine) else { return };
         // The commands waited for before a restart are its jobs now, or ended.
         for (thread, _) in self.owed_calls_on(machine) {
-            self.remote_jobs.owed_calls.remove(&thread);
+            self.machine_jobs.owed_calls.remove(&thread);
             self.change_thread(thread, |known| known.pc_calls.clear());
         }
         // Gone from the machine's records: nothing more will be heard of them.
         for job in listing.before.into_iter().filter(|job| !listing.seen.contains(job)) {
-            if let Some(running) = self.remote_jobs.running.remove(&job) {
+            if let Some(running) = self.machine_jobs.running.remove(&job) {
                 log::warn!("{machine} no longer knows job {job}");
                 self.unwatch(job);
                 self.count_jobs(running.thread);

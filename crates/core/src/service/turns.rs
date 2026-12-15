@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
-use super::remote_jobs::agent_note;
-use super::remote_sessions::{Starting, Then};
-use super::attached_files::{Placed, Placing};
+use super::machine_jobs::agent_note;
+use super::machine_sessions::{Starting, Then};
+use super::machine_attached::{Placed, Placing};
 use super::secrets::SecretWait;
 use super::{Internal, Service, handover};
 use crate::access::host::ClientId;
@@ -233,10 +233,11 @@ impl Service {
             Err(message) => return self.emit(Event::SendFailed { thread, text, message, images, files }),
         };
         let text = staged.attach(&text, &self.paths.pasted_dir(), &self.paths.attached_dir());
-        // A message not taken leaves nothing: what was saved for it goes (with
-        // `staged`), and it goes back as it came, its images and files for the
-        // composer to hold again.
-        let refuse = |service: &Service, message: String| {
+        // A message not taken leaves nothing: what was saved for it goes, and
+        // it goes back as it came, its images and files for the composer to
+        // hold again.
+        let refuse = |service: &Service, staged: Staged, message: String| {
+            drop(staged);
             service.emit(Event::SendFailed { thread, text: written.clone(), message, images: images.clone(), files: files.clone() });
         };
         let now = self.clock.now();
@@ -246,7 +247,7 @@ impl Service {
             self.make_scratch_project(now);
         }
         let Some(project) = self.projects.iter().find(|known| known.id == project).cloned() else {
-            return refuse(self, "This project isn't in Kapelle any more.".into());
+            return refuse(self, staged, "This project isn't in Kapelle any more.".into());
         };
         let unmake_scratch = |service: &mut Service| {
             if made_scratch {
@@ -258,10 +259,10 @@ impl Service {
         if project.scratch {
             if let Err(err) = std::fs::create_dir_all(&project.path) {
                 unmake_scratch(self);
-                return refuse(self, format!("Kapelle couldn't make {}: {err}", project.path.display()));
+                return refuse(self, staged, format!("Kapelle couldn't make {}: {err}", project.path.display()));
             }
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
-            return refuse(self, format!("The project's folder is missing: {}", project.path.display()));
+            return refuse(self, staged, format!("The project's folder is missing: {}", project.path.display()));
         }
         let is_new = !self.threads.contains_key(&thread);
         if is_new {
@@ -284,7 +285,7 @@ impl Service {
             Some(folder) if folder.is_dir() => Ok(()),
             Some(folder) if project.scratch => std::fs::create_dir_all(&folder).map_err(|err| (folder, err)),
             Some(folder) => {
-                return refuse(self, format!("The chat's folder is missing: {}", folder.display()));
+                return refuse(self, staged, format!("The chat's folder is missing: {}", folder.display()));
             }
             None if project.scratch => match scratch::make_folder(&project.path, now, &written, thread) {
                 Ok(folder) => {
@@ -301,7 +302,7 @@ impl Service {
                 self.threads.remove(&thread);
             }
             unmake_scratch(self);
-            return refuse(self, format!("Kapelle couldn't make {}: {err}", folder.display()));
+            return refuse(self, staged, format!("Kapelle couldn't make {}: {err}", folder.display()));
         }
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
@@ -322,7 +323,7 @@ impl Service {
                 }
                 unmake_scratch(self);
             }
-            return refuse(self, message);
+            return refuse(self, staged, message);
         }
         staged.keep();
         if is_new {

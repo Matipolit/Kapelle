@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::Service;
-use super::remote_jobs::agent_note;
+use super::machine_jobs::agent_note;
 use crate::model::{Id, ItemBody, QueuedMessage, settles_at};
 use crate::protocol::Event;
 
