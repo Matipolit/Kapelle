@@ -19,6 +19,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod remote;
+pub mod rpc;
 
 /// What a session is started with.
 #[derive(Clone, Debug, PartialEq)]

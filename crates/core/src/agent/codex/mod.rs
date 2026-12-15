@@ -21,7 +21,7 @@ pub mod server;
 mod session;
 pub mod wire;
 
-use server::{FromServer, Server};
+use crate::agent::rpc::{FromServer, RpcError, Server};
 
 #[derive(Clone)]
 pub struct CodexAdapter {
@@ -165,7 +165,7 @@ and other Codex threads on another machine are on it. Kapelle will pick the mode
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }
-        Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces, self.limits.clone()).map_err(|err| self.start_error(err))
+        Server::spawn(command, self.client(), server::Codex::new(self.limits.clone()), self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))
     }
 
     /// Codex's model catalog without `apply_patch`, from `codex debug models`; given as long as
@@ -315,7 +315,7 @@ impl Adapter for CodexAdapter {
         Box::pin(async move {
             let server = adapter.server()?;
             let cwd = adapter.scratch_folder().map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", adapter.scratch.display())))?.to_path_buf();
-            let (opened, mut events, token) = server.open("thread/start", wire::title_params(&cwd, &request)).await.map_err(said)?;
+            let (opened, mut events, token) = server.open("thread/start", wire::title_params(&cwd, &request), None).await.map_err(said)?;
             let thread = opened["thread"]["id"].as_str().unwrap_or_default().to_string();
             let turn = json!({ "threadId": thread, "effort": "low", "input": [{ "type": "text", "text": request.input, "text_elements": [] }] });
             let answer = async {
@@ -340,7 +340,7 @@ impl Adapter for CodexAdapter {
                 Err(AgentError("Codex ended".into()))
             };
             let answer = tokio::time::timeout(ONE_OFF, answer).await.unwrap_or_else(|_| Err(AgentError("Codex took too long".into())));
-            server.drop_thread(&thread, token);
+            server.close(&thread, token);
             let text = answer?.trim().to_string();
             if text.is_empty() {
                 return Err(AgentError("Codex gave no text".into()));
@@ -354,6 +354,6 @@ impl Adapter for CodexAdapter {
 const ONE_OFF: Duration = Duration::from_secs(120);
 
 /// An error Codex answered, in words for the user.
-fn said(err: server::RpcError) -> AgentError {
+fn said(err: RpcError) -> AgentError {
     AgentError(err.message)
 }

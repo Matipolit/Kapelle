@@ -18,7 +18,7 @@ pub mod server;
 mod session;
 pub mod wire;
 
-use server::{FromServer, Server};
+use crate::agent::rpc::{FromServer, RpcError, Server};
 
 #[derive(Clone)]
 pub struct AntigravityAdapter {
@@ -93,7 +93,7 @@ impl AntigravityAdapter {
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }
-        let server = Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))?;
+        let server = Server::spawn(command, self.client(), server::Antigravity, self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))?;
         *shared = Some(server.clone());
         Ok(server)
     }
@@ -173,7 +173,7 @@ impl Adapter for AntigravityAdapter {
             let cwd = adapter.scratch_folder().map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", adapter.scratch.display())))?.to_path_buf();
             let (opened, _events, token) = server.open("session/new", json!({ "cwd": cwd, "mcpServers": [] }), None).await.map_err(said)?;
             if let Some(session_id) = opened["sessionId"].as_str() {
-                server.drop_session(session_id, token);
+                server.close(session_id, token);
             }
             let (account, models) = wire::describe_session(&opened);
             if models.is_empty() {
@@ -203,7 +203,7 @@ impl Adapter for AntigravityAdapter {
             .await
             .unwrap_or_default();
             if !session_id.is_empty() {
-                server.drop_session(&session_id, token);
+                server.close(&session_id, token);
             }
             Ok(got)
         })
@@ -259,7 +259,7 @@ impl Adapter for AntigravityAdapter {
             };
             let answer = tokio::time::timeout(ONE_OFF, answer).await.unwrap_or_else(|_| Err(AgentError("Antigravity took too long".into())));
             if !session_id.is_empty() {
-                server.drop_session(&session_id, token);
+                server.close(&session_id, token);
             }
             let text = answer?.trim().to_string();
             if text.is_empty() {
@@ -276,7 +276,7 @@ const ONE_OFF: Duration = Duration::from_secs(120);
 /// `<truncated N bytes>` in place of the rest. Less, to leave room for its wrapping.
 const MESSAGE_BYTES: usize = 180_000;
 
-fn said(err: server::RpcError) -> AgentError {
+fn said(err: RpcError) -> AgentError {
     AgentError(err.message)
 }
 
