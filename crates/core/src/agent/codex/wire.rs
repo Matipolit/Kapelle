@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::server::RpcError;
+use crate::agent::rpc::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::cut;
 use crate::agent::remote::{self, Change};
@@ -935,7 +935,7 @@ mod tests {
 
     use super::*;
     use crate::agent::claude::KAPELLE_PROMPT;
-    use crate::agent::codex::server::RpcError;
+    use crate::agent::rpc::RpcError;
     use crate::agent::{AgentEvent, Answer, Bridge, SessionSpec, TASKS_PROMPT, TurnOutcome};
     use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
 
@@ -1342,9 +1342,9 @@ mod tests {
     #[test]
     fn missing_is_recognised() {
         let error = &fixture("missing")[0]["error"];
-        let error = RpcError { code: error["code"].as_i64().unwrap(), message: error["message"].as_str().unwrap().into(), data: Value::Null };
+        let error = RpcError { code: error["code"].as_i64().unwrap(), message: error["message"].as_str().unwrap().into() };
         assert!(is_missing(&error));
-        let other = RpcError { code: -32600, message: "invalid session id: invalid character".into(), data: Value::Null };
+        let other = RpcError { code: -32600, message: "invalid session id: invalid character".into() };
         assert!(!is_missing(&other));
     }
 

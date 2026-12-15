@@ -148,7 +148,7 @@ mod codex {
     use std::time::Duration;
 
     use kapelle_core::agent::codex::CodexAdapter;
-    use kapelle_core::agent::codex::server::{FromServer, RpcError, Server, Token};
+    use kapelle_core::agent::rpc::{FromServer, RpcError, Server, Token};
     use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -175,16 +175,16 @@ mod codex {
 
     /// A new thread: its name, what comes for it, and its subscription.
     async fn open(server: &Server, cwd: &Path) -> Result<(String, UnboundedReceiver<FromServer>, Token), RpcError> {
-        let (opened, events, token) = server.open("thread/start", start(cwd)).await?;
+        let (opened, events, token) = server.open("thread/start", start(cwd), None).await?;
         Ok((opened["thread"]["id"].as_str().unwrap().to_string(), events, token))
     }
 
     async fn resume(server: &Server, thread: &str) -> Result<(Value, UnboundedReceiver<FromServer>, Token), RpcError> {
-        server.open("thread/resume", json!({ "threadId": thread })).await
+        server.open("thread/resume", json!({ "threadId": thread }), None).await
     }
 
     fn drop_session(server: &Server, thread: &str, token: Token) {
-        server.drop_thread(thread, token);
+        server.close(thread, token);
     }
 
     what_both_servers_do!();
@@ -194,7 +194,7 @@ mod codex {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
         let server = fake_codex_adapter("two_threads", &log).server().unwrap();
-        server.open("thread/start", start(dir.path())).await.unwrap();
+        server.open("thread/start", start(dir.path()), None).await.unwrap();
         let lines = codex_lines(&log);
         assert_eq!(lines[0]["method"], "initialize");
         assert_eq!(lines[0]["params"]["clientInfo"]["name"], "kapelle");
@@ -222,7 +222,7 @@ mod codex {
             other => panic!("{other:?}"),
         }
         // Its parent's session goes: what it asks after is answered as cancelled.
-        server.drop_thread(&thread, token);
+        server.close(&thread, token);
         assert_eq!(answer_to(&log, 1001).await["result"], json!({ "decision": "cancel" }));
     }
 
@@ -264,7 +264,7 @@ mod codex {
             other => panic!("{other:?}"),
         }
         // Its session goes: what comes for it after goes to nobody, not to its parent's session.
-        server.drop_thread("thr-2", token);
+        server.close("thr-2", token);
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(parent.try_recv().is_err());
     }
@@ -275,7 +275,7 @@ mod agy {
     use std::time::Duration;
 
     use kapelle_core::agent::antigravity::AntigravityAdapter;
-    use kapelle_core::agent::antigravity::server::{FromServer, RpcError, Server, Token};
+    use kapelle_core::agent::rpc::{FromServer, RpcError, Server, Token};
     use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -307,7 +307,7 @@ mod agy {
     }
 
     fn drop_session(server: &Server, session: &str, token: Token) {
-        server.drop_session(session, token);
+        server.close(session, token);
     }
 
     what_both_servers_do!();
@@ -342,7 +342,7 @@ mod agy {
             other => panic!("{other:?}"),
         }
         // And it is that session the server is told to close.
-        server.drop_session("s-9", token);
+        server.close("s-9", token);
         tokio::time::sleep(CODEX_IDLE + GRACE).await;
         let closed: Vec<Value> = codex_requests(&log).into_iter().filter(|request| request["method"] == "session/close").collect();
         assert_eq!(closed.len(), 1, "{closed:?}");

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
-use super::server::{FromServer, NOT_HANDLED, RpcError, Server, Token};
+use crate::agent::rpc::{FromServer, NOT_HANDLED, RpcError, Server, Token};
 use super::wire::{self, Translator};
 use crate::agent::{AgentEvent, Graces, SessionCommand, SessionSpec, TurnOutcome};
 
@@ -23,7 +23,7 @@ pub(super) fn spawn(server: Server, spec: SessionSpec, commands: UnboundedReceiv
 async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<SessionCommand>, events: UnboundedSender<AgentEvent>, graces: Graces) {
     // While the thread opens, a stop or a close is heard; the rest waits for it.
     let opener = server.clone();
-    let open = async move { opener.open(wire::open_method(&spec), wire::thread_params(&spec)).await };
+    let open = async move { opener.open(wire::open_method(&spec), wire::thread_params(&spec), None).await };
     tokio::pin!(open);
     let mut waiting: Vec<SessionCommand> = Vec::new();
     let opened = loop {
@@ -228,7 +228,7 @@ impl Session {
                     self.server.respond(reply.id, reply.result);
                 }
                 self.interrupt();
-                self.server.drop_thread(&self.thread, self.token);
+                self.server.close(&self.thread, self.token);
                 return Some(String::new());
             }
         }

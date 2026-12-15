@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use super::server::RpcError;
+use crate::agent::rpc::RpcError;
 use crate::agent::claude::KAPELLE_PROMPT;
 use crate::agent::claude::wire::{approval_summary, cut};
 use crate::agent::remote::{self, Change, TOOL_PREFIX};
