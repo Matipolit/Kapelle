@@ -1,0 +1,16 @@
+{
+ "method": "turn/start",
+ "times": 99,
+ "result": {
+  "turn": {
+   "id": "$TURN",
+   "status": "inProgress",
+   "items": []
+  }
+ },
+ "then": [
+  {
+   "replay": "turn"
+  }
+ ]
+}

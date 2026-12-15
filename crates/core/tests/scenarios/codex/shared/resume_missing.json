@@ -1,0 +1,8 @@
+{
+ "method": "thread/resume",
+ "times": 99,
+ "error": {
+  "code": -32600,
+  "message": "no rollout found for thread id $THREAD"
+ }
+}
