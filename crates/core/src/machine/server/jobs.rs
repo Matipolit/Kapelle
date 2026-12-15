@@ -34,7 +34,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::config::ensure_private_dir;
 use crate::model::Id;
 use crate::machine::server::store::{JobStore, Process};
-use crate::machine::wire::{CallId, JobId, JobInfo, JobStatus};
+use crate::machine::wire::CallId;
+use crate::machine::job::{JobId, JobInfo, JobStatus};
 use crate::machine::{MAX_READ, OUTPUT_PIECE};
 use crate::clock::Clock;
 

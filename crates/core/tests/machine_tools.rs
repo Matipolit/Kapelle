@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use kapelle_core::config::Paths;
 use kapelle_core::model::Id;
-use kapelle_core::machine::wire::{Block, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
+use kapelle_core::machine::wire::{Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::machine::job::{JobInfo, JobStatus};
+use kapelle_core::machine::output::{Block, ToolOutput};
 use machine_common::*;
 use serde_json::{Value, json};
 use tokio::task::LocalSet;
@@ -93,7 +95,7 @@ fn timeout_text_with_limit(t: &str, limit: &str, id: Id) -> String {
 }
 
 /// The next end of `job` the laptop hears of, within 10 s.
-async fn ended(r: &mut FramedRead, job: Id) -> kapelle_core::machine::wire::JobInfo {
+async fn ended(r: &mut FramedRead, job: Id) -> kapelle_core::machine::job::JobInfo {
     timeout(Duration::from_secs(10), async {
         loop {
             if let Some(ToLaptop::JobEnded { job: info }) = r.recv().await

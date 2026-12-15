@@ -418,7 +418,8 @@ mod tests {
     use super::*;
     use crate::agent::{Bridge, TASKS_PROMPT, UsageForAgents, remote};
     use crate::model::Id;
-    use crate::machine::wire::{InstructionFile, MachineStatus};
+    use crate::machine::wire::InstructionFile;
+    use crate::machine::status::MachineStatus;
 
     fn spec(resume: Option<&str>, fork: bool) -> SessionSpec {
         SessionSpec {

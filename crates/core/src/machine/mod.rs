@@ -1,12 +1,14 @@
 //! The link between Kapelle and a Kapelle service on another machine: frames
 //! on a byte stream and the messages that travel in them.
 
-pub mod decode;
 pub mod frame;
+pub mod job;
 pub mod link;
+pub mod output;
 pub mod serve;
 pub mod server;
 pub mod show_me;
+pub mod status;
 pub mod tools;
 pub mod wire;
 
