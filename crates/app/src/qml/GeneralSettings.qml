@@ -11,7 +11,6 @@ FormCard.FormCardPage {
     id: page
 
     required property var session
-    readonly property bool asking: false
 
     readonly property int systemSize: Math.round(Kirigami.Theme.defaultFont.pointSize)
     // 0 for the system's size.
@@ -36,13 +35,6 @@ FormCard.FormCardPage {
         function onSettingsChanged() {
             Qt.callLater(page.showTextSize)
         }
-    }
-
-    // When it is a layer of its own (a narrow window): Esc closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page
-        onActivated: applicationWindow().pageStack.layers.pop()
     }
 
     FormCard.FormCard {

@@ -202,6 +202,16 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Esc leaves the layer in front (the reader, the settings, an import),
+    // unless it asks something, or an import is under way: what it asks
+    // takes Esc then.
+    Shortcut {
+        readonly property Item top: window.pageStack.layers.currentItem
+        sequences: [StandardKey.Cancel]
+        enabled: window.pageStack.layers.depth > 1 && !(top?.asking ?? false) && !(top?.importing ?? false)
+        onActivated: window.pageStack.layers.pop()
+    }
+
     Shortcut {
         sequences: [StandardKey.Quit]
         context: Qt.ApplicationShortcut

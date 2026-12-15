@@ -58,13 +58,6 @@ FormCard.FormCardPage {
         }
     }
 
-    // When it is a layer of its own and asks nothing: Esc closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-
     header: Kirigami.InlineMessage {
         position: Kirigami.InlineMessage.Position.Header
         type: Kirigami.MessageType.Error

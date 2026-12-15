@@ -11,7 +11,6 @@ FormCard.FormCardPage {
     id: page
 
     required property var session
-    readonly property bool asking: false
 
     readonly property var titleModel: session.titleModel
     // The first line, then every model of every provider that is there;
@@ -39,13 +38,6 @@ FormCard.FormCardPage {
     onCurrentChanged: Qt.callLater(showCurrent)
     onChoicesChanged: Qt.callLater(showCurrent)
     Component.onCompleted: Qt.callLater(showCurrent)
-
-    // When it is a layer of its own (a narrow window): Esc closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
 
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing

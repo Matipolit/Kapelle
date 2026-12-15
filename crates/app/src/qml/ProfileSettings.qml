@@ -30,14 +30,6 @@ FormCard.FormCardPage {
 
     Component.onCompleted: Backend.loadActivities()
 
-    // When it is a layer of its own (a narrow window) and asks nothing: Esc
-    // closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing
 

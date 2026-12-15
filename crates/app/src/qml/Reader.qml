@@ -156,10 +156,6 @@ Kirigami.Page {
     ]
 
     Shortcut {
-        sequences: [StandardKey.Cancel]
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-    Shortcut {
         enabled: page.isImage
         sequences: [StandardKey.ZoomIn, "Ctrl+="]
         onActivated: picture.zoomIn()
