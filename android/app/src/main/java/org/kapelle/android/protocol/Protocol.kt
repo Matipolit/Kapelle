@@ -2,12 +2,14 @@ package org.kapelle.android.protocol
 
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -39,14 +41,10 @@ typealias PermissionMode = String
 @Serializable
 data class Project(
     val id: String,
-    val machine: String = "",
     val title: String,
-    val path: String = "",
-    val createdAt: Long = 0,
     val lastUsedAt: Long = 0,
     val color: Int? = null,
     val scratch: Boolean = false,
-    val profile: String? = null,
 )
 
 @Serializable
@@ -58,13 +56,9 @@ data class ThreadView(
     val id: String,
     val project: String,
     val title: String,
-    val provider: String = "",
     val model: ModelChoice,
     val permissionMode: PermissionMode,
-    val createdAt: Long = 0,
     val lastActivityAt: Long = 0,
-    val settledAt: Long? = null,
-    val unsettledAt: Long? = null,
     val task: TaskLink? = null,
     /** `working`, `active` or `settled`. */
     val state: String,
@@ -75,22 +69,14 @@ data class ThreadView(
 )
 
 @Serializable
-data class Profile(val id: String, val name: String)
-
-@Serializable
-data class SettingsView(
-    val titleModel: ModelChoice? = null,
-    val defaultModel: ModelChoice,
-    val defaultPermissionMode: PermissionMode,
-    val profiles: List<Profile> = emptyList(),
-)
+data class SettingsView(val defaultModel: ModelChoice, val defaultPermissionMode: PermissionMode)
 
 /** Something to pick for a model, such as its effort (`effort`, with `low`…`max`). */
 @Serializable
-data class ModelOption(val id: String, val name: String = "", val values: List<String> = emptyList(), val default: String? = null)
+data class ModelOption(val id: String, val values: List<String> = emptyList(), val default: String? = null)
 
 @Serializable
-data class ModelInfo(val id: String, val name: String, val description: String = "", val options: List<ModelOption> = emptyList())
+data class ModelInfo(val id: String, val name: String, val options: List<ModelOption> = emptyList())
 
 @Serializable
 data class ProviderInfo(
@@ -134,14 +120,12 @@ sealed interface ItemBody {
         val removed: Int? = null,
     ) : ItemBody
     @Serializable data class QuestionBody(
-        val request: String = "",
         val questions: List<Question> = emptyList(),
         /** pending, answered, cancelled. */
         val state: String = "pending",
         val answers: Map<String, List<String>> = emptyMap(),
     ) : ItemBody
     @Serializable data class Approval(
-        val request: String = "",
         val tool: String = "",
         val summary: String = "",
         /** pending, allowed, denied, cancelled. */
@@ -150,7 +134,7 @@ sealed interface ItemBody {
     @Serializable data class Error(val message: String) : ItemBody
     @Serializable data class Notice(val text: String, val working: Boolean = false) : ItemBody
     @Serializable data object TurnStart : ItemBody
-    @Serializable data class JobNote(val title: String, val text: String = "", val inTurn: Boolean = false) : ItemBody
+    @Serializable data class JobNote(val title: String, val text: String = "") : ItemBody
     /** A kind this app doesn't know, from a newer Kapelle. */
     @Serializable data class Unknown(val kind: String = "") : ItemBody
 }
@@ -178,23 +162,18 @@ data class Item(
     val thread: String,
     /** The tool call of the subagent this belongs to. */
     val parent: String? = null,
-    val createdAt: Long = 0,
-    val updatedAt: Long = 0,
     val body: ItemBody,
 )
 
 @Serializable
-data class QueuedMessage(val id: String, val thread: String, val text: String, val held: Boolean = false, val createdAt: Long = 0, val note: String? = null)
+data class QueuedMessage(val id: String, val text: String, val held: Boolean = false, val note: String? = null)
 
 @Serializable
 data class SecretAsk(val id: String, val label: String, val reason: String = "", val placeholder: String? = null)
 
-@Serializable
-data class BackgroundTask(val id: String, val kind: String = "", val agent: String = "", val description: String = "", val item: String? = null, val state: String = "")
-
 @Serializable(with = EventSerializer::class)
 sealed interface Event {
-    @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null, val here: String? = null) : Event
+    @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null) : Event
     @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList()) : Event
     @Serializable data class ItemAdded(val item: Item) : Event
     @Serializable data class ItemChanged(val item: Item) : Event
@@ -211,11 +190,10 @@ sealed interface Event {
         val files: List<AttachedFile> = emptyList(),
     ) : Event
     @Serializable data class Problem(val message: String) : Event
-    @Serializable data class Background(val thread: String, val tasks: List<BackgroundTask>) : Event
     /** `kind`: waiting, finished or failed. */
     @Serializable data class Notify(val thread: String, val kind: String, val title: String, val body: String) : Event
     @Serializable data class Secrets(val thread: String, val asks: List<SecretAsk>) : Event
-    /** One the app doesn't use: machines, usage, files, T3 import, … */
+    /** One the app doesn't use: machines, usage, files, background work, T3 import, … */
     @Serializable data class Other(val type: String = "") : Event
 }
 
@@ -232,7 +210,6 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
             "settings" -> Event.Settings.serializer()
             "sendFailed" -> Event.SendFailed.serializer()
             "problem" -> Event.Problem.serializer()
-            "background" -> Event.Background.serializer()
             "notify" -> Event.Notify.serializer()
             "secrets" -> Event.Secrets.serializer()
             else -> Event.Other.serializer()
@@ -241,15 +218,22 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
 
 /** The commands the app sends, as Kapelle reads them. */
 object Commands {
-    private fun command(type: String, body: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) =
+    private fun command(type: String, body: JsonObjectBuilder.() -> Unit = {}) =
         buildJsonObject {
             put("type", type)
             body()
         }
 
+    /** A command about `thread`. */
+    private fun command(type: String, thread: String, body: JsonObjectBuilder.() -> Unit = {}) =
+        command(type) {
+            put("thread", thread)
+            body()
+        }
+
     private fun modelJson(model: ModelChoice) = wireJson.encodeToJsonElement(ModelChoice.serializer(), model)
 
-    fun openThread(thread: String) = command("openThread") { put("thread", thread) }
+    fun openThread(thread: String) = command("openThread", thread)
     fun closeThread() = command("closeThread")
     fun send(
         thread: String,
@@ -260,12 +244,11 @@ object Commands {
         images: List<PastedImage> = emptyList(),
         files: List<AttachedFile> = emptyList(),
     ) =
-        command("send") {
-            put("thread", thread)
+        command("send", thread) {
             put("project", project)
             put("text", text)
-            put("images", wireJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(PastedImage.serializer()), images))
-            put("files", wireJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(AttachedFile.serializer()), files))
+            put("images", wireJson.encodeToJsonElement(ListSerializer(PastedImage.serializer()), images))
+            put("files", wireJson.encodeToJsonElement(ListSerializer(AttachedFile.serializer()), files))
             put("model", modelJson(model))
             put("permissionMode", permissionMode)
             put("profile", JsonNull)
@@ -273,49 +256,33 @@ object Commands {
 
     /** The model, its options and the permission mode `thread` takes from its next message on. */
     fun setThreadOptions(thread: String, model: ModelChoice, permissionMode: PermissionMode) =
-        command("setThreadOptions") {
-            put("thread", thread)
+        command("setThreadOptions", thread) {
             put("model", modelJson(model))
             put("permissionMode", permissionMode)
         }
-    fun stop(thread: String) = command("stop") { put("thread", thread) }
+    fun stop(thread: String) = command("stop", thread)
     fun answerQuestion(thread: String, item: String, answers: Map<String, List<String>>) =
-        command("answerQuestion") {
-            put("thread", thread)
+        command("answerQuestion", thread) {
             put("item", item)
             putJsonObject("answers") {
                 for ((question, chosen) in answers) put(question, JsonArray(chosen.map { JsonPrimitive(it) }))
             }
         }
     fun answerApproval(thread: String, item: String, allow: Boolean) =
-        command("answerApproval") {
-            put("thread", thread)
+        command("answerApproval", thread) {
             put("item", item)
             put("allow", allow)
         }
     fun giveSecret(thread: String, ask: String, value: String) =
-        command("giveSecret") {
-            put("thread", thread)
+        command("giveSecret", thread) {
             put("ask", ask)
             put("value", value)
         }
-    fun refuseSecret(thread: String, ask: String) =
-        command("refuseSecret") {
-            put("thread", thread)
-            put("ask", ask)
-        }
-    fun settle(thread: String) = command("settle") { put("thread", thread) }
-    fun unsettle(thread: String) = command("unsettle") { put("thread", thread) }
-    fun sendQueuedNow(thread: String, queued: String) =
-        command("sendQueuedNow") {
-            put("thread", thread)
-            put("queued", queued)
-        }
-    fun removeQueued(thread: String, queued: String) =
-        command("removeQueued") {
-            put("thread", thread)
-            put("queued", queued)
-        }
+    fun refuseSecret(thread: String, ask: String) = command("refuseSecret", thread) { put("ask", ask) }
+    fun settle(thread: String) = command("settle", thread)
+    fun unsettle(thread: String) = command("unsettle", thread)
+    fun sendQueuedNow(thread: String, queued: String) = command("sendQueuedNow", thread) { put("queued", queued) }
+    fun removeQueued(thread: String, queued: String) = command("removeQueued", thread) { put("queued", queued) }
 }
 
 /** The connection's own messages: a JSON object with exactly one key. */

@@ -83,12 +83,12 @@ class ProtocolTest {
         val q = read[4] as ItemBody.QuestionBody
         assertEquals("Tea or coffee?", q.questions.single().question)
         assertEquals("Tea", q.questions.single().options.single().label)
-        assertEquals(ItemBody.Approval("r2", "Bash", "rm -rf target", "pending"), read[5])
+        assertEquals(ItemBody.Approval("Bash", "rm -rf target", "pending"), read[5])
         assertEquals(ItemBody.Error("boom"), read[6])
         assertEquals(ItemBody.Notice("Stopped.", false), read[7])
         assertEquals(ItemBody.Notice("Compacting…", true), read[8])
         assertEquals(ItemBody.TurnStart, read[9])
-        assertEquals(ItemBody.JobNote("2 jobs ended", "Job …", true), read[10])
+        assertEquals(ItemBody.JobNote("2 jobs ended", "Job …"), read[10])
         assertTrue(read[11] is ItemBody.Unknown)
     }
 

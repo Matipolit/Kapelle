@@ -49,7 +49,7 @@ object TcpDialer : Dialer {
      */
     override fun dial(host: Host): Socket {
         val relay = host.relay
-        val attempts = host.direct.map { address -> address to { connectDirect(address) } } +
+        val attempts = host.direct.map { address -> address to { connect(address) } } +
             listOfNotNull(relay?.let { "relay $it" to { joinThroughRelay(it, host.key) } })
         if (attempts.isEmpty()) throw IOException("No address to reach ${host.name} at.")
         val results = java.util.concurrent.LinkedBlockingQueue<Pair<String, Result<Socket>>>()
@@ -84,12 +84,14 @@ object TcpDialer : Dialer {
         throw IOException(problems.joinToString("; "))
     }
 
-    private fun connectDirect(address: String): Socket {
+    /** A socket connected to `address` and, with `greet`, greeted there; closed again when either fails. */
+    private fun connect(address: String, greet: (Socket) -> Unit = {}): Socket {
         val (name, port) = splitAddress(address)
         val socket = Socket()
         try {
             socket.connect(InetSocketAddress(name, port), CONNECT_TIMEOUT_MS)
             socket.tcpNoDelay = true
+            greet(socket)
             return socket
         } catch (e: Exception) {
             socket.close()
@@ -108,26 +110,17 @@ object TcpDialer : Dialer {
     }
 
     /** `JOIN <key>\n`, then `OK\n` (the host is on the line) or `NO <reason>\n`. */
-    fun joinThroughRelay(relay: String, hostKey: String): Socket {
-        val (name, port) = splitAddress(relay)
-        val socket = Socket()
-        try {
-            socket.connect(InetSocketAddress(name, port), CONNECT_TIMEOUT_MS)
-            socket.tcpNoDelay = true
-            socket.soTimeout = RELAY_ANSWER_MS
-            socket.getOutputStream().apply {
-                write("JOIN $hostKey\n".toByteArray(Charsets.US_ASCII))
-                flush()
-            }
-            val line = readLine(socket.getInputStream())
-            when {
-                line == "OK" -> return socket
-                line.startsWith("NO") -> throw RefusedException(line.removePrefix("NO").trim().ifEmpty { "the relay doesn't know the host" })
-                else -> throw IOException("The relay answered \"$line\".")
-            }
-        } catch (e: Exception) {
-            socket.close()
-            throw e
+    private fun joinThroughRelay(relay: String, hostKey: String): Socket = connect(relay) { socket ->
+        socket.soTimeout = RELAY_ANSWER_MS
+        socket.getOutputStream().apply {
+            write("JOIN $hostKey\n".toByteArray(Charsets.US_ASCII))
+            flush()
+        }
+        val line = readLine(socket.getInputStream())
+        when {
+            line == "OK" -> {}
+            line.startsWith("NO") -> throw RefusedException(line.removePrefix("NO").trim().ifEmpty { "the relay doesn't know the host" })
+            else -> throw IOException("The relay answered \"$line\".")
         }
     }
 

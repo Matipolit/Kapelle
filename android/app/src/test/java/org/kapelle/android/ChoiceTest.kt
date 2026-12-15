@@ -14,7 +14,7 @@ import org.kapelle.android.protocol.ModelOption
 import org.kapelle.android.protocol.ProviderInfo
 
 class ChoiceTest {
-    private val effort = ModelOption("effort", "Effort", listOf("low", "medium", "high", "max"), "high")
+    private val effort = ModelOption("effort", listOf("low", "medium", "high", "max"), "high")
     private val providers = listOf(
         ProviderInfo("claude", "Claude", models = listOf(ModelInfo("opus", "Opus", options = listOf(effort)), ModelInfo("haiku", "Haiku")), permissionModes = listOf("fullAccess", "acceptEdits", "ask")),
         ProviderInfo("codex", "Codex", models = listOf(ModelInfo("gpt", "GPT", options = listOf(ModelOption("effort", values = listOf("low", "high"), default = "low")))), permissionModes = listOf("fullAccess", "ask")),
