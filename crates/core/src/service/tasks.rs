@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
-use crate::model::{BackgroundTask, Id, Item, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
+use crate::model::{BackgroundTask, Id, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
     /// The tools `thread`'s session is offered: the nine if its project is on another machine,
@@ -454,8 +454,7 @@ impl Service {
         // The tool it used last, for its parent's strip, looked up once.
         let unknown = self.live.get(&task).is_some_and(|live| live.last_tool.is_none());
         if unknown && self.threads.get(&task).is_some_and(|known| known.task.is_some()) {
-            let items = self.store.items(task).unwrap_or_default();
-            let used = last_tool(&items).cloned().unwrap_or_default();
+            let used = self.store.last_tool(task).ok().flatten().unwrap_or_default();
             if let Some(live) = self.live.get_mut(&task) {
                 live.last_tool = Some(used);
             }
@@ -497,21 +496,12 @@ impl Service {
         if !state.ended() {
             return report;
         }
-        let items = self.store.items(task).unwrap_or_default();
-        if state == TaskState::Failed {
-            let why = items.iter().rev().find_map(|item| match &item.body {
-                ItemBody::Error { message } => Some(message),
-                _ => None,
-            });
-            if let Some(why) = why {
-                report.push_str(&format!("\nError: {why}"));
-            }
+        if state == TaskState::Failed
+            && let Some(why) = self.store.last_failure(task).ok().flatten()
+        {
+            report.push_str(&format!("\nError: {why}"));
         }
-        let said = items.iter().rev().find_map(|item| match &item.body {
-            ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text),
-            _ => None,
-        });
-        match said {
+        match self.store.last_said(task).ok().flatten() {
             Some(text) => report.push_str(&format!("\nResult:\n{text}")),
             None => report.push_str("\nIt said nothing."),
         }
@@ -525,8 +515,7 @@ impl Service {
             return format!("Task {task}: gone");
         }
         let mut line = format!("{}: {}", self.task_name(task), self.task_state(task).word());
-        let items = self.store.items(task).unwrap_or_default();
-        if let Some(tool) = last_tool(&items) {
+        if let Some(tool) = self.store.last_tool(task).ok().flatten() {
             line.push_str(&format!("; last tool: {tool}"));
         }
         line
@@ -681,14 +670,6 @@ impl TaskState {
     pub(super) fn ended(self) -> bool {
         matches!(self, TaskState::Done | TaskState::Failed | TaskState::Stopped)
     }
-}
-
-/// The title of the last tool call among `items`.
-fn last_tool(items: &[Item]) -> Option<&String> {
-    items.iter().rev().find_map(|item| match &item.body {
-        ItemBody::ToolCall { title, .. } => Some(title),
-        _ => None,
-    })
 }
 
 /// The tasks a task tool's input names; `None` when it names none.
