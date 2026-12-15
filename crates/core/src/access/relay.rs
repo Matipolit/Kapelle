@@ -32,6 +32,41 @@ const MAX_PAIRS: usize = 1024;
 pub const PING_AFTER: Duration = Duration::from_secs(30);
 pub const GIVE_UP: Duration = Duration::from_secs(75);
 
+/// When a side pings a quiet peer, and when it gives the peer up (`PING_AFTER`, `GIVE_UP`).
+pub(crate) struct Keepalive {
+    last: tokio::time::Instant,
+    pinged: u64,
+}
+
+impl Keepalive {
+    pub(crate) fn new() -> Keepalive {
+        Keepalive { last: tokio::time::Instant::now(), pinged: 0 }
+    }
+
+    /// How long to wait for the peer before a ping may be due; `None` once it has been quiet too
+    /// long.
+    pub(crate) fn wait(&self) -> Option<Duration> {
+        let quiet = self.last.elapsed();
+        if quiet >= GIVE_UP {
+            return None;
+        }
+        Some(if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet })
+    }
+
+    /// Something came from the peer.
+    pub(crate) fn heard(&mut self) {
+        self.last = tokio::time::Instant::now();
+    }
+
+    /// The number of the ping to send now, if the peer has been quiet long enough.
+    pub(crate) fn ping(&mut self) -> Option<u64> {
+        (self.last.elapsed() >= PING_AFTER).then(|| {
+            self.pinged += 1;
+            self.pinged
+        })
+    }
+}
+
 /// What the relay and a registered host say to each other.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -177,14 +212,11 @@ async fn host(mut stream: TcpStream, key: Key, state: Arc<Mutex<State>>, me: &Id
 }
 
 async fn control<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Receiver<R>, sender: &mut Sender<W>, incoming: &mut mpsc::UnboundedReceiver<String>) -> io::Result<()> {
-    let mut pinged = 0;
-    let mut last = tokio::time::Instant::now();
+    let mut keepalive = Keepalive::new();
     loop {
-        let quiet = last.elapsed();
-        if quiet >= GIVE_UP {
+        let Some(wait) = keepalive.wait() else {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "the host went quiet"));
-        }
-        let wait = if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet };
+        };
         tokio::select! {
             token = incoming.recv() => match token {
                 Some(token) => send_control(sender, &Control::Incoming(token)).await?,
@@ -193,15 +225,14 @@ async fn control<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Rec
             },
             read = receiver.recv_bytes() => {
                 let Some(bytes) = read? else { return Ok(()) };
-                last = tokio::time::Instant::now();
+                keepalive.heard();
                 if let Ok(Control::Ping(n)) = serde_json::from_slice(&bytes) {
                     send_control(sender, &Control::Pong(n)).await?;
                 }
             }
             _ = tokio::time::sleep(wait) => {
-                if last.elapsed() >= PING_AFTER {
-                    pinged += 1;
-                    send_control(sender, &Control::Ping(pinged)).await?;
+                if let Some(n) = keepalive.ping() {
+                    send_control(sender, &Control::Ping(n)).await?;
                 }
             }
         }

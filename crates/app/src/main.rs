@@ -312,7 +312,7 @@ fn main() {
         let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         *ui::START.lock().unwrap() = Some(ui::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
-            service: ui::Backing::Remote { host, identity, name: kapelle_core::service::host_name() },
+            service: ui::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
             instance: None,
             open_newest: args.shot || args.open_newest,
             open_file: args.open_file.clone(),

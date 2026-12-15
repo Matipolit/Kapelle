@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::{EventSink, Internal, Service};
 use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW};
-use crate::access::pairing::{self, Link};
+use crate::access::pairing::{self, PairingLink, host_name, qr_png};
 use crate::access::{Hello, Identity, Key, PROTOCOL, Welcome};
 use crate::config::{Device, RemoteHost};
 use crate::model::Id;
@@ -118,38 +118,9 @@ pub(super) struct Access {
     /// The clients connected, with their keys.
     clients: HashMap<ClientId, Key>,
     next_client: ClientId,
-    pairing: Option<pairing::Secret>,
+    pairing: Option<pairing::PairingSecret>,
     pairing_with_host: bool,
     paired_with_host: Option<String>,
-}
-
-/// This computer's name.
-pub fn host_name() -> String {
-    let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is as long as said; gethostname writes a NUL-ended name into it.
-    let ok = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
-    let end = buffer.iter().position(|b| *b == 0).unwrap_or(0);
-    let name = if ok { String::from_utf8_lossy(&buffer[..end]).into_owned() } else { String::new() };
-    if name.is_empty() { "Kapelle".into() } else { name }
-}
-
-/// `text` as a QR code in a PNG: `data:image/png;base64,…`.
-fn qr_png(text: &str) -> String {
-    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return String::new() };
-    let width = code.width();
-    let colors = code.to_colors();
-    let (scale, quiet) = (6u32, 4u32);
-    let side = (width as u32 + 2 * quiet) * scale;
-    let image = image::GrayImage::from_fn(side, side, |x, y| {
-        let (mx, my) = ((x / scale) as i64 - quiet as i64, (y / scale) as i64 - quiet as i64);
-        let dark = mx >= 0 && my >= 0 && (mx as usize) < width && (my as usize) < width && colors[my as usize * width + mx as usize] == qrcode::Color::Dark;
-        image::Luma([if dark { 0 } else { 255 }])
-    });
-    let mut png = Vec::new();
-    if image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
-        return String::new();
-    }
-    format!("data:image/png;base64,{}", crate::files::base64(&png))
 }
 
 impl Service {
@@ -332,7 +303,7 @@ impl Service {
         if !self.config.remote_access.enabled {
             return self.emit(Event::Problem { message: "Turn remote access on first.".into() });
         }
-        self.access.pairing = Some(pairing::Secret::new(Instant::now()));
+        self.access.pairing = Some(pairing::PairingSecret::new(Instant::now()));
         self.emit_remote_access();
     }
 
@@ -350,7 +321,7 @@ impl Service {
     }
 
     pub(super) fn pair_with_host(&mut self, link: String) {
-        let link = match Link::parse(&link) {
+        let link = match PairingLink::parse(&link) {
             Ok(link) => link,
             Err(err) => {
                 self.access.paired_with_host = Some(err);

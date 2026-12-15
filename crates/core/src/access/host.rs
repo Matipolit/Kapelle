@@ -12,8 +12,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
 use super::noise::{self, Receiver, Sender};
-use super::relay::{self, Control, GIVE_UP, PING_AFTER};
-use super::{Hello, Identity, Key, Message, PROTOCOL, Read, Welcome};
+use super::relay::{self, Control, Keepalive};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Welcome};
 use crate::protocol::{Command, Event};
 
 /// Which client: the window is 0, others are numbered from 1.
@@ -189,18 +189,15 @@ async fn stay_registered(relay: String, password: Option<String>, me: Arc<Identi
 }
 
 async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, receiver: &mut Receiver<R>, sender: &mut Sender<W>, me: &Arc<Identity>, tell: &Tell) -> io::Result<()> {
-    let mut last = Instant::now();
-    let mut pinged = 0;
+    let mut keepalive = Keepalive::new();
     loop {
-        let quiet = last.elapsed();
-        if quiet >= GIVE_UP {
+        let Some(wait) = keepalive.wait() else {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "the relay went quiet"));
-        }
-        let wait = if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet };
+        };
         tokio::select! {
             read = receiver.recv_bytes() => {
                 let Some(bytes) = read? else { return Ok(()) };
-                last = Instant::now();
+                keepalive.heard();
                 match serde_json::from_slice(&bytes) {
                     Ok(Control::Incoming(token)) => {
                         let (relay, me, tell) = (relay.to_string(), me.clone(), tell.clone());
@@ -218,9 +215,8 @@ async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, re
                 }
             }
             _ = tokio::time::sleep(wait) => {
-                if last.elapsed() >= PING_AFTER {
-                    pinged += 1;
-                    relay::send_control(sender, &Control::Ping(pinged)).await?;
+                if let Some(n) = keepalive.ping() {
+                    relay::send_control(sender, &Control::Ping(n)).await?;
                 }
             }
         }
@@ -237,7 +233,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
     let (r, w) = tokio::io::split(stream);
     let (mut receiver, mut sender) = noise::split(transport, r, w);
     let hello = match timeout(HELLO_WAIT, receiver.recv()).await {
-        Ok(Ok(Some(Read::Message(Message::Hello(hello))))) => hello,
+        Ok(Ok(Some(Incoming::Message(Message::Hello(hello))))) => hello,
         _ => return log::info!("remote access: {} said no hello", peer.short()),
     };
     if hello.protocol != PROTOCOL {
@@ -273,14 +269,11 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     client: ClientId,
     tell: &Tell,
 ) -> io::Result<()> {
-    let mut last = Instant::now();
-    let mut pinged = 0;
+    let mut keepalive = Keepalive::new();
     loop {
-        let quiet = last.elapsed();
-        if quiet >= GIVE_UP {
+        let Some(wait) = keepalive.wait() else {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "it went quiet"));
-        }
-        let wait = if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet };
+        };
         tokio::select! {
             event = events.recv() => match event {
                 Some(event) => sender.send(&Message::Event(Box::new(event))).await?,
@@ -289,11 +282,11 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             },
             read = receiver.recv() => {
                 let Some(read) = read? else { return Ok(()) };
-                last = Instant::now();
+                keepalive.heard();
                 match read {
-                    Read::Message(Message::Command(command)) => tell(ToService::Command { client, command: *command }),
-                    Read::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await?,
-                    Read::BadCommand(err) => {
+                    Incoming::Message(Message::Command(command)) => tell(ToService::Command { client, command: *command }),
+                    Incoming::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await?,
+                    Incoming::BadCommand(err) => {
                         let message = format!("This Kapelle can't do what was asked; update it. ({err})");
                         sender.send(&Message::Event(Box::new(Event::Problem { message }))).await?;
                     }
@@ -301,9 +294,8 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 }
             }
             _ = tokio::time::sleep(wait) => {
-                if last.elapsed() >= PING_AFTER {
-                    pinged += 1;
-                    sender.send(&Message::Ping(pinged)).await?;
+                if let Some(n) = keepalive.ping() {
+                    sender.send(&Message::Ping(n)).await?;
                 }
             }
         }

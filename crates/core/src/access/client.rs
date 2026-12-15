@@ -11,9 +11,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{Instant, timeout};
 
 use super::noise::{self, Receiver, Sender};
-use super::pairing::Link;
-use super::relay::{self, GIVE_UP, PING_AFTER};
-use super::{Hello, Identity, Key, Message, PROTOCOL, Read, Welcome};
+use super::pairing::PairingLink;
+use super::relay::{self, Keepalive};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Welcome};
 use crate::config::RemoteHost;
 use crate::model::Id;
 use crate::protocol::{Command, Event};
@@ -82,8 +82,8 @@ async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Recei
             Err(_) => return Err(Refusal::Failed("it didn't answer".into())),
             Ok(Err(err)) => return Err(Refusal::Failed(err.to_string())),
             Ok(Ok(None)) => return Err(Refusal::Failed("it closed the connection".into())),
-            Ok(Ok(Some(Read::Message(Message::Welcome(welcome))))) => return Ok(welcome),
-            Ok(Ok(Some(Read::Message(Message::Refused { reason })))) => return Err(Refusal::Refused(reason)),
+            Ok(Ok(Some(Incoming::Message(Message::Welcome(welcome))))) => return Ok(welcome),
+            Ok(Ok(Some(Incoming::Message(Message::Refused { reason })))) => return Err(Refusal::Refused(reason)),
             Ok(Ok(Some(_))) => {}
         }
     }
@@ -112,7 +112,7 @@ fn hello(name: &str, pair: Option<String>) -> Hello {
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`.
-pub async fn pair(link: &Link, me: &Identity, name: &str) -> Result<RemoteHost, Refusal> {
+pub async fn pair(link: &PairingLink, me: &Identity, name: &str) -> Result<RemoteHost, Refusal> {
     let (mut receiver, mut sender) = dial(link.host, &link.direct, link.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
     let welcome = greet(&mut receiver, &mut sender, hello(name, Some(link.secret.clone()))).await?;
     sender.shutdown().await;
@@ -218,14 +218,11 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     {
         return Ended::Lost(err.to_string());
     }
-    let mut last = Instant::now();
-    let mut pinged = 0;
+    let mut keepalive = Keepalive::new();
     loop {
-        let quiet = last.elapsed();
-        if quiet >= GIVE_UP {
+        let Some(wait) = keepalive.wait() else {
             return Ended::Lost("the host went quiet".into());
-        }
-        let wait = if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet };
+        };
         let sent = tokio::select! {
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => return Ended::Quit,
@@ -238,23 +235,21 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 Ok(None) => return Ended::Lost("the host closed the connection".into()),
                 Err(err) => return Ended::Lost(err.to_string()),
                 Ok(Some(read)) => {
-                    last = Instant::now();
+                    keepalive.heard();
                     match read {
-                        Read::Message(Message::Event(event)) => {
+                        Incoming::Message(Message::Event(event)) => {
                             sink(*event);
                             Ok(())
                         }
-                        Read::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await,
+                        Incoming::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await,
                         _ => Ok(()),
                     }
                 }
             },
             _ = tokio::time::sleep(wait) => {
-                if last.elapsed() >= PING_AFTER {
-                    pinged += 1;
-                    sender.send(&Message::Ping(pinged)).await
-                } else {
-                    Ok(())
+                match keepalive.ping() {
+                    Some(n) => sender.send(&Message::Ping(n)).await,
+                    None => Ok(()),
                 }
             }
         };

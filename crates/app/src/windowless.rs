@@ -193,10 +193,10 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
 /// `--pair <link>`: pairs with the Kapelle that showed `link`, and keeps it in the config to be
 /// opened with `--remote`.
 pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), String> {
-    let link = kapelle_core::access::pairing::Link::parse(link)?;
+    let link = kapelle_core::access::pairing::PairingLink::parse(link)?;
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
-    let name = name.map_or_else(kapelle_core::service::host_name, str::to_string);
+    let name = name.map_or_else(kapelle_core::access::pairing::host_name, str::to_string);
     let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
     let mut config = Config::load(&paths.config_file);
     config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
@@ -215,11 +215,11 @@ pub fn pair_device_mode(paths: &Paths) -> Result<(), String> {
     }
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
-    let secret = kapelle_core::access::pairing::Secret::new(tokio::time::Instant::now());
+    let secret = kapelle_core::access::pairing::PairingSecret::new(tokio::time::Instant::now());
     let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + kapelle_core::access::pairing::SECRET_LIFE.as_secs() as i64;
     let file = paths.data_dir.join("remote-access/pairing");
     kapelle_core::access::pairing::write_secret_file(&file, &secret.hex, until).map_err(|err| format!("couldn't write {}: {err}", file.display()))?;
-    let link = kapelle_core::access::pairing::host_link(identity.key(), &kapelle_core::service::host_name(), &config.remote_access, &secret.hex);
+    let link = kapelle_core::access::pairing::host_link(identity.key(), &kapelle_core::access::pairing::host_name(), &config.remote_access, &secret.hex);
     if link.direct.is_empty() && link.relay.is_none() {
         return Err("Remote access has no address to listen on and no relay: nothing could reach this Kapelle.".into());
     }

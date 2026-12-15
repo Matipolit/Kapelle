@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use common::*;
-use kapelle_core::access::pairing::Link;
+use kapelle_core::access::pairing::PairingLink;
 use kapelle_core::access::{Identity, client, relay};
 use kapelle_core::config::{Config, RemoteHost};
 use kapelle_core::model::{Id, ItemBody, ThreadState};
@@ -153,7 +153,7 @@ fn a_pairing_link_pairs_one_device_once() {
     h.send(Command::PairDevice);
     let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
     assert!(shown.qr.starts_with("data:image/png;base64,"));
-    let mut link = Link::parse(&shown.link).unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
     // The link names this computer's addresses; the test reaches it on loopback.
     link.direct = vec![format!("127.0.0.1:{port}")];
 

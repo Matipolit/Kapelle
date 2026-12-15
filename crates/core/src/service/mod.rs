@@ -56,7 +56,6 @@ mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
 pub use machine_jobs::agent_note;
-pub use access::host_name;
 use turns::Live;
 
 #[derive(Clone, Copy, Debug)]
