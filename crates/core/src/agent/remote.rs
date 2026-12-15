@@ -10,7 +10,8 @@ use serde_json::Value;
 use super::claude::KAPELLE_PROMPT;
 use super::{RemoteSession, TASKS_PROMPT};
 use crate::model::{PermissionMode, ToolKind};
-use crate::machine::wire::{InstructionFile, MachineStatus};
+use crate::machine::wire::InstructionFile;
+use crate::machine::status::MachineStatus;
 use crate::machine::tools::resolve;
 
 /// Claude Code's own tools such a session keeps: none that reads or writes

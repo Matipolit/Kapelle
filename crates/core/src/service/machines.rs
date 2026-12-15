@@ -23,7 +23,9 @@ use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
 use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
 use crate::machine::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
-use crate::machine::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
+use crate::machine::wire::{CallId, Outcome, Reply, Request};
+use crate::machine::job::JobId;
+use crate::machine::status::MachineStatus;
 use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
 use super::{Internal, Service, secrets};

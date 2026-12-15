@@ -12,6 +12,9 @@ use minicbor::bytes::ByteVec;
 use minicbor::{Decode, Decoder, Encode, Encoder};
 
 use crate::model::{Id, Ts};
+use crate::machine::job::{JobId, JobInfo};
+use crate::machine::output::ToolOutput;
+use crate::machine::status::MachineStatus;
 use crate::secrets::Secret;
 
 /// The first frame each side sends. Its fields are fixed forever.
@@ -28,7 +31,6 @@ pub struct Hello {
 }
 
 pub type CallId = Id;
-pub type JobId = Id;
 
 /// From the laptop to the service.
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -313,49 +315,6 @@ pub enum FileKind {
     #[n(3)]
     Other,
 }
-
-/// What a tool call gave back.
-#[derive(Encode, Decode, Clone, Debug, PartialEq)]
-pub struct ToolOutput {
-    #[n(0)]
-    pub blocks: Vec<Block>,
-    #[n(1)]
-    pub is_error: bool,
-    /// The job a Bash call ran as: started in the background, ended in the foreground, or moved to
-    /// the background at its timeout (then still running). A job tool's call names its job here too.
-    #[n(2)]
-    #[cbor(with = "id_opt")]
-    pub job: Option<JobId>,
-    /// A Bash call's job as it was when the call was answered: running (started in the
-    /// background, or moved there at its timeout), or ended. A JobOutput or JobStop call's job
-    /// too, as it stood: the laptop learns from it that the agent knows the job ended.
-    #[n(3)]
-    pub job_info: Option<Box<JobInfo>>,
-}
-
-impl ToolOutput {
-    pub fn text(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: false, job: None, job_info: None }
-    }
-
-    pub fn error(text: impl Into<String>) -> ToolOutput {
-        ToolOutput { blocks: vec![Block::Text(text.into())], is_error: true, job: None, job_info: None }
-    }
-}
-
-#[derive(Encode, Decode, Clone, Debug, PartialEq)]
-pub enum Block {
-    #[n(0)]
-    Text(#[n(0)] String),
-    #[n(1)]
-    Image {
-        #[n(0)]
-        mime: String,
-        #[n(1)]
-        data: ByteVec,
-    },
-}
-
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
 pub struct InstructionFile {
     #[n(0)]
@@ -405,97 +364,6 @@ pub enum ToLaptop {
         job: JobInfo,
     },
 }
-
-#[derive(Encode, Decode, Clone, Debug, PartialEq)]
-pub struct MachineStatus {
-    #[n(0)]
-    pub kapelle: String,
-    #[n(1)]
-    pub os: String,
-    #[n(2)]
-    pub cpus: u32,
-    /// Whether the service keeps running after its ssh session ends.
-    #[n(3)]
-    pub lingering: bool,
-    /// The GPUs' names; empty if none was found.
-    #[n(4)]
-    #[cbor(default)]
-    pub gpus: Vec<String>,
-    /// Whether waypipe is installed there; `None` from a Kapelle that doesn't say.
-    #[n(5)]
-    pub waypipe: Option<bool>,
-    /// Whether an invisible screen can be had there (`kwin_wayland` and `dbus-run-session`
-    /// installed); `None` from a Kapelle that doesn't say.
-    #[n(6)]
-    pub screen: Option<bool>,
-    /// What is missing there for the invisible screen and its screenshots: `kwin_wayland`,
-    /// `dbus-run-session`, `XDG_RUNTIME_DIR`, `Xwayland` (X11 apps), `spectacle` (screenshots).
-    #[n(7)]
-    #[cbor(default)]
-    pub screen_missing: Vec<String>,
-}
-
-#[derive(Encode, Decode, Clone, Debug, PartialEq)]
-pub struct JobInfo {
-    #[n(0)]
-    #[cbor(with = "id_cbor")]
-    pub id: JobId,
-    #[n(1)]
-    pub dir: String,
-    #[n(2)]
-    pub command: String,
-    #[n(3)]
-    pub label: String,
-    #[n(4)]
-    #[cbor(with = "id_opt")]
-    pub thread: Option<Id>,
-    #[n(5)]
-    pub started_at: Ts,
-    #[n(6)]
-    pub status: JobStatus,
-    #[n(7)]
-    pub output_bytes: u64,
-    /// Whether the call that started it waits for its end.
-    #[n(8)]
-    #[cbor(default)]
-    pub foreground: bool,
-    /// The folder its command started in, when not `dir` (a Bash session that had moved on);
-    /// `None`: `dir`, or a PC older than this, which doesn't say.
-    #[n(9)]
-    pub cwd: Option<String>,
-}
-
-#[derive(Encode, Decode, Clone, Debug, PartialEq)]
-pub enum JobStatus {
-    #[n(0)]
-    Running,
-    #[n(1)]
-    Exited {
-        #[n(0)]
-        code: i32,
-        #[n(1)]
-        ended_at: Ts,
-    },
-    #[n(2)]
-    Killed {
-        #[n(0)]
-        signal: i32,
-        #[n(1)]
-        ended_at: Ts,
-    },
-    /// The service restarted and the job's process is gone.
-    #[n(3)]
-    Lost {
-        #[n(0)]
-        noticed_at: Ts,
-    },
-    #[n(4)]
-    EndedUnknown {
-        #[n(0)]
-        ended_at: Ts,
-    },
-}
-
 /// A decoded frame: the message, or a variant this build doesn't know.
 #[derive(Debug, PartialEq)]
 pub enum Decoded<T> {
@@ -584,6 +452,8 @@ pub mod id_opt {
 }
 
 /// The same for a list of ids.
+pub mod describe;
+
 pub mod id_vec {
     use minicbor::decode::{Decoder, Error};
     use minicbor::encode::{Encoder, Write};
@@ -605,19 +475,23 @@ pub mod id_vec {
 }
 
 #[cfg(test)]
+mod compat_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::Secret;
+    use crate::machine::job::JobStatus;
+    use crate::machine::output::Block;
 
-    fn id(n: u8) -> Id {
+    pub(super) fn id(n: u8) -> Id {
         Id(uuid::Uuid::from_bytes([n; 16]))
     }
 
-    fn info(n: u8, status: JobStatus) -> JobInfo {
+    pub(super) fn info(n: u8, status: JobStatus) -> JobInfo {
         JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false, cwd: None }
     }
 
-    fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
+    pub(super) fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
         let bytes = encode(&v);
         assert_eq!(decode::<T>(&bytes).unwrap(), Decoded::Message(v));
     }
@@ -703,7 +577,7 @@ mod tests {
         let call = ToPc::Call { call: id(4), request: Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) } };
         let holds = |msg: &ToPc| encode(msg).windows(7).any(|w| w == b"hunter2");
         assert!(holds(&call));
-        for shown in [format!("{call:?}"), format!("{call:#?}"), crate::machine::decode::describe(&call)] {
+        for shown in [format!("{call:?}"), format!("{call:#?}"), crate::machine::wire::describe::describe(&call)] {
             assert!(!shown.contains("hunter2") && shown.contains("Secret(..)"), "{shown}");
         }
         // What a capture keeps of it: the call, without the value.
@@ -736,150 +610,6 @@ mod tests {
         round(msg);
     }
 
-    #[derive(Encode, Decode, Debug)]
-    struct JobInfoV2 {
-        #[n(0)]
-        #[cbor(with = "id_cbor")]
-        id: JobId,
-        #[n(1)]
-        dir: String,
-        #[n(2)]
-        command: String,
-        #[n(3)]
-        label: String,
-        #[n(4)]
-        #[cbor(with = "id_opt")]
-        thread: Option<Id>,
-        #[n(5)]
-        started_at: Ts,
-        #[n(6)]
-        status: JobStatus,
-        #[n(7)]
-        output_bytes: u64,
-        #[n(8)]
-        foreground: bool,
-        #[n(10)]
-        gpu: String,
-    }
-
-    #[test]
-    fn newer_fields_are_skipped() {
-        let v1 = info(1, JobStatus::Exited { code: 2, ended_at: 3 });
-        let v2 = JobInfoV2 { id: v1.id, dir: v1.dir.clone(), command: v1.command.clone(), label: v1.label.clone(), thread: v1.thread, started_at: v1.started_at, status: v1.status.clone(), output_bytes: v1.output_bytes, foreground: false, gpu: "rtx".into() };
-        let bytes = minicbor::to_vec(&v2).unwrap();
-        assert_eq!(decode::<JobInfo>(&bytes).unwrap(), Decoded::Message(v1));
-    }
-
-    /// `JobInfo` and `Reply::Jobs` as plan 1's build sent them.
-    #[derive(Encode, Decode, Debug)]
-    struct JobInfoV1 {
-        #[n(0)]
-        #[cbor(with = "id_cbor")]
-        id: JobId,
-        #[n(1)]
-        dir: String,
-        #[n(2)]
-        command: String,
-        #[n(3)]
-        label: String,
-        #[n(4)]
-        #[cbor(with = "id_opt")]
-        thread: Option<Id>,
-        #[n(5)]
-        started_at: Ts,
-        #[n(6)]
-        status: JobStatus,
-        #[n(7)]
-        output_bytes: u64,
-    }
-
-    #[derive(Encode, Decode, Debug)]
-    enum ReplyV1 {
-        #[n(4)]
-        Jobs {
-            #[n(0)]
-            jobs: Vec<JobInfoV1>,
-        },
-        #[n(5)]
-        Output {
-            #[n(0)]
-            from: u64,
-            #[n(1)]
-            bytes: ByteVec,
-            #[n(2)]
-            ended: bool,
-        },
-    }
-
-    #[test]
-    fn fields_added_later_default_from_an_older_peer() {
-        let v1 = JobInfoV1 { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0 };
-        let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
-        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None };
-        assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
-        let bytes = minicbor::to_vec(ReplyV1::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false }).unwrap();
-        let sizeless = Reply::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false, size: None };
-        assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(sizeless.clone()));
-        // And one with no size is written as an older peer writes it.
-        assert_eq!(encode(&sizeless), bytes);
-    }
-
-    /// `JobInfo` as an older peer would send it, before an optional id at a later number existed.
-    #[derive(Encode, Decode, Debug)]
-    struct Before {
-        #[n(0)]
-        #[cbor(with = "id_cbor")]
-        id: JobId,
-        #[n(1)]
-        label: String,
-    }
-
-    #[derive(Encode, Decode, Debug, PartialEq)]
-    struct After {
-        #[n(0)]
-        #[cbor(with = "id_cbor")]
-        id: JobId,
-        #[n(1)]
-        label: String,
-        #[n(2)]
-        #[cbor(with = "id_opt")]
-        parent: Option<Id>,
-    }
-
-    #[test]
-    fn an_optional_id_added_later_is_none_from_an_older_peer() {
-        let bytes = minicbor::to_vec(Before { id: id(1), label: "build".into() }).unwrap();
-        assert_eq!(decode::<After>(&bytes).unwrap(), Decoded::Message(After { id: id(1), label: "build".into(), parent: None }));
-        // And a newer peer leaves it out when it has none, as an older one would.
-        assert_eq!(encode(&After { id: id(1), label: "build".into(), parent: None }), bytes);
-        round(After { id: id(1), label: "build".into(), parent: Some(id(2)) });
-    }
-
-    #[derive(Encode, Decode, Debug)]
-    enum ToLaptopV2 {
-        #[n(0)]
-        Result {
-            #[n(0)]
-            #[cbor(with = "id_cbor")]
-            call: CallId,
-            #[n(1)]
-            outcome: Outcome,
-        },
-        #[n(3)]
-        ScreenChanged {
-            #[n(0)]
-            width: u32,
-        },
-    }
-
-    #[test]
-    fn newer_messages_are_skipped() {
-        let bytes = minicbor::to_vec(ToLaptopV2::ScreenChanged { width: 100 }).unwrap();
-        assert_eq!(decode::<ToLaptop>(&bytes).unwrap(), Decoded::Skipped);
-        let known = minicbor::to_vec(ToLaptopV2::Result { call: id(1), outcome: Outcome::Expired }).unwrap();
-        assert_eq!(decode::<ToLaptop>(&known).unwrap(), Decoded::Message(ToLaptop::Result { call: id(1), outcome: Outcome::Expired }));
-    }
-
     #[test]
     fn the_id_of_a_call_or_result_this_build_does_not_know_is_found() {
         let call = id(4);
@@ -887,114 +617,6 @@ mod tests {
         assert_eq!(skipped_call(&encode(&ToLaptop::Result { call, outcome: Outcome::Expired })), Some(call));
         assert_eq!(skipped_call(&encode(&ToPc::Cancel { call })), None);
         assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
-    }
-
-    /// A build that doesn't know requests 6 and up: all this test needs of it is `Ping`, so it declares only that.
-    #[derive(Encode, Decode, Debug, PartialEq)]
-    enum RequestV1 {
-        #[n(0)]
-        Ping,
-    }
-
-    #[test]
-    fn a_tool_call_is_skipped_by_a_build_that_does_not_know_it() {
-        let bytes = encode(&Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() });
-        assert_eq!(decode::<RequestV1>(&bytes).unwrap(), Decoded::Skipped);
-        // Written by hand: variant 6 holding four fields.
-        let mut by_hand = vec![0x82, 0x06, 0x84, 0x50];
-        by_hand.extend([1; 16]);
-        by_hand.extend([0x62, b'/', b'w', 0x64, b'R', b'e', b'a', b'd', 0x62, b'{', b'}']);
-        assert_eq!(decode::<RequestV1>(&by_hand).unwrap(), Decoded::Skipped);
-        assert_eq!(decode::<Request>(&by_hand).unwrap(), Decoded::Message(Request::Tool { session: id(1), dir: "/w".into(), name: "Read".into(), input: "{}".into() }));
-    }
-
-    /// `ToolOutput` as the build before `job_info` sent it.
-    #[derive(Encode, Decode, Debug)]
-    struct ToolOutputV1 {
-        #[n(0)]
-        blocks: Vec<Block>,
-        #[n(1)]
-        is_error: bool,
-        #[n(2)]
-        #[cbor(with = "id_opt")]
-        job: Option<JobId>,
-    }
-
-    #[test]
-    fn a_tool_output_without_job_info_has_none() {
-        let bytes = minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: Some(id(3)) }).unwrap();
-        assert_eq!(decode::<ToolOutput>(&bytes).unwrap(), Decoded::Message(ToolOutput { job: Some(id(3)), ..ToolOutput::text("done") }));
-        // And one without either is written as before.
-        assert_eq!(encode(&ToolOutput::text("done")), minicbor::to_vec(ToolOutputV1 { blocks: vec![Block::Text("done".into())], is_error: false, job: None }).unwrap());
-    }
-
-    #[derive(Encode, Decode, Debug)]
-    struct MachineStatusV1 {
-        #[n(0)]
-        kapelle: String,
-        #[n(1)]
-        os: String,
-        #[n(2)]
-        cpus: u32,
-        #[n(3)]
-        lingering: bool,
-    }
-
-    #[test]
-    fn a_status_without_gpus_has_none() {
-        let bytes = minicbor::to_vec(MachineStatusV1 { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true }).unwrap();
-        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: None, screen: None, screen_missing: vec![] }));
-    }
-
-    #[derive(Encode, Decode, Debug)]
-    struct MachineStatusV2 {
-        #[n(0)]
-        kapelle: String,
-        #[n(1)]
-        os: String,
-        #[n(2)]
-        cpus: u32,
-        #[n(3)]
-        lingering: bool,
-        #[n(4)]
-        gpus: Vec<String>,
-    }
-
-    #[test]
-    fn machine_status_without_waypipe_reads_as_none() {
-        let older = MachineStatusV2 { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()] };
-        let bytes = minicbor::to_vec(&older).unwrap();
-        let status = MachineStatus { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()], waypipe: None, screen: None, screen_missing: vec![] };
-        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(status));
-        // And an older Kapelle reads one that says, without it.
-        let newer = MachineStatus { kapelle: "0.5.2".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(false), screen: None, screen_missing: vec![] };
-        assert!(matches!(decode::<MachineStatusV2>(&encode(&newer)).unwrap(), Decoded::Message(MachineStatusV2 { lingering: true, .. })));
-    }
-
-    #[derive(Encode, Decode, Debug)]
-    struct MachineStatusV3 {
-        #[n(0)]
-        kapelle: String,
-        #[n(1)]
-        os: String,
-        #[n(2)]
-        cpus: u32,
-        #[n(3)]
-        lingering: bool,
-        #[n(4)]
-        gpus: Vec<String>,
-        #[n(5)]
-        waypipe: Option<bool>,
-    }
-
-    #[test]
-    fn machine_status_without_the_screen_reads_as_unknown() {
-        let older = MachineStatusV3 { kapelle: "0.7.12".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(true) };
-        let status = MachineStatus { kapelle: "0.7.12".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(true), screen: None, screen_missing: vec![] };
-        assert_eq!(decode::<MachineStatus>(&minicbor::to_vec(&older).unwrap()).unwrap(), Decoded::Message(status.clone()));
-        // An older Kapelle reads one that says, without it.
-        let newer = MachineStatus { screen: Some(false), screen_missing: vec!["kwin_wayland".into()], ..status };
-        assert!(matches!(decode::<MachineStatusV3>(&encode(&newer)).unwrap(), Decoded::Message(MachineStatusV3 { waypipe: Some(true), .. })));
     }
 
     #[test]

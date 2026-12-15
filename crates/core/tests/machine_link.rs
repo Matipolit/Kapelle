@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use kapelle_core::model::Id;
 use kapelle_core::machine::{MAX_FRAME, PROTOCOL_VERSION};
-use kapelle_core::machine::decode::decode_stream;
+use kapelle_core::machine::wire::describe::decode_stream;
 use kapelle_core::machine::link::{Dial, LinkConfig, LinkEvent, SshDial, Streams, spawn_link};
 use kapelle_core::machine::server::store::JobStore;
-use kapelle_core::machine::wire::{Decoded, Hello, JobInfo, JobStatus, Outcome, Reply, Request, ToLaptop, ToPc, decode};
+use kapelle_core::machine::wire::{Decoded, Hello, Outcome, Reply, Request, ToLaptop, ToPc, decode};
+use kapelle_core::machine::job::{JobInfo, JobStatus};
 use kapelle_core::secrets::Secret;
 use machine_common::*;
 use tokio::io::{AsyncRead, AsyncWrite};

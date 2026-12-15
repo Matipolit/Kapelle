@@ -9,7 +9,7 @@ use minicbor::bytes::ByteVec;
 use serde_json::Value;
 
 use super::{Args, ContentHash, FileStamp, ToolContext, fs_error, irregular, missing_file, resolve, tool_use_error};
-use crate::machine::wire::{Block, ToolOutput};
+use crate::machine::output::{Block, ToolOutput};
 
 /// Without `offset` or `limit`, a bigger file is refused.
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
@@ -277,7 +277,7 @@ mod tests {
         let records = ReadRecords::default();
         let ctx = ToolContext { session: Id::new(), dir: tmp.path(), records: &records };
         let out = read(&serde_json::json!({"file_path": "one.txt"}), &ctx).unwrap();
-        let crate::machine::wire::Block::Text(text) = &out.blocks[0] else { panic!() };
+        let crate::machine::output::Block::Text(text) = &out.blocks[0] else { panic!() };
         let (body, note) = text.split_once("\n\n<system-reminder>\n").unwrap();
         // "1\t" and 49 999 two-byte letters: the most of it within 100 000 bytes.
         assert_eq!(body.len(), 99_998 + 2);
@@ -294,12 +294,12 @@ mod tests {
         let records = ReadRecords::default();
         let ctx = ToolContext { session: Id::new(), dir: tmp.path(), records: &records };
         let out = read(&serde_json::json!({"file_path": "huge.txt", "allow_large": true}), &ctx).unwrap();
-        let crate::machine::wire::Block::Text(text) = &out.blocks[0] else { panic!() };
+        let crate::machine::output::Block::Text(text) = &out.blocks[0] else { panic!() };
         // "{n}\t" + 95 + "\n" is about 100 bytes, 25 tokens: 1 000 lines are about 25 000, under the room.
         assert!(!text.contains("Truncated"), "the whole file fits");
         fs::write(&path, format!("{line}\n").repeat(4000)).unwrap();
         let out = read(&serde_json::json!({"file_path": "huge.txt", "allow_large": true, "offset": 2}), &ctx).unwrap();
-        let crate::machine::wire::Block::Text(text) = &out.blocks[0] else { panic!() };
+        let crate::machine::output::Block::Text(text) = &out.blocks[0] else { panic!() };
         let (body, note) = text.split_once("\n\n<system-reminder>\n").unwrap();
         let shown = body.lines().count();
         assert!(body.starts_with("2\txxx"));

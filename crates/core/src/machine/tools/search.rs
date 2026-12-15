@@ -17,7 +17,7 @@ use ignore::types::{Types, TypesBuilder};
 use serde_json::Value;
 
 use super::{Args, ToolContext, resolve};
-use crate::machine::wire::ToolOutput;
+use crate::machine::output::ToolOutput;
 
 const GLOB_CAP: usize = 100;
 /// Claude Code's Grep ran `rg --max-columns 500`: a longer line is replaced by a note.

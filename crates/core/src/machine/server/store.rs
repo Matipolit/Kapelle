@@ -10,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{Id, Ts};
 use crate::machine::CALL_ID_DAYS;
-use crate::machine::wire::{self, CallId, Decoded, JobId, JobInfo, JobStatus, Outcome};
+use crate::machine::wire::{self, CallId, Decoded, Outcome};
+use crate::machine::job::{JobId, JobInfo, JobStatus};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS jobs (
