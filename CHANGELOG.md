@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.4 — 2026-12-15
+
+- The Android app picks the agent, model, effort and permission mode
+  above its composer, attaches files and images with a paperclip, and
+  notifies when a thread's turn ends only for threads whose bell is on
+  ("Waiting for you" always notifies).
+- Its review's last findings are fixed: a pairing link survives a
+  rotation, rows stay open as their titles change, the keeping service no
+  longer crashes the app when work ends at once, and a host gone for long
+  is no longer retried in the background.
+
 ## 0.8.3 — 2026-12-15
 
 - The Android app follows the phone's network: turning Wi-Fi off (or on)
