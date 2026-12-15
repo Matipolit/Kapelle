@@ -7,7 +7,7 @@ import kapelle
 import "rows" as Rows
 
 // The open thread: its title and what can be done with it, then its rows.
-// See `kapelle_core::view::ChatView` for what a row is.
+// See `kapelle_core::window::chat::ChatView` for what a row is.
 ColumnLayout {
     id: root
 

@@ -63,8 +63,6 @@ session! {
         thread_needs_user "threadNeedsUser": bool,
         /// Opened with "+": it exists once its first message is sent.
         thread_is_new "threadIsNew": bool,
-        /// It has a conversation with its provider, and stays with it.
-        thread_has_session "threadHasSession": bool,
         /// The open thread's provider isn't one Kapelle has (an imported Codex
         /// chat): it can be read, not sent to.
         thread_read_only "threadReadOnly": bool,

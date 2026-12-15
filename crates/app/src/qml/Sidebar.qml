@@ -8,7 +8,7 @@ import org.kde.kirigamiaddons.delegates as Delegates
 import kapelle
 
 // What is working, then the projects with their threads. See
-// `kapelle_core::view::sidebar` for the order.
+// `kapelle_core::window::sidebar::sidebar` for the order.
 ColumnLayout {
     id: root
 
@@ -181,7 +181,7 @@ ColumnLayout {
     }
 
     // Narrows the list to the threads whose title, or whose project's
-    // title, holds every word typed (`kapelle_core::view::sidebar`).
+    // title, holds every word typed (`kapelle_core::window::sidebar::sidebar`).
     Kirigami.SearchField {
         id: filter
 

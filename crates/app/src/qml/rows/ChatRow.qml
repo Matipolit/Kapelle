@@ -2,11 +2,11 @@ import QtQuick
 import org.kde.kirigami as Kirigami
 import kapelle
 
-// What every row of the chat is: as wide as the list, set in by its depth,
-// with the model's roles as properties. A row of a message has a stripe
-// down its left side, the user's quiet, the agent's in the accent colour;
-// a row of the agent's work sits on a sunken panel, its text a step
-// smaller and dimmer (see `kapelle_core::view` for which rows are which).
+// What every row of the chat is: as wide as the list, with the model's
+// roles as properties. A row of a message has a stripe down its left side,
+// the user's quiet, the agent's in the accent colour; a row of the agent's
+// work sits on a sunken panel, its text a step smaller and dimmer (see
+// `kapelle_core::window::chat` for which rows are which).
 Item {
     id: row
 
@@ -14,7 +14,6 @@ Item {
     required property string row_id
     required property string item
     required property string kind
-    required property int depth
     required property string text
     required property string lang
     required property string title
@@ -121,7 +120,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: row.contentLeft + (row.inPanel ? row.panelPadding : 0) + row.depth * Kirigami.Units.gridUnit * 1.5
+        anchors.leftMargin: row.contentLeft + (row.inPanel ? row.panelPadding : 0)
         anchors.rightMargin: row.sideMargin + (row.inPanel ? row.panelPadding : 0)
         anchors.topMargin: row.verticalPadding + (row.panelTop ? row.panelPadding : 0)
         height: childrenRect.height
