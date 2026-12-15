@@ -64,6 +64,9 @@ class KapelleApp : Application() {
      * the activity, so a rotation (which makes the activity anew) doesn't lose it.
      */
     val incomingLink = MutableStateFlow<String?>(null)
+    private val _finishWatched = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    /** By host key: the threads whose turns ending are told of (each thread opts in). */
+    val finishWatched: StateFlow<Map<String, Set<String>>> = _finishWatched.asStateFlow()
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
@@ -73,6 +76,7 @@ class KapelleApp : Application() {
         store = HostStore(filesDir)
         notifications = Notifications(this)
         _hosts.value = store.hosts()
+        _finishWatched.value = store.finishWatched()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = wentForeground()
             override fun onStop(owner: LifecycleOwner) = wentBackground()
@@ -273,8 +277,19 @@ class KapelleApp : Application() {
         openThread(thread)
     }
 
+    /** Whether `thread` of the host with `key` tells when its turn ends. */
+    fun setFinishWatched(key: String, thread: String, watched: Boolean) {
+        val all = _finishWatched.value
+        val threads = (all[key] ?: emptySet()).let { if (watched) it + thread else it - thread }
+        val next = all + (key to threads)
+        _finishWatched.value = next
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { store.saveFinishWatched(next) }
+    }
+
     private fun notified(session: HostSession, event: Event.Notify) {
         if (_session.value !== session) return
+        // A thread waiting for the user always says so; one whose turn ended only if asked to.
+        if (event.kind != "waiting" && event.thread !in (_finishWatched.value[session.host.key] ?: emptySet())) return
         // The user is looking at that thread: nothing to say.
         val at = _screen.value
         if (_foreground.value && at is Screen.Thread && at.thread == event.thread) return

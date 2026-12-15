@@ -129,7 +129,7 @@ class ProtocolTest {
     fun commands_are_written_as_kapelle_reads_them() {
         val model = ModelChoice("claude", "haiku", mapOf("effort" to "low"))
         assertEquals(
-            """{"command":{"type":"send","thread":"$t","project":"$p","text":"hi","images":[],"model":{"provider":"claude","model":"haiku","options":{"effort":"low"}},"permissionMode":"ask","profile":null}}""",
+            """{"command":{"type":"send","thread":"$t","project":"$p","text":"hi","images":[],"files":[],"model":{"provider":"claude","model":"haiku","options":{"effort":"low"}},"permissionMode":"ask","profile":null}}""",
             Message.command(Commands.send(t, p, "hi", model, "ask")),
         )
         assertEquals("""{"type":"openThread","thread":"$t"}""", Commands.openThread(t).toString())

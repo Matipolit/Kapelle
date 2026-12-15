@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -300,5 +301,55 @@ class SessionTest {
         session.stop()
         filler.forEach { runCatching { it?.close() } }
         silent.close()
+    }
+
+    @Test
+    fun attachments_go_with_the_message_and_come_back_when_it_isnt_taken() {
+        val fake = FakeHost().also { hosts += it }
+        val session = session(host(fake))
+        waitFor(session, "settings") { it.takeIf { s -> s.synced && s.settings != null && s.link is Link.Online } }
+        session.openThread("t1")
+        fake.nextCommand()
+        assertEquals(null, session.attach("t1", org.kapelle.android.model.Attachment("a.png", 3, image = org.kapelle.android.protocol.PastedImage("image/png", "AAAA"))))
+        assertEquals(null, session.attach("t1", org.kapelle.android.model.Attachment("b.txt", 3, file = org.kapelle.android.protocol.AttachedFile("b.txt", "YWJj"))))
+        // One message's attachments can't go past what the host takes.
+        val big = org.kapelle.android.model.Attachment("big.bin", 0, file = org.kapelle.android.protocol.AttachedFile("big.bin", "A".repeat(org.kapelle.android.model.MAX_ATTACHED_DATA)))
+        assertTrue(session.attach("t1", big) != null)
+        assertTrue(session.send(""))
+        val send = fake.nextCommand()
+        assertEquals("image/png", send["images"]!!.jsonArray.single().jsonObject["mediaType"]!!.jsonPrimitive.content)
+        assertEquals("b.txt", send["files"]!!.jsonArray.single().jsonObject["name"]!!.jsonPrimitive.content)
+        assertTrue(session.attachments.value["t1"].isNullOrEmpty())
+        fake.send("""{"event":{"type":"sendFailed","thread":"t1","text":"","message":"no","images":[{"mediaType":"image/png","data":"AAAA"}],"files":[{"name":"b.txt","data":"YWJj"}]}}""")
+        val back = waitFor(session, "the attachments back") { session.attachments.value["t1"]?.takeIf { it.size == 2 } }
+        assertEquals(listOf("Image", "b.txt"), back.map { it.name })
+        session.stop()
+    }
+
+    @Test
+    fun a_choice_for_a_thread_is_sent_and_a_new_threads_goes_with_its_first_message() {
+        val fake = FakeHost().also { hosts += it }
+        val session = session(host(fake))
+        waitFor(session, "settings") { it.takeIf { s -> s.synced && s.settings != null && s.link is Link.Online } }
+        session.openThread("t1")
+        fake.nextCommand()
+        val picked = org.kapelle.android.model.Choice(org.kapelle.android.protocol.ModelChoice("codex", "gpt", mapOf("effort" to "low")), "fullAccess")
+        session.choose("t1", picked)
+        val set = fake.nextCommand()
+        assertEquals("setThreadOptions", set["type"]!!.jsonPrimitive.content)
+        assertEquals("gpt", set["model"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+        assertEquals("low", set["model"]!!.jsonObject["options"]!!.jsonObject["effort"]!!.jsonPrimitive.content)
+        assertEquals(picked, session.state.value.choice("t1"))
+
+        val fresh = session.newThread("p1")
+        fake.nextCommand()
+        session.choose(fresh, picked)
+        assertTrue(session.send("first"))
+        // Nothing was asked of the host for a thread it hasn't got: the send carries the choice.
+        val send = fake.nextCommand()
+        assertEquals("send", send["type"]!!.jsonPrimitive.content)
+        assertEquals("codex", send["model"]!!.jsonObject["provider"]!!.jsonPrimitive.content)
+        assertEquals("fullAccess", send["permissionMode"]!!.jsonPrimitive.content)
+        session.stop()
     }
 }
