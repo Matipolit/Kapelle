@@ -352,7 +352,7 @@ mod tests {
     }
 
     fn job(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1000, status, output_bytes: 5, foreground: false }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1000, status, output_bytes: 5, foreground: false, cwd: None }
     }
 
     fn exited(at: Ts) -> JobStatus {

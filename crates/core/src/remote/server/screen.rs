@@ -442,16 +442,15 @@ impl ShotSource {
 }
 
 /// Kills the screens' sessions a service that died left running: each noted in a `.session` file
-/// in `config.files` whose socket's lock no service holds, if its leader is still the process
-/// noted (by its start time). Blocks while they end.
+/// in `config.files`, if its leader is still the process noted (by its start time). The folder is
+/// the profile's, whose service is this one: called before it makes a screen, every one noted is
+/// a dead service's (the sockets' names, and so their locks, are shared with other profiles').
+/// Blocks while they end.
 pub fn sweep_stale(config: &ScreenConfig) {
     let Ok(entries) = std::fs::read_dir(&config.files) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".session")) else { continue };
-        let lock = config.runtime_dir.join(format!("{name}.lock"));
-        // A live service's screen: its lock is held.
-        let Some(_held) = lock_file(&lock) else { continue };
         let noted = std::fs::read_to_string(&path).unwrap_or_default();
         let mut fields = noted.split_whitespace().map(str::parse::<u64>);
         if let (Some(Ok(pid)), Some(Ok(start))) = (fields.next(), fields.next())
@@ -552,25 +551,30 @@ pub fn screenshot(spectacle: &str, env: &ShotEnv, shot: Shot, out: &Path) -> Res
 /// `KILL_GRACE`. Processes a session's bus started have another parent but the same session.
 /// Blocks while it waits.
 pub fn kill_session(session: i32) {
-    if session <= 1 || session == own_session() {
+    kill_sessions(&[session]);
+}
+
+/// [`kill_session`] for several sessions at once, with one grace for all.
+pub fn kill_sessions(sessions: &[i32]) {
+    let own = own_session();
+    let sessions: Vec<i32> = sessions.iter().copied().filter(|&session| session > 1 && session != own).collect();
+    let members = || sessions.iter().flat_map(|&session| session_members(session)).collect::<Vec<i32>>();
+    let first = members();
+    if first.is_empty() {
         return;
     }
-    let members = session_members(session);
-    if members.is_empty() {
-        return;
-    }
-    for &pid in &members {
+    for &pid in &first {
         signal(pid, libc::SIGTERM);
     }
     let deadline = Instant::now() + KILL_GRACE;
     while Instant::now() < deadline {
-        if session_members(session).is_empty() {
+        if members().is_empty() {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let left = session_members(session);
-    log::info!("remote: {} processes of an invisible screen's session outlived SIGTERM, so they are killed", left.len());
+    let left = members();
+    log::info!("remote: {} processes of invisible screens' sessions outlived SIGTERM, so they are killed", left.len());
     for pid in left {
         signal(pid, libc::SIGKILL);
     }
@@ -641,26 +645,34 @@ fn x_display(dir: &Path, lock_dir: &Path, files: &Path, name: &str) -> io::Resul
             continue;
         }
         let path = dir.join(format!("X{number}"));
-        let bound = remove_if_there(&path).and_then(|()| {
-            let socket = UnixListener::bind(&path)?;
-            let abstract_name = SocketAddr::from_abstract_name(path.as_os_str().as_encoded_bytes())?;
-            let abstract_socket = UnixListener::bind_addr(&abstract_name)?;
-            Ok((socket, abstract_socket))
-        });
-        match bound {
-            Ok((socket, abstract_socket)) => {
-                let xauthority = files.join(format!("{name}.xauth"));
-                let mut cookie = [0u8; 16];
-                cookie.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-                write_private(&xauthority, &xauthority_entry(number, &cookie))?;
-                return Ok(XDisplay { number, socket, abstract_socket, path, lock, xauthority });
-            }
-            // Another X server's (its abstract socket, with no lock file of ours to see): the next.
+        // The abstract socket first: if another X server has it, its socket file is left alone.
+        let abstract_socket = match SocketAddr::from_abstract_name(path.as_os_str().as_encoded_bytes()).and_then(|name| UnixListener::bind_addr(&name)) {
+            Ok(socket) => socket,
             Err(err) => {
                 log::debug!("remote: X display :{number} can't be had: {err}");
                 let _ = std::fs::remove_file(&lock);
+                continue;
             }
+        };
+        // A file there that can't be replaced (another user's, in a sticky folder): the next.
+        let socket = match remove_if_there(&path).and_then(|()| UnixListener::bind(&path)) {
+            Ok(socket) => socket,
+            Err(err) => {
+                log::debug!("remote: X display :{number}'s socket can't be made: {err}");
+                let _ = std::fs::remove_file(&lock);
+                continue;
+            }
+        };
+        let xauthority = files.join(format!("{name}.xauth"));
+        let mut cookie = [0u8; 16];
+        cookie.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        if let Err(err) = write_private(&xauthority, &xauthority_entry(number, &cookie)) {
+            // What it made goes: the screen has no X display.
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&lock);
+            return Err(err);
         }
+        return Ok(XDisplay { number, socket, abstract_socket, path, lock, xauthority });
     }
     Err(io::Error::other(format!("no free X display from :{FIRST_DISPLAY} to :{LAST_DISPLAY}")))
 }
@@ -852,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_a_dead_service_left_is_killed_and_a_live_ones_left() {
+    fn a_session_a_dead_service_left_is_killed_and_another_process_left() {
         use std::os::unix::process::CommandExt;
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
@@ -871,15 +883,19 @@ mod tests {
             child
         };
         let mut left = start("kapelle-screen-1");
-        let mut live = start("kapelle-screen-2");
-        // Screen 2's service still runs: it holds its lock.
-        let _held = lock_file(&config.runtime_dir.join("kapelle-screen-2.lock")).unwrap();
+        let mut other = start("kapelle-screen-2");
+        // Another profile's service holding the socket's name changes nothing.
+        let _held = lock_file(&config.runtime_dir.join("kapelle-screen-1.lock")).unwrap();
+        // A pid noted with another start time is another process now: left alone.
+        let pid = other.id();
+        std::fs::write(config.files.join("kapelle-screen-2.session"), format!("{pid} 1\n")).unwrap();
         sweep_stale(&config);
         assert!(left.wait().unwrap().signal().is_some());
         assert!(!config.files.join("kapelle-screen-1.session").exists());
-        assert!(live.try_wait().unwrap().is_none());
-        let _ = live.kill();
-        let _ = live.wait();
+        assert!(other.try_wait().unwrap().is_none());
+        assert!(!config.files.join("kapelle-screen-2.session").exists());
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     /// A stand-in KWin: it says whether it was started with its socket open, leaves a process

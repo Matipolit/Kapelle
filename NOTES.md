@@ -1619,6 +1619,19 @@ live test.
   A status with neither decodes as unknown; the new fields cost an older
   laptop nothing (a `null` and an empty array are written even when
   unknown, since a non-optional list can't be left off the end).
+- **A KWin that ends within 10 s of starting didn't come up**: the
+  connection it was started for is still waiting, and would start it
+  again at once, in a loop (found by the branch's review). The service
+  turns the waiting apps away (accepts and closes their connections) and
+  watches the sockets again only after a pause of 1 s, doubling to 60 s.
+- **The service's end stops all its screens together** (SIGTERM to every
+  session, one grace), off its task; the sweep of a dead service's
+  sessions runs off it too, before the socket is bound. It doesn't look at
+  the sockets' locks: their names are shared by every profile's service,
+  while the `.session` files are this profile's alone.
+- **A job says where its command started** (`JobInfo.cwd`, field 9, when
+  it isn't `dir`): the Bash session's folder, read from its `.cwd` file as
+  the job's script reads it. Show me starts the command again there.
 - **Show me** runs on the laptop: `waypipe --ssh-bin <sshCommand> ssh -o
   BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2
   <destination> "sh -c 'cd -- <dir> && exec bash -lc <command>'"`, the last
@@ -1651,8 +1664,10 @@ live test.
   screen.
 - **Show me lives with the laptop's Kapelle**, not just its connection:
   quitting Kapelle closes the window. X11-only apps can't be shown
-  (waypipe carries Wayland only). Its log is overwritten by the next Show
-  me of the same job.
+  (waypipe carries Wayland only). Its command is quoted for a POSIX login
+  shell on the PC: fish or csh would misread a quote nested in it (no form
+  that works through `waypipe ssh`'s added words was found for every
+  shell; rtx's is zsh).
 - **App tests start the real service** (`--remote-service` through
   `fake_ssh.sh`), which probes this computer: their Bash jobs bind a real
   `kapelle-screen-<n>` socket and X display (`:10`, …) for as long as the

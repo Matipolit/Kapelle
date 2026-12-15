@@ -443,6 +443,10 @@ pub struct JobInfo {
     #[n(8)]
     #[cbor(default)]
     pub foreground: bool,
+    /// The folder its command started in, when not `dir` (a Bash session that had moved on);
+    /// `None`: `dir`, or a PC older than this, which doesn't say.
+    #[n(9)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -594,7 +598,7 @@ mod tests {
     }
 
     fn info(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false, cwd: None }
     }
 
     fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
@@ -648,6 +652,7 @@ mod tests {
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
             Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
             Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
+            Reply::Jobs { jobs: vec![JobInfo { cwd: Some("/work/sub".into()), ..info(8, JobStatus::Running) }], more: false },
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true, size: Some(6) },
             Reply::Stopped,
             Reply::Tool(ToolOutput::text("hi")),
@@ -735,7 +740,7 @@ mod tests {
         output_bytes: u64,
         #[n(8)]
         foreground: bool,
-        #[n(9)]
+        #[n(10)]
         gpu: String,
     }
 
@@ -792,7 +797,7 @@ mod tests {
     fn fields_added_later_default_from_an_older_peer() {
         let v1 = JobInfoV1 { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0 };
         let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
-        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false };
+        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None };
         assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
         let bytes = minicbor::to_vec(ReplyV1::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false }).unwrap();
         let sizeless = Reply::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false, size: None };

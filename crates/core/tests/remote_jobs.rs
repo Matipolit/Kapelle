@@ -252,6 +252,7 @@ async fn jobs_of_a_service_that_died_are_lost_or_adopted() {
             status: JobStatus::Running,
             output_bytes: 0,
             foreground: false,
+            cwd: None,
         };
         let mut sleeper = std::process::Command::new("sleep").arg("1000").spawn().unwrap();
         let pid = sleeper.id() as i32;
@@ -296,7 +297,7 @@ async fn reading_stops_at_the_limit() {
 
 /// A job row as an earlier run of the service left it, running.
 fn running_row(command: &str) -> JobInfo {
-    JobInfo { id: Id::new(), dir: "/".into(), command: command.into(), label: "old".into(), thread: None, started_at: 1, status: JobStatus::Running, output_bytes: 0, foreground: false }
+    JobInfo { id: Id::new(), dir: "/".into(), command: command.into(), label: "old".into(), thread: None, started_at: 1, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None }
 }
 
 #[tokio::test]

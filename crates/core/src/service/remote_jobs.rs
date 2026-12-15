@@ -329,6 +329,7 @@ impl Service {
                     status: JobStatus::Running,
                     output_bytes: 0,
                     foreground: false,
+                    cwd: None,
                 };
                 restored.push(Running { thread: thread.id, machine: machine.name.clone(), info, ended: job.ended });
             }
@@ -923,7 +924,7 @@ mod tests {
 
     fn info(status: JobStatus) -> JobInfo {
         let id = Id(uuid::Uuid::from_bytes([7; 16]));
-        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false }
+        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false, cwd: None }
     }
 
     #[test]
