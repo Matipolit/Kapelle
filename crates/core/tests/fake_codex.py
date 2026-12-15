@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A stand-in for `codex app-server` that follows a script, for Kapelle's tests.
 
-$FAKE_CODEX_SCENARIO names a JSON file `{"on": [rule, ...]}`. Each request
-Kapelle sends is answered by the first rule whose "method" is the request's
-and whose "match" (if any) is contained in its params:
+$FAKE_CODEX_SCENARIO names a JSON file `{"on": [rule, ...]}`. A rule given as
+a name ("initialize") is the one in `shared/<name>.json` beside the scenario:
+the rules many scenarios have. Each request Kapelle sends is answered by the
+first rule whose "method" is the request's and whose "match" (if any) is
+contained in its params:
 
   {"method": "...", "match": {...},
    "result": {...} | "error": {"code": N, "message": "..."},   (neither: no answer)
@@ -178,9 +180,19 @@ CATALOG = {"models": [
 ]}
 
 
-def main():
-    with open(os.environ["FAKE_CODEX_SCENARIO"]) as scenario:
+def load(path):
+    """The scenario at `path`, with the rule each name in its "on" stands for."""
+    with open(path) as scenario:
         loaded = json.load(scenario)
+    for i, rule in enumerate(loaded["on"]):
+        if isinstance(rule, str):
+            with open(os.path.join(os.path.dirname(os.path.abspath(path)), "shared", f"{rule}.json")) as shared:
+                loaded["on"][i] = json.load(shared)
+    return loaded
+
+
+def main():
+    loaded = load(os.environ["FAKE_CODEX_SCENARIO"])
     if sys.argv[1:3] == ["debug", "models"]:
         log({"debug": sys.argv[1:]})
         if os.environ.get("FAKE_CODEX_MODELS"):

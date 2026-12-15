@@ -1,0 +1,13 @@
+{
+ "method": "thread/fork",
+ "times": 99,
+ "result": {
+  "thread": {
+   "id": "$THREAD",
+   "status": {
+    "type": "idle"
+   },
+   "turns": []
+  }
+ }
+}
