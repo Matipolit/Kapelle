@@ -16,7 +16,8 @@ use super::read::file_size;
 use super::Args;
 use crate::model::Ts;
 use crate::shell::quoted;
-use crate::machine::wire::{JobId, JobInfo, JobStatus, ToolOutput};
+use crate::machine::job::{JobId, JobInfo, JobStatus};
+use crate::machine::output::ToolOutput;
 
 /// Output longer than this many characters is cut to a preview.
 const MAX_INLINE: usize = 30_000;

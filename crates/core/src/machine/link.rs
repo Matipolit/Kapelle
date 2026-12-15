@@ -28,9 +28,10 @@ use tokio::time::{Instant, Sleep, sleep, sleep_until, timeout};
 
 use crate::model::{Id, Ts};
 use crate::machine::{CALL_ID_DAYS, MAX_FRAME, PROTOCOL_VERSION};
-use crate::machine::decode::describe;
+use crate::machine::wire::describe::describe;
 use crate::machine::frame::{read_frame, write_frame};
-use crate::machine::wire::{self, CallId, Decoded, Hello, JobId, JobInfo, Outcome, Request, ToLaptop, ToPc};
+use crate::machine::wire::{self, CallId, Decoded, Hello, Outcome, Request, ToLaptop, ToPc};
+use crate::machine::job::{JobId, JobInfo};
 use crate::clock::{Clock, SystemClock};
 
 /// The answer to a call whose result the PC no longer has (`Outcome::Expired`), or which waited

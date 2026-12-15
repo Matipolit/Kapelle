@@ -31,7 +31,8 @@ use crate::config::ensure_private_dir;
 use crate::model::Id;
 use crate::machine::MAX_FRAME;
 use crate::machine::link::{LinkHandle, RESULT_GONE};
-use crate::machine::wire::{Block, Outcome, Reply, Request};
+use crate::machine::wire::{Outcome, Reply, Request};
+use crate::machine::output::Block;
 use crate::service::Internal;
 
 /// The MCP version answered to a client that names none: the one Claude Code 2.1.332 asks for.
@@ -544,7 +545,8 @@ mod tests {
     use crate::machine::PROTOCOL_VERSION;
     use crate::machine::frame::{read_frame, write_frame};
     use crate::machine::link::{Dial, LinkConfig, Streams, spawn_link};
-    use crate::machine::wire::{CallId, Decoded, Hello, ToLaptop, ToPc, ToolOutput, decode, encode};
+    use crate::machine::wire::{CallId, Decoded, Hello, ToLaptop, ToPc, decode, encode};
+    use crate::machine::output::ToolOutput;
 
     const THREAD: Id = Id(uuid::Uuid::from_bytes([0x7e; 16]));
 

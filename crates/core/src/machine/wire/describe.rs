@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 
-use super::wire::{Decoded, Hello, ToLaptop, ToPc, decode, encode};
+use super::{Decoded, Hello, ToLaptop, ToPc, decode, encode};
 
 /// Byte strings longer than this are shown by their length.
 const SHOWN_BYTES: usize = 200;
@@ -150,7 +150,8 @@ mod tests {
     use minicbor::bytes::ByteVec;
     use crate::model::Id;
     use crate::machine::PROTOCOL_VERSION;
-    use crate::machine::wire::{Block, Outcome, Reply, Request, ToolOutput, encode};
+    use crate::machine::wire::{Outcome, Reply, Request, encode};
+    use crate::machine::output::{Block, ToolOutput};
 
     fn framed(body: Vec<u8>) -> Vec<u8> {
         let mut out = (body.len() as u32).to_be_bytes().to_vec();

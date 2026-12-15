@@ -16,7 +16,7 @@ use common::{Harness, closed_sessions, send, session_argvs, user_texts};
 use kapelle_core::model::{Id, ItemBody, QueuedMessage, ThreadState};
 use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::machine::server::store::JobStore;
-use kapelle_core::machine::wire::{JobInfo, JobStatus};
+use kapelle_core::machine::job::{JobInfo, JobStatus};
 use kapelle_core::service::agent_note;
 use machine_common::{Flaky, Gate, MACHINE, Older, Pc, Swap};
 use serde_json::{Value, json};

@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use kapelle_core::model::Id;
 use kapelle_core::machine::server::screen::{Support, session_members};
-use kapelle_core::machine::wire::{Block, Outcome, Reply, Request, ToLaptop, ToPc, ToolOutput};
+use kapelle_core::machine::wire::{Outcome, Reply, Request, ToLaptop, ToPc};
+use kapelle_core::machine::output::{Block, ToolOutput};
 use machine_common::*;
 use serde_json::{Value, json};
 use tokio::task::LocalSet;

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use kapelle_core::model::Id;
-use kapelle_core::machine::wire::{Block, ToolOutput};
+use kapelle_core::machine::output::{Block, ToolOutput};
 use kapelle_core::machine::tools::{ReadRecords, ToolContext, run_file_tool};
 use serde_json::{Value, json};
 
