@@ -1144,6 +1144,7 @@ dependencies = [
  "kapelle-core",
  "libc",
  "log",
+ "qrcode",
  "qtbridge",
  "qtbridge-build-utils",
  "serde_json",

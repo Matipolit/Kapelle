@@ -53,6 +53,7 @@ mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
 pub use remote_jobs::agent_note;
+pub use access::host_name;
 use turns::Live;
 
 /// What time it is, so that tests can say.
