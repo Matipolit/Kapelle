@@ -32,6 +32,11 @@ data class ChatState(
     val items: List<Item> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(),
     val background: List<BackgroundTask> = emptyList(),
+    /**
+     * What the pickers chose: for a new thread, what its first message goes with; for one that
+     * is there, what was asked of the host until its sidebar shows it.
+     */
+    val picked: Choice? = null,
 )
 
 data class HostState(
@@ -55,11 +60,24 @@ data class HostState(
 
     /** A thread works (a turn, background work, or waiting for the user). */
     val anyWorking get() = threads.any { it.state == "working" }
+
+    /** What the next message in `thread` goes with: what was picked, else the thread's, else the defaults. */
+    fun choice(thread: String): Choice? {
+        chat?.takeIf { it.thread == thread }?.picked?.let { return it }
+        thread(thread)?.let { return Choice(it.model, it.permissionMode) }
+        val defaults = settings ?: return null
+        return Choice(defaults.defaultModel, defaults.defaultPermissionMode)
+    }
 }
 
 /** What `event` changes. */
 fun HostState.apply(event: Event): HostState = when (event) {
-    is Event.Sidebar -> copy(synced = true, projects = event.projects, threads = event.threads, scratch = event.scratch)
+    is Event.Sidebar -> copy(synced = true, projects = event.projects, threads = event.threads, scratch = event.scratch).let { next ->
+        // A choice the host now shows is its own again.
+        val chat = next.chat
+        val view = chat?.let { c -> event.threads.firstOrNull { it.id == c.thread } }
+        if (chat?.picked != null && view != null && view.model == chat.picked.model && view.permissionMode == chat.picked.mode) next.copy(chat = chat.copy(picked = null)) else next
+    }
     is Event.Settings -> copy(settings = event.settings)
     is Event.Providers -> copy(providers = event.providers)
     is Event.ThreadOpened ->

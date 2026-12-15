@@ -2,6 +2,8 @@ package org.kapelle.android.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import org.kapelle.android.noise.KeyPair
 import org.kapelle.android.protocol.wireJson
 import java.io.File
@@ -65,6 +67,22 @@ class HostStore(private val dir: File) {
     private val keyFile = File(dir, "remote-key")
     private val hostsFile = File(dir, "hosts.json")
     private val hostsSerializer = ListSerializer(Host.serializer())
+    private val finishFile = File(dir, "finish-notify.json")
+    private val finishSerializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
+
+    /** By host key: the threads whose turns ending the user wants to be told of. */
+    @Synchronized
+    fun finishWatched(): Map<String, Set<String>> =
+        if (!finishFile.exists()) emptyMap()
+        else runCatching { wireJson.decodeFromString(finishSerializer, finishFile.readText()).mapValues { it.value.toSet() } }.getOrDefault(emptyMap())
+
+    @Synchronized
+    fun saveFinishWatched(watched: Map<String, Set<String>>) {
+        dir.mkdirs()
+        val temp = File(dir, "finish-notify.json.new")
+        temp.writeText(wireJson.encodeToString(finishSerializer, watched.filterValues { it.isNotEmpty() }.mapValues { it.value.sorted() }))
+        temp.renameTo(finishFile)
+    }
 
     /** The app's static key pair, made on first use. */
     @Synchronized
@@ -101,5 +119,8 @@ class HostStore(private val dir: File) {
     fun put(host: Host) = save(hosts().filter { it.key != host.key } + host)
 
     @Synchronized
-    fun remove(key: String) = save(hosts().filter { it.key != key })
+    fun remove(key: String) {
+        save(hosts().filter { it.key != key })
+        saveFinishWatched(finishWatched() - key)
+    }
 }

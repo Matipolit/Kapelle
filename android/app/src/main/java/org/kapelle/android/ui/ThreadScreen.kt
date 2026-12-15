@@ -1,5 +1,35 @@
 package org.kapelle.android.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.InputChip
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.kapelle.android.model.Attachment
+import org.kapelle.android.model.EFFORT
+import org.kapelle.android.model.HostState
+import org.kapelle.android.model.label
+import org.kapelle.android.model.model
+import org.kapelle.android.model.modeName
+import org.kapelle.android.model.provider
+import org.kapelle.android.model.withModel
+import org.kapelle.android.model.withOption
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +113,22 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val snackbar = remember { SnackbarHostState() }
     var draft by rememberSaveable(thread) { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val attachments by session.attachments.collectAsState()
+    val attached = attachments[thread] ?: emptyList()
+    val watched by app.finishWatched.collectAsState()
+    val tellsFinish = thread in (watched[state.host.key] ?: emptySet())
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scope.launch {
+            for (uri in uris) {
+                withContext(Dispatchers.IO) { readAttachment(context, uri) }.fold(
+                    onSuccess = { attachment -> session.attach(thread, attachment)?.let { snackbar.showSnackbar(it) } },
+                    onFailure = { snackbar.showSnackbar(it.message ?: "The file couldn't be read.") },
+                )
+            }
+        }
+    }
     var stick by remember(thread) { mutableStateOf(true) }
     /** Counts the user's sends: each brings the list back to the bottom. */
     var sent by remember(thread) { mutableStateOf(0) }
@@ -131,6 +177,18 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        app.setFinishWatched(state.host.key, thread, !tellsFinish)
+                        scope.launch {
+                            snackbar.currentSnackbarData?.dismiss()
+                            snackbar.showSnackbar(if (!tellsFinish) "A notification will say when its turn ends." else "No notification when its turn ends.")
+                        }
+                    }) {
+                        Icon(
+                            if (tellsFinish) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                            if (tellsFinish) "Don't notify when its turn ends" else "Notify when its turn ends",
+                        )
+                    }
                     if (view != null) {
                         var menu by remember { mutableStateOf(false) }
                         Box {
@@ -158,11 +216,14 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             Column(Modifier.navigationBarsPadding().imePadding()) {
                 state.secrets[thread]?.let { asks -> asks.forEach { ask -> SecretCard(ask, session, thread) } }
                 chat?.queue?.forEach { queued -> QueuedLine(queued, session, thread) }
+                if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.detach(thread, it) })
+                Pickers(state, thread, session)
                 Composer(
                     text = draft,
                     onText = { draft = it },
-                    canSend = state.link is Link.Online && draft.isNotBlank() && (view != null || state.settings != null),
+                    canSend = state.link is Link.Online && (draft.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
                     running = running,
+                    onAttach = { pick.launch(arrayOf("*/*")) },
                     onSend = {
                         if (session.send(draft.trim())) {
                             draft = ""
@@ -216,10 +277,117 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     }
 }
 
+/** What waits to go with the next message, each with × to take it out. */
 @Composable
-private fun Composer(text: String, onText: (String) -> Unit, canSend: Boolean, running: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun AttachmentChips(attached: List<Attachment>, onRemove: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (attachment in attached) {
+            InputChip(
+                selected = false,
+                onClick = { onRemove(attachment.id) },
+                label = { Text("${attachment.name} · ${sizeText(attachment.size)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(if (attachment.image != null) Icons.Default.Image else Icons.Default.AttachFile, null, Modifier.size(18.dp)) },
+                trailingIcon = { Icon(Icons.Default.Close, "Take out ${attachment.name}", Modifier.size(18.dp)) },
+                modifier = Modifier.widthIn(max = 260.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The agent and model, the model's effort, and the permission mode the next message goes with:
+ * for a thread that is there, a change is its own from then on; for a new one, its first
+ * message's.
+ */
+@Composable
+private fun Pickers(state: HostState, thread: String, session: HostSession) {
+    val choice = state.choice(thread) ?: return
+    val providers = state.providers
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        var models by remember { mutableStateOf(false) }
+        Box {
+            PickerChip(choice.label(providers), Icons.Default.SmartToy) { models = true }
+            DropdownMenu(expanded = models, onDismissRequest = { models = false }) {
+                for (provider in providers) {
+                    Text(
+                        if (provider.available) provider.name else "${provider.name}: ${provider.problem.ifBlank { "not available" }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    for (model in provider.models) {
+                        val chosen = choice.model.provider == provider.id && choice.model.model == model.id
+                        DropdownMenuItem(
+                            text = { Text(model.name) },
+                            enabled = provider.available,
+                            leadingIcon = { if (chosen) Icon(Icons.Default.Check, null) },
+                            onClick = {
+                                models = false
+                                session.choose(thread, choice.withModel(providers, provider.id, model.id))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val effort = providers.model(choice.model)?.options?.firstOrNull { it.id == EFFORT }
+        if (effort != null && effort.values.isNotEmpty()) {
+            var efforts by remember { mutableStateOf(false) }
+            val current = choice.model.options[EFFORT] ?: effort.default ?: effort.values.first()
+            Box {
+                PickerChip(current.replaceFirstChar { it.uppercase() }, Icons.Default.Speed) { efforts = true }
+                DropdownMenu(expanded = efforts, onDismissRequest = { efforts = false }) {
+                    for (value in effort.values) {
+                        DropdownMenuItem(
+                            text = { Text(value.replaceFirstChar { it.uppercase() }) },
+                            leadingIcon = { if (value == current) Icon(Icons.Default.Check, null) },
+                            onClick = {
+                                efforts = false
+                                session.choose(thread, choice.withOption(EFFORT, value))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val modes = providers.provider(choice.model.provider)?.permissionModes ?: emptyList()
+        var access by remember { mutableStateOf(false) }
+        Box {
+            PickerChip(modeName(choice.mode), Icons.Default.Shield) { if (modes.isNotEmpty()) access = true }
+            DropdownMenu(expanded = access, onDismissRequest = { access = false }) {
+                for (mode in modes) {
+                    DropdownMenuItem(
+                        text = { Text(modeName(mode)) },
+                        leadingIcon = { if (mode == choice.mode) Icon(Icons.Default.Check, null) },
+                        onClick = {
+                            access = false
+                            session.choose(thread, choice.copy(mode = mode))
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickerChip(label: String, icon: ImageVector, onClick: () -> Unit) {
+    AssistChip(
+        onClick = onClick,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
+        modifier = Modifier.widthIn(max = 240.dp),
+    )
+}
+
+@Composable
+private fun Composer(text: String, onText: (String) -> Unit, canSend: Boolean, running: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onStop: () -> Unit) {
     Surface(tonalElevation = 2.dp) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = onAttach, modifier = Modifier.padding(bottom = 4.dp)) { Icon(Icons.Default.AttachFile, "Attach files") }
             OutlinedTextField(
                 value = text,
                 onValueChange = onText,

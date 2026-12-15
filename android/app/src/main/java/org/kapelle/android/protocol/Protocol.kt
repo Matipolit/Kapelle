@@ -85,17 +85,31 @@ data class SettingsView(
     val profiles: List<Profile> = emptyList(),
 )
 
+/** Something to pick for a model, such as its effort (`effort`, with `low`…`max`). */
 @Serializable
-data class ModelInfo(val id: String, val name: String, val description: String = "")
+data class ModelOption(val id: String, val name: String = "", val values: List<String> = emptyList(), val default: String? = null)
+
+@Serializable
+data class ModelInfo(val id: String, val name: String, val description: String = "", val options: List<ModelOption> = emptyList())
 
 @Serializable
 data class ProviderInfo(
     val id: String,
     val name: String,
     val available: Boolean = true,
+    /** Why it isn't available. */
+    val problem: String = "",
     val models: List<ModelInfo> = emptyList(),
     val permissionModes: List<PermissionMode> = emptyList(),
 )
+
+/** An image that goes with a message: its bytes in standard base64. */
+@Serializable
+data class PastedImage(val mediaType: String, val data: String)
+
+/** A file that goes with a message, by its name and its bytes in standard base64 (never a path). */
+@Serializable
+data class AttachedFile(val name: String, val data: String)
 
 @Serializable
 data class QuestionOption(val label: String, val description: String = "")
@@ -188,7 +202,14 @@ sealed interface Event {
     @Serializable data class QueueChanged(val thread: String, val queue: List<QueuedMessage>) : Event
     @Serializable data class Providers(val providers: List<ProviderInfo>) : Event
     @Serializable data class Settings(val settings: SettingsView) : Event
-    @Serializable data class SendFailed(val thread: String, val text: String, val message: String) : Event
+    /** The message wasn't taken: its text, images and files come back. */
+    @Serializable data class SendFailed(
+        val thread: String,
+        val text: String,
+        val message: String,
+        val images: List<PastedImage> = emptyList(),
+        val files: List<AttachedFile> = emptyList(),
+    ) : Event
     @Serializable data class Problem(val message: String) : Event
     @Serializable data class Background(val thread: String, val tasks: List<BackgroundTask>) : Event
     /** `kind`: waiting, finished or failed. */
@@ -230,15 +251,32 @@ object Commands {
 
     fun openThread(thread: String) = command("openThread") { put("thread", thread) }
     fun closeThread() = command("closeThread")
-    fun send(thread: String, project: String, text: String, model: ModelChoice, permissionMode: PermissionMode) =
+    fun send(
+        thread: String,
+        project: String,
+        text: String,
+        model: ModelChoice,
+        permissionMode: PermissionMode,
+        images: List<PastedImage> = emptyList(),
+        files: List<AttachedFile> = emptyList(),
+    ) =
         command("send") {
             put("thread", thread)
             put("project", project)
             put("text", text)
-            putJsonArray("images") {}
+            put("images", wireJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(PastedImage.serializer()), images))
+            put("files", wireJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(AttachedFile.serializer()), files))
             put("model", modelJson(model))
             put("permissionMode", permissionMode)
             put("profile", JsonNull)
+        }
+
+    /** The model, its options and the permission mode `thread` takes from its next message on. */
+    fun setThreadOptions(thread: String, model: ModelChoice, permissionMode: PermissionMode) =
+        command("setThreadOptions") {
+            put("thread", thread)
+            put("model", modelJson(model))
+            put("permissionMode", permissionMode)
         }
     fun stop(thread: String) = command("stop") { put("thread", thread) }
     fun answerQuestion(thread: String, item: String, answers: Map<String, List<String>>) =
