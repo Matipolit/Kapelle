@@ -74,7 +74,7 @@ fn a_conversation_becomes_rows() {
     assert_eq!((rows[4].title.as_str(), rows[4].status.as_str(), rows[4].tool.as_str()), ("ls", "done", "command"));
     assert_eq!((rows[4].added, rows[4].removed, rows[4].openable), (-1, -1, true));
     assert_eq!((rows[6].lang.as_str(), rows[6].text.as_str()), ("rs", "x\n"));
-    assert!(rows.iter().all(|row| row.depth == 0 && !row.streaming));
+    assert!(rows.iter().all(|row| !row.streaming));
     // Every row knows its item, and no two rows share a name.
     assert_eq!(rows[5].item, items[3].id.to_string());
     let names: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
@@ -206,7 +206,6 @@ fn a_tool_row_opens_to_input_and_output() {
     assert_eq!((rows[2].title.as_str(), rows[2].text.as_str(), rows[2].hidden_lines), ("Input", "{\"pattern\": \"x\"}", 0));
     assert_eq!((rows[3].title.as_str(), rows[3].text.lines().count(), rows[3].hidden_lines), ("Output", 40, 60));
     assert!(rows[3].text.starts_with("line 1\n") && rows[3].text.ends_with("line 40"));
-    assert!(rows.iter().all(|row| row.depth == 0));
 
     view.show_all(agent.id);
     let rows = view.rows();
@@ -281,7 +280,6 @@ fn a_focused_view_is_the_subagents_prompt_then_its_work() {
         ]
     );
     assert_eq!((rows[1].stripe, rows[3].stripe), (Stripe::User, Stripe::Agent));
-    assert!(rows.iter().all(|row| row.depth == 0));
     assert_eq!(view.row_of(items[1].id), Some(0));
     assert_eq!(view.row_of(items[0].id), None);
 

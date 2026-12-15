@@ -931,10 +931,10 @@ fn a_codex_chat_from_t3_is_read_only() {
 
 #[test]
 fn rows_keep_their_names_for_qml() {
-    let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: 12, removed: -1, depth: 2, ..ChatRow::default() });
+    let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: 12, removed: -1, ..ChatRow::default() });
     assert_eq!(
-        (item.kind.as_str(), item.depth, &item.extra),
-        ("tool", 2, &json!({"added": 12, "removed": -1, "stripe": "", "panel": ""}))
+        (item.kind.as_str(), &item.extra),
+        ("tool", &json!({"added": 12, "removed": -1, "stripe": "", "panel": ""}))
     );
     // A subagent's row says so, beside what every tool row has.
     let item = ChatItem::from(ChatRow { kind: RowKind::Tool, added: -1, removed: -1, data: json!({"subagent": true}), ..ChatRow::default() });

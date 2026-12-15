@@ -129,8 +129,6 @@ pub struct ChatRow {
     /// The item's (or queued message's) id.
     pub item: String,
     pub kind: RowKind,
-    /// 0: a subagent's work is in a view of its own, not under its row.
-    pub depth: u32,
     /// Speaker: the name. Text: HTML. Code and Detail: plain text. Diff:
     /// each line `+`, `-` or ` ` and the line (an imported one may have a
     /// unified diff's headers too).

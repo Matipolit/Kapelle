@@ -978,7 +978,7 @@ decided on the way, and what was left.
   their folders.
 - **Disconnected is said only while Kapelle keeps a link** to the machine
   (`MachineView.linked`), and not during a first dial:
-  `view::machine_away` is "refused, or linked, not connected and with a
+  `protocol::machine_away` is "refused, or linked, not connected and with a
   reason". Every failed try and every loss sets a reason and connecting
   clears it, so "linked, not connected, no reason" is a first try, which
   the Machines page calls `Connecting…`. The sidebar, the thread's header
@@ -1311,7 +1311,7 @@ can show is what each agent reports of its subagents:
   below the prompt. While it runs, the wire lists it in the strip
   (`AgentEvent::Tasks`, keyed by its call), as Claude's and Codex's are.
 
-The row looks the same for every kind (`view::SubagentState` in its
+The row looks the same for every kind (`window::chat::SubagentState` in its
 `data`): its state, `running`, `needs the user`, `done`, `failed` or
 `stopped`, its agent (and model or type when known), and the tool it used
 last. An agent's own subagent's state comes from its call and its
@@ -1349,7 +1349,7 @@ What was seen live and what wasn't:
   `journalctl --user -u 'kapelle-remote-*'` and
   `systemctl --user stop 'kapelle-remote-dev-*'` match it as before.
 - **A project on a machine not in the settings** (taken out by hand, or
-  there without its id) is on `view::UNKNOWN_MACHINE`: red in the
+  there without its id) is on `protocol::UNKNOWN_MACHINE`: red in the
   sidebar, a bar with no Reconnect, and the reader answers
   `UNKNOWN_MACHINE_PROBLEM` without reading here. The window couldn't tell
   before: it learnt this computer's id from Scratch's project, which isn't

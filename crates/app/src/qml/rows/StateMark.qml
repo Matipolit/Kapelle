@@ -9,7 +9,7 @@ Item {
     id: mark
 
     // `running`, `needs the user`, `done`, `failed` or `stopped` (a tool's
-    // status, or a subagent's state: `kapelle_core::view::SubagentState`).
+    // status, or a subagent's state: `kapelle_core::window::chat::SubagentState`).
     property string status: ""
 
     readonly property alias spinner: spinner

@@ -1291,7 +1291,6 @@ impl Ui {
                         view.thread.project.to_string(),
                         view.needs_user,
                         false,
-                        view.thread.session.is_some(),
                     ),
                     Some((view.thread.model.clone(), view.thread.permission_mode)),
                 )
@@ -1300,9 +1299,9 @@ impl Ui {
                 let project = self.new_in.get().map(|project| project.to_string()).unwrap_or_default();
                 // What was picked for it so far stays; else it starts with the defaults.
                 let picked = self.picked.borrow().clone();
-                ((id.to_string(), "New thread".into(), "", project, false, true, false), picked.or(defaults))
+                ((id.to_string(), "New thread".into(), "", project, false, true), picked.or(defaults))
             }
-            (None, None) => ((String::new(), String::new(), "", String::new(), false, false, false), defaults),
+            (None, None) => ((String::new(), String::new(), "", String::new(), false, false), defaults),
         };
         *self.picked.borrow_mut() = options.clone();
         // Its last turn's answer is known once the turn has ended.
@@ -1333,16 +1332,14 @@ impl Ui {
             session.thread_project.clone(),
             session.thread_needs_user,
             session.thread_is_new,
-            session.thread_has_session,
         );
-        if now != (thread.0.clone(), thread.1.clone(), thread.2, thread.3.clone(), thread.4, thread.5, thread.6) {
+        if now != (thread.0.clone(), thread.1.clone(), thread.2, thread.3.clone(), thread.4, thread.5) {
             session.thread_id = thread.0;
             session.thread_title = thread.1;
             session.thread_state = thread.2.into();
             session.thread_project = thread.3;
             session.thread_needs_user = thread.4;
             session.thread_is_new = thread.5;
-            session.thread_has_session = thread.6;
             session.thread_changed();
         }
         let (model, mode) = match options {

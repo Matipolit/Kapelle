@@ -71,7 +71,6 @@ pub struct ChatItem {
     /// `question`, `approval`, `error`, `notice`, `jobNote`, `queued`,
     /// `turn`, `image`.
     pub(super) kind: String,
-    pub(super) depth: i32,
     pub(super) text: String,
     pub(super) lang: String,
     pub(super) title: String,
@@ -94,7 +93,6 @@ impl From<ChatRow> for ChatItem {
             row_id: row.id,
             item: row.item,
             kind: row.kind.as_str().into(),
-            depth: row.depth as i32,
             text: row.text,
             lang: row.lang,
             title: row.title,
@@ -132,7 +130,6 @@ pub struct ReaderItem {
     pub(super) row_id: String,
     pub(super) item: String,
     pub(super) kind: String,
-    pub(super) depth: i32,
     pub(super) text: String,
     pub(super) lang: String,
     pub(super) title: String,
