@@ -191,7 +191,7 @@ impl Live {
 
     /// `text` to `thread` on `model`, in Full access.
     fn message_to(&self, thread: Id, model: ModelChoice, text: &str) {
-        self.send(Command::Send { thread, project: self.project, text: text.into(), images: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
+        self.send(Command::Send { thread, project: self.project, text: text.into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::FullAccess, profile: None });
     }
 
     /// The model of `provider`'s whose id has `wanted` in it, or its first, at low effort, once its

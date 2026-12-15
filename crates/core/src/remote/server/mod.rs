@@ -563,6 +563,13 @@ impl Server {
                 });
             }
             Request::PutSecret { thread, value } => self.put_secret(thread, value),
+            Request::PutFile { thread, name, data } => {
+                let dir = self.config.paths.attached_dir().join(thread.to_string());
+                return self.off_task(call, move || match crate::attached::write_over(&dir, &name, &data) {
+                    Ok(path) => (Outcome::Done(Reply::FilePath(path.to_string_lossy().into_owned())), None),
+                    Err(message) => (Outcome::Failed { message }, None),
+                });
+            }
             Request::DropSecrets { thread } => {
                 if let Some(paths) = self.secret_files.remove(&thread) {
                     secrets::remove(&paths);

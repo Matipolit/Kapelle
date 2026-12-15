@@ -75,6 +75,12 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         let (parent, body) = match n % 10 {
             // Now and then a turn the agent began itself, after its subagent.
             5 if round % 4 == 3 => (None, ItemBody::TurnStart),
+            // Now and then with a file attached.
+            0 if round % 2 == 1 => {
+                let log = folder.join("attached").join(long.id.to_string()).join("scroll-trace.log");
+                let text = format!("Step {n}: it jumps again, the trace is attached.\n\n[scroll\\-trace\\.log](<{}> \"48.2 KB\")", log.display());
+                (None, ItemBody::UserMessage { text })
+            }
             0 | 5 => (None, ItemBody::UserMessage { text: format!("Step {n}: the member list jumps when I scroll up in a big server. Can you find out **why**?") }),
             // A short word on the way, then the work goes on.
             2 if round % 2 == 1 => (None, ItemBody::AssistantMessage { text: "Let me look at how pages are requested first.".into(), streaming: false }),
@@ -296,6 +302,7 @@ mod tests {
         assert_eq!(items.len(), 500);
         let has = |wanted: fn(&ItemBody) -> bool| items.iter().any(|item| wanted(&item.body));
         assert!(has(|b| matches!(b, ItemBody::UserMessage { .. })));
+        assert!(has(|b| matches!(b, ItemBody::UserMessage { text } if !crate::attached::split(text).1.is_empty())));
         assert!(has(|b| matches!(b, ItemBody::AssistantMessage { .. })));
         assert!(has(|b| matches!(b, ItemBody::Reasoning { .. })));
         assert!(has(|b| matches!(b, ItemBody::ToolCall { tool: ToolKind::Command, .. })));

@@ -358,6 +358,7 @@ fn a_session_that_is_replaced_leaves_nothing_looking_busy() {
         project: h.project(),
         text: "never mind".into(),
         images: Vec::new(),
+        files: Vec::new(),
         model: haiku,
         permission_mode: kapelle_core::model::PermissionMode::FullAccess,
         profile: None,

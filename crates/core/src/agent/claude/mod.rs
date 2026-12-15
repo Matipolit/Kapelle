@@ -125,11 +125,12 @@ heredocs or Python one-liners, even where your other instructions allow them: Ka
 did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \
 building, running tests, git and the like.";
 
-/// `--settings` for Kapelle's hooks, if it has any for the session: the usage hook after every tool
-/// call and when a prompt is sent; the note hook after every tool call, failed ones too, for a
-/// session with the `kapelle` server, whose agent can have jobs or tasks end while it works.
-/// Claude Code adds these to the user's own hooks.
-fn hook_settings(spec: &SessionSpec) -> Option<String> {
+/// `--settings` for Kapelle's hooks and rules, if it has any for the session: the usage hook after
+/// every tool call and when a prompt is sent; the note hook after every tool call, failed ones too,
+/// for a session with the `kapelle` server, whose agent can have jobs or tasks end while it works;
+/// and, for a session here, reading its `read_dirs` unasked (Claude Code asks before reading
+/// outside its folder), and only reading. Claude Code adds these to the user's own.
+fn session_settings(spec: &SessionSpec) -> Option<String> {
     let command = |command: String| json!({"type": "command", "command": command, "timeout": 10});
     let usage = spec.usage.as_ref().map(|usage| command(usage.hook.clone()));
     let notes = spec.bridge.as_ref().map(|bridge| command(bridge.note_hook()));
@@ -144,7 +145,19 @@ fn hook_settings(spec: &SessionSpec) -> Option<String> {
     if let Some(usage) = usage {
         hooks.insert("UserPromptSubmit".into(), json!([{"hooks": [usage]}]));
     }
-    (!hooks.is_empty()).then(|| json!({ "hooks": hooks }).to_string())
+    let mut settings = serde_json::Map::new();
+    if !hooks.is_empty() {
+        settings.insert("hooks".into(), Value::Object(hooks));
+    }
+    // An absolute path is written with two slashes in a rule.
+    let reads: Vec<String> = match spec.remote {
+        None => spec.read_dirs.iter().map(|dir| format!("Read(/{}/**)", dir.display())).collect(),
+        Some(_) => Vec::new(),
+    };
+    if !reads.is_empty() {
+        settings.insert("permissions".into(), json!({ "allow": reads }));
+    }
+    (!settings.is_empty()).then(|| Value::Object(settings).to_string())
 }
 
 /// `--mcp-config` for the `kapelle` server. Claude Code adds it to the user's own servers.
@@ -155,7 +168,7 @@ fn mcp_config(bridge: &Bridge) -> String {
 
 fn session_args(spec: &SessionSpec) -> Vec<String> {
     let mut args: Vec<String> = STREAMING.iter().map(|arg| arg.to_string()).collect();
-    if let Some(settings) = hook_settings(spec) {
+    if let Some(settings) = session_settings(spec) {
         args.extend(["--settings".into(), settings]);
     }
     // Elsewhere, its file and shell tools are the `kapelle` ones: its own are left out.
@@ -420,6 +433,7 @@ mod tests {
             usage: None,
             bridge: None,
             tasks: false,
+            read_dirs: Vec::new(),
         }
     }
 
@@ -506,6 +520,20 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         let local = SessionSpec { options: [("effort".to_string(), "high".to_string())].into(), ..local };
         assert_eq!(session_args(&local), expected);
         assert!(session_env(&local, None).is_empty());
+    }
+
+    #[test]
+    fn folders_to_read_are_allowed_to_read_but_not_elsewhere() {
+        let dirs = vec![PathBuf::from("/data/attached"), PathBuf::from("/other")];
+        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), ..spec(None, false) });
+        let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
+        assert_eq!(settings, serde_json::json!({"permissions": {"allow": ["Read(//data/attached/**)", "Read(//other/**)"]}}));
+        // With the hooks.
+        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), usage: Some(usage()), ..spec(None, false) });
+        let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
+        assert!(settings["hooks"]["PostToolUse"].is_array() && settings["permissions"]["allow"][0] == "Read(//data/attached/**)", "{settings}");
+        let pc = SessionSpec { read_dirs: dirs, remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        assert!(!session_args(&pc).iter().any(|arg| arg == "--settings"));
     }
 
     fn usage() -> UsageForAgents {

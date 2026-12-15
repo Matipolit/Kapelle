@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::change;
+use crate::{attached, change};
 use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, Thread, ThreadState, ToolKind, ToolStatus, Ts,
@@ -50,6 +50,8 @@ pub enum RowKind {
     Turn,
     /// An image on disk an agent showed.
     Image,
+    /// The files attached to a user message: `data` is `{files: [{name, size, path}]}`.
+    Attached,
 }
 
 /// Whose message a row is part of: drawn as a stripe down its left side.
@@ -994,7 +996,15 @@ impl ChatView {
         }
         let (openable, open) = (self.openable(at), self.openable(at) && self.opened.contains(&item.id));
         match &item.body {
-            ItemBody::UserMessage { text } => markdown_rows(text, false, &row, rows),
+            ItemBody::UserMessage { text } => {
+                // Its attached files are shown apart, under what was written.
+                let (shown, files) = attached::split(text);
+                markdown_rows(&shown, false, &row, rows);
+                if !files.is_empty() {
+                    let files: Vec<Value> = files.iter().map(|file| json!({"name": file.name, "size": file.size, "path": file.path})).collect();
+                    rows.push(ChatRow { data: json!({ "files": files }), ..row("f", RowKind::Attached) });
+                }
+            }
             ItemBody::AssistantMessage { text, streaming } => markdown_rows(text, *streaming, &row, rows),
             ItemBody::Reasoning { text, streaming } => {
                 rows.push(ChatRow { openable, open, streaming: *streaming, ..row("t", RowKind::Thinking) });
@@ -1184,11 +1194,20 @@ fn head(output: &str) -> (String, u32) {
 
 fn queued_row(message: &QueuedMessage) -> ChatRow {
     let id = message.id.to_string();
+    // Its attached files by name, on a last line.
+    let (shown, files) = attached::split(&message.text);
+    let text = match files.is_empty() {
+        true => message.text.clone(),
+        false => {
+            let names = files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ");
+            if shown.is_empty() { format!("Attached: {names}") } else { format!("{shown}\nAttached: {names}") }
+        }
+    };
     ChatRow {
         id: format!("{id}:q"),
         item: id,
         kind: RowKind::Queued,
-        text: message.text.clone(),
+        text,
         status: if message.held { "held" } else { "queued" }.into(),
         added: -1,
         removed: -1,
@@ -2551,6 +2570,21 @@ mod tests {
     }
 
     #[test]
+    fn attached_files_are_a_row_under_the_message() {
+        let text = "read these\n\n[a\\.txt](</d/attached/t/a.txt> \"5 B\")\n[b\\.pdf](</d/attached/t/b.pdf> \"2.0 KB\")";
+        let view = ChatView::open("Claude", vec![item(ItemBody::UserMessage { text: text.into() })], vec![]);
+        let rows = view.rows();
+        let kinds: Vec<RowKind> = rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [RowKind::Speaker, RowKind::Text, RowKind::Attached]);
+        assert!(!rows[1].text.contains("a.txt"), "{}", rows[1].text);
+        assert_eq!(rows[2].data, json!({"files": [{"name": "a.txt", "size": "5 B", "path": "/d/attached/t/a.txt"}, {"name": "b.pdf", "size": "2.0 KB", "path": "/d/attached/t/b.pdf"}]}));
+        assert_eq!(rows[2].stripe, Stripe::User);
+        // Files alone: no text row.
+        let view = ChatView::open("Claude", vec![item(ItemBody::UserMessage { text: "[a](</d/attached/t/a.txt> \"5 B\")".into() })], vec![]);
+        assert_eq!(view.rows().iter().map(|row| row.kind).collect::<Vec<_>>(), [RowKind::Speaker, RowKind::Attached]);
+    }
+
+    #[test]
     fn images_on_disk_are_rows() {
         let view = ChatView::open("Claude", vec![assistant("Look: ![the list](/tmp/a.png)", false)], vec![]);
         let rows = view.rows();
@@ -2608,6 +2642,14 @@ mod tests {
         // What is added to the thread goes above them.
         view.item_added(assistant("reply", false));
         assert_eq!(kinds(&view.rows())[2..], [RowKind::Speaker, RowKind::Text, RowKind::Queued, RowKind::Queued]);
+    }
+
+    #[test]
+    fn a_queued_message_names_its_files() {
+        let files = "[a](</d/attached/t/a.txt> \"5 B\")\n[b](</d/attached/t/b.log> \"1 B\")";
+        let view = ChatView::open("Claude", vec![], vec![queued(&format!("look\n\n{files}"), false), queued(files, true)]);
+        let rows = view.rows();
+        assert_eq!((rows[0].text.as_str(), rows[1].text.as_str()), ("look\nAttached: a.txt, b.log", "Attached: a.txt, b.log"));
     }
 
     #[test]

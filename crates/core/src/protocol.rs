@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
+    AttachedFile, BackgroundTask, Id, Item, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, QueuedMessage, SlashCommand, Thread,
     ThreadState, Ts,
 };
 use crate::profiles::Profile;
@@ -50,13 +50,16 @@ pub enum Command {
     OpenThread { thread: Id },
     CloseThread,
     /// A `thread` nobody has seen yet is made in `project`: whoever sends
-    /// the first message picks the thread's id. `images` go with the text.
+    /// the first message picks the thread's id. `images` and `files` go
+    /// with the text.
     Send {
         thread: Id,
         project: Id,
         text: String,
         #[serde(default)]
         images: Vec<PastedImage>,
+        #[serde(default)]
+        files: Vec<AttachedFile>,
         model: ModelChoice,
         permission_mode: PermissionMode,
         /// A new scratch chat's profile (the one shown); ignored otherwise.
@@ -252,13 +255,16 @@ pub enum Event {
     Providers { providers: Vec<ProviderInfo> },
     Settings { settings: SettingsView },
     /// The message wasn't taken; `text` is handed back, and the `images`
-    /// pasted into it that it doesn't link to yet.
+    /// pasted into it and the `files` attached to it that it doesn't link
+    /// to yet.
     SendFailed {
         thread: Id,
         text: String,
         message: String,
         #[serde(default)]
         images: Vec<PastedImage>,
+        #[serde(default)]
+        files: Vec<AttachedFile>,
     },
     Problem { message: String },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
@@ -474,6 +480,7 @@ mod tests {
                 project: id(),
                 text: "hi".into(),
                 images: vec![PastedImage { media_type: "image/png".into(), data: "iVBO".into() }],
+                files: vec![AttachedFile { name: "notes.txt".into(), data: "aGk=".into() }],
                 model: model.clone(),
                 permission_mode: PermissionMode::AcceptEdits,
                 profile: Some(id()),
@@ -525,18 +532,20 @@ mod tests {
     }
 
     #[test]
-    fn send_without_images_still_reads() {
+    fn send_without_images_or_files_still_reads() {
         let send = Command::Send {
             thread: id(),
             project: id(),
             text: "hi".into(),
             images: Vec::new(),
+            files: Vec::new(),
             model: choice("claude", "haiku", &[]),
             permission_mode: PermissionMode::Ask,
             profile: None,
         };
         let mut json = serde_json::to_value(&send).unwrap();
         assert!(json.as_object_mut().unwrap().remove("images").is_some());
+        assert!(json.as_object_mut().unwrap().remove("files").is_some());
         assert_eq!(serde_json::from_value::<Command>(json).unwrap(), send);
     }
 
@@ -605,12 +614,13 @@ mod tests {
                     profiles: vec![crate::profiles::Profile { id: id(), name: "Work".into(), activity: Some("a-1".into()) }],
                 },
             },
-            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into(), images: Vec::new() },
+            Event::SendFailed { thread: thread.id, text: "hi".into(), message: "no".into(), images: Vec::new(), files: Vec::new() },
             Event::SendFailed {
                 thread: thread.id,
                 text: "hi".into(),
                 message: "no".into(),
                 images: vec![PastedImage { media_type: "image/png".into(), data: "AAAA".into() }],
+                files: vec![AttachedFile { name: "a.log".into(), data: "AAAA".into() }],
             },
             Event::Problem { message: "p".into() },
             Event::FileOpened {
@@ -779,6 +789,7 @@ mod tests {
             project: id(),
             text: "hi".into(),
             images: Vec::new(),
+            files: Vec::new(),
             model: choice("claude", "haiku", &[]),
             permission_mode: PermissionMode::Ask,
             profile: None,

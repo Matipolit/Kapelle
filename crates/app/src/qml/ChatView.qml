@@ -271,6 +271,10 @@ ColumnLayout {
                     Rows.ImageRow {}
                 }
                 DelegateChoice {
+                    roleValue: "attached"
+                    Rows.AttachedRow {}
+                }
+                DelegateChoice {
                     roleValue: "thinking"
                     Rows.ThinkingRow {}
                 }
