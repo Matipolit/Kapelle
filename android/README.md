@@ -1,8 +1,20 @@
 # Kapelle for Android
 
 A client of a Kapelle host: its projects and threads, live, with the
-composer, questions, approvals and secret asks, Stop and settle, and a
-notification when a thread wants you. The protocol is the one in
+composer, questions, approvals and secret asks, Stop and settle.
+
+- **Above the composer**, the agent and model, the model's effort and the
+  permission mode the next message goes with. In a thread that is there a
+  change is the thread's from then on, as in the desktop's picker; in a new
+  one it goes with the first message.
+- **The paperclip** attaches files and images. Images go as images (made
+  2000 px at most, and a JPEG when the agent can't take their kind, such
+  as a phone's HEIC photo), anything else as a file the agent is told of;
+  10 MB a file. They show as chips until sent, and in the sent message.
+- **Notifications:** a thread waiting for you (a question, an approval, a
+  secret) always says so; one whose turn ended only if its bell, in its
+  top bar, is on. The app must be connected: while a thread works and the
+  app is away, a foreground service keeps it so. The protocol is the one in
 `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`:
 Noise XX (`Noise_XX_25519_ChaChaPoly_SHA256`, prologue `kapelle-remote-1`)
 on the platform's own crypto, then Kapelle's `Command`s and `Event`s as
