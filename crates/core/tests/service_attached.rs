@@ -5,7 +5,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use kapelle_core::attached::FOR_AGENT;
+use kapelle_core::attachments::attached::FOR_AGENT;
 use kapelle_core::files::base64;
 use kapelle_core::model::{AttachedFile, Id, ItemBody, PastedImage, PermissionMode, ThreadState};
 use kapelle_core::protocol::{Command, Event};
@@ -70,7 +70,7 @@ fn a_message_of_files_alone_is_named_by_the_first() {
 fn a_file_too_large_is_refused_and_nothing_is_kept() {
     let h = Harness::new("turn");
     let t = Id::new();
-    let big = file("big.bin", &vec![0; kapelle_core::attached::MAX_BYTES + 1]);
+    let big = file("big.bin", &vec![0; kapelle_core::attachments::attached::MAX_BYTES + 1]);
     let files = vec![file("small.txt", b"x"), big];
     h.send(send_files(t, h.project(), "look", vec![png()], files.clone()));
     let refused = h.wait(|e| matches!(e, Event::SendFailed { .. }));

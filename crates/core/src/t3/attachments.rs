@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::model::Id;
-use crate::pasted::{self, MAX_BYTES};
+use crate::attachments::pasted::{self, MAX_BYTES};
 
 /// Where an attachment went.
 #[derive(Clone, Debug, PartialEq)]
