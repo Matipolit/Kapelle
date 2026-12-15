@@ -170,7 +170,7 @@ fn inside(dir: &str, path: &str) -> bool {
     resolve(&dir, path).starts_with(&dir)
 }
 
-/// What a call of one of the nine tools of another machine (`Read`, as the `kapelle` server names
+/// What a call of one of the ten tools of another machine (`Read`, as the `kapelle` server names
 /// it, bare) shows as, whichever agent made it: as Claude Code's own tool of that name, by the file,
 /// pattern or command's first line it is about, or by the tool's name when that's empty.
 pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {

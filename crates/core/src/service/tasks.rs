@@ -14,7 +14,7 @@ use crate::mcp;
 use crate::model::{BackgroundTask, Id, ItemBody, ModelChoice, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
-    /// The tools `thread`'s session is offered: the nine if its project is on another machine,
+    /// The tools `thread`'s session is offered: the ten if its project is on another machine,
     /// the task tools unless it is itself a task, and `request_secret`. A thread that is gone is
     /// offered nothing, and so is every thread when the service couldn't listen for the bridges.
     pub(super) fn offer(&self, thread: Id) -> mcp::Offer {

@@ -1,5 +1,5 @@
 //! The `kapelle` MCP server: how an agent's session reaches Kapelle's own tools. A session of a
-//! project on another machine is offered the nine tools of that machine; a session that isn't
+//! project on another machine is offered the ten tools of that machine; a session that isn't
 //! itself a task is offered the task tools, to hand work to another agent; every session is
 //! offered `request_secret`, to ask the user for a password or a token. The agent starts
 //! `kapelle --mcp-bridge <socket> <token>` as a stdio MCP server ([`bridge`]). The bridge connects
@@ -9,7 +9,7 @@
 //! Here each connection is a task of its own. The service says, when the token is shown, which
 //! tools the connection is offered. `initialize`, `ping` and `tools/list` are answered at once;
 //! each `tools/call` gets a task of its own too, so a long call holds nothing else up. A call of
-//! one of the nine goes to the thread's machine over the service's link: the service is asked
+//! one of the ten goes to the thread's machine over the service's link: the service is asked
 //! where the session's calls go and whether each may go (for an agent that doesn't ask the user
 //! itself, it may hold the call until the user answers), and hears when each starts and ends. A
 //! call of a task tool, or of `request_secret`, is the service's to answer.
@@ -35,6 +35,16 @@ use crate::machine::wire::{Outcome, Reply, Request};
 use crate::machine::output::Block;
 use crate::service::Internal;
 
+/// The method by which a session's hook asks for the notes waiting for its agent: Kapelle's own,
+/// not MCP's.
+const NOTES: &str = "kapelle/notes";
+
+mod bridge;
+mod connection;
+
+pub use bridge::{bridge, note_hook};
+use connection::*;
+
 /// The MCP version answered to a client that names none: the one Claude Code 2.1.332 asks for.
 const MCP_VERSION: &str = "2025-11-25";
 /// How long a connection has to show its token.
@@ -52,17 +62,17 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// The nine tools of a project on another machine, as `tools/list` gives them.
-static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/schemas.json")).expect("schemas.json is JSON"));
+/// The ten tools of a project on another machine, as `tools/list` gives them.
+static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../machine/tools/schemas.json")).expect("schemas.json is JSON"));
 /// The five task tools, as `tools/list` gives them.
-static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/task_schemas.json")).expect("task_schemas.json is JSON"));
+static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("task_schemas.json")).expect("task_schemas.json is JSON"));
 /// `request_secret`, as `tools/list` gives it.
-static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/secret_schema.json")).expect("secret_schema.json is JSON"));
+static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("secret_schema.json")).expect("secret_schema.json is JSON"));
 
 /// What a session's connection is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(crate) struct Offer {
-    /// The nine tools: the thread's project is on another machine.
+    /// The ten tools: the thread's project is on another machine.
     pub pc: bool,
     /// The task tools: the thread isn't itself a task.
     pub tasks: bool,
@@ -71,7 +81,7 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    /// The tools offered, as `tools/list` gives them: the nine first, then the task tools, then
+    /// The tools offered, as `tools/list` gives them: the ten first, then the task tools, then
     /// `request_secret`.
     fn tools(self) -> impl Iterator<Item = &'static Value> {
         let listed = |offered: bool, tools: &'static Value| tools.as_array().filter(|_| offered).into_iter().flatten();
@@ -88,7 +98,7 @@ impl Offer {
     }
 }
 
-/// Whether `name` is one of the nine tools of a project on another machine.
+/// Whether `name` is one of the ten tools of a project on another machine.
 pub(crate) fn is_pc_tool(name: &str) -> bool {
     TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
 }
@@ -174,361 +184,6 @@ async fn take_connections<T, Accepting: Future<Output = io::Result<T>>>(mut acce
             }
         }
     }
-}
-
-/// `kapelle --mcp-bridge <socket> <token>`, what Claude Code starts as the `kapelle` MCP server:
-/// connects to the service, shows the token, then copies stdin to the socket and the socket to
-/// stdout until either ends.
-pub async fn bridge(socket: &Path, token: &str) -> io::Result<()> {
-    let (mut from_service, mut to_service) = UnixStream::connect(socket).await?.into_split();
-    to_service.write_all(format!("{token}\n").as_bytes()).await?;
-    let up = async {
-        tokio::io::copy(&mut tokio::io::stdin(), &mut to_service).await?;
-        Ok(())
-    };
-    let down = async {
-        let mut stdout = tokio::io::stdout();
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            let read = from_service.read(&mut buf).await?;
-            if read == 0 {
-                return Ok(());
-            }
-            stdout.write_all(&buf[..read]).await?;
-            stdout.flush().await?;
-        }
-    };
-    tokio::select! {
-        done = up => done,
-        done = down => done,
-    }
-}
-
-/// The method by which a session's hook asks for the notes waiting for its agent: Kapelle's own,
-/// not MCP's.
-const NOTES: &str = "kapelle/notes";
-/// How long the hook waits for its notes: past it, they wait in the queue, for after the turn.
-const NOTES_WAIT: Duration = Duration::from_secs(5);
-
-/// `kapelle --note-hook <socket> <token>`, what Claude Code runs after each tool call of a session
-/// that has the `kapelle` server: given the hook's JSON `input`, the hook's answer carrying the
-/// notes waiting for the agent (that jobs, or tasks, ended), taken from the service at `socket` as
-/// the session with `token`; `None` when there are none, or on anything wrong. A subagent's call
-/// gets none: a note is for the agent that started the work.
-pub async fn note_hook(input: &str, socket: &Path, token: &str) -> Option<String> {
-    let event = notes_wanted(input)?;
-    let notes = match tokio::time::timeout(NOTES_WAIT, take_notes(socket, token)).await {
-        Ok(Ok(notes)) => notes?,
-        Ok(Err(err)) => {
-            eprintln!("kapelle: no notes from {}: {err}", socket.display());
-            return None;
-        }
-        Err(_) => return None,
-    };
-    Some(json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": notes } }).to_string())
-}
-
-/// The hook's event, if its `input` is one that notes go with: after a tool call of the session's
-/// own agent, that succeeded or failed.
-fn notes_wanted(input: &str) -> Option<String> {
-    let input: Value = serde_json::from_str(input).ok()?;
-    let event = input["hook_event_name"].as_str().filter(|event| matches!(*event, "PostToolUse" | "PostToolUseFailure"))?;
-    input.get("agent_id").is_none_or(Value::is_null).then(|| event.to_owned())
-}
-
-/// The notes waiting for the session with `token`, from the service at `socket`.
-async fn take_notes(socket: &Path, token: &str) -> io::Result<Option<String>> {
-    let (read, mut write) = UnixStream::connect(socket).await?.into_split();
-    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": NOTES });
-    write.write_all(format!("{token}\n{ask}\n").as_bytes()).await?;
-    let Some(line) = read_line(&mut BufReader::new(read), MAX_LINE).await? else {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the service closed the connection"));
-    };
-    let answer: Value = serde_json::from_slice(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    if let Some(error) = answer.get("error") {
-        return Err(io::Error::other(error.to_string()));
-    }
-    Ok(answer["result"]["notes"].as_str().map(str::to_owned))
-}
-
-/// One bridge's connection, shared by its reader and its calls.
-struct Connection {
-    token: String,
-    /// The tools this connection is offered, as the service said when the token was shown.
-    offer: Offer,
-    service: UnboundedSender<Internal>,
-    writer: tokio::sync::Mutex<OwnedWriteHalf>,
-    /// The calls still to be answered, by their request's id as JSON. A cancelled request leaves,
-    /// and every one when the connection ends.
-    waiting: Mutex<HashMap<String, Waiting>>,
-}
-
-/// A call still to be answered.
-enum Waiting {
-    /// A call of one of the nine, not sent yet: the service is asked whether it may go. Dropped,
-    /// it lets go of the service's answer, which the service sees.
-    Held { _let_go: oneshot::Sender<()> },
-    /// A call of one of the nine, sent to the thread's machine.
-    Pc,
-    /// A task tool's call, or `request_secret`'s. Dropped, it lets go of the service's answer,
-    /// which the service sees.
-    Task { _let_go: oneshot::Sender<()> },
-}
-
-async fn connection(stream: UnixStream, service: UnboundedSender<Internal>) {
-    let (read, write) = stream.into_split();
-    let mut reader = BufReader::new(read);
-    let token = match tokio::time::timeout(TOKEN_WAIT, read_line(&mut reader, MAX_TOKEN_LINE)).await {
-        Ok(Ok(Some(line))) => String::from_utf8_lossy(&line).trim_end_matches('\r').to_owned(),
-        Ok(Ok(None)) => return,
-        Ok(Err(err)) => return log::warn!("mcp: a connection's first line isn't a token ({err}); closed"),
-        Err(_) => return log::warn!("mcp: a connection showed no token in {} s; closed", TOKEN_WAIT.as_secs()),
-    };
-    let Some(offer) = ask(&service, |reply| Internal::McpHello { token: token.clone(), reply }).await.flatten() else {
-        return log::warn!("mcp: a connection showed a token no session has; closed");
-    };
-    let connection = Arc::new(Connection { token, offer, service, writer: tokio::sync::Mutex::new(write), waiting: Mutex::default() });
-    loop {
-        match read_line(&mut reader, MAX_LINE).await {
-            Ok(Some(line)) => connection.message(&line).await,
-            Ok(None) => break,
-            Err(err) => {
-                log::warn!("mcp: {err}; the connection is closed");
-                break;
-            }
-        }
-    }
-    // Calls still running can't be answered any more; the service's answers to task tools and held
-    // calls are let go of.
-    connection.waiting.lock().unwrap().clear();
-    let _ = connection.writer.lock().await.shutdown().await;
-}
-
-/// The next line, without its newline; `None` at the end. A line over `max` bytes is an error.
-async fn read_line(reader: &mut BufReader<OwnedReadHalf>, max: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::new();
-    if (&mut *reader).take(max as u64 + 1).read_until(b'\n', &mut line).await? == 0 {
-        return Ok(None);
-    }
-    if line.last() == Some(&b'\n') {
-        line.pop();
-    } else if line.len() > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message over {max} bytes")));
-    }
-    Ok(Some(line))
-}
-
-impl Connection {
-    async fn message(self: &Arc<Self>, line: &[u8]) {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            return;
-        }
-        let message: Value = match serde_json::from_slice(line) {
-            Ok(message) => message,
-            Err(err) => return self.answer(&Value::Null, Err((PARSE_ERROR, format!("Not JSON: {err}")))).await,
-        };
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
-            // Something else than a request, or a response: nothing is asked of the client.
-            if !(message.get("result").is_some() || message.get("error").is_some()) {
-                self.answer(&Value::Null, Err((INVALID_REQUEST, "Not a JSON-RPC request.".into()))).await;
-            }
-            return;
-        };
-        let params = message.get("params").unwrap_or(&Value::Null);
-        // A notification: never answered.
-        let Some(id) = message.get("id") else {
-            if method == "notifications/cancelled"
-                && let Some(request) = params.get("requestId")
-            {
-                self.cancelled(request).await;
-            }
-            return;
-        };
-        let result = match method {
-            "initialize" => Ok(initialized(params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": self.offer.tools().collect::<Vec<_>>() })),
-            "tools/call" => return self.call(id, params).await,
-            NOTES => {
-                let notes = ask(&self.service, |reply| Internal::McpNotes { token: self.token.clone(), reply }).await.flatten();
-                Ok(json!({ "notes": notes }))
-            }
-            _ => Err((METHOD_NOT_FOUND, format!("Method not found: {method}"))),
-        };
-        self.answer(id, result).await;
-    }
-
-    /// Starts a `tools/call` on a task of its own.
-    async fn call(self: &Arc<Self>, id: &Value, params: &Value) {
-        let name = params.get("name").and_then(Value::as_str);
-        let Some(name) = name.filter(|name| self.offer.offers(name)) else {
-            return self.answer(id, Err((INVALID_PARAMS, format!("Unknown tool: {}", name.unwrap_or_default())))).await;
-        };
-        let input = match params.get("arguments") {
-            None | Some(Value::Null) => json!({}),
-            Some(arguments) => arguments.clone(),
-        };
-        let key = id.to_string();
-        if is_task_tool(name) {
-            let (let_go, gone) = oneshot::channel();
-            self.waiting.lock().unwrap().insert(key.clone(), Waiting::Task { _let_go: let_go });
-            tokio::spawn(self.clone().run_task_tool(id.clone(), key, name.to_owned(), input, gone));
-        } else {
-            let (let_go, gone) = oneshot::channel();
-            self.waiting.lock().unwrap().insert(key.clone(), Waiting::Held { _let_go: let_go });
-            tokio::spawn(self.clone().run_call(id.clone(), key, name.to_owned(), input, gone));
-        }
-    }
-
-    /// Has the service answer a task tool's call, and answers with that if the request is still
-    /// waiting. Once `gone`, the request isn't: the service's answer is let go of, and the service
-    /// is told to look (what it shows the user for the call, a secret's card, goes).
-    async fn run_task_tool(self: Arc<Self>, id: Value, key: String, name: String, input: Value, gone: oneshot::Receiver<()>) {
-        let asked = ask(&self.service, |reply| Internal::TaskTool { token: self.token.clone(), name, input, reply });
-        // The question is dropped with the select: the service's answer is let go of before it looks.
-        let answer = tokio::select! {
-            answer = asked => Some(answer),
-            _ = gone => None,
-        };
-        let Some(answer) = answer else {
-            let _ = self.service.send(Internal::McpLetGo);
-            return;
-        };
-        let result = match answer.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
-            Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-            Err(message) => tool_error(&message),
-        };
-        self.answer_call(&id, &key, result).await;
-    }
-
-    /// Asks the service where the call goes and whether it may go, makes it there and answers with
-    /// its outcome if the request is still waiting. Until the service says it may go, the request
-    /// going away (`gone`) ends it, and the service is told to look; once sent, calls that went
-    /// away keep waiting for their outcome, which the service is told of.
-    async fn run_call(self: Arc<Self>, id: Value, key: String, name: String, input: Value, gone: oneshot::Receiver<()>) {
-        let route = ask(&self.service, |reply| Internal::McpRoute { token: self.token.clone(), reply }).await;
-        let Route { thread, link, dir } = match route.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
-            Ok(route) => route,
-            Err(message) => {
-                self.answer_call(&id, &key, tool_error(&message)).await;
-                return;
-            }
-        };
-        let asked = ask(&self.service, |reply| Internal::McpMayRun { token: self.token.clone(), name: name.clone(), input: input.clone(), reply });
-        // The question is dropped with the select: the service's answer is let go of before it looks.
-        let may = tokio::select! {
-            may = asked => Some(may),
-            _ = gone => None,
-        };
-        let Some(may) = may else {
-            let _ = self.service.send(Internal::McpLetGo);
-            return;
-        };
-        if let Err(message) = may.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
-            self.answer_call(&id, &key, tool_error(&message)).await;
-            return;
-        }
-        // It goes: from here on it waits for its outcome. A request gone meanwhile isn't sent.
-        match self.waiting.lock().unwrap().get_mut(&key) {
-            Some(waiting) => *waiting = Waiting::Pc,
-            None => return,
-        }
-        let (call, outcome) = link.call(Request::Tool { session: thread, dir, name: name.clone(), input: input.to_string() });
-        let _ = self.service.send(Internal::ToolCallStarted { thread, call, name });
-        let outcome = outcome.await.ok();
-        let delivered = self.answer_call(&id, &key, call_result(outcome.as_ref())).await;
-        let _ = self.service.send(Internal::ToolCallEnded { thread, call, outcome, delivered });
-    }
-
-    /// The agent gave up on a call: its answer isn't wanted any more. A task tool's call, and a
-    /// call held for the user, let go of the service's answer, which drops what it held for it. A
-    /// call sent to the thread's machine goes on, and its end is still heard of; if it waits for a
-    /// machine that is away, the agent is told so, in case it still listens.
-    async fn cancelled(&self, request: &Value) {
-        let key = request.to_string();
-        {
-            let mut waiting = self.waiting.lock().unwrap();
-            match waiting.get(&key) {
-                None => return,
-                Some(Waiting::Task { .. } | Waiting::Held { .. }) => {
-                    waiting.remove(&key);
-                    return;
-                }
-                Some(Waiting::Pc) => {}
-            }
-        }
-        match ask(&self.service, |reply| Internal::McpAway { token: self.token.clone(), reply }).await.flatten() {
-            Some(machine) => {
-                self.answer_call(request, &key, tool_error(&format!("{machine} disconnected."))).await;
-            }
-            None => {
-                self.waiting.lock().unwrap().remove(&key);
-            }
-        }
-    }
-
-    /// Answers a call if its request is still waiting; whether the answer went.
-    async fn answer_call(&self, id: &Value, key: &str, result: Value) -> bool {
-        let waiting = self.waiting.lock().unwrap().remove(key).is_some();
-        waiting && self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result })).await
-    }
-
-    async fn answer(&self, id: &Value, result: Result<Value, (i64, String)>) {
-        let message = match result {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
-        };
-        self.write(&message).await;
-    }
-
-    /// Writes one message; whether it was written.
-    async fn write(&self, message: &Value) -> bool {
-        let mut line = message.to_string();
-        line.push('\n');
-        self.writer.lock().await.write_all(line.as_bytes()).await.is_ok()
-    }
-}
-
-/// The answer to `initialize`: the client's own version of MCP, and tools.
-fn initialized(params: &Value) -> Value {
-    let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(MCP_VERSION);
-    json!({
-        "protocolVersion": version,
-        "capabilities": { "tools": {} },
-        "serverInfo": { "name": "kapelle", "version": env!("CARGO_PKG_VERSION") },
-    })
-}
-
-/// A `tools/call` result from the machine's outcome; `None`: the call was given up.
-fn call_result(outcome: Option<&Outcome>) -> Value {
-    match outcome {
-        Some(Outcome::Done(Reply::Tool(output))) => {
-            let content: Vec<Value> = output
-                .blocks
-                .iter()
-                .map(|block| match block {
-                    Block::Text(text) => json!({ "type": "text", "text": text }),
-                    Block::Image { mime, data } => json!({ "type": "image", "data": crate::files::base64(data), "mimeType": mime }),
-                })
-                .collect();
-            json!({ "content": content, "isError": output.is_error })
-        }
-        Some(Outcome::Failed { message }) => tool_error(message),
-        Some(Outcome::Expired) => tool_error(RESULT_GONE),
-        Some(Outcome::Done(_)) => tool_error("The other machine answered with something else than the tool's result."),
-        None => tool_error("The call was given up before it was answered."),
-    }
-}
-
-fn tool_error(text: &str) -> Value {
-    json!({ "content": [{ "type": "text", "text": text }], "isError": true })
-}
-
-/// Asks the service a question; `None` if it has ended.
-async fn ask<T>(service: &UnboundedSender<Internal>, question: impl FnOnce(oneshot::Sender<T>) -> Internal) -> Option<T> {
-    let (reply, answer) = oneshot::channel();
-    service.send(question(reply)).ok()?;
-    answer.await.ok()
 }
 
 #[cfg(test)]
