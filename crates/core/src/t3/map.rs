@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::{Attached, Chat, RawItem, parse_time};
 use crate::agent::MAX_OUTPUT_BYTES;
-use crate::agent::claude::wire::{cut, describe_tool};
+use crate::agent::claude::wire::describe_tool;
+use crate::agent::cut;
 use crate::model::{ApprovalState, Id, Item, ItemBody, Question, QuestionOption, RequestState, ToolKind, ToolStatus, Ts};
 use crate::attachments::pasted;
 

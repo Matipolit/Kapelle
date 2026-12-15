@@ -249,11 +249,6 @@ impl Adapter for CodexAdapter {
         vec![PermissionMode::FullAccess, PermissionMode::Ask]
     }
 
-    /// On its own process (`pc_server`), with the `kapelle` tools in place of its own.
-    fn works_on_other_machines(&self) -> bool {
-        true
-    }
-
     /// It is told to approve the `kapelle` tools itself (`default_tools_approval_mode`): it can't
     /// say which of them it would ask about.
     fn asks_about_tools(&self) -> bool {

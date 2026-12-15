@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
-use kapelle_core::agent::TASKS_PROMPT;
+use kapelle_core::agent::prompt::TASKS_PROMPT;
 use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;

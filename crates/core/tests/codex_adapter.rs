@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::*;
-use kapelle_core::agent::{Adapter, AgentEvent, Answer, RemoteSession, SessionCommand, SessionSpec, TurnOutcome};
+use kapelle_core::agent::{Adapter, AgentEvent, Answer, MachineSession, SessionCommand, SessionSpec, TurnOutcome};
 use kapelle_core::model::{Id, ItemBody, PermissionMode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
@@ -346,7 +346,7 @@ async fn an_unknown_request_is_refused_with_an_error() {
 
 /// A session in a project on another machine.
 fn pc_spec(cwd: &Path) -> SessionSpec {
-    let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
+    let remote = MachineSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
     SessionSpec { remote: Some(remote), ..spec(cwd) }
 }
 

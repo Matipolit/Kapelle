@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use serde_json::{Value, json};
 
 use crate::agent::{
-    Adapter, AgentError, AgentEvent, Bridge, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TASKS_PROMPT, TextRequest, usage_line,
+    Adapter, AgentError, AgentEvent, Bridge, Graces, Reply, SessionCommand, SessionHandle, SessionSpec, TextRequest, prompt,
 };
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
@@ -116,15 +116,6 @@ fn permission_flag(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// Added to every session's system prompt: what Kapelle can do that the
-/// agent wouldn't know of.
-pub const KAPELLE_PROMPT: &str = "You are running inside Kapelle, a desktop app. Kapelle shows images from this computer's disk \
-when you put them in your reply as Markdown images with their file path, e.g. `![what it shows](/path/to/file.png)`.\n\n\
-To read, search, write or edit files, use your dedicated tools for that, not shell commands such as cat, grep, sed, awk, \
-heredocs or Python one-liners, even where your other instructions allow them: Kapelle shows the user what a dedicated tool \
-did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \
-building, running tests, git and the like.";
-
 /// `--settings` for Kapelle's hooks and rules, if it has any for the session: the usage hook after
 /// every tool call and when a prompt is sent; the note hook after every tool call, failed ones too,
 /// for a session with the `kapelle` server, whose agent can have jobs or tasks end while it works;
@@ -180,17 +171,8 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
     }
     // Kapelle's prompt; then where a session elsewhere works, or where the usage is for one here
     // (elsewhere its file tools work on the other machine, where the path means nothing); then the
-    // task tools. `remote::prompt` keeps the whole within one argument.
-    let mut prompt = vec![KAPELLE_PROMPT.to_string()];
-    match (&spec.remote, &spec.usage) {
-        (Some(remote), _) => prompt.push(remote.prompt.clone()),
-        (None, Some(usage)) => prompt.push(usage_line(&usage.file, true)),
-        (None, None) => {}
-    }
-    if spec.tasks {
-        prompt.push(TASKS_PROMPT.into());
-    }
-    args.extend(["--append-system-prompt".into(), prompt.join("\n\n")]);
+    // task tools. `machine::prompt` keeps the whole within one argument.
+    args.extend(["--append-system-prompt".into(), prompt::appended(spec, true)]);
     args.extend(["--permission-mode".into(), permission_flag(spec.permission_mode).into()]);
     args.extend(["--model".into(), spec.model.clone()]);
     if let Some(effort) = spec.options.get("effort") {
@@ -416,7 +398,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::agent::{Bridge, TASKS_PROMPT, UsageForAgents, remote};
+    use crate::agent::prompt::{KAPELLE_PROMPT, TASKS_PROMPT, usage_line};
+    use crate::agent::{Bridge, UsageForAgents, machine};
     use crate::model::Id;
     use crate::machine::wire::InstructionFile;
     use crate::machine::status::MachineStatus;
@@ -462,7 +445,7 @@ Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep
             InstructionFile { path: "/home/u/CLAUDE.md".into(), text: "Be brief.".into() },
             InstructionFile { path: "/home/u/work/CLAUDE.md".into(), text: "Use tabs.\n".into() },
         ];
-        let prompt = remote::prompt("rtx", "/home/u/work", Some(&status(&["RTX 4090", "RTX 3060"])), &files);
+        let prompt = machine::prompt("rtx", "/home/u/work", Some(&status(&["RTX 4090", "RTX 3060"])), &files);
         assert_eq!(
             prompt,
             format!(
@@ -472,28 +455,28 @@ Contents of /home/u/work/CLAUDE.md:\n\nUse tabs.\n"
         );
         // No GPU, no instructions.
         assert_eq!(
-            remote::prompt("rtx", "/w", Some(&status(&[])), &[]),
+            machine::prompt("rtx", "/w", Some(&status(&[])), &[]),
             "You are working on the machine `rtx` (Fedora Linux 43, no GPU found, 16 CPUs), in the folder `/w`. \
 Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you."
         );
         // What the machine is, not known: the parenthesis is left out.
         let plain = "You are working on the machine `rtx`, in the folder `/w`. \
 Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.";
-        assert_eq!(remote::prompt("rtx", "/w", None, &[]), plain);
+        assert_eq!(machine::prompt("rtx", "/w", None, &[]), plain);
         // A machine without an invisible screen: windows open on its desktop.
         let no_screen = MachineStatus { screen: Some(false), screen_missing: vec!["kwin_wayland".into()], ..status(&[]) };
-        assert!(remote::prompt("rtx", "/w", Some(&no_screen), &[]).ends_with(
+        assert!(machine::prompt("rtx", "/w", Some(&no_screen), &[]).ends_with(
             "don't use it. There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop."
         ));
         assert_eq!(
-            remote::fallback_prompt("rtx", "/w", "it didn't answer in time"),
+            machine::fallback_prompt("rtx", "/w", "it didn't answer in time"),
             format!(
                 "{plain}\n\nThe project's instructions (its CLAUDE.md files) couldn't be read from `rtx`: it didn't answer in time. \
 Read them with the `kapelle` Read tool before starting."
             )
         );
 
-        let pc = SessionSpec { remote: Some(remote::session(prompt.clone(), String::new())), bridge: Some(bridge()), ..spec(None, false) };
+        let pc = SessionSpec { remote: Some(machine::session(prompt.clone(), String::new())), bridge: Some(bridge()), ..spec(None, false) };
         let args = session_args(&pc);
         assert_eq!(
             value_of(&args, "--tools"),
@@ -540,7 +523,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         let args = session_args(&SessionSpec { read_dirs: dirs.clone(), usage: Some(usage()), ..spec(None, false) });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         assert!(settings["hooks"]["PostToolUse"].is_array() && settings["permissions"]["allow"][0] == "Read(//data/attached/**)", "{settings}");
-        let pc = SessionSpec { read_dirs: dirs, remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        let pc = SessionSpec { read_dirs: dirs, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
         assert!(!session_args(&pc).iter().any(|arg| arg == "--settings"));
     }
 
@@ -568,7 +551,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn a_session_elsewhere_gets_the_hook_not_the_line() {
-        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) });
+        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) });
         assert!(value_of(&args, "--settings").contains("--usage-hook"));
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere."));
     }
@@ -642,7 +625,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, usage: Some(usage()), ..spec(None, false) });
         let line = usage_line(Path::new("/run/user/1000/claude-usage/usage.json"), true);
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{line}\n\n{TASKS_PROMPT}"));
-        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(remote::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
         assert_eq!(value_of(&session_args(&remote), "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere.\n\n{TASKS_PROMPT}"));
         // Not offered them, it isn't told of them.
         let task = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });

@@ -7,8 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::claude::KAPELLE_PROMPT;
-use super::{RemoteSession, TASKS_PROMPT};
+use super::prompt::{KAPELLE_PROMPT, TASKS_PROMPT};
+use super::MachineSession;
 use crate::model::{PermissionMode, ToolKind};
 use crate::machine::wire::InstructionFile;
 use crate::machine::status::MachineStatus;
@@ -34,8 +34,8 @@ const OTHER_PROMPTS: usize = KAPELLE_PROMPT.len() + 2 + TASKS_PROMPT.len() + 2;
 
 /// The session, its tools reached through the bridge (`SessionSpec::bridge`); `prompt` is
 /// `prompt` or `fallback_prompt`, `hook` Antigravity's hook command (`antigravity::hook::command`).
-pub fn session(prompt: String, hook: String) -> RemoteSession {
-    RemoteSession { tools: TOOLS.into(), prompt, hook }
+pub fn session(prompt: String, hook: String) -> MachineSession {
+    MachineSession { tools: TOOLS.into(), prompt, hook }
 }
 
 /// Where the session works: the folder `dir` on `machine`. `status` is what
