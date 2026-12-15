@@ -3,6 +3,25 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.0 — 2026-12-15
+
+Every stage of the plan is here.
+
+- Remote access: another Kapelle's window (`kapelle --remote <name>`) or
+  the Android app (`android/`) shows and drives this Kapelle's threads,
+  several at once, each with its own thread open. Devices pair once with
+  a link and its QR code (Settings → Remote access, or `--pair-device`);
+  connections are end-to-end encrypted, directly or through a relay
+  (`kapelle --relay`) that can't read them.
+- Attachments: files picked with the paperclip or dropped on the chat go
+  with a message; they are saved under Kapelle's data and the agent is
+  told where, and in a project on another machine copied there first.
+- Apps with a window on another machine open on a hidden screen there;
+  the agent sees it with the new Screenshot tool, and Show me on a job's
+  row opens the app on this computer through waypipe. Test says whether
+  the machine can have the hidden screen. The other machine needs this
+  version for the screen, Screenshot and attachments.
+
 ## 0.7.12 — 2026-12-15
 
 - A second Kapelle using the same runtime folder (a test run, a picture)
