@@ -188,3 +188,56 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
         }
     })?
 }
+
+/// `--relay <address>`: a relay for remote access, until stopped. Its key is kept in Kapelle's
+/// data folder, so hosts see the same relay across restarts.
+pub fn relay_mode(address: &str) -> Result<(), String> {
+    let key_file = Paths::for_data("default").data_dir.join("relay-key");
+    let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make the relay's key at {}: {err}", key_file.display()))?;
+    block_on(async {
+        let listener = tokio::net::TcpListener::bind(address).await.map_err(|err| format!("couldn't listen on {address}: {err}"))?;
+        log::info!("relay: listening on {address}, key {}", identity.key());
+        kapelle_core::access::relay::serve(listener, identity).await.map_err(|err| format!("the relay stopped: {err}"))
+    })?
+}
+
+/// `--pair <link>`: pairs with the Kapelle that showed `link`, and keeps it in the config to be
+/// opened with `--remote`.
+pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), String> {
+    let link = kapelle_core::access::pairing::Link::parse(link)?;
+    let key_file = paths.data_dir.join("remote-access/key");
+    let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
+    let name = name.map_or_else(kapelle_core::service::host_name, str::to_string);
+    let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
+    let mut config = Config::load(&paths.config_file);
+    config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
+    config.remote_hosts.push(host.clone());
+    config.save(&paths.config_file).map_err(|err| format!("paired, but couldn't write {}: {err}", paths.config_file.display()))?;
+    println!("Paired with {}. Open it with: kapelle --remote '{}'", host.name, host.name);
+    Ok(())
+}
+
+/// `--pair-device`: a pairing link good for one device for 10 minutes, printed with its QR code,
+/// for a host with no window (`--headless`), running or not.
+pub fn pair_device_mode(paths: &Paths) -> Result<(), String> {
+    let config = Config::load(&paths.config_file);
+    if !config.remote_access.enabled {
+        return Err(format!("Remote access is off: turn it on in Settings → Remote access, or put \"remoteAccess\": {{\"enabled\": true}} in {}.", paths.config_file.display()));
+    }
+    let key_file = paths.data_dir.join("remote-access/key");
+    let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
+    let secret = kapelle_core::access::pairing::Secret::new(tokio::time::Instant::now());
+    let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + kapelle_core::access::pairing::SECRET_LIFE.as_secs() as i64;
+    let file = paths.data_dir.join("remote-access/pairing");
+    kapelle_core::access::pairing::write_secret_file(&file, &secret.hex, until).map_err(|err| format!("couldn't write {}: {err}", file.display()))?;
+    let link = kapelle_core::access::pairing::host_link(identity.key(), &kapelle_core::service::host_name(), &config.remote_access, &secret.hex);
+    if link.direct.is_empty() && link.relay.is_none() {
+        return Err("Remote access has no address to listen on and no relay: nothing could reach this Kapelle.".into());
+    }
+    let url = link.to_url();
+    if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+        println!("{}", code.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build());
+    }
+    println!("{url}\n\nGood for one device for 10 minutes: open it on the phone, or pair another Kapelle with `kapelle --pair '<link>'`.");
+    Ok(())
+}

@@ -35,6 +35,7 @@ use crate::store::{Store, StoreResult};
 use crate::t3;
 use crate::view::UNKNOWN_MACHINE_PROBLEM;
 
+mod access;
 mod attached_files;
 mod handover;
 mod import;
@@ -54,6 +55,7 @@ mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
 pub use remote_jobs::agent_note;
+pub use access::host_name;
 use turns::Live;
 
 /// What time it is, so that tests can say.
@@ -144,6 +146,13 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// A handle whose commands go to `commands`, read on `thread`, which ends at a `Shutdown`: a
+    /// connection to another Kapelle's service (`access::client`).
+    pub fn detached(commands: UnboundedSender<Command>, thread: JoinHandle<()>) -> Handle {
+        let (internal, _) = unbounded_channel();
+        Handle { commands, internal, thread: Some(thread) }
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
@@ -219,6 +228,10 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
 
 /// What reaches the service's loop besides commands.
 pub(crate) enum Internal {
+    /// From remote access's tasks.
+    Access(crate::access::host::ToService),
+    /// A pairing with another Kapelle ended: the host to keep, or why not.
+    PairedWithHost(Result<crate::config::RemoteHost, String>),
     /// From a thread's agent. `epoch` tells its processes apart.
     Agent { thread: Id, epoch: u64, event: AgentEvent },
     /// The title model answered, or couldn't.
@@ -278,7 +291,8 @@ pub(crate) struct Service {
     adapters: Vec<Arc<dyn Adapter>>,
     clock: Arc<dyn Clock>,
     timings: Timings,
-    sink: EventSink,
+    /// Where events go: the window and the remote clients.
+    sink: access::Hub,
     projects: Vec<Project>,
     threads: HashMap<Id, Thread>,
     providers: Vec<ProviderInfo>,
@@ -288,8 +302,6 @@ pub(crate) struct Service {
     commands: HashMap<Id, Vec<SlashCommand>>,
     /// Projects whose commands are being listed.
     listing: std::collections::HashSet<Id>,
-    /// The thread the window shows; item events are sent for it alone.
-    open: Option<Id>,
     internal: UnboundedSender<Internal>,
     internal_events: Option<UnboundedReceiver<Internal>>,
     /// When text gathered for the window is handed over.
@@ -345,6 +357,8 @@ pub(crate) struct Service {
     task_strips: HashMap<Id, Vec<BackgroundTask>>,
     /// A task used a tool: its parent's strip may show another.
     tasks_dirty: bool,
+    /// Remote access: the clients beside the window, and pairing.
+    access: access::Access,
 }
 
 impl Service {
@@ -390,14 +404,13 @@ impl Service {
             adapters: config.adapters,
             clock: config.clock,
             timings: config.timings,
-            sink,
+            sink: access::Hub::new(sink),
             projects,
             threads: threads.into_iter().map(|thread| (thread.id, thread)).collect(),
             providers,
             live: HashMap::new(),
             commands: HashMap::new(),
             listing: Default::default(),
-            open: None,
             internal,
             internal_events: Some(internal_events),
             flush_at: None,
@@ -427,6 +440,7 @@ impl Service {
             tools_socket: None,
             task_strips: HashMap::new(),
             tasks_dirty: false,
+            access: Default::default(),
         })
     }
 
@@ -438,6 +452,7 @@ impl Service {
         self.emit_settings();
         self.emit_machines();
         self.emit_sidebar();
+        self.start_access();
         self.describe_providers();
         self.listen_for_tools();
         self.watch_usage();
@@ -448,7 +463,7 @@ impl Service {
             tokio::select! {
                 command = commands.recv() => match command {
                     None | Some(Command::Shutdown) => break,
-                    Some(command) => self.command(command),
+                    Some(command) => self.command_from(access::WINDOW_CLIENT, command),
                 },
                 Some(event) = internal.recv() => self.internal(event),
                 _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => self.on_deadline(),
@@ -489,8 +504,8 @@ impl Service {
             Command::RenameProfile { profile, name } => self.rename_profile(profile, name),
             Command::RemoveProfile { profile } => self.remove_profile(profile),
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
-            Command::OpenThread { thread } => self.open_thread(thread),
-            Command::CloseThread => self.close_thread(),
+            // `command_from` handles them, knowing who sent them.
+            Command::OpenThread { .. } | Command::CloseThread => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
             }
@@ -528,8 +543,25 @@ impl Service {
             Command::StopJob { thread, job } => self.stop_job(thread, job),
             Command::ShowJob { thread, job } => self.show_job(thread, job),
             Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
+            Command::SetRemoteAccess { enabled, listen, relay } => self.set_remote_access(enabled, listen, relay),
+            Command::PairDevice => self.pair_device(),
+            Command::CancelPairing => self.cancel_pairing(),
+            Command::RemoveDevice { key } => self.remove_device(&key),
+            Command::PairWithHost { link } => self.pair_with_host(link),
+            Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
             // The loop itself handles it.
             Command::Shutdown => {}
+        }
+    }
+
+    /// A command from the window or a remote client: which thread each has open is theirs.
+    fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
+        match command {
+            Command::OpenThread { thread } => self.open_thread(client, thread),
+            Command::CloseThread => self.close_thread_for(client),
+            // A client can't quit the host.
+            Command::Shutdown => {}
+            command => self.command(command),
         }
     }
 
@@ -582,6 +614,8 @@ impl Service {
             Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
             Internal::Usage(file) => self.usage_read(file),
             Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
+            Internal::Access(message) => self.access_message(message),
+            Internal::PairedWithHost(result) => self.paired_with_host(result),
         }
     }
 
@@ -771,9 +805,7 @@ impl Service {
         self.forget_jobs_of(thread);
         self.drop_mcp_token(thread);
         self.threads.remove(&thread);
-        if self.open == Some(thread) {
-            self.open = None;
-        }
+        self.sink.forget(thread);
     }
 
     /// Reads a file for the reader: the one `target` means in a project.
@@ -1040,7 +1072,7 @@ impl Service {
     // ---- What the window is told
 
     fn emit(&self, event: Event) {
-        (self.sink)(event);
+        self.sink.emit(event);
     }
 
     fn emit_settings(&self) {

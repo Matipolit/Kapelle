@@ -34,12 +34,22 @@ use crate::instance;
 /// Set by `main` before QML makes the `Backend` singleton.
 pub static START: Mutex<Option<Start>> = Mutex::new(None);
 
+/// The data this Kapelle runs on (`--data`), for the windows it opens on other Kapelles.
+pub static DATA_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// What the window shows: this computer's service, or another Kapelle's.
+pub enum Backing {
+    Local(ServiceConfig),
+    /// Another Kapelle, reached as `name` with `identity`.
+    Remote { host: kapelle_core::config::RemoteHost, identity: kapelle_core::access::Identity, name: String },
+}
+
 pub struct Start {
-    pub service: ServiceConfig,
+    pub service: Backing,
     /// Where what is folded in the sidebar is kept.
     pub ui_file: PathBuf,
-    /// Hears from later Kapelles asking for the window.
-    pub instance: instance::Listener,
+    /// Hears from later Kapelles asking for the window; none for another Kapelle's.
+    pub instance: Option<instance::Listener>,
     /// Open the thread last active once the threads are known (`--shot`).
     pub open_newest: bool,
     /// Then open this file in the reader (`--open-file`).
@@ -515,6 +525,12 @@ pub struct Session {
     job_outputs: Value,
     /// The plan's usage for the meter (`UsageView`), `null` until the first reading.
     usage: Value,
+    /// Remote access as the service last said it (`RemoteAccessView`), for the settings.
+    remote_access: Value,
+    /// The other Kapelle this window shows; empty: this computer's.
+    remote_host: String,
+    /// Why this window isn't connected to it; empty while it is.
+    remote_state: String,
 }
 
 #[qobject(NoQmlElement, ConvertToCamelCase)]
@@ -583,6 +599,15 @@ impl Session {
     qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
     qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
     qproperty!("usage", Member = usage, Notify = usage_changed);
+    qproperty!("remoteAccess", Member = remote_access, Notify = remote_access_changed);
+    qproperty!("remoteHost", Member = remote_host, Notify = remote_host_changed);
+    qproperty!("remoteState", Member = remote_state, Notify = remote_host_changed);
+
+    #[qsignal]
+    fn remote_access_changed(&mut self);
+
+    #[qsignal]
+    fn remote_host_changed(&mut self);
 
     #[qsignal]
     fn thread_changed(&mut self);
@@ -1082,6 +1107,7 @@ impl Ui {
             session.folders = folders_shown(None, "", "", &[], "", false);
             session.pc_jobs = json!([]);
             session.job_outputs = json!({});
+            session.remote_access = json!({});
         }
         Ui {
             session,
@@ -1552,6 +1578,21 @@ impl Ui {
             }
             Event::JobOutput { .. } => {}
             Event::Notify { thread, kind, title, body } => self.notify(thread, kind, title, body),
+            Event::RemoteAccess { view } => {
+                let mut session = self.session.borrow_mut();
+                session.remote_access = serde_json::to_value(view).unwrap_or_default();
+                session.remote_access_changed();
+            }
+            Event::RemoteHost { name, connected, reason } => {
+                let mut session = self.session.borrow_mut();
+                session.remote_state = if connected {
+                    String::new()
+                } else {
+                    format!("Not connected to {name}: {}. Trying again…", reason.unwrap_or_default().trim_end_matches('.'))
+                };
+                session.remote_host = name;
+                session.remote_host_changed();
+            }
             Event::Secrets { thread, asks } => {
                 if asks.is_empty() {
                     self.secrets.borrow_mut().remove(&thread);
@@ -2562,11 +2603,24 @@ impl Default for Backend {
                 });
             })
         };
-        match service::spawn(start.service, sink) {
+        let started = match start.service {
+            Backing::Local(config) => service::spawn(config, sink),
+            Backing::Remote { host, identity, name } => {
+                {
+                    let mut session = ui.session.borrow_mut();
+                    session.remote_host = host.name.clone();
+                    session.remote_state = format!("Connecting to {}…", host.name);
+                }
+                kapelle_core::access::client::spawn(host, identity, name, sink)
+            }
+        };
+        match started {
             Ok(service) => *ui.commands.borrow_mut() = Some(service),
             Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),
         }
-        start.instance.serve(move |request| deliver(UiEvent::Instance(request)));
+        if let Some(instance) = start.instance {
+            instance.serve(move |request| deliver(UiEvent::Instance(request)));
+        }
         // Profiles follow Plasma's activity.
         *ui.activity.borrow_mut() = crate::activities::current();
         let weak = Rc::downgrade(&ui);
@@ -2764,6 +2818,55 @@ impl Backend {
     #[qslot]
     fn reconnect_machine(&self, name: String) {
         self.ui.send(Command::ReconnectMachine { name });
+    }
+
+    // -- Remote access
+
+    #[qslot]
+    fn set_remote_access(&self, enabled: bool, listen: String, relay: String) {
+        let given = |address: String| Some(address.trim().to_string()).filter(|address| !address.is_empty());
+        self.ui.send(Command::SetRemoteAccess { enabled, listen: given(listen), relay: given(relay) });
+    }
+
+    #[qslot]
+    fn pair_device(&self) {
+        self.ui.send(Command::PairDevice);
+    }
+
+    #[qslot]
+    fn cancel_pairing(&self) {
+        self.ui.send(Command::CancelPairing);
+    }
+
+    #[qslot]
+    fn remove_device(&self, key: String) {
+        self.ui.send(Command::RemoveDevice { key });
+    }
+
+    #[qslot]
+    fn pair_with_host(&self, link: String) {
+        self.ui.send(Command::PairWithHost { link });
+    }
+
+    #[qslot]
+    fn remove_remote_host(&self, name: String) {
+        self.ui.send(Command::RemoveRemoteHost { name });
+    }
+
+    /// Opens a window on the other Kapelle named `name`: this program again, as its client.
+    #[qslot]
+    fn open_remote_host(&self, name: String) {
+        let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
+        let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
+        let started = std::process::Command::new(program)
+            .args(["--data", &data, "--remote", &name])
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        match started {
+            // Waited for, so it leaves nothing behind when it closes.
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(err) => self.ui.set_problem(format!("Couldn't open a window on {name}: {err}")),
+        }
     }
 
     /// The machine named `name`, refused because another computer answered

@@ -62,6 +62,18 @@ Options:
                      without a window
   --in <profile>     With --add-project: put the project in the profile named
                      <profile> (in config.json) instead of the one shown
+  --remote <name>    A window on the other Kapelle named <name> (paired with
+                     --pair or in Settings → Remote access): its threads,
+                     run there
+  --pair <link>      Pair with another Kapelle by the pairing link it shows
+                     (Settings → Remote access → Pair a device), to open it
+                     with --remote
+  --name <name>      With --pair: what that Kapelle lists this one as
+                     (default: this computer's name)
+  --pair-device      Print a pairing link, and its QR code, good for one
+                     device for 10 minutes (remote access must be on)
+  --relay <address>  Run a relay for remote access at <address> (such as
+                     0.0.0.0:47101), until stopped; no data, no window
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
   --seed-pc <ssh command>
@@ -115,10 +127,18 @@ struct Args {
     note_hook: Option<(PathBuf, String)>,
     /// `--agy-hook`: what Antigravity runs before each tool call in a stand-in folder.
     agy_hook: bool,
+    /// `--remote <name>`: a window on that other Kapelle.
+    remote: Option<String>,
+    /// `--pair <link>`, with `--name`.
+    pair: Option<String>,
+    pair_name: Option<String>,
+    /// `--relay <address>`.
+    relay: Option<String>,
+    pair_device: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false, remote: None, pair: None, pair_name: None, relay: None, pair_device: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -183,12 +203,17 @@ fn parse_args() -> Result<Args, String> {
             // Internal: the hook Antigravity runs before each tool call in the stand-in of a
             // project on another machine.
             "--agy-hook" => args.agy_hook = true,
+            "--remote" => args.remote = Some(value(&arg)?),
+            "--pair" => args.pair = Some(value(&arg)?),
+            "--name" => args.pair_name = Some(value(&arg)?),
+            "--relay" => args.relay = Some(value(&arg)?),
+            "--pair-device" => args.pair_device = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             "--attach" => args.attach.push(value("--attach")?),
             // Main.qml opens the settings page, the machines over it, or the
             // import from T3 Code (for pictures).
-            "--settings" | "--machines" | "--import-t3" => {}
+            "--settings" | "--machines" | "--import-t3" | "--remote-access" => {}
             // Main.qml opens adding a project on the machine named (for pictures).
             "--add-on" => {
                 value("--add-on")?;
@@ -199,6 +224,9 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown option {other}")),
         }
+    }
+    if args.pair_name.is_some() && args.pair.is_none() {
+        return Err("--name goes with --pair".into());
     }
     if args.add_project_in.is_some() && args.add_project.is_none() {
         return Err("--in goes with --add-project".into());
@@ -238,6 +266,12 @@ fn main() {
         Some(remote_modes::serve_mode(&paths, &args.data))
     } else if args.remote_service {
         Some(remote_modes::service_mode(&paths))
+    } else if args.pair_device {
+        Some(remote_modes::pair_device_mode(&paths))
+    } else if let Some(address) = &args.relay {
+        Some(remote_modes::relay_mode(address))
+    } else if let Some(link) = &args.pair {
+        Some(remote_modes::pair_mode(&paths, link, args.pair_name.as_deref()))
     } else if let Some(file) = &args.decode {
         Some(remote_modes::decode_mode(file))
     } else if let Some(destination) = &args.check_machine {
@@ -264,6 +298,33 @@ fn main() {
     }
     if let Some(ssh_command) = &args.seed_pc {
         seed_pc(&paths, &args.data, ssh_command);
+    }
+    let _ = ui::DATA_NAME.set(args.data.clone());
+    if let Some(name) = &args.remote {
+        let config = Config::load(&paths.config_file);
+        let Some(host) = config.remote_hosts.iter().find(|host| &host.name == name).cloned() else {
+            let known: Vec<&str> = config.remote_hosts.iter().map(|host| host.name.as_str()).collect();
+            eprintln!("error: no other Kapelle is named {name}; pair with it first (--pair). Known: {}", if known.is_empty() { "none".to_string() } else { known.join(", ") });
+            std::process::exit(1);
+        };
+        let identity = match kapelle_core::access::Identity::load_or_make(&paths.data_dir.join("remote-access/key")) {
+            Ok(identity) => identity,
+            Err(err) => {
+                eprintln!("error: couldn't read this Kapelle's key: {err}");
+                std::process::exit(1);
+            }
+        };
+        let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        *ui::START.lock().unwrap() = Some(ui::Start {
+            ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
+            service: ui::Backing::Remote { host, identity, name: kapelle_core::service::host_name() },
+            instance: None,
+            open_newest: args.shot || args.open_newest,
+            open_file: args.open_file.clone(),
+            send: args.send.clone(),
+            attach: args.attach.clone(),
+        });
+        run_window();
     }
     let mut profile = None;
     let request = match &args.add_project {
@@ -352,14 +413,18 @@ fn main() {
     }
     *ui::START.lock().unwrap() = Some(ui::Start {
         ui_file,
-        service,
-        instance: listener,
+        service: ui::Backing::Local(service),
+        instance: Some(listener),
         open_newest: args.shot || args.open_newest,
         open_file: args.open_file,
         send: args.send,
         attach: args.attach,
     });
+    run_window();
+}
 
+/// Runs the window on what `ui::START` holds, until it closes; then exits.
+fn run_window() -> ! {
     // No Qt Quick Controls style is picked here or in the QML: the
     // platform's wins, which on Plasma is Breeze.
     let mut app = QApp::new();

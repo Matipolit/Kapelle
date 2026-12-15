@@ -164,6 +164,25 @@ pub enum Command {
         #[serde(default)]
         profile: Option<Id>,
     },
+    /// Whether this Kapelle takes clients (other Kapelles' windows, the Android app), and where:
+    /// `listen` for direct connections, `relay` to be reachable through. `Event::RemoteAccess`.
+    SetRemoteAccess {
+        enabled: bool,
+        #[serde(default)]
+        listen: Option<String>,
+        #[serde(default)]
+        relay: Option<String>,
+    },
+    /// A pairing link good for one device, for 10 minutes, shown in `Event::RemoteAccess`.
+    PairDevice,
+    /// The pairing link shown is good no more.
+    CancelPairing,
+    /// The device with `key` is let in no more; one connected is cut off.
+    RemoveDevice { key: String },
+    /// Pairs with the Kapelle whose pairing link is `link`, to open it from here.
+    PairWithHost { link: String },
+    /// Forgets the other Kapelle named `name`.
+    RemoveRemoteHost { name: String },
     Shutdown,
 }
 
@@ -323,6 +342,80 @@ pub enum Event {
     /// The secrets `thread`'s agent asks the user for and waits on, oldest first; empty when none.
     /// Sent when they change, and after `ThreadOpened`.
     Secrets { thread: Id, asks: Vec<SecretAsk> },
+    /// Remote access as it is now: sent at the start and when anything of it changes.
+    RemoteAccess { view: RemoteAccessView },
+    /// Only to a window showing another Kapelle: whether it is connected to it, and why not.
+    RemoteHost {
+        name: String,
+        connected: bool,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+}
+
+/// Remote access, as the settings show it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccessView {
+    pub enabled: bool,
+    pub listen: Option<String>,
+    pub relay: Option<String>,
+    /// This Kapelle's key, once it has one.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Why clients can't be taken as asked: the port can't be listened on, no key.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// Whether the relay has this Kapelle registered; `None`: no relay, or not tried yet.
+    #[serde(default)]
+    pub relay_up: Option<bool>,
+    /// Why it isn't.
+    #[serde(default)]
+    pub relay_reason: Option<String>,
+    #[serde(default)]
+    pub devices: Vec<DeviceView>,
+    /// The pairing link in force, with its QR code.
+    #[serde(default)]
+    pub pairing: Option<PairingView>,
+    /// Other Kapelles this one can open.
+    #[serde(default)]
+    pub hosts: Vec<RemoteHostView>,
+    /// A pairing with another Kapelle under way.
+    #[serde(default)]
+    pub pairing_with_host: bool,
+    /// How the last pairing with another Kapelle went: `None` while none was tried.
+    #[serde(default)]
+    pub paired_with_host: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub name: String,
+    pub key: String,
+    /// When it paired, unix seconds.
+    pub paired: i64,
+    /// How many connections it has open now.
+    pub connected: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingView {
+    pub link: String,
+    /// The link as a QR code: `data:image/png;base64,…`.
+    pub qr: String,
+    /// When it stops being good, unix seconds.
+    pub until: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostView {
+    pub name: String,
+    pub key: String,
+    pub direct: Vec<String>,
+    pub relay: Option<String>,
 }
 
 /// A secret an agent asks the user for: what it is, why it is needed, and a hint for the field.
