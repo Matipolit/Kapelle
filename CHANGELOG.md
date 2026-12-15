@@ -3,6 +3,16 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.3 — 2026-12-15
+
+- The Android app follows the phone's network: turning Wi-Fi off (or on)
+  dials the host again at once instead of reconnecting until the chat is
+  opened again. A host's direct addresses are tried together and the relay
+  half a second later, the first to answer kept, in the app and in a
+  window on another Kapelle alike, so a host's LAN addresses no longer
+  keep the relay waiting on mobile data. The thread view's "Can't reach"
+  banner is no longer hidden under the messages.
+
 ## 0.8.2 — 2026-12-15
 
 - Remote access: changing a setting no longer fails with "Address already
