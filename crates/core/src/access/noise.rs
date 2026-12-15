@@ -89,13 +89,17 @@ pub struct Receiver<R> {
     state: Arc<StatelessTransportState>,
     nonce: u64,
     r: R,
+    /// Bytes read that don't make a whole Noise message yet. Kept here, not in a read's own
+    /// variables, so that a `recv_bytes` given up halfway (another branch of a `select!` won)
+    /// loses nothing.
+    raw: Vec<u8>,
     /// Plaintext received and not yet handed out.
     buffer: Vec<u8>,
 }
 
 /// The two halves of the connection made by `handshake`.
 pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
-    (Receiver { state: state.clone(), nonce: 0, r, buffer: Vec::new() }, Sender { state, nonce: 0, w })
+    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new() }, Sender { state, nonce: 0, w })
 }
 
 impl<W: AsyncWrite + Unpin> Sender<W> {
@@ -130,8 +134,10 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
 
 impl<R: AsyncRead + Unpin> Receiver<R> {
     /// The next message's bytes, or `None` when the other side ended cleanly between messages.
+    /// Cancel-safe: each await is one `read`, and what it brought is kept in `self`.
     pub async fn recv_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut plain = vec![0u8; MAX_NOISE];
+        let mut read = vec![0u8; MAX_NOISE];
         loop {
             if self.buffer.len() >= 4 {
                 let len = u32::from_be_bytes(self.buffer[..4].try_into().expect("four bytes")) as usize;
@@ -144,15 +150,21 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
                     return Ok(Some(message));
                 }
             }
-            let Some(sealed) = read_noise(&mut self.r).await? else {
-                if self.buffer.is_empty() {
-                    return Ok(None);
+            if self.raw.len() >= 2 {
+                let len = u16::from_be_bytes([self.raw[0], self.raw[1]]) as usize;
+                if self.raw.len() >= 2 + len {
+                    let n = self.state.read_message(self.nonce, &self.raw[2..2 + len], &mut plain).map_err(broken)?;
+                    self.nonce += 1;
+                    self.raw.drain(..2 + len);
+                    self.buffer.extend_from_slice(&plain[..n]);
+                    continue;
                 }
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message"));
-            };
-            let len = self.state.read_message(self.nonce, &sealed, &mut plain).map_err(broken)?;
-            self.nonce += 1;
-            self.buffer.extend_from_slice(&plain[..len]);
+            }
+            match self.r.read(&mut read).await? {
+                0 if self.raw.is_empty() && self.buffer.is_empty() => return Ok(None),
+                0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message")),
+                n => self.raw.extend_from_slice(&read[..n]),
+            }
         }
     }
 
@@ -168,6 +180,8 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
     use tokio::io::duplex;
 
     async fn pair() -> ((Key, Arc<StatelessTransportState>), (Key, Arc<StatelessTransportState>), Identity, Identity, tokio::io::DuplexStream, tokio::io::DuplexStream) {
@@ -238,4 +252,40 @@ mod tests {
         let (mut receiver, _) = split(h_state, br, bw);
         assert!(receiver.recv_bytes().await.is_err());
     }
+    /// Another branch of a `select!` may win while a message is half read: what was read so far
+    /// must stay for the next call, or the stream falls out of step and the connection ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_given_up_halfway_loses_nothing() {
+        let ((_, c_state), (_, h_state), _, _, a, b) = pair().await;
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (_, mut sender) = split(c_state, ar, aw);
+        let big = "y".repeat(150_000);
+        let mut sealed = Vec::new();
+        {
+            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed };
+            tap.send_bytes(b"first").await.unwrap();
+            tap.send_bytes(big.as_bytes()).await.unwrap();
+        }
+        // The bytes trickle in, a few at a time, with time passing between.
+        let writer = tokio::spawn(async move {
+            for piece in sealed.chunks(997) {
+                sender.w.write_all(piece).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            sender
+        });
+        let (mut receiver, _) = split(h_state, br, bw);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            tokio::select! {
+                read = receiver.recv_bytes() => got.push(read.unwrap().unwrap()),
+                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+        }
+        assert_eq!(got[0], b"first");
+        assert_eq!(got[1], big.as_bytes());
+        writer.await.unwrap();
+    }
+
 }
