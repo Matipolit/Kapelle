@@ -1,10 +1,12 @@
 package org.kapelle.android.model
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -14,7 +16,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.kapelle.android.protocol.Commands
@@ -27,28 +28,7 @@ import org.kapelle.android.transport.RefusedException
 import org.kapelle.android.transport.TcpDialer
 import org.kapelle.android.transport.WrongKeyException
 import java.util.UUID
-
-/** Something waiting in the composer to go with the next message: an image or a file, as bytes. */
-data class Attachment(
-    val name: String,
-    /** Its size in bytes, as sent. */
-    val size: Long,
-    val image: org.kapelle.android.protocol.PastedImage? = null,
-    val file: org.kapelle.android.protocol.AttachedFile? = null,
-    val id: String = UUID.randomUUID().toString(),
-) {
-    /** How much it adds to the message: its base64. */
-    val weight get() = (image?.data ?: file?.data ?: "").length
-}
-
-/** The most base64 one message's attachments may come to, as the desktop's composer allows. */
-const val MAX_ATTACHED_DATA = 14 * 1024 * 1024
-
-/** Something to tell the user once: a problem, or a message handed back. */
-sealed interface Notice {
-    data class Problem(val message: String) : Notice
-    data class SendFailed(val thread: String, val text: String, val message: String) : Notice
-}
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The app's link to one host: connects (and reconnects with a backoff),
@@ -76,12 +56,10 @@ class HostSession(
      * Which run of the connection loop is the current one. A run that was let go (a pause, a
      * network change) may still be blocked dialling; when it wakes it changes nothing.
      */
-    private val generation = java.util.concurrent.atomic.AtomicInteger()
+    private val generation = AtomicInteger()
     @Volatile private var connection: Connection? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
-    private val _attachments = MutableStateFlow<Map<String, List<Attachment>>>(emptyMap())
-    /** By thread: what waits in its composer to go with the next message. */
-    val attachments: StateFlow<Map<String, List<Attachment>>> = _attachments.asStateFlow()
+    val attachments = Attachments()
     private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
 
     val running get() = job?.isActive == true
@@ -111,13 +89,8 @@ class HostSession(
 
     /** Ends the connection and stops trying. */
     fun stop() {
-        generation.incrementAndGet()
-        job?.cancel()
-        job = null
-        connection?.close()
-        connection = null
+        pause()
         outbox.close()
-        _state.update { it.copy(link = Link.Idle) }
     }
 
     /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
@@ -178,7 +151,7 @@ class HostSession(
                 if (current()) _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
                 return
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is CancellationException) throw e
                 if (!current()) return
                 val wait = backoff.next()
                 _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(it))) }
@@ -228,9 +201,7 @@ class HostSession(
             is Event.Problem -> _notices.tryEmit(Notice.Problem(event.message))
             is Event.SendFailed -> {
                 // What went with it comes back to the composer too.
-                val back = event.images.map { Attachment("Image", it.data.length * 3L / 4, image = it) } +
-                    event.files.map { Attachment(it.name, it.data.length * 3L / 4, file = it) }
-                if (back.isNotEmpty()) _attachments.update { it + (event.thread to (back + (it[event.thread] ?: emptyList()))) }
+                attachments.handBack(event.thread, event.images, event.files)
                 _notices.tryEmit(Notice.SendFailed(event.thread, event.text, event.message))
             }
             is Event.Notify -> onNotify(this, event)
@@ -280,14 +251,14 @@ class HostSession(
             _notices.tryEmit(Notice.Problem("Kapelle isn't ready yet."))
             return false
         }
-        val attached = _attachments.value[chat.thread] ?: emptyList()
+        val attached = attachments.of(chat.thread)
         val images = attached.mapNotNull { it.image }
         val files = attached.mapNotNull { it.file }
         if (!command(Commands.send(chat.thread, project, text, choice.model, choice.mode, images, files))) {
             _notices.tryEmit(Notice.Problem("Not connected to ${s.host.name}."))
             return false
         }
-        _attachments.update { it - chat.thread }
+        attachments.sent(chat.thread)
         return true
     }
 
@@ -299,18 +270,6 @@ class HostSession(
         _state.update { s -> s.chat?.takeIf { it.thread == thread }?.let { s.copy(chat = it.copy(picked = choice)) } ?: s }
         if (_state.value.thread(thread) != null) act(Commands.setThreadOptions(thread, choice.model, choice.mode))
     }
-
-    /** Adds `attachment` to what goes with `thread`'s next message; why not, when it doesn't fit. */
-    fun attach(thread: String, attachment: Attachment): String? {
-        val held = (_attachments.value[thread] ?: emptyList()).sumOf { it.weight }
-        if (held + attachment.weight > MAX_ATTACHED_DATA) {
-            return "${attachment.name} doesn't fit in this message: one message takes about 10 MB in all."
-        }
-        _attachments.update { it + (thread to ((it[thread] ?: emptyList()) + attachment)) }
-        return null
-    }
-
-    fun detach(thread: String, id: String) = _attachments.update { all -> all + (thread to (all[thread] ?: emptyList()).filter { it.id != id }) }
 
     private fun act(json: JsonObject) {
         if (!command(json)) _notices.tryEmit(Notice.Problem("Not connected to ${host.name}."))
@@ -325,15 +284,4 @@ class HostSession(
     fun unsettle(thread: String) = act(Commands.unsettle(thread))
     fun sendQueuedNow(thread: String, queued: String) = act(Commands.sendQueuedNow(thread, queued))
     fun removeQueued(thread: String, queued: String) = act(Commands.removeQueued(thread, queued))
-}
-
-/** 1 s, doubling, to 30 s. */
-class Backoff(private val first: Long = 1_000, private val most: Long = 30_000) {
-    private var next = first
-
-    fun next(): Long = next.also { next = minOf(most, next * 2) }
-
-    fun reset() {
-        next = first
-    }
 }
