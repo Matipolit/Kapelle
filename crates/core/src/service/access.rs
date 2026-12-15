@@ -51,6 +51,18 @@ impl Hub {
     }
 
     /// Hands `event` to everyone it is for.
+    /// A database call's result; a failure is told and logged, and `None`.
+    pub(crate) fn check<T>(&self, result: crate::store::StoreResult<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                log::error!("{err}");
+                self.emit(Event::Problem { message: format!("Kapelle couldn't save: {err}") });
+                None
+            }
+        }
+    }
+
     pub(crate) fn emit(&self, event: Event) {
         let scope = scope(&event);
         for (client, events) in &self.clients {

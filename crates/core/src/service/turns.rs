@@ -252,8 +252,7 @@ impl Service {
         let unmake_scratch = |service: &mut Service| {
             if made_scratch {
                 service.projects.retain(|known| known.id != project.id);
-                let deleted = service.store.delete_project(project.id);
-                service.check(deleted);
+                service.sink.check(service.store.delete_project(project.id));
             }
         };
         if project.scratch {
@@ -315,8 +314,7 @@ impl Service {
                 // As if it had never been sent.
                 self.threads.remove(&thread);
                 self.live.remove(&thread);
-                let undone = self.store.delete_thread(thread);
-                self.check(undone);
+                self.sink.check(self.store.delete_thread(thread));
                 // Only if empty: a folder that holds anything is never deleted.
                 if let Some(folder) = made_folder {
                     let _ = std::fs::remove_dir(folder);
@@ -383,8 +381,7 @@ impl Service {
     /// Makes the project kept for scratch chats, in memory and stored.
     fn make_scratch_project(&mut self, now: Ts) {
         let project = self.scratch_project(now);
-        let stored = self.store.put_project(&project);
-        self.check(stored);
+        self.sink.check(self.store.put_project(&project));
         self.projects.push(project);
     }
 
@@ -418,7 +415,7 @@ impl Service {
         };
         // The thread first: its items hang on it.
         let stored = self.store.put_thread(known).and_then(|()| self.store.append_item(&item));
-        if self.check(stored).is_none() {
+        if self.sink.check(stored).is_none() {
             if let Some(known) = self.threads.get_mut(&thread) {
                 known.held = held;
             }
@@ -448,8 +445,7 @@ impl Service {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
-                let undone = self.store.delete_item(item.id);
-                self.check(undone);
+                self.sink.check(self.store.delete_item(item.id));
                 if held {
                     self.change_thread(thread, |known| known.held = true);
                 }
@@ -470,8 +466,7 @@ impl Service {
         }
         if let Some(project) = self.projects.iter_mut().find(|known| known.id == project) {
             project.last_used_at = now;
-            let stored = self.store.put_project(project);
-            self.check(stored);
+            self.sink.check(self.store.put_project(project));
         }
         self.sidebar_dirty = true;
         Ok(())
@@ -611,7 +606,7 @@ impl Service {
         if !owed {
             return (text.to_string(), false);
         }
-        let items = self.check(self.store.items(thread)).unwrap_or_default();
+        let items = self.sink.check(self.store.items(thread)).unwrap_or_default();
         // A switch takes effect as the new agent is handed the thread: what the old one still
         // said after it was picked (it was mid-turn) is the old one's.
         let now = self.clock.now();
@@ -654,8 +649,7 @@ impl Service {
                             known.fork_session = false;
                         }
                     }
-                    let stored = self.store.put_thread(known);
-                    self.check(stored);
+                    self.sink.check(self.store.put_thread(known));
                     self.sidebar_dirty = true;
                 }
             }
@@ -718,7 +712,7 @@ impl Service {
                 if is_open {
                     self.sink.emit(Event::ItemChanged { item });
                 }
-                self.check(stored);
+                self.sink.check(stored);
             }
             AgentEvent::Tasks { tasks } => {
                 let had_subagents = session.tasks.iter().any(|task| task.kind == "subagent");
@@ -738,8 +732,7 @@ impl Service {
                     && known.context != context
                 {
                     known.context = context;
-                    let stored = self.store.put_thread(known);
-                    self.check(stored);
+                    self.sink.check(self.store.put_thread(known));
                     self.sidebar_dirty = true;
                 }
             }
@@ -782,7 +775,7 @@ impl Service {
         if is_open {
             self.sink.emit(Event::ItemAdded { item });
         }
-        self.check(stored);
+        self.sink.check(stored);
     }
 
     /// A turn is over: what was still open is closed, and how it ended is
@@ -813,8 +806,7 @@ impl Service {
         }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();
-            let stored = self.store.put_thread(known);
-            self.check(stored);
+            self.sink.check(self.store.put_thread(known));
         }
         self.sidebar_dirty = true;
         self.task_ended(thread, end);
@@ -912,7 +904,7 @@ impl Service {
         if is_open {
             self.sink.emit(Event::ItemChanged { item: answered });
         }
-        self.check(stored);
+        self.sink.check(stored);
         self.sidebar_dirty = true;
     }
 
@@ -967,8 +959,7 @@ impl Service {
     pub(super) fn append_note(&mut self, thread: Id, body: ItemBody) {
         let now = self.clock.now();
         let item = Item { id: Id::new(), thread, parent: None, created_at: now, updated_at: now, body };
-        let stored = self.store.append_item(&item);
-        self.check(stored);
+        self.sink.check(self.store.append_item(&item));
         if self.sink.is_open(thread) {
             self.emit(Event::ItemAdded { item });
         }
@@ -981,7 +972,7 @@ impl Service {
         self.flush();
         self.sink.view(client, Some(thread));
         self.thread_shown();
-        let mut items = self.check(self.store.items(thread)).unwrap_or_default();
+        let mut items = self.sink.check(self.store.items(thread)).unwrap_or_default();
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
             // What is still changing is newer in memory.
             for item in &mut items {
@@ -1000,8 +991,7 @@ impl Service {
         for item in &mut items {
             if behind.is_none_or(|session| !session.active.contains_key(&item.id)) && bring_to_rest(&mut item.body, false) {
                 item.updated_at = now;
-                let stored = self.store.update_item(item);
-                self.check(stored);
+                self.sink.check(self.store.update_item(item));
                 left_over = true;
             }
         }
@@ -1014,11 +1004,10 @@ impl Service {
                 updated_at: now,
                 body: ItemBody::notice("Kapelle ended while this was running."),
             };
-            let stored = self.store.append_item(&notice);
-            self.check(stored);
+            self.sink.check(self.store.append_item(&notice));
             items.push(notice);
         }
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         self.sink.emit_to(client, Event::ThreadOpened { thread, items, queue });
         self.emit_background(thread);
         self.emit_secrets(thread);

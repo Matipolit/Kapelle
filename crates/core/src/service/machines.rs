@@ -784,8 +784,7 @@ impl Service {
             let moved: Vec<usize> = (0..self.projects.len()).filter(|at| self.projects[*at].machine == before).collect();
             for at in moved {
                 self.projects[at].machine = answered;
-                let stored = self.store.put_project(&self.projects[at]);
-                self.check(stored);
+                self.sink.check(self.store.put_project(&self.projects[at]));
             }
             self.sidebar_dirty = true;
         }

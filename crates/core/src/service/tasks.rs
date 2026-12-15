@@ -121,8 +121,7 @@ impl Service {
             // As if it had never been asked for.
             self.threads.remove(&id);
             self.live.remove(&id);
-            let undone = self.store.delete_thread(id);
-            self.check(undone);
+            self.sink.check(self.store.delete_thread(id));
             return Err(message);
         }
         let known = &self.threads[&id];
