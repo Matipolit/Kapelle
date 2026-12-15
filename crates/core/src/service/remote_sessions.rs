@@ -15,8 +15,8 @@ use tokio::time::Instant;
 use super::Service;
 use super::machines::Asked;
 use crate::agent::antigravity::hook as agy_hook;
-use crate::agent::claude::wire::approval_summary;
-use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_kapelle_task_tool, remote};
+use crate::agent::approval_summary;
+use crate::agent::{AgentError, Answer, MachineSession, SessionCommand, is_kapelle_task_tool, machine as agent_machine};
 use crate::model::{ApprovalState, Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::machine::link::LinkHandle;
 use crate::machine::wire::{CallId, Outcome, Reply, Request};
@@ -106,7 +106,7 @@ impl Service {
         let link = match link {
             Ok(link) => link,
             Err(reason) => {
-                let prompt = remote::fallback_prompt(&machine, &dir, reason.trim_end_matches('.'));
+                let prompt = agent_machine::fallback_prompt(&machine, &dir, reason.trim_end_matches('.'));
                 return self.start_session(thread, Some(prompt), None).map(|()| true);
             }
         };
@@ -127,14 +127,14 @@ impl Service {
     /// `prompt` is said after Kapelle's own. Every start through `begin_session` gives one;
     /// without, it is the first paragraph alone. Antigravity's hook is Kapelle itself, the program
     /// the bridge runs; its adapter writes the hook into the folder, in agy's own format.
-    pub(super) fn remote_session(&self, project: &Project, prompt: Option<String>) -> Result<RemoteSession, AgentError> {
+    pub(super) fn remote_session(&self, project: &Project, prompt: Option<String>) -> Result<MachineSession, AgentError> {
         let stand_in = self.paths.stand_in(project.id);
         std::fs::create_dir_all(&stand_in).map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", stand_in.display())))?;
         let prompt = prompt.unwrap_or_else(|| {
             let machine = self.machine_name(project.machine);
-            remote::prompt(&machine, &project.path.to_string_lossy(), self.machine_status(&machine), &[])
+            agent_machine::prompt(&machine, &project.path.to_string_lossy(), self.machine_status(&machine), &[])
         });
-        Ok(remote::session(prompt, agy_hook::command(&self.bridge_program)))
+        Ok(agent_machine::session(prompt, agy_hook::command(&self.bridge_program)))
     }
 
     /// The machine answered, or not, what `thread`'s project's instructions are.
@@ -148,16 +148,16 @@ impl Service {
         let (machine, dir) = self.place_of(thread);
         let prompt = match outcome {
             Some(Outcome::Done(Reply::ProjectContext { files, status })) => {
-                let prompt = remote::prompt(&machine, &dir, Some(&status), &files);
+                let prompt = agent_machine::prompt(&machine, &dir, Some(&status), &files);
                 self.learned_status(&machine, status);
                 prompt
             }
-            Some(Outcome::Failed { message }) => remote::fallback_prompt(&machine, &dir, message.trim_end_matches('.')),
+            Some(Outcome::Failed { message }) => agent_machine::fallback_prompt(&machine, &dir, message.trim_end_matches('.')),
             Some(other) => {
                 log::warn!("{machine} answered with something else than was asked: {other:?}");
-                remote::fallback_prompt(&machine, &dir, "it answered with something else")
+                agent_machine::fallback_prompt(&machine, &dir, "it answered with something else")
             }
-            None => remote::fallback_prompt(&machine, &dir, NO_ANSWER),
+            None => agent_machine::fallback_prompt(&machine, &dir, NO_ANSWER),
         };
         self.start_waiting(thread, starting.then, prompt, starting.picked);
     }
@@ -176,7 +176,7 @@ impl Service {
             let Starting { link, call, then, picked, .. } = starting;
             link.cancel(call);
             let (machine, dir) = self.place_of(thread);
-            self.start_waiting(thread, then, remote::fallback_prompt(&machine, &dir, NO_ANSWER), picked);
+            self.start_waiting(thread, then, agent_machine::fallback_prompt(&machine, &dir, NO_ANSWER), picked);
         }
     }
 
@@ -222,7 +222,7 @@ impl Service {
         let attached = self.reads_attached(thread, tool, input);
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
         let unasked = is_kapelle_task_tool(tool)
-            || session.remote && (attached || !dir.is_empty() && remote::allowed_unasked(session.started_with.1, tool, input, &dir));
+            || session.remote && (attached || !dir.is_empty() && agent_machine::allowed_unasked(session.started_with.1, tool, input, &dir));
         if !unasked {
             return false;
         }
@@ -239,7 +239,7 @@ impl Service {
             let _ = reply.send(Err("This session has ended in Kapelle.".into()));
             return;
         };
-        let tool = format!("{}{name}", remote::TOOL_PREFIX);
+        let tool = format!("{}{name}", agent_machine::TOOL_PREFIX);
         let (_, dir) = self.place_of(thread);
         // The agent and mode its process was started with; the thread's before it has one.
         let session = self.live.get(&thread).and_then(|live| live.session.as_ref());
@@ -257,7 +257,7 @@ impl Service {
         let unasked = asks_itself
             || mode == PermissionMode::FullAccess
             || self.reads_attached(thread, &tool, &input)
-            || !dir.is_empty() && remote::allowed_unasked(mode, &tool, &input, &dir);
+            || !dir.is_empty() && agent_machine::allowed_unasked(mode, &tool, &input, &dir);
         if unasked {
             let _ = reply.send(Ok(()));
             return;

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::agent::remote::{self, Change, TOOL_PREFIX};
-use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome, is_task_tool};
+use crate::agent::machine::{self, Change, TOOL_PREFIX};
+use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, TurnOutcome, approval_summary, cut, is_task_tool};
 use crate::mcp::is_pc_tool;
 use crate::model::{
     ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, Question, QuestionOption, RequestState, SlashCommand, ToolKind,
@@ -547,33 +547,6 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// What an approval says the tool wants to do: all of it, since it is what
-/// the user says yes or no to. A command in full; for anything else what
-/// it is called with.
-pub(crate) fn approval_summary(name: &str, input: &Value) -> String {
-    let all = match (name.strip_prefix(TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
-        ("Bash", Some(command)) => command.to_string(),
-        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
-    };
-    cut(all, MAX_APPROVAL_BYTES)
-}
-
-/// An approval shows this much of what it is about.
-const MAX_APPROVAL_BYTES: usize = 8 * 1024;
-
-/// Keeps at most `max` bytes of a text, and says so.
-pub(crate) fn cut(mut text: String, max: usize) -> String {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str("\n… (truncated)");
-    }
-    text
-}
-
 /// Lines added and removed, from what Claude Code says of a file change:
 /// its patch, or for a new file the lines written.
 fn changed_lines(result: &Value) -> Option<(u32, u32)> {
@@ -629,7 +602,7 @@ pub fn describe_tool(name: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().unwrap_or("");
     let ours = name.strip_prefix(TOOL_PREFIX);
     if let Some(tool) = ours.filter(|tool| is_pc_tool(tool)) {
-        return remote::row(tool, input);
+        return machine::row(tool, input);
     }
     let (kind, title) = match ours.unwrap_or(name) {
         "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),

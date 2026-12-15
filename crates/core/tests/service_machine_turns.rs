@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Harness, has_pair, read_log, send, session_argvs, session_cwds, session_envs, stdin_lines, user_texts};
-use kapelle_core::agent::TASKS_PROMPT;
+use kapelle_core::agent::prompt::TASKS_PROMPT;
 use kapelle_core::agent::antigravity::hook;
-use kapelle_core::agent::claude::KAPELLE_PROMPT;
+use kapelle_core::agent::prompt::KAPELLE_PROMPT;
 use kapelle_core::model::{Id, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
 use machine_common::{Gate, MACHINE, Pc, Swap};

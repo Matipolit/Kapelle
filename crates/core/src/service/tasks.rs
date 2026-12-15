@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
-use crate::model::{BackgroundTask, Id, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
+use crate::model::{BackgroundTask, Id, ItemBody, ModelChoice, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
     /// The tools `thread`'s session is offered: the nine if its project is on another machine,
@@ -48,14 +48,14 @@ impl Service {
     /// work in its project with its models and their efforts.
     fn agents(&self, thread: Id) -> Result<String, String> {
         let known = self.threads.get(&thread).ok_or("This thread is gone.")?;
-        let project = self.projects.iter().find(|project| project.id == known.project).ok_or("This thread's project is gone.")?;
+        self.projects.iter().find(|project| project.id == known.project).ok_or("This thread's project is gone.")?;
         let model = &known.model;
         let mut text = format!("You are {} ({}), model {}", model.provider, self.agent_name(&model.provider), model.model);
         if let Some(effort) = model.options.get("effort") {
             text.push_str(&format!(", effort {effort}"));
         }
         text.push_str(".\n\nThe agents a task can be given to, with their models and efforts:");
-        for info in self.providers.iter().filter(|info| self.usable(info, project).is_ok()) {
+        for info in self.providers.iter().filter(|info| info.available) {
             text.push_str(&format!("\n- {} ({}): ", info.id, info.name));
             if info.models.is_empty() {
                 text.push_str("its models aren't known yet");
@@ -101,7 +101,9 @@ impl Service {
             .iter()
             .find(|info| info.id == agent)
             .ok_or_else(|| format!("Kapelle has no agent called `{agent}`. Call agents to see which there are."))?;
-        self.usable(info, &project)?;
+        if !info.available {
+            return Err(info.problem.clone());
+        }
         let model = self.task_model(info, &own, text("model"), text("effort"))?;
         let now = self.clock.now();
         let id = Id::new();
@@ -618,16 +620,6 @@ impl Service {
         }
     }
 
-    /// Whether the agent `provider` can work in `project`, and why not when it can't.
-    pub(super) fn usable(&self, provider: &ProviderInfo, project: &Project) -> Result<(), String> {
-        if !provider.available {
-            return Err(provider.problem.clone());
-        }
-        if project.is_remote(self.store.machine()) && self.adapter(&provider.id).is_some_and(|adapter| !adapter.works_on_other_machines()) {
-            return Err(format!("{} doesn't work in projects on another machine.", provider.name));
-        }
-        Ok(())
-    }
 }
 
 /// The longest a `task_wait` waits, in seconds, and how long it waits when it isn't told.

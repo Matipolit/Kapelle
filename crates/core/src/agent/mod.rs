@@ -18,7 +18,8 @@ use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCo
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
-pub mod remote;
+pub mod prompt;
+pub mod machine;
 pub mod rpc;
 
 /// What a session is started with.
@@ -39,7 +40,7 @@ pub struct SessionSpec {
     pub new_session: Id,
     /// The project is on another machine: `cwd` is a stand-in, and the
     /// tools are Kapelle's, run there.
-    pub remote: Option<RemoteSession>,
+    pub remote: Option<MachineSession>,
     /// The plan's usage, when Kapelle keeps it: how the agent is told of it.
     pub usage: Option<UsageForAgents>,
     /// The `kapelle` MCP server, for a session offered any of its tools.
@@ -78,22 +79,15 @@ impl Bridge {
 /// Whether `name`, as an agent reports a tool (`mcp__kapelle__agents`, or the bare name), is one of
 /// the `kapelle` server's task tools, or its `request_secret`.
 pub fn is_task_tool(name: &str) -> bool {
-    crate::mcp::is_task_tool(name.strip_prefix(remote::TOOL_PREFIX).unwrap_or(name))
+    crate::mcp::is_task_tool(name.strip_prefix(machine::TOOL_PREFIX).unwrap_or(name))
 }
 
 /// Whether `name` is one of the `kapelle` server's task tools, or its `request_secret`, as Claude
 /// reports them, by their full name (`mcp__kapelle__agents`): a bare `agents` may be another
 /// server's.
 pub fn is_kapelle_task_tool(name: &str) -> bool {
-    name.strip_prefix(remote::TOOL_PREFIX).is_some_and(crate::mcp::is_task_tool)
+    name.strip_prefix(machine::TOOL_PREFIX).is_some_and(crate::mcp::is_task_tool)
 }
-
-/// Said to a session offered the task tools, after Kapelle's prompt.
-pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \
-with them you can hand a task to another agent (Claude, Codex or Antigravity, any of their models), which works on its own in this folder \
-in a thread the user can see. Use them when the user asks for another agent or model, or for work that can run beside yours. \
-When you need a password or a token, call the `kapelle` tool `request_secret` instead of asking the user to paste it into the chat: \
-the user gives it to Kapelle, which tells you the path of a private file that holds it.";
 
 /// How an agent learns of the plan's usage: a hook that tells it when a limit is near (Claude's),
 /// and the file it can read when asked.
@@ -105,20 +99,9 @@ pub struct UsageForAgents {
     pub file: PathBuf,
 }
 
-/// Said to an agent on this computer after Kapelle's prompt: where the usage is. `told`: the agent
-/// has the hook, so it hears when a limit is near.
-pub fn usage_line(file: &Path, told: bool) -> String {
-    let line = format!(
-        "Your Claude plan's usage (the 5-hour and weekly limits) is kept in `{}`, as Anthropic's usage endpoint answered it; \
-read it if the user asks about usage or limits.",
-        file.display()
-    );
-    if told { format!("{line} There is no need to check it otherwise: Kapelle tells you when a limit is near.") } else { line }
-}
-
 /// How a session of a project on another machine is started: see `remote`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RemoteSession {
+pub struct MachineSession {
     /// The agent's own tools it keeps, comma-separated: those that don't
     /// touch files or run commands.
     pub tools: String,
@@ -267,11 +250,6 @@ pub trait Adapter: Send + Sync {
     /// What people call it: `Claude`.
     fn name(&self) -> &'static str;
     fn permission_modes(&self) -> Vec<PermissionMode>;
-    /// Whether it can work in a project on another machine, with Kapelle's tools in place of its
-    /// own (`SessionSpec::remote`).
-    fn works_on_other_machines(&self) -> bool {
-        true
-    }
     /// Whether it asks the user about its `kapelle` tool calls itself, in its permission mode. One
     /// that doesn't is asked about by Kapelle, which holds each call until the user answers.
     fn asks_about_tools(&self) -> bool {
@@ -298,6 +276,33 @@ pub trait Adapter: Send + Sync {
     fn fetch_limits(&self) -> Option<Reply<Vec<crate::usage::Limit>>> {
         None
     }
+}
+
+/// What an approval says the tool wants to do: all of it, since it is what
+/// the user says yes or no to. A command in full; for anything else what
+/// it is called with.
+pub(crate) fn approval_summary(name: &str, input: &Value) -> String {
+    let all = match (name.strip_prefix(machine::TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
+        ("Bash", Some(command)) => command.to_string(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
+    cut(all, MAX_APPROVAL_BYTES)
+}
+
+/// An approval shows this much of what it is about.
+const MAX_APPROVAL_BYTES: usize = 8 * 1024;
+
+/// Keeps at most `max` bytes of a text, and says so.
+pub(crate) fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n… (truncated)");
+    }
+    text
 }
 
 #[cfg(test)]

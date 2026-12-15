@@ -143,12 +143,6 @@ impl Adapter for AntigravityAdapter {
         vec![PermissionMode::FullAccess, PermissionMode::AcceptEdits, PermissionMode::Ask]
     }
 
-    /// In the stand-in, with a hook that denies its own tools (`hook`) and the `kapelle` ones in
-    /// their place.
-    fn works_on_other_machines(&self) -> bool {
-        true
-    }
-
     /// agy cuts a longer message's end off, the user's question after a handed history with it.
     fn message_bytes(&self) -> Option<usize> {
         Some(MESSAGE_BYTES)
@@ -283,10 +277,10 @@ fn said(err: RpcError) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::RemoteSession;
+    use crate::agent::MachineSession;
     use crate::model::Id;
 
-    fn spec(cwd: &std::path::Path, remote: Option<RemoteSession>) -> SessionSpec {
+    fn spec(cwd: &std::path::Path, remote: Option<MachineSession>) -> SessionSpec {
         SessionSpec {
             cwd: cwd.to_path_buf(),
             model: String::new(),
@@ -309,7 +303,7 @@ mod tests {
         let adapter = AntigravityAdapter::new("/nonexistent/agy".into()).scratch(dir.path().join("scratch"));
         let stand_in = dir.path().join("stand-in");
         std::fs::create_dir(&stand_in).unwrap();
-        let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let remote = MachineSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         // Written before agy is looked for: here it isn't there.
         let Err(err) = adapter.start(spec(&stand_in, Some(remote)), events.clone()) else { panic!("agy started") };
@@ -330,7 +324,7 @@ mod tests {
         let adapter = AntigravityAdapter::new("/nonexistent/agy".into()).scratch(dir.path().join("scratch"));
         // `.agents` is a file: no hooks can be written under it.
         std::fs::write(dir.path().join(".agents"), "").unwrap();
-        let remote = RemoteSession { tools: String::new(), prompt: String::new(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let remote = MachineSession { tools: String::new(), prompt: String::new(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let Err(err) = adapter.start(spec(dir.path(), Some(remote)), events) else { panic!("agy started") };
         assert!(err.0.starts_with(&format!("Kapelle couldn't write {}:", dir.path().join(".agents/hooks.json").display())), "{err}");

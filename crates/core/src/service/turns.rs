@@ -263,10 +263,6 @@ impl Service {
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, format!("The project's folder is missing: {}", project.path.display()));
         }
-        if project.is_remote(self.store.machine()) && self.adapter(&model.provider).is_some_and(|adapter| !adapter.works_on_other_machines()) {
-            let name = self.agent_name(&model.provider);
-            return refuse(self, format!("{name} doesn't work in projects on another machine; pick another agent for this thread."));
-        }
         let is_new = !self.threads.contains_key(&thread);
         if is_new {
             // Named by what was written, before the images and files it
