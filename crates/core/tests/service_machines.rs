@@ -2,7 +2,7 @@
 //! added on them once the PC has found their folder, and the machine's id learned and kept.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -17,10 +17,11 @@ use kapelle_core::config::MachineConfig;
 use kapelle_core::files::MAX_FILE_BYTES;
 use kapelle_core::model::{Id, ItemBody, Project};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView};
-use kapelle_core::remote::link::Dial;
-use kapelle_core::service::{Clock, Dialer};
+use kapelle_core::machine::link::Dial;
+use kapelle_core::clock::Clock;
+use kapelle_core::service::Dialer;
 use kapelle_core::view::UNKNOWN_MACHINE_PROBLEM;
-use remote_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Newer, Pc, Swap, UNREACHABLE};
+use machine_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Newer, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 
 /// Reaches each machine by its ssh destination, counting how often a machine's way was asked for.
@@ -669,7 +670,7 @@ fn a_new_ssh_destination_is_dialed_and_calls_wait_across() {
     let (_, mut agent) = working(&h, &folder);
     agent.call(2, "Bash", json!({ "command": WAIT_FOR_GO, "description": "wait" }));
     common::eventually("the command runs on the PC", || {
-        kapelle_core::remote::server::store::JobStore::open(&pc.paths.remote_database()).is_ok_and(|store| !store.running().is_empty())
+        kapelle_core::machine::server::store::JobStore::open(&pc.paths.remote_database()).is_ok_and(|store| !store.running().is_empty())
     });
     h.send(Command::EditMachine { name: "PC".into(), new_name: "PC".into(), ssh: "pc2".into(), data: None });
     common::eventually("the new way is dialed", || ways.cut("pc2").dials() == 1);

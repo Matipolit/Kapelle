@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
 use crate::agent::{Adapter, AgentError, AgentEvent};
+use crate::clock::Clock;
 use crate::config::{Config, Paths};
 use crate::model::{
     BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
@@ -29,8 +30,8 @@ use crate::files;
 use crate::mcp;
 use crate::profiles::Profile;
 use crate::protocol::{Command, Event, FileBody, ImageBody, NotifyKind, SettingsView, ThreadView};
-use crate::remote::link::LinkEvent;
-use crate::remote::wire::{CallId, Outcome};
+use crate::machine::link::LinkEvent;
+use crate::machine::wire::{CallId, Outcome};
 use crate::store::{Store, StoreResult};
 use crate::t3;
 use crate::view::UNKNOWN_MACHINE_PROBLEM;
@@ -57,19 +58,6 @@ pub use machines::{Dialer, ssh_dialer};
 pub use remote_jobs::agent_note;
 pub use access::host_name;
 use turns::Live;
-
-/// What time it is, so that tests can say.
-pub trait Clock: Send + Sync {
-    fn now(&self) -> Ts;
-}
-
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Ts {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as Ts)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timings {
@@ -190,7 +178,7 @@ fn program_there(program: &str) -> bool {
     if program.contains('/') {
         std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     } else {
-        crate::remote::on_path(program)
+        crate::machine::on_path(program)
     }
 }
 

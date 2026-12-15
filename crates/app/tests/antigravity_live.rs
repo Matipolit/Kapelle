@@ -24,7 +24,8 @@ use kapelle_core::agent::antigravity::AntigravityAdapter;
 use kapelle_core::config::Paths;
 use kapelle_core::model::{ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::service::{self, Handle, ServiceConfig, SystemClock, Timings};
+use kapelle_core::clock::SystemClock;
+use kapelle_core::service::{self, Handle, ServiceConfig, Timings};
 use serde_json::json;
 
 /// How long the real thing may take for one step.

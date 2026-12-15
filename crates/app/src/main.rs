@@ -16,7 +16,8 @@ use kapelle_core::agent::antigravity::AntigravityAdapter;
 use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::config::{Config, MachineConfig, Paths};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::service::{Clock, ServiceConfig, SystemClock, Timings};
+use kapelle_core::clock::{Clock, SystemClock};
+use kapelle_core::service::{ServiceConfig, Timings};
 use kapelle_core::store::Store;
 use qtbridge::QApp;
 

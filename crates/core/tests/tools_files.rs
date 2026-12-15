@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kapelle_core::model::Id;
-use kapelle_core::remote::wire::{Block, ToolOutput};
-use kapelle_core::tools::{ReadRecords, ToolContext, resolve, run_file_tool};
+use kapelle_core::machine::wire::{Block, ToolOutput};
+use kapelle_core::machine::tools::{ReadRecords, ToolContext, resolve, run_file_tool};
 use serde_json::{Value, json};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/claude-2.1.332");

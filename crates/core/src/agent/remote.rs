@@ -10,8 +10,8 @@ use serde_json::Value;
 use super::claude::KAPELLE_PROMPT;
 use super::{RemoteSession, TASKS_PROMPT};
 use crate::model::{PermissionMode, ToolKind};
-use crate::remote::wire::{InstructionFile, MachineStatus};
-use crate::tools::resolve;
+use crate::machine::wire::{InstructionFile, MachineStatus};
+use crate::machine::tools::resolve;
 
 /// Claude Code's own tools such a session keeps: none that reads or writes
 /// files or runs commands, as theirs would on this computer; nor plan mode,
@@ -191,7 +191,7 @@ pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
 /// What a finished call of one of the tools of another machine shows as: as [`row`] says, but a
 /// Screenshot that kept its picture there shows as a read of that file, which opens it.
 pub fn finished_row(tool: &str, input: &Value, output: &str) -> (ToolKind, String) {
-    match (tool, crate::tools::screenshot::kept_shot(output)) {
+    match (tool, crate::machine::tools::screenshot::kept_shot(output)) {
         ("Screenshot", Some(path)) => (ToolKind::FileRead, path),
         _ => row(tool, input),
     }

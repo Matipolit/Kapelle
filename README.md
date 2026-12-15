@@ -405,11 +405,11 @@ After Claude Code updates:
 ```sh
 tools/check-claude.sh                                                # its flags and model list; free
 KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live:: -- --ignored   # a real turn on Haiku; about a cent
-KAPELLE_LIVE=1 cargo test -p kapelle --test integration remote_live:: -- --ignored # a project on a "PC" (this computer); a few cents
+KAPELLE_LIVE=1 cargo test -p kapelle --test integration machine_live:: -- --ignored # a project on a "PC" (this computer); a few cents
 tools/probe_claude.py                                                # the behaviours behind the recorded fixtures; a few cents
 ```
 
-Against a real PC, `remote_live` takes `KAPELLE_LIVE_SSH=<ssh destination>`;
+Against a real PC, `machine_live` takes `KAPELLE_LIVE_SSH=<ssh destination>`;
 NOTES.md ("The tools against the real PC") has the development build and
 the ssh wrapper it uses there.
 

@@ -9,7 +9,7 @@
 //! begins with its file's).
 
 mod common;
-mod remote_common;
+mod machine_common;
 
 mod adapter;
 
@@ -17,12 +17,12 @@ mod codex_adapter;
 mod codex_server;
 mod live;
 mod live_antigravity;
-mod remote_jobs;
-mod remote_link;
-mod remote_relay;
-mod remote_screen;
-mod remote_service;
-mod remote_tools;
+mod machine_jobs;
+mod machine_link;
+mod machine_serve;
+mod machine_screen;
+mod machine_service;
+mod machine_tools;
 mod service_access;
 mod service_attached;
 mod service_codex;
@@ -37,8 +37,8 @@ mod service_notify;
 mod service_pasted;
 mod service_profiles;
 mod service_queue;
-mod service_remote_jobs;
-mod service_remote_turns;
+mod service_machine_jobs;
+mod service_machine_turns;
 mod service_requests;
 mod service_scratch;
 mod service_secrets;

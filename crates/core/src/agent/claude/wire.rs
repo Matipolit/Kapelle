@@ -378,7 +378,7 @@ impl Translator {
             let failed = block["is_error"].as_bool() == Some(true);
             let output = result_text(&block["content"]);
             // A Screenshot that kept its picture opens it.
-            let (tool, title) = match (self.shots.remove(call), crate::tools::screenshot::kept_shot(&output)) {
+            let (tool, title) = match (self.shots.remove(call), crate::machine::tools::screenshot::kept_shot(&output)) {
                 (true, Some(path)) => (ToolKind::FileRead, path),
                 _ => (tool, title),
             };

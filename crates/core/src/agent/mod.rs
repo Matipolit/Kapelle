@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::shell::quoted;
 use crate::model::{Id, ItemBody, ModelInfo, PastedImage, PermissionMode, SlashCommand};
 
 pub mod antigravity;
@@ -68,9 +69,8 @@ impl Bridge {
     /// The shell command of the session's hook that takes the notes waiting for its agent:
     /// `program --note-hook <socket> <token>`, each quoted for the shell.
     pub fn note_hook(&self) -> String {
-        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
         let (socket, token) = (self.args.get(1).map_or("", String::as_str), self.args.get(2).map_or("", String::as_str));
-        format!("{} --note-hook {} {}", quote(&self.program.to_string_lossy()), quote(socket), quote(token))
+        format!("{} --note-hook {} {}", quoted(&self.program.to_string_lossy()), quoted(socket), quoted(token))
     }
 }
 

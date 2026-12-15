@@ -14,7 +14,7 @@ use super::machines::Asked;
 use crate::agent::remote::TOOL_PREFIX;
 use crate::attached;
 use crate::model::Id;
-use crate::remote::wire::{Outcome, Reply, Request};
+use crate::machine::wire::{Outcome, Reply, Request};
 
 /// Where each attached file of a message is for the agent, by its path here; or why it isn't.
 pub(super) type Placed = HashMap<PathBuf, Result<String, String>>;

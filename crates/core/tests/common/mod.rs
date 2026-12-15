@@ -192,7 +192,8 @@ use kapelle_core::agent::Adapter;
 use kapelle_core::config::Paths;
 use kapelle_core::model::{Id, ModelChoice, PastedImage, PermissionMode, Project, Thread, Ts};
 use kapelle_core::protocol::{Command, Event, ThreadView};
-use kapelle_core::service::{self, Clock, Dialer, Handle, ServiceConfig, Timings};
+use kapelle_core::clock::Clock;
+use kapelle_core::service::{self, Dialer, Handle, ServiceConfig, Timings};
 
 /// The system's clock, moved by however much a test says.
 #[derive(Default)]
@@ -208,7 +209,7 @@ impl OffsetClock {
 
 impl Clock for OffsetClock {
     fn now(&self) -> Ts {
-        service::SystemClock.now() + self.offset.load(Ordering::SeqCst)
+        kapelle_core::clock::SystemClock.now() + self.offset.load(Ordering::SeqCst)
     }
 }
 
@@ -357,7 +358,7 @@ impl Harness {
         if let Some(response) = usage {
             // Signed in, with a reading fetched just now.
             std::fs::write(dir.path().join("credentials.json"), r#"{"claudeAiOauth": {"accessToken": "t"}}"#).unwrap();
-            let fetched_at = service::SystemClock.now() / 1000;
+            let fetched_at = kapelle_core::clock::SystemClock.now() / 1000;
             let file = kapelle_core::usage::UsageFile { version: 1, fetched_at: Some(fetched_at), response: Some(response), error: None, retry_after: None };
             file.write(&dir.path().join("shared/usage.json")).unwrap();
         }

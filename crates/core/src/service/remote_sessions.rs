@@ -18,8 +18,8 @@ use crate::agent::antigravity::hook as agy_hook;
 use crate::agent::claude::wire::approval_summary;
 use crate::agent::{AgentError, Answer, RemoteSession, SessionCommand, is_kapelle_task_tool, remote};
 use crate::model::{ApprovalState, Id, ItemBody, ModelChoice, PermissionMode, Project};
-use crate::remote::link::LinkHandle;
-use crate::remote::wire::{CallId, Outcome, Reply, Request};
+use crate::machine::link::LinkHandle;
+use crate::machine::wire::{CallId, Outcome, Reply, Request};
 
 /// What a thread's session waits for before it starts.
 pub(super) struct Starting {
