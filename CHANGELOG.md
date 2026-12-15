@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.6 — 2026-12-15
+
+- The relay can have a password (`kapelle-relay --password-file`): only
+  hosts that know it are registered, so nobody else uses the relay. It
+  goes under Relay password in Settings → Remote access; phones and other
+  clients need none. The relay's unit now runs it with one.
+
 ## 0.8.5 — 2026-12-15
 
 - A photo attached in the Android app goes the right way up; it went
