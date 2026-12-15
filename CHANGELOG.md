@@ -3,6 +3,12 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.2 — 2026-12-15
+
+- Remote access: changing a setting no longer fails with "Address already
+  in use" and leaves the relay untried; only the part that changed starts
+  again.
+
 ## 0.8.1 — 2026-12-15
 
 - The relay is a program of its own, `kapelle-relay`, which needs no Qt:
