@@ -14,41 +14,111 @@ pub struct Backend {
 }
 
 
-#[qobject(Singleton, ConvertToCamelCase)]
-impl Backend {
+/// The `Backend` singleton's QObject: its properties, the slots that only send the service a
+/// command (`commands`, one line each: the slot's arguments, and the command they make; a `?` that
+/// finds nothing, such as an id that isn't one, sends nothing), and the slots written out.
+/// `$ui` names the window's state in a command's line.
+macro_rules! backend {
+    (
+        commands { $( $(#[$doc:meta])* fn $slot:ident($ui:ident $(, $arg:ident: $ty:ident)*) => $command:ident $({ $($fields:tt)* })?; )* }
+        $($slots:tt)*
+    ) => {
+        #[qobject(Singleton, ConvertToCamelCase)]
+        impl Backend {
+            $(
+                $(#[$doc])*
+                #[qslot]
+                #[allow(unused_variables)]
+                fn $slot(&self $(, $arg: $ty)*) {
+                    let $ui = &*self.ui;
+                    let command = (move || Some(Command::$command $({ $($fields)* })?))();
+                    if let Some(command) = command {
+                        self.ui.send(command);
+                    }
+                }
+            )*
+
+            $($slots)*
+        }
+    };
+}
+
+/// An address given in the settings; empty: none.
+fn given(address: String) -> Option<String> {
+    Some(address.trim().to_string()).filter(|address| !address.is_empty())
+}
+
+backend! {
+    commands {
+        // -- Projects
+        fn add_project(ui, url: String) => AddProject { path: path_from_url(&url), profile: ui.shown_profile(), machine: None };
+        fn rename_project(ui, project: String, title: String) => RenameProject { project: id(&project)?, title };
+        /// `color`: 0 to 7.
+        fn set_project_color(ui, project: String, color: i32) => SetProjectColor { project: id(&project)?, color: u8::try_from(color).ok()? };
+        fn remove_project(ui, project: String) => RemoveProject { project: id(&project)? };
+        fn move_project(ui, project: String, profile: String) => MoveProject { project: id(&project)?, profile: id(&profile)? };
+        /// A scratch chat to another profile.
+        fn move_thread(ui, thread: String, profile: String) => MoveThread { thread: id(&thread)?, profile: id(&profile)? };
+        fn add_profile(ui, name: String) => AddProfile { name };
+        fn rename_profile(ui, profile: String, name: String) => RenameProfile { profile: id(&profile)?, name };
+        fn remove_profile(ui, profile: String) => RemoveProfile { profile: id(&profile)? };
+        /// `activity`: an activity's id; empty for none.
+        fn set_profile_activity(ui, profile: String, activity: String) => SetProfileActivity { profile: id(&profile)?, activity: Some(activity).filter(|activity| !activity.is_empty()) };
+        // -- Other machines: each change is the service's, which says what is
+        // wrong with it (`problem`) or tells the machines again.
+        /// `data`: the data used there; empty for `default`.
+        fn add_machine(ui, name: String, ssh: String, data: String) => AddMachine { name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) };
+        /// The machine named `name` named `new_name`, reached by `ssh`, using
+        /// `data` there (empty: `default`).
+        fn edit_machine(ui, name: String, new_name: String, ssh: String, data: String) => EditMachine { name, new_name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) };
+        fn remove_machine(ui, name: String) => RemoveMachine { name };
+        fn reconnect_machine(ui, name: String) => ReconnectMachine { name };
+        // -- Remote access
+        fn set_remote_access(ui, enabled: bool, listen: String, relay: String) => SetRemoteAccess { enabled, listen: given(listen), relay: given(relay) };
+        /// The password shown the relay; empty: none.
+        fn set_relay_password(ui, password: String) => SetRelayPassword { password: Some(Secret(password)).filter(|password| !password.expose().is_empty()) };
+        fn pair_device(ui) => PairDevice;
+        fn cancel_pairing(ui) => CancelPairing;
+        fn remove_device(ui, key: String) => RemoveDevice { key };
+        fn pair_with_host(ui, link: String) => PairWithHost { link };
+        fn remove_remote_host(ui, name: String) => RemoveRemoteHost { name };
+        /// The machine named `name`, refused because another computer answered
+        /// there, is that computer from now on, with its projects.
+        fn accept_machine(ui, name: String) => AcceptMachine { name };
+        /// The folder `path` on the machine named `machine` as a project, in
+        /// the profile shown.
+        fn add_project_on(ui, machine: String, path: String) => AddProject { path: path.into(), profile: ui.shown_profile(), machine: Some(machine) };
+        // -- Threads
+        fn stop(ui) => Stop { thread: ui.open.get()? };
+        /// Stops the open thread's job `job` on its machine; the agent is told
+        /// in the job's note.
+        fn stop_job(ui, job: String) => StopJob { thread: ui.open.get()?, job: id(&job)? };
+        /// Starts the open thread's job `job` again on its machine, its window
+        /// here ("Show me").
+        fn show_job(ui, job: String) => ShowJob { thread: ui.open.get()?, job: id(&job)? };
+        fn settle(ui, thread: String) => Settle { thread: id(&thread)? };
+        fn unsettle(ui, thread: String) => Unsettle { thread: id(&thread)? };
+        fn rename_thread(ui, thread: String, title: String) => RenameThread { thread: id(&thread)?, title };
+        fn regenerate_title(ui, thread: String) => RegenerateTitle { thread: id(&thread)? };
+        /// `answers`: an object, by question text, of the labels chosen or one
+        /// free text.
+        fn answer_question(ui, item: String, answers: Value) => AnswerQuestion { thread: ui.open.get()?, item: id(&item)?, answers: serde_json::from_value(answers).ok()? };
+        fn refuse_secret(ui, ask: String) => RefuseSecret { thread: ui.open.get()?, ask: id(&ask)? };
+        fn answer_approval(ui, item: String, allow: bool) => AnswerApproval { thread: ui.open.get()?, item: id(&item)?, allow };
+        // -- Messages waiting their turn
+        fn send_queued_now(ui, queued: String) => SendQueuedNow { thread: ui.open.get()?, queued: id(&queued)? };
+        fn remove_queued(ui, queued: String) => RemoveQueued { thread: ui.open.get()?, queued: id(&queued)? };
+        // -- Settings
+        /// Shows or hides a provider's limits in the usage meter.
+        fn set_usage_shown(ui, provider: String, shown: bool) => SetUsageShown { provider, shown };
+    }
+
     qproperty!("session", Member = session, Constant);
     qproperty!("sidebar", Member = sidebar, Constant);
     qproperty!("chat", Member = chat, Constant);
     qproperty!("readerRows", Member = reader, Constant);
 
     // -- Projects
-
-    #[qslot]
-    fn add_project(&self, url: String) {
-        self.ui.send(Command::AddProject { path: path_from_url(&url), profile: self.ui.shown_profile(), machine: None });
-    }
-
-    #[qslot]
-    fn rename_project(&self, project: String, title: String) {
-        if let Some(project) = id(&project) {
-            self.ui.send(Command::RenameProject { project, title });
-        }
-    }
-
-    /// `color`: 0 to 7.
-    #[qslot]
-    fn set_project_color(&self, project: String, color: i32) {
-        if let (Some(project), Ok(color)) = (id(&project), u8::try_from(color)) {
-            self.ui.send(Command::SetProjectColor { project, color });
-        }
-    }
-
-    #[qslot]
-    fn remove_project(&self, project: String) {
-        if let Some(project) = id(&project) {
-            self.ui.send(Command::RemoveProject { project });
-        }
-    }
 
     /// How many threads a project has, for the question before removing it:
     /// those the sidebar shows, its tasks going with their parents.
@@ -126,69 +196,7 @@ impl Backend {
         }
     }
 
-    #[qslot]
-    fn move_project(&self, project: String, profile: String) {
-        if let (Some(project), Some(profile)) = (id(&project), id(&profile)) {
-            self.ui.send(Command::MoveProject { project, profile });
-        }
-    }
-
-    /// A scratch chat to another profile.
-    #[qslot]
-    fn move_thread(&self, thread: String, profile: String) {
-        if let (Some(thread), Some(profile)) = (id(&thread), id(&profile)) {
-            self.ui.send(Command::MoveThread { thread, profile });
-        }
-    }
-
-    #[qslot]
-    fn add_profile(&self, name: String) {
-        self.ui.send(Command::AddProfile { name });
-    }
-
-    #[qslot]
-    fn rename_profile(&self, profile: String, name: String) {
-        if let Some(profile) = id(&profile) {
-            self.ui.send(Command::RenameProfile { profile, name });
-        }
-    }
-
-    #[qslot]
-    fn remove_profile(&self, profile: String) {
-        if let Some(profile) = id(&profile) {
-            self.ui.send(Command::RemoveProfile { profile });
-        }
-    }
-
-    /// `activity`: an activity's id; empty for none.
-    #[qslot]
-    fn set_profile_activity(&self, profile: String, activity: String) {
-        if let Some(profile) = id(&profile) {
-            let activity = Some(activity).filter(|activity| !activity.is_empty());
-            self.ui.send(Command::SetProfileActivity { profile, activity });
-        }
-    }
-
-    // -- Other machines: each change is the service's, which says what is
-    // wrong with it (`problem`) or tells the machines again.
-
-    /// `data`: the data used there; empty for `default`.
-    #[qslot]
-    fn add_machine(&self, name: String, ssh: String, data: String) {
-        self.ui.send(Command::AddMachine { name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
-    }
-
-    /// The machine named `name` named `new_name`, reached by `ssh`, using
-    /// `data` there (empty: `default`).
-    #[qslot]
-    fn edit_machine(&self, name: String, new_name: String, ssh: String, data: String) {
-        self.ui.send(Command::EditMachine { name, new_name, ssh, data: Some(data).filter(|data| !data.trim().is_empty()) });
-    }
-
-    #[qslot]
-    fn remove_machine(&self, name: String) {
-        self.ui.send(Command::RemoveMachine { name });
-    }
+    // -- Other machines
 
     /// What it is, asked through its link: its `test` in `machines`.
     #[qslot]
@@ -196,49 +204,7 @@ impl Backend {
         self.ui.test_machine(name);
     }
 
-    #[qslot]
-    fn reconnect_machine(&self, name: String) {
-        self.ui.send(Command::ReconnectMachine { name });
-    }
-
     // -- Remote access
-
-    #[qslot]
-    fn set_remote_access(&self, enabled: bool, listen: String, relay: String) {
-        let given = |address: String| Some(address.trim().to_string()).filter(|address| !address.is_empty());
-        self.ui.send(Command::SetRemoteAccess { enabled, listen: given(listen), relay: given(relay) });
-    }
-
-    /// The password shown the relay; empty: none.
-    #[qslot]
-    fn set_relay_password(&self, password: String) {
-        self.ui.send(Command::SetRelayPassword { password: Some(Secret(password)).filter(|password| !password.expose().is_empty()) });
-    }
-
-    #[qslot]
-    fn pair_device(&self) {
-        self.ui.send(Command::PairDevice);
-    }
-
-    #[qslot]
-    fn cancel_pairing(&self) {
-        self.ui.send(Command::CancelPairing);
-    }
-
-    #[qslot]
-    fn remove_device(&self, key: String) {
-        self.ui.send(Command::RemoveDevice { key });
-    }
-
-    #[qslot]
-    fn pair_with_host(&self, link: String) {
-        self.ui.send(Command::PairWithHost { link });
-    }
-
-    #[qslot]
-    fn remove_remote_host(&self, name: String) {
-        self.ui.send(Command::RemoveRemoteHost { name });
-    }
 
     /// Opens a window on the other Kapelle named `name`: this program again, as its client.
     #[qslot]
@@ -256,25 +222,11 @@ impl Backend {
         }
     }
 
-    /// The machine named `name`, refused because another computer answered
-    /// there, is that computer from now on, with its projects.
-    #[qslot]
-    fn accept_machine(&self, name: String) {
-        self.ui.send(Command::AcceptMachine { name });
-    }
-
     /// The folders in `path` on the machine named `machine` (`""`: its
     /// home): the session's `folders`.
     #[qslot]
     fn list_folders(&self, machine: String, path: String) {
         self.ui.list_folders(machine, path);
-    }
-
-    /// The folder `path` on the machine named `machine` as a project, in
-    /// the profile shown.
-    #[qslot]
-    fn add_project_on(&self, machine: String, path: String) {
-        self.ui.send(Command::AddProject { path: path.into(), profile: self.ui.shown_profile(), machine: Some(machine) });
     }
 
     /// The folder `path` is in: `/a/b` → `/a`.
@@ -456,65 +408,12 @@ impl Backend {
         }
     }
 
-    #[qslot]
-    fn stop(&self) {
-        if let Some(thread) = self.ui.open.get() {
-            self.ui.send(Command::Stop { thread });
-        }
-    }
-
-    /// Stops the open thread's job `job` on its machine; the agent is told
-    /// in the job's note.
-    #[qslot]
-    fn stop_job(&self, job: String) {
-        if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
-            self.ui.send(Command::StopJob { thread, job });
-        }
-    }
-
-    /// Starts the open thread's job `job` again on its machine, its window
-    /// here ("Show me").
-    #[qslot]
-    fn show_job(&self, job: String) {
-        if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
-            self.ui.send(Command::ShowJob { thread, job });
-        }
-    }
-
     /// Shows the output of the open thread's job `job` in the session's
     /// `jobOutputs`, or stops showing it.
     #[qslot]
     fn watch_job(&self, job: String, watch: bool) {
         if let Some(job) = id(&job) {
             self.ui.watch_job(job, watch);
-        }
-    }
-
-    #[qslot]
-    fn settle(&self, thread: String) {
-        if let Some(thread) = id(&thread) {
-            self.ui.send(Command::Settle { thread });
-        }
-    }
-
-    #[qslot]
-    fn unsettle(&self, thread: String) {
-        if let Some(thread) = id(&thread) {
-            self.ui.send(Command::Unsettle { thread });
-        }
-    }
-
-    #[qslot]
-    fn rename_thread(&self, thread: String, title: String) {
-        if let Some(thread) = id(&thread) {
-            self.ui.send(Command::RenameThread { thread, title });
-        }
-    }
-
-    #[qslot]
-    fn regenerate_title(&self, thread: String) {
-        if let Some(thread) = id(&thread) {
-            self.ui.send(Command::RegenerateTitle { thread });
         }
     }
 
@@ -583,34 +482,10 @@ impl Backend {
         usize::try_from(index).ok().and_then(|at| chat.items().get(at)).map_or(Value::Null, |row| json!({"kind": row.kind, "text": row.text}))
     }
 
-    /// `answers`: an object, by question text, of the labels chosen or one
-    /// free text.
-    #[qslot]
-    fn answer_question(&self, item: String, answers: Value) {
-        let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) else { return };
-        if let Ok(answers) = serde_json::from_value(answers) {
-            self.ui.send(Command::AnswerQuestion { thread, item, answers });
-        }
-    }
-
     /// The user types the value of the secret `ask` asks for and gives it.
     #[qslot]
     fn give_secret(&self, ask: String, value: String) {
         self.ui.give_secret(&ask, value);
-    }
-
-    #[qslot]
-    fn refuse_secret(&self, ask: String) {
-        if let (Some(thread), Some(ask)) = (self.ui.open.get(), id(&ask)) {
-            self.ui.send(Command::RefuseSecret { thread, ask });
-        }
-    }
-
-    #[qslot]
-    fn answer_approval(&self, item: String, allow: bool) {
-        if let (Some(thread), Some(item)) = (self.ui.open.get(), id(&item)) {
-            self.ui.send(Command::AnswerApproval { thread, item, allow });
-        }
     }
 
     // -- The reader
@@ -657,20 +532,6 @@ impl Backend {
     }
 
     // -- Messages waiting their turn
-
-    #[qslot]
-    fn send_queued_now(&self, queued: String) {
-        if let (Some(thread), Some(queued)) = (self.ui.open.get(), id(&queued)) {
-            self.ui.send(Command::SendQueuedNow { thread, queued });
-        }
-    }
-
-    #[qslot]
-    fn remove_queued(&self, queued: String) {
-        if let (Some(thread), Some(queued)) = (self.ui.open.get(), id(&queued)) {
-            self.ui.send(Command::RemoveQueued { thread, queued });
-        }
-    }
 
     /// Takes a waiting message out of the queue and hands back its text,
     /// for editing in the composer.
@@ -724,12 +585,6 @@ impl Backend {
     }
 
     // -- Settings
-
-    /// Shows or hides a provider's limits in the usage meter.
-    #[qslot]
-    fn set_usage_shown(&self, provider: String, shown: bool) {
-        self.ui.send(Command::SetUsageShown { provider, shown });
-    }
 
     /// The chat's text size in points; 0 for the system's.
     #[qslot]
