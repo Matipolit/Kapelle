@@ -10,11 +10,7 @@ impl Ui {
         let projects = self.projects.borrow();
         let shown = machines_shown(&self.machines.borrow(), &projects, here, &self.tests.borrow());
         drop(projects);
-        let mut session = self.session.borrow_mut();
-        if session.machines != shown {
-            session.machines = shown;
-            session.machines_changed();
-        }
+        show!(self, machines = shown, machines_changed);
     }
 
     /// This computer's id, as its projects have it: as the service said,
@@ -120,11 +116,7 @@ impl Ui {
     }
 
     pub(super) fn show_folders(&self, shown: Value) {
-        let mut session = self.session.borrow_mut();
-        if session.folders != shown {
-            session.folders = shown;
-            session.folders_changed();
-        }
+        show!(self, folders = shown, folders_changed);
     }
 
     /// Shows the output of the open thread's job `job`, or stops showing
@@ -161,21 +153,13 @@ impl Ui {
                 .map(|job| json!({ "id": job.id.to_string(), "label": job.label, "command": job.command, "startedAt": job.started_at }))
                 .collect(),
         );
-        let mut session = self.session.borrow_mut();
-        if session.pc_jobs != listed {
-            session.pc_jobs = listed;
-            session.pc_jobs_changed();
-        }
+        show!(self, pc_jobs = listed, pc_jobs_changed);
     }
 
     pub(super) fn refresh_job_outputs(&self) {
         let shown: serde_json::Map<String, Value> =
             self.job_outputs.borrow().iter().map(|(job, text)| (job.to_string(), Value::String(text.clone()))).collect();
         let shown = Value::Object(shown);
-        let mut session = self.session.borrow_mut();
-        if session.job_outputs != shown {
-            session.job_outputs = shown;
-            session.job_outputs_changed();
-        }
+        show!(self, job_outputs = shown, job_outputs_changed);
     }
 }
