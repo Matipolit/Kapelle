@@ -7,6 +7,8 @@
 //! runs one file's tests (a filter is a part of the test's name, which
 //! begins with its file's).
 
+mod common;
+
 mod add_project;
 mod antigravity_live;
 mod codex_live;

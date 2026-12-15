@@ -1,6 +1,7 @@
 //! `kapelle --add-project <machine>:<path>`, end to end: the "PC" is a `kapelle --serve` on this
 //! machine, reached through a fake ssh (`fake_ssh.sh`), with its own data in the same temp dir.
 
+use crate::common::self;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -34,32 +35,15 @@ impl Env {
     }
 
     fn new() -> Env {
-        Env::with_ssh(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh"))
+        Env::with_ssh(&common::fake_ssh())
     }
 
     fn config_file(&self) -> PathBuf {
-        self.dir.path().join("config/kapelle/profiles/t/config.json")
+        common::config_file(self.dir.path())
     }
 
     fn kapelle(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kapelle"));
-        command
-            .args(args)
-            .env("XDG_DATA_HOME", self.dir.path().join("data"))
-            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
-            .env("XDG_RUNTIME_DIR", self.dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("KAPELLE_BIN", env!("CARGO_BIN_EXE_kapelle"))
-            .env("KAPELLE_REMOTE_START", "direct")
-            .env("KAPELLE_REMOTE_IDLE_SECS", "2")
-            .env_remove("RUST_LOG")
-            .env_remove("XDG_ACTIVATION_TOKEN")
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("DISPLAY")
-            .env_remove("QT_QPA_PLATFORM")
-            .env_remove("KAPELLE_REMOTE_CAPTURE")
-            .stdin(Stdio::null());
-        command
+        common::kapelle(self.dir.path(), args)
     }
 
     fn add(&self, arg: &str) -> Output {
@@ -217,7 +201,7 @@ fn an_add_handed_to_one_without_a_window_is_done_too() {
     // A PC slow to answer, so that the first add still waits when the second comes.
     let dir = tempfile::tempdir().unwrap();
     let ssh = dir.path().join("ssh");
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh");
+    let fake = common::fake_ssh();
     std::fs::write(&ssh, format!("#!/bin/sh\nsleep 2\nexec '{}' \"$@\"\n", fake.display())).unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let env = Env::with_ssh(&ssh);

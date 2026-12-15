@@ -63,7 +63,7 @@ impl Pc {
     fn reach(&self, dir: &Path) -> (String, String) {
         match self {
             Pc::Here => {
-                let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh");
+                let fake = crate::common::fake_ssh();
                 let pc = dir.join("pc");
                 let script = format!(
                     "#!/bin/sh\nexport KAPELLE_BIN='{}' XDG_DATA_HOME='{}' XDG_CONFIG_HOME='{}' XDG_RUNTIME_DIR='{}' \
