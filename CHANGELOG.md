@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.5 — 2026-12-15
+
+- A photo attached in the Android app goes the right way up; it went
+  sideways when the camera had marked it as turned.
+
 ## 0.8.4 — 2026-12-15
 
 - The Android app picks the agent, model, effort and permission mode
