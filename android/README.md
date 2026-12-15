@@ -1,0 +1,99 @@
+# Kapelle for Android
+
+A client of a Kapelle host: its projects and threads, live, with the
+composer, questions, approvals and secret asks, Stop and settle, and a
+notification when a thread wants you. The protocol is the one in
+`docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`:
+Noise XX (`Noise_XX_25519_ChaChaPoly_SHA256`, prologue `kapelle-remote-1`)
+on the platform's own crypto, then Kapelle's `Command`s and `Event`s as
+JSON. Kotlin, Jetpack Compose, Material 3; minSdk 33.
+
+## Building
+
+Needs an Android SDK with `platforms;android-37.2` (and build tools) and a
+JDK 17 or newer (JDK 25 works). Point `local.properties` at the SDK:
+
+```sh
+echo "sdk.dir=$HOME/Android/Sdk" > android/local.properties
+cd android
+./gradlew assembleDebug testDebugUnitTest
+```
+
+The APK is `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Installing
+
+With USB debugging on and the phone plugged in:
+
+```sh
+~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Pairing
+
+1. On the host, turn remote access on and make a pairing link (Settings →
+   Remote access → Pair a device; a headless host prints one). The link is
+   good once, for 10 minutes:
+   `kapelle://pair?v=1&k=<host key>&s=<secret>&n=<name>&d=<addr>,…&r=<relay>`
+2. On the phone, either open the link (the app takes `kapelle://pair`
+   links) or tap **Add a Kapelle** and paste it (a link on the clipboard is
+   filled in).
+3. The app connects (the direct addresses first, then the relay), checks
+   the host's key is the link's, and sends the secret; the host lists the
+   phone among its devices. From then on the phone connects with its own
+   key, no secret.
+
+The phone's key lives in the app's private storage (`files/remote-key`),
+its hosts in `files/hosts.json`. Removing a host forgets it here; remove
+the phone on the host too to shut it out.
+
+## How it is laid out
+
+- `noise/` — Noise XX by hand on `XDH`, `ChaCha20-Poly1305`, `HmacSHA256`,
+  `SHA-256` (both roles; the app is the initiator).
+- `transport/` — frames (2-byte lengths), the message stream (4-byte
+  lengths, 64 MiB at most), dialling (direct, then `JOIN <key>` at the
+  relay), the handshake, hello/welcome, ping after 30 s quiet, close after
+  75 s.
+- `protocol/` — the JSON: events and items read with kotlinx.serialization
+  (unknown kinds are kept as "unknown", not errors), commands written.
+- `model/` — hosts and pairing links, the host's state (a reducer over
+  events), the session (reconnects with a backoff of 1 s doubling to 30 s,
+  and opens the shown thread again), the sidebar's rows.
+- `ui/` — the hosts list, the sidebar, the thread view, Markdown.
+- `service/` — a foreground service that holds the process while a thread
+  works, so the connection (and its notifications) last while the app is
+  away. With nothing working, the app drops the connection after 5 minutes
+  in the background and connects again when opened.
+
+## Tests
+
+`./gradlew testDebugUnitTest` runs on the JVM:
+
+- `NoiseTest`: a handshake and transport transcript made by the Rust
+  `snow` crate (0.10) with fixed static and ephemeral keys
+  (`Builder::fixed_ephemeral_key_for_testing_only`): both roles must write
+  exactly snow's bytes and read snow's. The keys are byte `i` =
+  `7·i + b` for `b` = 1 (initiator static), 2 (initiator ephemeral), 3
+  (responder static), 4 (responder ephemeral); the payloads are in the
+  test.
+- `FramingTest`: a stream split anywhere, the 64 MiB limit, a big message
+  cut into transport messages.
+- `ProtocolTest`: events as Kapelle's serde writes them, commands as it
+  reads them, pairing links, the reducer.
+- `SessionTest`: the whole connection against a host made of this app's
+  responder over a real socket: pairing, a wrong key, a refusal, the
+  reconnect that opens the thread again, ping/pong, the relay's `JOIN`.
+- `DemoHost`: not a test but a pretend host for trying the app by hand
+  without a Kapelle (projects, every kind of row, a streamed reply,
+  questions, approvals, a secret ask, notifications):
+  `./gradlew testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=20`
+  serves for 20 minutes and prints a pairing link (also in
+  `app/build/demo-link.txt`) with the address `10.0.2.2`, which is this
+  computer as an emulator sees it; give `-PkapelleDemoAddress=<LAN address>`
+  for a phone. Open the link on the device with
+  `adb shell "am start -a android.intent.action.VIEW -d '<link>'"`.
+- `LiveHostTest`: against a real host, only when given a fresh link:
+  `./gradlew testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?…'`
+  (add `-PkapelleSay='Reply with one word'` to also run an agent turn in
+  the first project).

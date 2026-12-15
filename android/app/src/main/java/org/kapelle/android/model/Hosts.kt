@@ -1,0 +1,105 @@
+package org.kapelle.android.model
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import org.kapelle.android.noise.KeyPair
+import org.kapelle.android.protocol.wireJson
+import java.io.File
+import java.net.URLDecoder
+
+/** A host this app can open, as the desktop's `remoteHosts` keeps one. */
+@Serializable
+data class Host(
+    val name: String,
+    /** Its static public key, 64 lowercase hex digits. */
+    val key: String,
+    val direct: List<String> = emptyList(),
+    val relay: String? = null,
+)
+
+/** `kapelle://pair?v=1&k=<key>&s=<secret>&n=<name>&d=<addr>,<addr>&r=<relay>` */
+data class PairingLink(val host: Host, val secret: String) {
+    companion object {
+        private val HEX64 = Regex("^[0-9a-f]{64}$")
+        private val HEX32 = Regex("^[0-9a-f]{32}$")
+
+        /** The link in `text`, or why it isn't one. */
+        fun parse(text: String): Result<PairingLink> = runCatching {
+            val link = text.trim()
+            val rest = link.removePrefix("kapelle://pair")
+            if (rest == link) throw IllegalArgumentException("Not a Kapelle pairing link: it starts with kapelle://pair.")
+            val query = rest.removePrefix("/").removePrefix("?")
+            val params = query.split('&').filter { it.isNotEmpty() }.associate { part ->
+                val (k, v) = part.split('=', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                k to URLDecoder.decode(v, "UTF-8")
+            }
+            if (params["v"] != "1") throw IllegalArgumentException("A pairing link of another version (${params["v"] ?: "none"}); update the app.")
+            val key = params["k"]?.lowercase() ?: ""
+            if (!HEX64.matches(key)) throw IllegalArgumentException("The link's host key isn't 64 hex digits.")
+            val secret = params["s"]?.lowercase() ?: ""
+            if (!HEX32.matches(secret)) throw IllegalArgumentException("The link's secret isn't 32 hex digits.")
+            val direct = params["d"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            val relay = params["r"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (direct.isEmpty() && relay == null) throw IllegalArgumentException("The link has no address to reach the host at.")
+            val name = params["n"]?.trim()?.takeIf { it.isNotEmpty() } ?: "Kapelle"
+            PairingLink(Host(name, key, direct, relay), secret)
+        }
+    }
+}
+
+/** `host:port`, `[v6]:port` or `v6:port`, split. */
+fun splitAddress(address: String): Pair<String, Int> {
+    val trimmed = address.trim()
+    if (trimmed.startsWith("[")) {
+        val end = trimmed.indexOf(']')
+        require(end > 0 && trimmed.getOrNull(end + 1) == ':') { "An address without a port: $address" }
+        return trimmed.substring(1, end) to trimmed.substring(end + 2).toInt()
+    }
+    val colon = trimmed.lastIndexOf(':')
+    require(colon > 0) { "An address without a port: $address" }
+    return trimmed.substring(0, colon) to trimmed.substring(colon + 1).toInt()
+}
+
+/** The app's own key and its hosts, in its private storage. */
+class HostStore(private val dir: File) {
+    private val keyFile = File(dir, "remote-key")
+    private val hostsFile = File(dir, "hosts.json")
+    private val hostsSerializer = ListSerializer(Host.serializer())
+
+    /** The app's static key pair, made on first use. */
+    @Synchronized
+    fun keyPair(): KeyPair {
+        if (keyFile.exists()) {
+            val bytes = keyFile.readBytes()
+            if (bytes.size == 32) return KeyPair.fromPrivate(bytes)
+        }
+        val pair = KeyPair.generate()
+        dir.mkdirs()
+        val temp = File(dir, "remote-key.new")
+        temp.writeBytes(pair.private)
+        temp.setReadable(false, false)
+        temp.setReadable(true, true)
+        temp.renameTo(keyFile)
+        return pair
+    }
+
+    @Synchronized
+    fun hosts(): List<Host> =
+        if (!hostsFile.exists()) emptyList()
+        else runCatching { wireJson.decodeFromString(hostsSerializer, hostsFile.readText()) }.getOrDefault(emptyList())
+
+    @Synchronized
+    fun save(hosts: List<Host>) {
+        dir.mkdirs()
+        val temp = File(dir, "hosts.json.new")
+        temp.writeText(wireJson.encodeToString(hostsSerializer, hosts))
+        temp.renameTo(hostsFile)
+    }
+
+    /** Keeps `host`, replacing one with the same key. */
+    @Synchronized
+    fun put(host: Host) = save(hosts().filter { it.key != host.key } + host)
+
+    @Synchronized
+    fun remove(key: String) = save(hosts().filter { it.key != key })
+}
