@@ -12,6 +12,8 @@ FormCard.AbstractFormDelegate {
     property string label
     property alias value: field.text
     property alias placeholderText: field.placeholderText
+    // `TextInput.Password` for a field whose text isn't to be read off the screen.
+    property alias echoMode: field.echoMode
 
     signal editingFinished
     signal accepted

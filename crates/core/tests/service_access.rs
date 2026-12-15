@@ -218,15 +218,21 @@ fn a_message_sent_while_away_is_handed_back() {
 
 /// A relay on this computer, on its own thread.
 fn start_relay() -> u16 {
-    let port = free_port();
+    start_relay_with(None)
+}
+
+/// One that registers only hosts that know `password`.
+fn start_relay_with(password: Option<String>) -> u16 {
+    // Bound here, so no other test is handed the port meanwhile.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         runtime().block_on(async move {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-            relay::serve(listener, Identity::generate()).await.unwrap();
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            relay::serve(listener, Identity::generate(), password).await.unwrap();
         })
     });
-    // Until it listens.
-    eventually("the relay listens", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
     port
 }
 
@@ -309,4 +315,58 @@ fn an_address_that_never_answers_doesnt_keep_the_relay_waiting() {
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
     assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+}
+
+/// A host reachable only through the relay at `relay_port`, showing it `password`.
+fn host_behind(relay_port: u16, password: Option<&str>, me: &Identity) -> Harness {
+    let devices = vec![json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })];
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": null, "relay": format!("127.0.0.1:{relay_port}"), "relayPassword": password, "devices": devices } });
+    Harness::with_config("turn", config, service::ssh_dialer())
+}
+
+#[test]
+fn a_relay_with_a_password_registers_only_hosts_that_know_it() {
+    let relay_port = start_relay_with(Some("open sesame".into()));
+    let me = Identity::generate();
+
+    // Without one, and with a wrong one: told why, and never said to be reachable.
+    let none = host_behind(relay_port, None, &me);
+    let refused = view(&none, |view| view.relay_up == Some(false));
+    assert!(refused.relay_reason.as_deref().is_some_and(|reason| reason.contains("wants a password")), "{refused:?}");
+    assert!(!refused.relay_password_set);
+    let wrong = host_behind(relay_port, Some("open barley"), &me);
+    let refused = view(&wrong, |view| view.relay_up == Some(false));
+    assert!(refused.relay_reason.as_deref().is_some_and(|reason| reason.contains("password is wrong")), "{refused:?}");
+    assert!(!wrong.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.relay_up == Some(true))));
+    // So a client asking for it finds no host there.
+    let joined = runtime().block_on(relay::join(&format!("127.0.0.1:{relay_port}"), host_key(&wrong)));
+    assert!(joined.is_err_and(|err| err.to_string().contains("isn't reachable")));
+
+    // Given the password in the settings, it registers, and a client reaches it: the client
+    // needs no password.
+    wrong.send(Command::SetRelayPassword { password: Some(kapelle_core::secrets::Secret("open sesame".into())) });
+    let up = view(&wrong, |view| view.relay_up == Some(true));
+    assert!(up.relay_password_set);
+    assert_eq!(Config::load(&wrong.config_file()).remote_access.relay_password.as_deref(), Some("open sesame"));
+    let host = RemoteHost { name: "host".into(), key: host_key(&wrong), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let mut c = Client::connect(host, me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+}
+
+#[test]
+fn a_host_with_a_password_registers_at_a_relay_that_wants_none() {
+    let relay_port = start_relay();
+    let h = host_behind(relay_port, Some("not needed"), &Identity::generate());
+    view(&h, |view| view.relay_up == Some(true));
+}
+
+#[test]
+fn a_proof_is_good_for_one_connection_only() {
+    // What a host says to someone posing as the relay is no use at the relay: it is of that
+    // connection's handshake, and says nothing of the password.
+    let first = relay::proof("open sesame", b"one handshake's hash");
+    assert_ne!(first, relay::proof("open sesame", b"another handshake's hash"));
+    assert_ne!(first, relay::proof("open barley", b"one handshake's hash"));
+    assert_eq!(first, relay::proof("open sesame", b"one handshake's hash"));
+    assert!(!first.windows(4).any(|w| w == b"open"));
 }

@@ -23,6 +23,8 @@ use super::{Identity, Key, hex, random_bytes};
 const MAX_LINE: usize = 200;
 /// How long a connection has to send its first line, and a host to take a client.
 const LINE_WAIT: Duration = Duration::from_secs(10);
+/// How long a host waits for the relay to say it is registered.
+const CONFIRM_WAIT: Duration = Duration::from_secs(3);
 const MAX_WAITING_PER_HOST: usize = 16;
 const MAX_HOSTS: usize = 256;
 const MAX_PAIRS: usize = 1024;
@@ -38,6 +40,31 @@ pub enum Control {
     Incoming(String),
     Ping(u64),
     Pong(u64),
+    /// From a host, first: that it knows the relay's password (`proof`), in hex; empty from a
+    /// host that was given none.
+    Proof(String),
+    /// From the relay: the host is registered.
+    Registered,
+    /// From the relay, before it hangs up: why the host isn't registered, for its user.
+    Refused(String),
+}
+
+/// What a host says to show it knows `password`, on the connection whose handshake hashed to
+/// `handshake`: a keyed hash of that hash, so the password itself never travels, and what was
+/// said on one connection (to someone posing as the relay, say) is no use on another.
+pub fn proof(password: &str, handshake: &[u8]) -> Vec<u8> {
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(password.as_bytes()).expect("any length is a key");
+    mac.update(b"kapelle-relay-password-1");
+    mac.update(handshake);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// Whether `given` (hex) is `proof(password, handshake)`, compared in constant time.
+fn proved(password: &str, handshake: &[u8], given: &str) -> bool {
+    let Some(given) = super::unhex(given) else { return false };
+    let wanted = proof(password, handshake);
+    given.len() == wanted.len() && given.iter().zip(&wanted).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 #[derive(Default)]
@@ -50,9 +77,11 @@ struct State {
     registrations: u64,
 }
 
-/// Serves relay connections on `listener` until it fails.
-pub async fn serve(listener: TcpListener, me: Identity) -> io::Result<()> {
+/// Serves relay connections on `listener` until it fails. With a `password`, only hosts that show
+/// they know it are registered, so only they, and the clients that ask for them, use the relay.
+pub async fn serve(listener: TcpListener, me: Identity, password: Option<String>) -> io::Result<()> {
     let state = Arc::new(Mutex::new(State::default()));
+    let password = Arc::new(password.filter(|password| !password.is_empty()));
     let me = Arc::new(me);
     loop {
         let (stream, from) = match listener.accept().await {
@@ -64,22 +93,22 @@ pub async fn serve(listener: TcpListener, me: Identity) -> io::Result<()> {
             }
         };
         let _ = stream.set_nodelay(true);
-        let (state, me) = (state.clone(), me.clone());
+        let (state, me, password) = (state.clone(), me.clone(), password.clone());
         tokio::spawn(async move {
-            if let Err(err) = connection(stream, state, me).await {
+            if let Err(err) = connection(stream, state, me, password.as_deref()).await {
                 log::debug!("relay: {from}: {err}");
             }
         });
     }
 }
 
-async fn connection(mut stream: TcpStream, state: Arc<Mutex<State>>, me: Arc<Identity>) -> io::Result<()> {
+async fn connection(mut stream: TcpStream, state: Arc<Mutex<State>>, me: Arc<Identity>, password: Option<&str>) -> io::Result<()> {
     let line = timeout(LINE_WAIT, read_line(&mut stream)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no first line"))??;
     let (verb, arg) = line.split_once(' ').unwrap_or((&line, ""));
     match verb {
         "HOST" => {
             let key: Key = arg.parse().map_err(io::Error::other)?;
-            host(stream, key, state, &me).await
+            host(stream, key, state, &me, password).await
         }
         "JOIN" => {
             let key: Key = arg.parse().map_err(io::Error::other)?;
@@ -99,10 +128,27 @@ async fn connection(mut stream: TcpStream, state: Arc<Mutex<State>>, me: Arc<Ide
     }
 }
 
-async fn host(mut stream: TcpStream, key: Key, state: Arc<Mutex<State>>, me: &Identity) -> io::Result<()> {
-    let (proved, transport) = noise::handshake(&mut stream, me, false).await?;
-    if proved != key {
+async fn host(mut stream: TcpStream, key: Key, state: Arc<Mutex<State>>, me: &Identity, password: Option<&str>) -> io::Result<()> {
+    let (holder, transport, handshake) = noise::handshake_hashed(&mut stream, me, false).await?;
+    if holder != key {
         return Err(io::Error::other("a host registered a key it doesn't hold"));
+    }
+    let (r, w) = stream.into_split();
+    let (mut receiver, mut sender) = noise::split(transport, r, w);
+    if let Some(password) = password {
+        // The first thing it says, or it isn't registered.
+        let first = timeout(LINE_WAIT, receiver.recv_bytes()).await.ok().and_then(|read| read.ok().flatten());
+        let refusal = match first.as_deref().map(serde_json::from_slice::<Control>) {
+            Some(Ok(Control::Proof(given))) if proved(password, &handshake, &given) => None,
+            Some(Ok(Control::Proof(given))) if !given.is_empty() => Some("The relay's password is wrong."),
+            _ => Some("This relay wants a password: give it in Settings → Remote access."),
+        };
+        if let Some(reason) = refusal {
+            log::info!("relay: host {} refused: {reason}", key.short());
+            let _ = send_control(&mut sender, &Control::Refused(reason.into())).await;
+            sender.shutdown().await;
+            return Ok(());
+        }
     }
     let (tokens, mut incoming) = mpsc::unbounded_channel();
     let number = {
@@ -117,9 +163,10 @@ async fn host(mut stream: TcpStream, key: Key, state: Arc<Mutex<State>>, me: &Id
         number
     };
     log::info!("relay: host {} registered", key.short());
-    let (r, w) = stream.into_split();
-    let (mut receiver, mut sender) = noise::split(transport, r, w);
-    let ended = control(&mut receiver, &mut sender, &mut incoming).await;
+    let ended = match send_control(&mut sender, &Control::Registered).await {
+        Ok(()) => control(&mut receiver, &mut sender, &mut incoming).await,
+        Err(err) => Err(err),
+    };
     let mut state = state.lock().unwrap();
     if state.hosts.get(&key).is_some_and(|(n, _)| *n == number) {
         state.hosts.remove(&key);
@@ -239,13 +286,28 @@ pub async fn accept(relay: &str, token: &str) -> io::Result<TcpStream> {
     ask(stream, format!("ACCEPT {token}\n")).await
 }
 
-/// A host's registration at the relay: the channel the relay tells it of clients on.
-pub async fn register(relay: &str, me: &Identity) -> io::Result<(Receiver<tokio::net::tcp::OwnedReadHalf>, Sender<tokio::net::tcp::OwnedWriteHalf>)> {
+/// A host's registration at the relay: the channel the relay tells it of clients on. With the
+/// relay's `password`, the host first shows it knows it.
+pub async fn register(relay: &str, me: &Identity, password: Option<&str>) -> io::Result<(Receiver<tokio::net::tcp::OwnedReadHalf>, Sender<tokio::net::tcp::OwnedWriteHalf>)> {
     let mut stream = connect(relay).await?;
     stream.write_all(format!("HOST {}\n", me.key()).as_bytes()).await?;
-    let (_, transport) = noise::handshake(&mut stream, me, true).await?;
+    let (_, transport, handshake) = noise::handshake_hashed(&mut stream, me, true).await?;
     let (r, w) = stream.into_split();
-    Ok(noise::split(transport, r, w))
+    let (mut receiver, mut sender) = noise::split(transport, r, w);
+    let shown = password.filter(|password| !password.is_empty()).map(|password| hex(&proof(password, &handshake))).unwrap_or_default();
+    send_control(&mut sender, &Control::Proof(shown)).await?;
+    // The relay says at once whether the host is registered; one from before it said so says
+    // nothing, and is taken at its word after a moment.
+    match timeout(CONFIRM_WAIT, receiver.recv_bytes()).await {
+        Err(_) => {}
+        Ok(read) => {
+            let bytes = read?.ok_or_else(|| io::Error::other("the relay closed the connection"))?;
+            if let Ok(Control::Refused(reason)) = serde_json::from_slice(&bytes) {
+                return Err(io::Error::other(reason));
+            }
+        }
+    }
+    Ok((receiver, sender))
 }
 
 /// A TCP connection to `address` (`host:port`), given up after 15 s.

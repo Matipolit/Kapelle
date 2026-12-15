@@ -2828,6 +2828,12 @@ impl Backend {
         self.ui.send(Command::SetRemoteAccess { enabled, listen: given(listen), relay: given(relay) });
     }
 
+    /// The password shown the relay; empty: none.
+    #[qslot]
+    fn set_relay_password(&self, password: String) {
+        self.ui.send(Command::SetRelayPassword { password: Some(Secret(password)).filter(|password| !password.expose().is_empty()) });
+    }
+
     #[qslot]
     fn pair_device(&self) {
         self.ui.send(Command::PairDevice);

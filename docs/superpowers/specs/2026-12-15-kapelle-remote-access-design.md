@@ -182,6 +182,16 @@ of at most 200 bytes:
   key's owner registers it. A new registration of a key replaces the old
   one. Over that channel the relay sends `{"incoming": "<token hex>"}` for
   each client wanting in, and both ping as above.
+  **With a password** (added 2026-12-15; `kapelle-relay --password-file`),
+  the host's first message on that channel is `{"proof": "<hex>"}`:
+  HMAC-SHA256, keyed with the password, of the ASCII bytes
+  `kapelle-relay-password-1` then the handshake's hash (`h` of Noise), so
+  the password never travels and a proof is good for that connection
+  alone. A host given no password sends an empty proof. The relay answers
+  `"registered"`, or `{"refused": "<why, for the user>"}` and hangs up; a
+  relay without a password registers whatever the proof. A host that hears
+  neither within 3 s takes an older relay at its word. Clients show
+  nothing: they reach only hosts that are registered.
 - `JOIN <host key hex>`: a client. The relay answers `NO <reason>\n` and
   closes when the host isn't registered, else makes a 16-byte token, sends
   it to the host, and waits up to 10 s for the host's `ACCEPT`.

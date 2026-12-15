@@ -6,13 +6,23 @@
 #
 # Open TCP 47101 in the firewall (and forward it on the router). The key is kept in
 # /var/lib/kapelle-relay/; `journalctl -u kapelle-relay` shows it at the start.
+#
+# The relay registers only the hosts that know its password, which root alone reads:
+#
+#   sudo install -d -m700 /etc/kapelle-relay
+#   openssl rand -base64 24 | sudo tee /etc/kapelle-relay/password
+#   sudo chmod 600 /etc/kapelle-relay/password
+#
+# Give the same password in each host's Settings → Remote access → Relay password. (To run a
+# relay any host may register at, take the LoadCredential line and --password-file out.)
 [Unit]
 Description=Kapelle relay for remote access
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/kapelle-relay --listen 0.0.0.0:47101 --key /var/lib/kapelle-relay/key
+LoadCredential=password:/etc/kapelle-relay/password
+ExecStart=/usr/local/bin/kapelle-relay --listen 0.0.0.0:47101 --key /var/lib/kapelle-relay/key --password-file %d/password
 Restart=on-failure
 RestartSec=5
 DynamicUser=yes

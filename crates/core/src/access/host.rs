@@ -53,6 +53,8 @@ pub struct Places {
     pub listen: Option<String>,
     /// `host:port` of a relay to register at.
     pub relay: Option<String>,
+    /// The relay's password, if it wants one.
+    pub relay_password: Option<String>,
 }
 
 /// The host's tasks; dropping it stops taking clients (those connected stay until the service
@@ -62,12 +64,13 @@ pub struct Host {
     me: Arc<Identity>,
     tell: Tell,
     listen: Option<(String, JoinHandle<()>)>,
-    relay: Option<(String, JoinHandle<()>)>,
+    /// The relay registered at, with the password shown it.
+    relay: Option<((String, Option<String>), JoinHandle<()>)>,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        for (_, task) in self.listen.iter().chain(&self.relay) {
+        for task in self.listen.iter().map(|(_, task)| task).chain(self.relay.iter().map(|(_, task)| task)) {
             task.abort();
         }
     }
@@ -92,19 +95,21 @@ impl Host {
 
     /// The relay it registers at.
     pub fn relay_address(&self) -> Option<&str> {
-        self.relay.as_ref().map(|(address, _)| address.as_str())
+        self.relay.as_ref().map(|((address, _), _)| address.as_str())
     }
 
     /// Takes clients at `places` from now on. `Err`: the port can't be listened on; the relay is
     /// registered at all the same. A port still held by a listener just let go is tried again
     /// for a moment, and if it stays taken, `ToService::Listen` says so.
     pub fn update(&mut self, places: &Places) -> Result<(), String> {
-        if self.relay.as_ref().map(|(address, _)| address) != places.relay.as_ref() {
+        let wanted = places.relay.clone().map(|relay| (relay, places.relay_password.clone().filter(|password| !password.is_empty())));
+        if self.relay.as_ref().map(|(known, _)| known) != wanted.as_ref() {
             if let Some((_, task)) = self.relay.take() {
                 task.abort();
             }
-            if let Some(relay) = &places.relay {
-                self.relay = Some((relay.clone(), tokio::spawn(stay_registered(relay.clone(), self.me.clone(), self.tell.clone()))));
+            if let Some((relay, password)) = wanted {
+                let task = tokio::spawn(stay_registered(relay.clone(), password.clone(), self.me.clone(), self.tell.clone()));
+                self.relay = Some(((relay, password), task));
             }
         }
         if self.listen.as_ref().map(|(address, _)| address) == places.listen.as_ref() {
@@ -157,10 +162,10 @@ async fn take_clients(listener: TcpListener, me: Arc<Identity>, tell: Tell) {
     }
 }
 
-async fn stay_registered(relay: String, me: Arc<Identity>, tell: Tell) {
+async fn stay_registered(relay: String, password: Option<String>, me: Arc<Identity>, tell: Tell) {
     let mut backoff = Duration::from_secs(1);
     loop {
-        let reason = match relay::register(&relay, &me).await {
+        let reason = match relay::register(&relay, &me, password.as_deref()).await {
             Ok((mut receiver, mut sender)) => {
                 log::info!("remote access: reachable through the relay at {relay}");
                 tell(ToService::Relay { up: true, reason: None });
@@ -176,7 +181,7 @@ async fn stay_registered(relay: String, me: Arc<Identity>, tell: Tell) {
             }
             Err(err) => err.to_string(),
         };
-        log::info!("remote access: not reachable through {relay}: {reason}; trying again in {} s", backoff.as_secs());
+        log::info!("remote access: not reachable through {relay}: {}; trying again in {} s", reason.trim_end_matches('.'), backoff.as_secs());
         tell(ToService::Relay { up: false, reason: Some(reason) });
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(60));
@@ -207,6 +212,8 @@ async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, re
                         });
                     }
                     Ok(Control::Ping(n)) => relay::send_control(sender, &Control::Pong(n)).await?,
+                    // Said before it hangs up: why this host isn't registered.
+                    Ok(Control::Refused(reason)) => return Err(io::Error::other(reason)),
                     _ => {}
                 }
             }

@@ -1805,6 +1805,17 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`.
   `kapelle-core` alone): a release build is 2.4 MB and `ldd` shows only
   libc and libgcc_s, so a server needs no Qt. It isn't in the desktop
   packages, which would bring Qt back.
+- **The relay's password** (0.8.6) is proved, not sent: an HMAC of the
+  host's handshake with the relay (`relay::proof`), so someone posing as
+  the relay learns nothing to use at the real one. Someone who does pose as
+  it can still try passwords against the proof at leisure: the password
+  should be a long random one (`openssl rand -base64 24`), as the unit's
+  header makes it. The host doesn't pin the relay's key. The relay says
+  `"registered"` or why not, so the settings page never says Reachable for
+  a host that isn't. Seen with real binaries: this build registering at
+  the 0.8.1 relay on the OptiPlex (which says nothing; taken at its word
+  after 3 s), and a local relay with a password refusing a wrong one and
+  registering the right one, its log holding neither.
 - The relay has no rate limits beyond its counts, and no TLS on its first
   line (it says only which host is wanted).
 - Notifications in a `--remote` window come from the host's `notify`

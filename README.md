@@ -348,6 +348,11 @@ bytes it can't read.
   `data/kapelle-relay.service` runs it as a system service (the file says
   how to install it). Give the host its address
   (`relay.example.org:47101`); devices learn it from the pairing link.
+  With `--password-file <file>` the relay registers only the hosts that
+  know the password in that file, so nobody else uses it: give the same
+  one under Relay password. Phones and other clients need none; they
+  reach only hosts that are registered. The password itself never
+  travels: the host sends a keyed hash of its handshake with the relay.
 - **Headless:** `kapelle --headless` serves devices too.
 - Several devices at once, beside the host's own window, each with its own
   thread open.
@@ -356,7 +361,7 @@ In `config.json`:
 
 ```json
 {
-  "remoteAccess": { "enabled": true, "listen": "0.0.0.0:47100", "relay": null, "devices": [] },
+  "remoteAccess": { "enabled": true, "listen": "0.0.0.0:47100", "relay": null, "relayPassword": null, "devices": [] },
   "remoteHosts": []
 }
 ```

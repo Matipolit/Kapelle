@@ -52,6 +52,12 @@ async fn read_noise<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8
 /// Runs the handshake on `stream`, as the initiator (the side that connected) or not. Gives the
 /// other side's key and the encryption for what follows.
 pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, me: &Identity, initiator: bool) -> io::Result<(Key, Arc<StatelessTransportState>)> {
+    handshake_hashed(stream, me, initiator).await.map(|(key, transport, _)| (key, transport))
+}
+
+/// As `handshake`, with the handshake's hash: the same on both ends of this connection and on no
+/// other, so what is said of it can't be said again elsewhere.
+pub async fn handshake_hashed<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, me: &Identity, initiator: bool) -> io::Result<(Key, Arc<StatelessTransportState>, Vec<u8>)> {
     let builder = snow::Builder::new(params()).local_private_key(me.private()).map_err(broken)?.prologue(PROLOGUE).map_err(broken)?;
     let mut state = if initiator { builder.build_initiator() } else { builder.build_responder() }.map_err(broken)?;
     let mut buffer = vec![0u8; MAX_NOISE];
@@ -67,7 +73,8 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, me: &I
     let peer = state.get_remote_static().filter(|key| key.len() == 32).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the other side sent no key"))?;
     let mut key = [0; 32];
     key.copy_from_slice(peer);
-    Ok((Key(key), Arc::new(state.into_stateless_transport_mode().map_err(broken)?)))
+    let hash = state.get_handshake_hash().to_vec();
+    Ok((Key(key), Arc::new(state.into_stateless_transport_mode().map_err(broken)?), hash))
 }
 
 /// The sending half of an encrypted connection.
