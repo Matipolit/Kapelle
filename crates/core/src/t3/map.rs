@@ -9,7 +9,7 @@ use super::{Attached, Chat, RawItem, parse_time};
 use crate::agent::MAX_OUTPUT_BYTES;
 use crate::agent::claude::wire::{cut, describe_tool};
 use crate::model::{ApprovalState, Id, Item, ItemBody, Question, QuestionOption, RequestState, ToolKind, ToolStatus, Ts};
-use crate::pasted;
+use crate::attachments::pasted;
 
 /// The chat's items, in order, for the thread `thread`. `attach` is called
 /// once for each of a user message's `attachments`; images it gives are

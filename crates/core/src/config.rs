@@ -1,4 +1,4 @@
-//! Where Kapelle keeps things, and the settings that have no screen yet.
+//! Where Kapelle keeps things, and its settings as the config file holds them.
 
 use std::io;
 use std::path::{Path, PathBuf};

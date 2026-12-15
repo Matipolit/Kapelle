@@ -3,7 +3,7 @@
 
 pub mod access;
 pub mod agent;
-pub mod attached;
+pub mod attachments;
 pub mod change;
 pub mod clock;
 pub mod composer_style;
@@ -14,7 +14,6 @@ pub mod machine;
 pub mod markdown;
 pub mod mcp;
 pub mod model;
-pub mod pasted;
 pub mod profiles;
 pub mod protocol;
 pub mod scratch;

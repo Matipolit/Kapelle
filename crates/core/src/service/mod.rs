@@ -513,7 +513,6 @@ impl Service {
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
             Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
             Command::DeleteThread { thread } => self.delete_thread(thread),
-            Command::RefreshProviders => self.describe_providers(),
             Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
             Command::ListCommands { project } => self.list_commands(project),
