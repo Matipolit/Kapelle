@@ -35,11 +35,7 @@ impl Ui {
         let open = self.open.get();
         let provider = self.threads.borrow().iter().find(|view| Some(view.thread.id) == open).map(|view| view.thread.provider.clone());
         let read_only = provider.is_some_and(|provider| !self.providers.borrow().iter().any(|known| known.id == provider));
-        let mut session = self.session.borrow_mut();
-        if session.thread_read_only != read_only {
-            session.thread_read_only = read_only;
-            session.thread_changed();
-        }
+        show!(self, thread_read_only = read_only, thread_changed);
     }
 
     /// What the session says of the subagent shown, if one is: a task's

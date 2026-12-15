@@ -64,6 +64,18 @@ pub struct Start {
     pub attach: Vec<String>,
 }
 
+/// Sets the session's `field` to `value`, and says so with `signal` only if it changed.
+macro_rules! show {
+    ($ui:expr, $field:ident = $value:expr, $signal:ident) => {{
+        let value = $value;
+        let mut session = $ui.session.borrow_mut();
+        if session.$field != value {
+            session.$field = value;
+            session.$signal();
+        }
+    }};
+}
+
 mod backend;
 mod bridge;
 mod machines;

@@ -858,11 +858,7 @@ impl Ui {
         }
         let commands = project.and_then(|project| self.slash.borrow().get(&project).cloned()).unwrap_or_default();
         let value = serde_json::to_value(commands).unwrap_or_default();
-        let mut session = self.session.borrow_mut();
-        if session.commands != value {
-            session.commands = value;
-            session.commands_changed();
-        }
+        show!(self, commands = value, commands_changed);
     }
 
     /// The open thread's strip of running work. In a view of the agent's own
@@ -880,22 +876,14 @@ impl Ui {
             }
         }
         let value = serde_json::to_value(tasks).unwrap_or_default();
-        let mut session = self.session.borrow_mut();
-        if session.background != value {
-            session.background = value;
-            session.background_changed();
-        }
+        show!(self, background = value, background_changed);
     }
 
     /// The open thread's cards of secrets asked for.
     pub(super) fn refresh_secrets(&self) {
         let asks = self.open.get().and_then(|thread| self.secrets.borrow().get(&thread).cloned()).unwrap_or_default();
         let value = serde_json::to_value(asks).unwrap_or_default();
-        let mut session = self.session.borrow_mut();
-        if session.secrets != value {
-            session.secrets = value;
-            session.secrets_changed();
-        }
+        show!(self, secrets = value, secrets_changed);
     }
 
     /// The user gives the secret `ask` of the open thread. The value is only passed on: no copy is
