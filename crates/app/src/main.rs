@@ -4,7 +4,7 @@ mod clipboard;
 mod composer_style;
 mod instance;
 mod qml_cache;
-mod remote_modes;
+mod windowless;
 mod ui;
 
 use std::path::PathBuf;
@@ -85,6 +85,7 @@ Options:
 
 Set RUST_LOG=debug for verbose logs.";
 
+#[derive(Default)]
 struct Args {
     /// `--data`: which data folder.
     data: String,
@@ -135,7 +136,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false, remote: None, pair: None, pair_name: None, pair_device: false };
+    let mut args = Args { data: "default".into(), ..Args::default() };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -251,25 +252,25 @@ fn main() {
     let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
-        Some(remote_modes::mcp_bridge_mode(socket, token))
+        Some(windowless::mcp_bridge_mode(socket, token))
     } else if args.usage_hook {
-        Some(remote_modes::usage_hook_mode(&paths))
+        Some(windowless::usage_hook_mode(&paths))
     } else if let Some((socket, token)) = &args.note_hook {
-        Some(remote_modes::note_hook_mode(socket, token))
+        Some(windowless::note_hook_mode(socket, token))
     } else if args.agy_hook {
-        Some(remote_modes::agy_hook_mode())
+        Some(windowless::agy_hook_mode())
     } else if args.serve {
-        Some(remote_modes::serve_mode(&paths, &args.data))
+        Some(windowless::serve_mode(&paths, &args.data))
     } else if args.remote_service {
-        Some(remote_modes::service_mode(&paths))
+        Some(windowless::service_mode(&paths))
     } else if args.pair_device {
-        Some(remote_modes::pair_device_mode(&paths))
+        Some(windowless::pair_device_mode(&paths))
     } else if let Some(link) = &args.pair {
-        Some(remote_modes::pair_mode(&paths, link, args.pair_name.as_deref()))
+        Some(windowless::pair_mode(&paths, link, args.pair_name.as_deref()))
     } else if let Some(file) = &args.decode {
-        Some(remote_modes::decode_mode(file))
+        Some(windowless::decode_mode(file))
     } else if let Some(destination) = &args.check_machine {
-        Some(remote_modes::check_machine_mode(&paths, &args.data, destination))
+        Some(windowless::check_machine_mode(&paths, &args.data, destination))
     } else {
         None
     };
