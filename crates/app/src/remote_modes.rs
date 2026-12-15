@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use kapelle_core::config::{Config, Paths};
 use kapelle_core::mcp;
-use kapelle_core::machine::decode::decode_stream;
+use kapelle_core::machine::wire::describe::decode_stream;
 use kapelle_core::machine::on_path;
 use kapelle_core::machine::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
 use kapelle_core::machine::serve::{DirectStarter, Starter, SystemdStarter, relay};

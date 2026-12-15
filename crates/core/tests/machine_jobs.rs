@@ -15,7 +15,7 @@ use futures_core::Stream;
 use kapelle_core::model::Id;
 use kapelle_core::machine::server::jobs::Jobs;
 use kapelle_core::machine::server::store::{JobStore, Process};
-use kapelle_core::machine::wire::{JobInfo, JobStatus};
+use kapelle_core::machine::job::{JobInfo, JobStatus};
 use kapelle_core::machine::{MAX_READ, OUTPUT_PIECE};
 use kapelle_core::clock::SystemClock;
 use machine_common::{PcDir, pc_dir};

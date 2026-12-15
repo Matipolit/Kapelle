@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use serde_json::{Map, Value};
 
 use crate::model::Id;
-use crate::machine::wire::ToolOutput;
+use crate::machine::output::ToolOutput;
 
 /// Where and for whom a tool call runs.
 pub struct ToolContext<'a> {

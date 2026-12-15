@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{Args, FileStamp, Freshness, ToolContext, fs_error, irregular, missing_file, read_whole, resolve, tool_use_error, write_file};
-use crate::machine::wire::ToolOutput;
+use crate::machine::output::ToolOutput;
 
 /// Ends a result when the session's context has the file as it now is.
 const CURRENT: &str = " (file state is current in your context — no need to Read it back)";

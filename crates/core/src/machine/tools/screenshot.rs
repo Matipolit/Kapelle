@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::Args;
 use crate::model::Id;
 use crate::machine::server::screen::Shot;
-use crate::machine::wire::{Block, ToolOutput};
+use crate::machine::output::{Block, ToolOutput};
 
 /// The call's input: `window` is `screen` (the default) or `active`.
 pub fn parse(input: &Value) -> Result<Shot, ToolOutput> {
