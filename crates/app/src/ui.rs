@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::{HashMap, VecDeque};
 
-use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
+use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
+use kapelle_core::attached;
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, NotifyKind, SecretAsk, SettingsView, ThreadView};
@@ -45,6 +46,8 @@ pub struct Start {
     pub open_file: Option<String>,
     /// Then send this message to it (`--send`, for measuring).
     pub send: Option<String>,
+    /// Files the first composer shown holds, as if picked (`--attach`).
+    pub attach: Vec<String>,
 }
 
 // ---- The models' rows
@@ -163,6 +166,7 @@ impl From<ChatRow> for ChatItem {
                 RowKind::Queued => "queued",
                 RowKind::Turn => "turn",
                 RowKind::Image => "image",
+                RowKind::Attached => "attached",
             }
             .into(),
             depth: row.depth as i32,
@@ -631,9 +635,10 @@ impl Session {
     fn usage_changed(&mut self);
 
     /// A message wasn't taken: `text` goes back into the composer, and the
-    /// `images` pasted into it (`[{mediaType, data, url}]`).
+    /// `images` pasted into it (`[{mediaType, data, url}]`) and the `files`
+    /// attached to it (`[{name, size, data}]`).
     #[qsignal]
-    fn send_failed(&mut self, text: String, message: String, images: Value);
+    fn send_failed(&mut self, text: String, message: String, images: Value, files: Value);
 
     #[qsignal]
     fn reader_changed(&mut self);
@@ -697,6 +702,8 @@ struct Ui {
     open_file: RefCell<Option<String>>,
     /// Send this once a thread is open (`--send`).
     send_first: RefCell<Option<String>>,
+    /// Files the first composer shown holds (`--attach`).
+    attach_first: RefCell<Vec<String>>,
     /// When the thread being opened was asked for, to say how long it took.
     opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
@@ -847,6 +854,57 @@ fn held_image(media_type: &str, data: &str) -> Value {
 /// Images handed back to the composer.
 fn held_images(images: &[PastedImage]) -> Value {
     images.iter().map(|image| held_image(&image.media_type, &image.data)).collect()
+}
+
+/// The files the composer holds, as it hands them over; what isn't one is
+/// passed over.
+fn attached_files(held: Value) -> Vec<AttachedFile> {
+    let Value::Array(held) = held else { return Vec::new() };
+    held.into_iter().filter_map(|file| serde_json::from_value(file).ok()).collect()
+}
+
+/// A file as the composer holds it: what is sent, and its size to show.
+fn held_file(name: &str, size: u64, data: String) -> Value {
+    json!({"name": name, "size": attached::size_text(size), "data": data})
+}
+
+/// Files handed back to the composer.
+fn held_files(files: &[AttachedFile]) -> Value {
+    files
+        .iter()
+        .map(|file| {
+            let padding = file.data.bytes().rev().take_while(|byte| *byte == b'=').count();
+            held_file(&file.name, (file.data.len() / 4 * 3).saturating_sub(padding) as u64, file.data.clone())
+        })
+        .collect()
+}
+
+/// Files picked or dropped for a message, as the composer holds them:
+/// `{images, files, problem}`. Those `image` encodes are images, as if
+/// pasted; any other file is read whole, unless it is a folder, too large
+/// or can't be read, which `problem` says, a line each.
+fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::clipboard::Encoded>) -> Value {
+    let (mut images, mut files, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for path in paths {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        // Nothing but a file is read: a pipe or a device could never end.
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => problems.push(format!("{name} is a folder; attach the files in it instead.")),
+            Ok(metadata) if !metadata.is_file() => problems.push(format!("{name} isn't a file Kapelle can attach.")),
+            Ok(_) if let Some(encoded) = image(&path) => images.push(pasted_image(encoded)),
+            Ok(metadata) if metadata.len() > attached::MAX_BYTES as u64 => problems.push(format!(
+                "{name} is too large to attach ({}; {} at most).",
+                attached::size_text(metadata.len()),
+                attached::size_text(attached::MAX_BYTES as u64)
+            )),
+            Err(err) => problems.push(format!("Kapelle couldn't read {name}: {err}")),
+            Ok(_) => match std::fs::read(&path) {
+                Ok(bytes) => files.push(held_file(&name, bytes.len() as u64, files::base64(&bytes))),
+                Err(err) => problems.push(format!("Kapelle couldn't read {name}: {err}")),
+            },
+        }
+    }
+    json!({"images": images, "files": files, "problem": problems.join("\n")})
 }
 
 /// An image off the clipboard, as the composer holds it.
@@ -1028,6 +1086,7 @@ impl Ui {
             reading: RefCell::default(),
             open_file: RefCell::default(),
             send_first: RefCell::default(),
+            attach_first: RefCell::default(),
             opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             open: Cell::new(None),
@@ -1286,6 +1345,7 @@ impl Ui {
                                 project: known.project,
                                 text,
                                 images: Vec::new(),
+                                files: Vec::new(),
                                 model: known.model,
                                 permission_mode: known.permission_mode,
                                 profile: None,
@@ -1361,9 +1421,9 @@ impl Ui {
                 self.apply_start_activity();
                 self.refresh_sidebar();
             }
-            Event::SendFailed { thread, text, message, images } => {
+            Event::SendFailed { thread, text, message, images, files } => {
                 if Some(thread) == open {
-                    self.session.borrow_mut().send_failed(text, message, held_images(&images));
+                    self.session.borrow_mut().send_failed(text, message, held_images(&images), held_files(&files));
                 } else {
                     self.set_problem(message);
                 }
@@ -2452,6 +2512,7 @@ impl Default for Backend {
         let ui = Rc::new(Ui {
             open_file: RefCell::new(start.open_file),
             send_first: RefCell::new(start.send),
+            attach_first: RefCell::new(start.attach),
             open_newest: Cell::new(start.open_newest),
             ..Ui::new(session.clone(), sidebar.clone(), chat.clone(), reader.clone(), start.ui_file)
         });
@@ -2855,22 +2916,27 @@ impl Backend {
     }
 
     /// The user's message for the open thread, with the images pasted into
-    /// it (`[{mediaType, data}]`) and what is picked for it. A command
-    /// Kapelle carries out itself (`/model`, `/effort`, `/clear`, `/rename`)
-    /// is carried out instead.
+    /// it (`[{mediaType, data}]`), the files attached to it (`[{name, data}]`)
+    /// and what is picked for it. A command Kapelle carries out itself
+    /// (`/model`, `/effort`, `/clear`, `/rename`) is carried out instead.
     #[qslot]
-    fn send(&self, text: String, images: Value) {
+    fn send(&self, text: String, images: Value, files: Value) {
         let Some(thread) = self.ui.open.get() else { return };
         let images = pasted_images(images);
+        let files = attached_files(files);
+        let failed = |text: String, message: String, images: &[PastedImage], files: &[AttachedFile]| {
+            self.session.borrow_mut().send_failed(text, message, held_images(images), held_files(files));
+        };
         // An agent's own subagent shown: it is the thread's, and takes nothing.
         if self.ui.view.borrow().focus().is_some() {
             let reason = self.session.borrow().read_only_reason.clone();
-            return self.session.borrow_mut().send_failed(text, reason, held_images(&images));
+            return failed(text, reason, &images, &files);
         }
         if let Some(local) = local_command(&text) {
-            if !images.is_empty() {
+            if !images.is_empty() || !files.is_empty() {
                 let command = text.split_whitespace().next().unwrap_or_default().to_string();
-                return self.session.borrow_mut().send_failed(text, format!("Images can't go with {command}."), held_images(&images));
+                let what = if files.is_empty() { "Images" } else { "Attached files" };
+                return failed(text, format!("{what} can't go with {command}."), &images, &files);
             }
             return self.run_local(thread, text, local);
         }
@@ -2886,9 +2952,9 @@ impl Backend {
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
                 let profile = self.ui.shown_profile();
-                self.ui.send(Command::Send { thread, project, text, images, model, permission_mode, profile });
+                self.ui.send(Command::Send { thread, project, text, images, files, model, permission_mode, profile });
             }
-            _ => self.session.borrow_mut().send_failed(text, "Kapelle isn't ready yet.".into(), held_images(&images)),
+            _ => failed(text, "Kapelle isn't ready yet.".into(), &images, &files),
         }
     }
 
@@ -3164,6 +3230,22 @@ impl Backend {
         self.ui.send(Command::SetTextSize { size: u32::try_from(size).ok().filter(|size| *size > 0) });
     }
 
+    /// Files picked or dropped (`file://` URLs), ready for the composer to
+    /// hold: `{images: [{mediaType, data, url}], files: [{name, size, data}],
+    /// problem}`.
+    #[qslot]
+    fn attach_files(&self, urls: Value) -> Value {
+        let urls = urls.as_array().cloned().unwrap_or_default();
+        attach_paths(urls.iter().filter_map(Value::as_str).map(path_from_url), crate::clipboard::image_file)
+    }
+
+    /// The files Kapelle was started to attach (`--attach`), once: paths,
+    /// for `attachFiles`.
+    #[qslot]
+    fn take_start_files(&self) -> Value {
+        json!(self.ui.attach_first.take())
+    }
+
     /// The clipboard's image, ready for the composer to hold
     /// (`{mediaType, data, url}`); `null` when it holds none.
     #[qslot]
@@ -3209,7 +3291,7 @@ impl Backend {
     /// Carries out a command Kapelle takes itself. What can't be done is
     /// said, and the text goes back into the composer.
     fn run_local(&self, thread: Id, text: String, local: Local) {
-        let refuse = |message: String| self.session.borrow_mut().send_failed(text.clone(), message, json!([]));
+        let refuse = |message: String| self.session.borrow_mut().send_failed(text.clone(), message, json!([]), json!([]));
         let picked = self.ui.picked.borrow().clone();
         let exists = self.ui.threads.borrow().iter().any(|view| view.thread.id == thread);
         match local {
@@ -3318,6 +3400,35 @@ mod tests {
     fn a_pasted_image_is_offered_to_the_composer_ready_to_show() {
         let encoded = crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() };
         assert_eq!(pasted_image(encoded), json!({"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}));
+    }
+
+    #[test]
+    fn attached_files_go_and_come_back_as_the_composer_holds_them() {
+        let held = json!([{"name": "a.txt", "size": "3 B", "data": "Zm9v"}, {"nothing": 1}]);
+        let files = attached_files(held);
+        assert_eq!(files, [AttachedFile { name: "a.txt".into(), data: "Zm9v".into() }]);
+        assert_eq!(held_files(&files), json!([{"name": "a.txt", "size": "3 B", "data": "Zm9v"}]));
+        assert_eq!(held_files(&[AttachedFile { name: "b".into(), data: "Zm8=".into() }])[0]["size"], "2 B");
+        assert!(attached_files(Value::Null).is_empty());
+    }
+
+    #[test]
+    fn picked_files_are_images_or_files_or_a_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shot, notes, big, folder) = (dir.path().join("shot.png"), dir.path().join("notes.txt"), dir.path().join("big.bin"), dir.path().join("logs"));
+        std::fs::write(&shot, b"png").unwrap();
+        std::fs::write(&notes, b"foo").unwrap();
+        std::fs::File::create(&big).unwrap().set_len(attached::MAX_BYTES as u64 + 1).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let image = |path: &Path| (path.extension()? == "png").then(|| crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() });
+        let held = attach_paths([shot, notes, big, folder, dir.path().join("gone.txt"), PathBuf::from("/dev/null")], image);
+        assert_eq!(held["images"], json!([{"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}]));
+        assert_eq!(held["files"], json!([{"name": "notes.txt", "size": "3 B", "data": "Zm9v"}]));
+        let problems: Vec<&str> = held["problem"].as_str().unwrap().lines().collect();
+        assert_eq!(problems[..2], ["big.bin is too large to attach (10.5 MB; 10.5 MB at most).", "logs is a folder; attach the files in it instead."]);
+        assert!(problems[2].starts_with("Kapelle couldn't read gone.txt: "), "{problems:?}");
+        assert_eq!(problems[3], "null isn't a file Kapelle can attach.");
+        assert_eq!(attach_paths([], image), json!({"images": [], "files": [], "problem": ""}));
     }
 
     #[test]

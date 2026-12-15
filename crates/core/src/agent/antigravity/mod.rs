@@ -285,6 +285,7 @@ mod tests {
             usage: None,
             bridge: None,
             tasks: false,
+            read_dirs: Vec::new(),
         }
     }
 

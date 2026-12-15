@@ -167,7 +167,7 @@ impl Service {
             message.held = true;
             let kept = self.store.put_queued(&message);
             self.check(kept);
-            self.emit(Event::SendFailed { thread, text: String::new(), message: why, images: Vec::new() });
+            self.emit(Event::SendFailed { thread, text: String::new(), message: why, images: Vec::new(), files: Vec::new() });
         }
         self.emit_queue(thread);
     }

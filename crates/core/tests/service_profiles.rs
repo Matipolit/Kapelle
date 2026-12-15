@@ -82,7 +82,7 @@ fn a_scratch_chat_takes_the_profile_it_was_started_in() {
     let (work, personal) = work_and_personal(&h);
     let thread = Id::new();
     let Command::Send { thread: _, project, text, images, model, permission_mode, .. } = send(thread, h.scratch(), "Check the TV") else { unreachable!() };
-    h.send(Command::Send { thread, project, text, images, model, permission_mode, profile: Some(personal.id) });
+    h.send(Command::Send { thread, project, text, images, files: Vec::new(), model, permission_mode, profile: Some(personal.id) });
     let view = h.wait_thread(thread, |v| v.state != ThreadState::Working && v.thread.session.is_some());
     assert_eq!(view.thread.profile, Some(personal.id));
     h.send(Command::MoveThread { thread, profile: work.id });
@@ -90,7 +90,7 @@ fn a_scratch_chat_takes_the_profile_it_was_started_in() {
     // A thread of a project has no profile of its own: it goes with the project.
     let other = Id::new();
     let Command::Send { thread: _, project, text, images, model, permission_mode, .. } = send(other, h.project(), "hi") else { unreachable!() };
-    h.send(Command::Send { thread: other, project, text, images, model, permission_mode, profile: Some(personal.id) });
+    h.send(Command::Send { thread: other, project, text, images, files: Vec::new(), model, permission_mode, profile: Some(personal.id) });
     let view = h.wait_thread(other, |v| v.state != ThreadState::Working && v.thread.session.is_some());
     assert_eq!(view.thread.profile, None);
     h.send(Command::MoveThread { thread: other, profile: personal.id });

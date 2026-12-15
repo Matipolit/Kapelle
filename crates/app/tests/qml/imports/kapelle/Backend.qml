@@ -4,6 +4,8 @@ import QtQml
 // In the tests, in place of the app's `Backend` (registered by qtbridge): it
 // records what the QML under test calls.
 QtObject {
+    // What the chat's rows read of the session.
+    property var session: ({ textSize: 0 })
     property var opened: []
     // What setWindowActive was told, in order.
     property var looking: []

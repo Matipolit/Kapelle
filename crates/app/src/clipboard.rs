@@ -16,6 +16,9 @@ mod ffi {
         /// Puts `text` where the middle button pastes from, on a system
         /// that has such a place (X11's and Wayland's primary selection).
         fn set_selection_text(text: &str);
+        /// The image file at `path`, encoded as `clipboard_image` encodes;
+        /// empty when Qt can't read it as an image.
+        fn image_file(path: &str, media_type: &mut String) -> Vec<u8>;
         /// `pixels` (RGBA, `width` × `height`) encoded as `clipboard_image`
         /// encodes.
         fn encode_rgba(width: u32, height: u32, pixels: &[u8], media_type: &mut String) -> Vec<u8>;
@@ -40,6 +43,22 @@ pub struct Encoded {
 pub fn image() -> Option<Encoded> {
     let mut media_type = String::new();
     let bytes = ffi::clipboard_image(&mut media_type);
+    (!bytes.is_empty()).then_some(Encoded { media_type, bytes })
+}
+
+/// The names of the image files a message takes as images, as if pasted;
+/// any other file is attached as it is. (An SVG is text an agent reads.)
+const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// The image file at `path` encoded as a pasted image, if its name says it
+/// is one and Qt reads it as one.
+pub fn image_file(path: &std::path::Path) -> Option<Encoded> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        return None;
+    }
+    let mut media_type = String::new();
+    let bytes = ffi::image_file(path.to_str()?, &mut media_type);
     (!bytes.is_empty()).then_some(Encoded { media_type, bytes })
 }
 
@@ -81,6 +100,22 @@ mod tests {
         assert_eq!(from_offer(" \n", true).as_deref(), Some("image/png"));
         assert_eq!(from_offer("words", false), None);
         assert_eq!(from_offer("", false), None);
+    }
+
+    #[test]
+    fn image_files_are_encoded_as_pasted_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.PNG");
+        std::fs::write(&png, encode(40, 30, &[120; 40 * 30 * 4]).bytes).unwrap();
+        let encoded = image_file(&png).expect("an image");
+        assert_eq!((encoded.media_type.as_str(), png_size(&encoded.bytes)), ("image/png", (40, 30)));
+        // Not an image, whatever its name; and not one by its name.
+        let fake = dir.path().join("fake.png");
+        std::fs::write(&fake, b"hello").unwrap();
+        assert!(image_file(&fake).is_none());
+        let renamed = dir.path().join("shot.txt");
+        std::fs::copy(&png, &renamed).unwrap();
+        assert!(image_file(&renamed).is_none());
     }
 
     #[test]

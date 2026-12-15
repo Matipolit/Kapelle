@@ -114,7 +114,7 @@ fn an_antigravity_thread_on_the_pc_is_started_with_the_stand_ins_hook() {
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
     let model = ModelChoice { provider: "antigravity".into(), model: "gemini-4-neon".into(), options: Default::default() };
-    h.send(Command::Send { thread, project, text: "Build it.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: "Build it.".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
     // Taken, not refused: its start fails only for want of agy here, once the hook is in place.
     let failed = h.wait(|e| added(e, |body| matches!(body, ItemBody::Error { .. })));
     let Event::ItemAdded { item } = failed else { unreachable!() };
@@ -279,7 +279,7 @@ fn a_message_queued_while_starting_keeps_its_own_mode() {
     let (_pc, gate, h, project) = behind_closed_gate("turn", Duration::from_secs(15));
     let thread = Id::new();
     let message = |text: &str, permission_mode| {
-        Command::Send { thread, project, text: text.into(), images: Vec::new(), model: common::default_model(), permission_mode, profile: None }
+        Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model: common::default_model(), permission_mode, profile: None }
     };
     h.send(Command::OpenThread { thread });
     h.send(message("One.", PermissionMode::Ask));
@@ -304,7 +304,7 @@ fn ask_mode_allows_reads_on_pc() {
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
     let model = common::default_model();
-    h.send(Command::Send { thread, project, text: "Look.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: "Look.".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
     // Running a command is asked.
     let asked = h.wait(|e| added(e, |body| matches!(body, ItemBody::Approval { .. })));
     let Event::ItemAdded { item } = asked else { unreachable!() };
@@ -329,7 +329,7 @@ fn ask_mode_asks_for_reads_outside_the_project_on_pc() {
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
     let model = common::default_model();
-    h.send(Command::Send { thread, project, text: "Look.".into(), images: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: "Look.".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: PermissionMode::Ask, profile: None });
     // A file in the home folder is asked, as Claude Code asks for its own Read outside its folder.
     let asked = h.wait(|e| added(e, |body| matches!(body, ItemBody::Approval { .. })));
     let Event::ItemAdded { item } = asked else { unreachable!() };

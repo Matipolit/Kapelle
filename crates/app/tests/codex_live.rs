@@ -114,6 +114,7 @@ fn codex_calls_agents_in_ask_mode() {
         project,
         text: "Call the kapelle agents tool and say what it lists.".into(),
         images: Vec::new(),
+        files: Vec::new(),
         model: ModelChoice { provider: "codex".into(), model: model.id.clone(), options },
         // A task tool isn't asked about even here.
         permission_mode: PermissionMode::Ask,

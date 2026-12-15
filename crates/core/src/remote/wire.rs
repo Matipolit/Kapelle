@@ -165,6 +165,19 @@ pub enum Request {
         #[cbor(with = "id_cbor")]
         thread: Id,
     },
+    /// A file attached to a message of `thread`, for its agent to read there: written to the
+    /// PC's `attached/<thread>/<name>` (replacing one so named, so sending it again does no harm);
+    /// answered with its path. At most `attached::MAX_BYTES` of `data`.
+    #[n(12)]
+    PutFile {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+        #[n(1)]
+        name: String,
+        #[n(2)]
+        data: ByteVec,
+    },
 }
 
 impl Request {
@@ -282,6 +295,9 @@ pub enum Reply {
     /// Done, with nothing to say.
     #[n(12)]
     Done,
+    /// Where an attached file was written: an absolute path on the PC.
+    #[n(13)]
+    FilePath(#[n(0)] String),
 }
 
 /// What a path read for the reader is.
@@ -611,6 +627,7 @@ mod tests {
             Request::ReadFile { path: "~/notes.md".into(), max: 2 << 20 },
             Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) },
             Request::DropSecrets { thread: id(2) },
+            Request::PutFile { thread: id(2), name: "notes.txt".into(), data: ByteVec::from(b"hi".to_vec()) },
         ];
         for r in &requests {
             round(r.clone());
@@ -652,6 +669,7 @@ mod tests {
             Reply::File { path: "/dev/zero".into(), kind: FileKind::Other, size: 0, bytes: ByteVec::from(Vec::new()) },
             Reply::SecretPath("/run/user/1000/kapelle/secrets/0190".into()),
             Reply::Done,
+            Reply::FilePath("/home/u/.local/share/kapelle/attached/0190/notes.txt".into()),
         ];
         for r in &replies {
             round(r.clone());

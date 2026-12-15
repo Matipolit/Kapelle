@@ -170,6 +170,20 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   the message, shown above the text until it is sent (× takes it out).
   Claude sees it as an image, and the thread keeps it; the files are kept
   under Kapelle's data folder (`pasted/`).
+- **Attaching files:** the paperclip under the composer picks files, and
+  files dropped on the chat or the composer are attached too. An image
+  goes as a pasted one; any other file shows above the text as a chip
+  (name, size, × takes it out) and, once sent, under the message (a click
+  opens it). Files are kept under Kapelle's data folder
+  (`attached/<thread>/`, deleted with the thread), and the agent is told
+  their paths, names and sizes and reads them with its own tools; their
+  contents aren't put in the message. In a project on another machine
+  each file is first copied to that machine (into its Kapelle's
+  `attached/` folder), and the agent is told where it is there; a PC
+  whose Kapelle predates attachments can't take them (the agent is told
+  the file isn't available, and why). At most 10 MiB a file, so one fits
+  in a message over the link; a message holds about 14 MiB of images and
+  files together.
 - **Importing from T3 Code:** Import from T3 Code… in Settings (or on an
   empty sidebar) lists T3's chats by project; the ticked ones come in as
   threads, with their tool calls, subagents' work and attachments, once
@@ -207,8 +221,7 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
-Not there yet: attachments, secret requests, remote access; the design
-lists them among stages 3 to 6.
+Not there yet: remote access; the design lists it among stages 3 to 6.
 
 ## Settings without a screen
 

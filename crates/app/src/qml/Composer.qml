@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import kapelle
@@ -18,6 +19,8 @@ ColumnLayout {
     required property var drafts
     // Pasted images not sent yet, by thread id, kept the same way.
     required property var imageDrafts
+    // Attached files not sent yet, by thread id, kept the same way.
+    property var fileDrafts: ({})
     // A layer (the settings, the reader) covers the chat.
     property bool covered: false
     // What the composer held for the thread shown before.
@@ -30,12 +33,18 @@ ColumnLayout {
     readonly property bool readOnly: session.threadReadOnly || session.subagentReadOnly
     // Images pasted and not sent yet: `{mediaType, data, url}` each.
     property var images: []
-    // The most base64 one message holds, so it fits in one frame to a
-    // remote Kapelle.
-    readonly property int maxImageData: 12 * 1024 * 1024
+    // Files attached and not sent yet: `{name, size, data}` each.
+    property var files: []
+    // The most base64 one message holds, images and files together, so it
+    // fits in one frame to a remote Kapelle (16 MiB) with one file of the
+    // 10 MiB a file may have.
+    readonly property int maxAttachedData: 14 * 1024 * 1024
+    // How much of it the message holds.
+    readonly property int attachedData: images.reduce((sum, known) => sum + known.data.length, 0) + files.reduce((sum, known) => sum + known.data.length, 0)
 
     signal draftChanged(string thread, string text)
     signal imageDraftChanged(string thread, var images)
+    signal fileDraftChanged(string thread, var files)
     // A command in the strip of running work was picked: its item.
     signal revealRequested(string item)
 
@@ -140,14 +149,22 @@ ColumnLayout {
     function send() {
         const text = area.text
         const images = root.images
-        if (root.readOnly || (text.trim() === "" && images.length === 0))
+        const files = root.files
+        if (root.readOnly || (text.trim() === "" && images.length === 0 && files.length === 0))
             return
         failure.visible = false
         area.clear()
         root.images = []
+        root.files = []
         root.draftChanged(root.threadId, "")
         root.imageDraftChanged(root.threadId, [])
-        Backend.send(text, images.map(image => ({ mediaType: image.mediaType, data: image.data })))
+        root.fileDraftChanged(root.threadId, [])
+        Backend.send(text, images.map(image => ({ mediaType: image.mediaType, data: image.data })), files.map(file => ({ name: file.name, data: file.data })))
+    }
+
+    function fail(message) {
+        failure.text = message
+        failure.visible = true
     }
 
     // The clipboard's image, if it holds one, joins the message: true then.
@@ -155,14 +172,46 @@ ColumnLayout {
         const image = Backend.pasteImage()
         if (!image)
             return false
-        const held = root.images.reduce((sum, known) => sum + known.data.length, 0)
-        if (held + image.data.length > root.maxImageData) {
-            failure.text = "That's as many images as one message can take."
-            failure.visible = true
+        if (root.attachedData + image.data.length > root.maxAttachedData) {
+            root.fail("That's as many images and files as one message can take.")
             return true
         }
         root.images = root.images.concat([image])
         return true
+    }
+
+    // Files picked or dropped (`file://` URLs) join the message: images as
+    // if pasted, other files as they are. What can't is said.
+    function attachUrls(urls) {
+        if (root.readOnly || urls.length === 0)
+            return
+        const read = Backend.attachFiles(urls)
+        const problems = read.problem === "" ? [] : [read.problem]
+        let held = root.attachedData
+        const fits = item => {
+            if (held + item.data.length > root.maxAttachedData)
+                return false
+            held += item.data.length
+            return true
+        }
+        const images = read.images.filter(fits)
+        const files = read.files.filter(fits)
+        if (images.length + files.length < read.images.length + read.files.length)
+            problems.push("That's as many images and files as one message can take: not all of them were attached.")
+        root.images = root.images.concat(images)
+        root.files = root.files.concat(files)
+        if (problems.length > 0)
+            root.fail(problems.join("\n"))
+        else
+            failure.visible = false
+        area.forceActiveFocus()
+    }
+
+    function removeFile(index) {
+        const kept = root.files.slice()
+        kept.splice(index, 1)
+        root.files = kept
+        area.forceActiveFocus()
     }
 
     function removeImage(index) {
@@ -176,12 +225,20 @@ ColumnLayout {
         if (shownThread !== "") {
             root.draftChanged(shownThread, area.text)
             root.imageDraftChanged(shownThread, root.images)
+            root.fileDraftChanged(shownThread, root.files)
         }
         shownThread = threadId
         area.text = drafts[threadId] ?? ""
         root.images = imageDrafts[threadId] ?? []
+        root.files = fileDrafts[threadId] ?? []
         area.cursorPosition = area.length
         failure.visible = false
+        // Files Kapelle was started to attach (for pictures).
+        if (threadId !== "") {
+            const first = Backend.takeStartFiles()
+            if (first.length > 0)
+                root.attachUrls(first)
+        }
         if (threadId !== "" && !readOnly)
             area.forceActiveFocus()
     }
@@ -195,11 +252,13 @@ ColumnLayout {
         }
 
         // The message wasn't taken: it goes back, with the reason.
-        function onSendFailed(text, message, images) {
+        function onSendFailed(text, message, images, files) {
             if (text !== "")
                 area.text = area.text === "" ? text : text + "\n" + area.text
             if (images.length > 0)
                 root.images = images.concat(root.images)
+            if (files.length > 0)
+                root.files = files.concat(root.files)
             failure.text = message
             failure.visible = true
             area.forceActiveFocus()
@@ -434,6 +493,36 @@ ColumnLayout {
         }
     }
 
+    // The files attached to the message, above it: each with its size and
+    // a button that takes it out.
+    Flow {
+        id: attachedFiles
+
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing
+        Layout.rightMargin: Kirigami.Units.smallSpacing
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        visible: root.files.length > 0 && !root.readOnly
+        spacing: Kirigami.Units.smallSpacing
+
+        Repeater {
+            model: root.files
+
+            Kirigami.Chip {
+                id: fileChip
+
+                required property var modelData
+                required property int index
+
+                text: modelData.name + " · " + modelData.size
+                icon.name: "mail-attachment"
+                checkable: false
+                closable: true
+                onRemoved: root.removeFile(fileChip.index)
+            }
+        }
+    }
+
     QQC2.ScrollView {
         id: field
 
@@ -591,6 +680,18 @@ ColumnLayout {
         visible: !root.readOnly
         spacing: Kirigami.Units.smallSpacing
 
+        // Files to go with the message, picked; or dropped on the chat.
+        QQC2.ToolButton {
+            icon.name: "mail-attachment"
+            text: "Attach files"
+            display: QQC2.AbstractButton.IconOnly
+            onClicked: fileDialog.open()
+
+            QQC2.ToolTip.text: "Attach files (or drop them on the chat)"
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
+
         ModelPicker {
             id: picker
 
@@ -657,8 +758,16 @@ ColumnLayout {
             icon.name: "document-send"
             // While the agent is busy the message waits its turn.
             text: root.session.threadState === "working" ? "Queue" : "Send"
-            enabled: area.text.trim() !== "" || root.images.length > 0
+            enabled: area.text.trim() !== "" || root.images.length > 0 || root.files.length > 0
             onClicked: root.send()
         }
+    }
+
+    FileDialog {
+        id: fileDialog
+
+        title: "Attach files"
+        fileMode: FileDialog.OpenFiles
+        onAccepted: root.attachUrls(Array.from(selectedFiles, url => url.toString()))
     }
 }

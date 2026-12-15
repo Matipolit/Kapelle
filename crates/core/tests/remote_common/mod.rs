@@ -631,15 +631,21 @@ impl Dial for BeforeReadFile {
 
 /// Reaches the PC as the machine whose ssh destination is `pc`, as a PC whose Kapelle is older than
 /// secrets: a `PutSecret` reaches it as a request it doesn't know, which it answers so; or, if
-/// `silent`, as one it skips without a word, as a Kapelle older still did.
+/// `silent`, as one it skips without a word, as a Kapelle older still did. `files` does the same to
+/// `PutFile`, for a Kapelle older than attached files.
 pub struct BeforeSecrets {
     socket: PathBuf,
     silent: bool,
+    which: fn(&Request) -> bool,
 }
 
 impl BeforeSecrets {
     pub fn new(pc: &Pc, silent: bool) -> Arc<BeforeSecrets> {
-        Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent })
+        Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent, which: |request| matches!(request, Request::PutSecret { .. }) })
+    }
+
+    pub fn files(pc: &Pc, silent: bool) -> Arc<BeforeSecrets> {
+        Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent, which: |request| matches!(request, Request::PutFile { .. }) })
     }
 
     pub fn dialer(self: &Arc<BeforeSecrets>) -> Dialer {
@@ -655,7 +661,7 @@ impl BeforeSecrets {
 
 impl Dial for BeforeSecrets {
     fn dial(&self) -> Pin<Box<dyn Future<Output = io::Result<Streams>> + Send>> {
-        let (socket, silent) = (self.socket.clone(), self.silent);
+        let (socket, silent, which) = (self.socket.clone(), self.silent, self.which);
         Box::pin(async move {
             let stream = connect_to(&socket).await?;
             let (laptop, far) = duplex(64 * 1024);
@@ -669,8 +675,8 @@ impl Dial for BeforeSecrets {
                 let mut hello = true;
                 while let Ok(Some(body)) = read_frame(&mut from_laptop).await {
                     let body = match decode::<ToPc>(&body) {
-                        Ok(Decoded::Message(ToPc::Call { request: Request::PutSecret { .. }, .. })) if silent && !hello => continue,
-                        Ok(Decoded::Message(ToPc::Call { call, request: Request::PutSecret { .. } })) if !hello => unknown_call(call),
+                        Ok(Decoded::Message(ToPc::Call { request, .. })) if which(&request) && silent && !hello => continue,
+                        Ok(Decoded::Message(ToPc::Call { call, request })) if which(&request) && !hello => unknown_call(call),
                         _ => body,
                     };
                     hello = false;

@@ -58,6 +58,11 @@ impl Paths {
         self.data_dir.join("pasted")
     }
 
+    /// Where files attached to messages are kept, a folder for each thread.
+    pub fn attached_dir(&self) -> PathBuf {
+        self.data_dir.join("attached")
+    }
+
     /// The folder Claude Code is started in for a project on another machine: a stand-in, as the
     /// project's folder isn't on this computer. Kept for the project's life.
     pub fn stand_in(&self, project: Id) -> PathBuf {

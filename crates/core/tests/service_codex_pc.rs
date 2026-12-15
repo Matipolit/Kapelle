@@ -42,7 +42,7 @@ fn service_on(codex: &str) -> (Pc, Harness, Id, PathBuf) {
 fn thread_on(h: &Harness, project: Id, model: ModelChoice, mode: PermissionMode) -> (Id, Client) {
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
-    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), model, permission_mode: mode, profile: None });
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), files: Vec::new(), model, permission_mode: mode, profile: None });
     // Its process started: a token shown before then is one the session doesn't have yet.
     h.wait_thread(thread, |view| view.turn_running && view.thread.session.is_some());
     let client = connect(h, thread);
@@ -116,6 +116,29 @@ fn ask_mode_runs_a_read_inside_the_folder_unasked() {
     assert_eq!(read["isError"], false, "{read}");
     assert!(text(&read).contains("first line"), "{read}");
     assert_eq!(approvals(&h), 0);
+}
+
+#[test]
+fn ask_mode_reads_an_attached_file_where_it_was_copied_unasked() {
+    let (pc, h, project, _folder) = service();
+    let thread = Id::new();
+    h.send(Command::OpenThread { thread });
+    let files = vec![kapelle_core::model::AttachedFile { name: "notes.txt".into(), data: kapelle_core::files::base64(b"attached line\n") }];
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), files, model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
+    h.wait_thread(thread, |view| view.turn_running && view.thread.session.is_some());
+    let there = pc.paths.attached_dir().join(thread.to_string()).join("notes.txt");
+    common::eventually("the file is on the PC", || there.is_file());
+    let mut client = connect(&h, thread);
+    // Codex is handed the message once the file is there: the read is let through then.
+    common::eventually("the message went", || !common::codex_requests(&h.codex_log()).iter().all(|request| request["method"] != "turn/start"));
+    let read = client.call(2, "Read", json!({ "file_path": there }));
+    assert_eq!(read["isError"], false, "{read}");
+    assert!(text(&read).contains("attached line"), "{read}");
+    assert_eq!(approvals(&h), 0);
+    // Another file of the folder is asked about, as before.
+    std::fs::write(there.with_file_name("other.txt"), "x").unwrap();
+    call(&mut client, 3, "Read", json!({ "file_path": there.with_file_name("other.txt") }));
+    asked(&h);
 }
 
 #[test]
@@ -215,7 +238,7 @@ fn a_pc_thread_codex_couldnt_start_says_why_and_only_that() {
     let (_pc, h, project, _folder) = service_on("catalog_changed");
     let thread = Id::new();
     h.send(Command::OpenThread { thread });
-    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
+    h.send(Command::Send { thread, project, text: "Work.".into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::Ask, profile: None });
     let event = h.wait(|e| matches!(e, Event::ItemAdded { item } if item.thread == thread && matches!(item.body, ItemBody::Error { .. })));
     let Event::ItemAdded { item } = event else { unreachable!() };
     let ItemBody::Error { message } = item.body else { unreachable!() };
