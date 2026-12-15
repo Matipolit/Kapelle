@@ -19,6 +19,20 @@ pub enum SideKind {
     Settled,
 }
 
+impl SideKind {
+    /// Its name in the window's QML.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SideKind::WorkingHeader => "workingHeader",
+            SideKind::Working => "working",
+            SideKind::Project => "project",
+            SideKind::Thread => "thread",
+            SideKind::SettledHeader => "settledHeader",
+            SideKind::Settled => "settled",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SideRow {
     pub id: String,
