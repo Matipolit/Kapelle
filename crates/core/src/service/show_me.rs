@@ -1,6 +1,6 @@
 //! "Show me" on a job's row: the job's command started again on its machine through waypipe, its
 //! window on this computer (`remote::show_me`). Each runs in a process group of its own, its output
-//! in `<runtime>/show-me/<job>.log`; it ends with its connection, and Kapelle quitting stops it.
+//! in `<runtime>/show-me/<job>-<n>.log`; it ends with its connection, and Kapelle quitting stops it.
 //! One that fails at once says why, with the end of its log.
 
 use std::collections::HashMap;
@@ -63,12 +63,14 @@ impl Service {
             return self.emit(Event::Problem { message: format!("Show me can't start `{}`: {missing}.", info.label) });
         }
         let Some(destination) = self.config.machines.iter().find(|known| known.name == machine).map(|known| known.ssh.clone()) else { return };
-        let (program, args) = match show_me::command(&self.waypipe, &self.config.ssh_command, &destination, &info.dir, &info.command) {
+        let (program, args) = match show_me::command(&self.waypipe, &self.config.ssh_command, &destination, info.cwd.as_deref().unwrap_or(&info.dir), &info.command) {
             Ok(command) => command,
             Err(message) => return self.emit(Event::Problem { message }),
         };
         let folder = self.paths.runtime_dir.join("show-me");
-        let log = folder.join(format!("{job}.log"));
+        let key = self.shown.next;
+        // One a Show me: a second of the same job keeps the first's.
+        let log = folder.join(format!("{job}-{key}.log"));
         let opened = ensure_private_dir(&folder).and_then(|()| OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&log));
         let (out, err) = match opened.and_then(|file| Ok((file.try_clone()?, file))) {
             Ok(files) => files,
@@ -81,7 +83,6 @@ impl Service {
         };
         let Some(group) = child.id().and_then(|pid| i32::try_from(pid).ok()) else { return };
         log::info!("show me: `{}` on {machine}, group {group}, output in {}", info.label, log.display());
-        let key = self.shown.next;
         self.shown.next += 1;
         self.shown.running.insert(key, Running { group, label: info.label, log, started: Instant::now() });
         let internal = self.internal.clone();

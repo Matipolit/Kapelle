@@ -257,7 +257,7 @@ usual.
   the call's row in the chat is named after it: click it to see what the
   agent saw, in the reader.
 - **Show me**, on a running job's row, starts the same command again in
-  the project's folder through waypipe, with its window on the laptop, for
+  the folder it started in through waypipe, with its window on the laptop, for
   you to watch and use. It is a second run, not the agent's: it isn't one
   of the agent's jobs, and what you do in it the agent doesn't see. It
   lasts as long as waypipe's connection and Kapelle: closing the window,
@@ -266,7 +266,9 @@ usual.
   this way; waypipe carries no X11. Without waypipe on either computer
   the button is off and its tooltip says where it's missing; if waypipe
   fails at once, the window shows its last lines. Its output is kept in
-  `$XDG_RUNTIME_DIR/kapelle/default/show-me/<job>.log` on the laptop.
+  `$XDG_RUNTIME_DIR/kapelle/default/show-me/` on the laptop. The PC
+  user's login shell must be a POSIX one (bash, zsh, dash), as ssh hands
+  it the command line.
 - **The screen lasts as long as Kapelle's service on the PC**, which
   quits after 30 minutes with no connection and no running job. A program
   the agent runs is a job, so it keeps the screen; one that escaped its
@@ -373,7 +375,10 @@ the connection go; the next thing that needs the PC connects again.
   job's output (JobOutput): a program that can't reach the screen says
   so there. The screen's own log is on the PC in
   `$XDG_RUNTIME_DIR/kapelle/default/screens/kapelle-screen-<n>.log`, and
-  the service logs when a screen starts, ends or can't start.
+  the service logs when a screen starts, ends or can't start. A screen
+  whose KWin ends within 10 seconds of starting turns the waiting programs
+  away (they fail to connect) and isn't started again for a pause that
+  doubles each time, up to a minute.
 - **Show me does nothing.** Check that `waypipe ssh rtx true` works from a
   terminal on the laptop; Kapelle runs the same with `-o BatchMode=yes`
   and its own `sshCommand`.

@@ -72,6 +72,11 @@ const MAX_SOCKET_PATH: usize = 107;
 /// How long no connection is taken after one couldn't be: what failed it (no descriptors left)
 /// lasts until something closes, and trying again at once would spin.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+/// A screen's KWin that ends sooner than this after starting didn't come up: the apps waiting are
+/// turned away, and it is tried again only after a pause.
+const QUICK_END: Duration = Duration::from_secs(10);
+/// The longest pause before a screen whose KWin keeps ending at once is tried again.
+const MAX_SCREEN_PAUSE: Duration = Duration::from_secs(60);
 /// The answer to a secret put here when there is nowhere to write it.
 const NO_RUNTIME_DIR: &str =
     "The Kapelle on this PC can't take a secret: XDG_RUNTIME_DIR isn't set for its service, so there is no folder in memory to put it in, and Kapelle never writes a secret to disk.";
@@ -183,8 +188,9 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     let gpus = find_gpus(config.find_gpus.clone());
     let waypipe = (config.has_waypipe)();
     jobs.adopt_on_start();
-    if let Some(screens) = &config.screens {
-        screen::sweep_stale(screens);
+    if let Some(screens) = config.screens.clone() {
+        // Before any screen of this run is made: every session noted is a dead service's.
+        let _ = tokio::task::spawn_blocking(move || screen::sweep_stale(&screens)).await;
     }
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -224,6 +230,11 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     };
     server.note_idle();
     server.run(listener, events, ended, terminate).await;
+    // The screens' sessions are stopped together, off the task.
+    let sessions: Vec<i32> = server.screens.values_mut().filter_map(|slot| slot.screen.ended()).collect();
+    if !sessions.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || screen::kill_sessions(&sessions)).await;
+    }
     for (_, paths) in server.secret_files.drain() {
         secrets::remove(&paths);
     }
@@ -286,12 +297,20 @@ enum Event {
     ScreenWanted { dir: String },
     /// The KWin of the invisible screen of the project in `dir` ended.
     ScreenEnded { dir: String },
+    /// The pause after the KWin of the screen of `dir` ended at once is over.
+    ScreenRetry { dir: String },
 }
 
-/// A project's invisible screen, with what waits for an app to want it or for its KWin to end.
+/// A project's invisible screen, with what waits for an app to want it, for its KWin to end, or
+/// for the pause after it ended at once.
 struct ScreenSlot {
     waiting: Option<AbortOnDrop>,
     running: Option<AbortOnDrop>,
+    retry: Option<AbortOnDrop>,
+    /// When its KWin last started.
+    started: Option<Instant>,
+    /// How many times in a row its KWin ended within `QUICK_END`.
+    quick_ends: u32,
     screen: Screen,
 }
 
@@ -462,6 +481,12 @@ impl Server {
             }
             Event::ScreenWanted { dir } => self.start_screen(&dir),
             Event::ScreenEnded { dir } => self.screen_ended(&dir),
+            Event::ScreenRetry { dir } => {
+                if let Some(slot) = self.screens.get_mut(&dir) {
+                    slot.retry = None;
+                }
+                self.wait_for_app(&dir);
+            }
             Event::OutputTimeout { job, call } => {
                 let Some(waits) = self.output_waits.get_mut(&job) else { return };
                 let Some(at) = waits.iter().position(|wait| wait.call == call) else { return };
@@ -850,7 +875,10 @@ impl Server {
             bash::wrap(&bash.command, &cwd_file, &self.job_cwd_file(id), &dir)
         };
         let (env, unset) = self.screen(&dir).map(Screen::job_env).unwrap_or_default();
-        let script = Script { id, command: &bash.command, runs: &runs, env: &env, unset: &unset };
+        // Where the session's shell is: Show me starts the command again there. A small file, read
+        // as the script will.
+        let cwd = std::fs::read_to_string(&cwd_file).ok().and_then(|text| text.lines().next().map(str::to_owned)).filter(|cwd| !cwd.is_empty() && *cwd != dir);
+        let script = Script { id, command: &bash.command, runs: &runs, cwd: cwd.as_deref(), env: &env, unset: &unset };
         let info = match self.jobs.start_script(&dir, script, &bash.label, Some(session), !bash.background, Some(call)) {
             Ok(info) => info,
             Err(message) => return self.deliver(call, failed(message)),
@@ -870,7 +898,7 @@ impl Server {
         if !self.screens.contains_key(dir) {
             let screen = Screen::open(config).inspect_err(|err| log::warn!("remote: couldn't make an invisible screen for {dir}: {err}")).ok()?;
             log::info!("remote: the invisible screen of {dir} is {} ({})", screen.name(), screen.display().unwrap_or_else(|| "no X display".into()));
-            self.screens.insert(dir.to_owned(), ScreenSlot { waiting: None, running: None, screen });
+            self.screens.insert(dir.to_owned(), ScreenSlot { waiting: None, running: None, retry: None, started: None, quick_ends: 0, screen });
             self.wait_for_app(dir);
         }
         self.screens.get(dir).map(|slot| &slot.screen)
@@ -899,6 +927,7 @@ impl Server {
         slot.waiting = None;
         match slot.screen.start(config) {
             Ok(mut child) => {
+                slot.started = Some(Instant::now());
                 let (events, dir) = (self.events.clone(), dir.to_owned());
                 slot.running = Some(AbortOnDrop(spawn_local(async move {
                     let _ = child.wait().await;
@@ -914,15 +943,29 @@ impl Server {
     }
 
     /// The KWin of the screen of `dir` ended: what is left of its session is killed, and the next
-    /// app to connect starts it again.
+    /// app to connect starts it again. One that ended at once didn't take the connection waiting
+    /// for it, which would start it again at once, and again: the apps waiting are turned away,
+    /// and the next one is waited for after a pause that doubles each time, up to a minute.
     fn screen_ended(&mut self, dir: &str) {
         let Some(slot) = self.screens.get_mut(dir) else { return };
         slot.running = None;
-        log::warn!("remote: the invisible screen {} of {dir} ended; its log ends:\n{}", slot.screen.name(), slot.screen.log_tail());
+        let ran = slot.started.take().map(|started| started.elapsed());
+        log::warn!("remote: the invisible screen {} of {dir} ended after {:.1} s; its log ends:\n{}", slot.screen.name(), ran.unwrap_or_default().as_secs_f32(), slot.screen.log_tail());
         if let Some(session) = slot.screen.ended() {
             tokio::task::spawn_blocking(move || screen::kill_session(session));
         }
-        self.wait_for_app(dir);
+        if ran.is_some_and(|ran| ran >= QUICK_END) {
+            slot.quick_ends = 0;
+            return self.wait_for_app(dir);
+        }
+        slot.quick_ends += 1;
+        slot.screen.refuse_waiting();
+        let pause = Duration::from_secs(1 << (slot.quick_ends - 1).min(6)).min(MAX_SCREEN_PAUSE);
+        log::warn!("remote: the invisible screen of {dir} ended at once, so the apps waiting were turned away; the next is waited for in {} s", pause.as_secs());
+        let retry = self.after(pause, Event::ScreenRetry { dir: dir.to_owned() });
+        if let Some(slot) = self.screens.get_mut(dir) {
+            slot.retry = Some(retry);
+        }
     }
 
     /// A Screenshot call: a picture of the invisible screen of the project in `dir`, taken off the
