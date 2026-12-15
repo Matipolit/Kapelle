@@ -189,18 +189,6 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
     })?
 }
 
-/// `--relay <address>`: a relay for remote access, until stopped. Its key is kept in Kapelle's
-/// data folder, so hosts see the same relay across restarts.
-pub fn relay_mode(address: &str) -> Result<(), String> {
-    let key_file = Paths::for_data("default").data_dir.join("relay-key");
-    let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make the relay's key at {}: {err}", key_file.display()))?;
-    block_on(async {
-        let listener = tokio::net::TcpListener::bind(address).await.map_err(|err| format!("couldn't listen on {address}: {err}"))?;
-        log::info!("relay: listening on {address}, key {}", identity.key());
-        kapelle_core::access::relay::serve(listener, identity).await.map_err(|err| format!("the relay stopped: {err}"))
-    })?
-}
-
 /// `--pair <link>`: pairs with the Kapelle that showed `link`, and keeps it in the config to be
 /// opened with `--remote`.
 pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), String> {

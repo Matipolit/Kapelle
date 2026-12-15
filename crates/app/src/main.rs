@@ -72,8 +72,6 @@ Options:
                      (default: this computer's name)
   --pair-device      Print a pairing link, and its QR code, good for one
                      device for 10 minutes (remote access must be on)
-  --relay <address>  Run a relay for remote access at <address> (such as
-                     0.0.0.0:47101), until stopped; no data, no window
   --decode <file>    Print a captured link stream (KAPELLE_REMOTE_CAPTURE),
                      one line per message
   --seed-pc <ssh command>
@@ -132,13 +130,11 @@ struct Args {
     /// `--pair <link>`, with `--name`.
     pair: Option<String>,
     pair_name: Option<String>,
-    /// `--relay <address>`.
-    relay: Option<String>,
     pair_device: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false, remote: None, pair: None, pair_name: None, relay: None, pair_device: false };
+    let mut args = Args { data: "default".into(), claude: None, codex: None, antigravity: None, seed_demo: None, seed_t3: None, seed_pc: None, shot: false, open_file: None, open_newest: false, send: None, attach: Vec::new(), headless: false, serve: false, remote_service: false, decode: None, check_machine: None, add_project: None, add_project_in: None, mcp_bridge: None, usage_hook: false, note_hook: None, agy_hook: false, remote: None, pair: None, pair_name: None, pair_device: false };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -206,7 +202,6 @@ fn parse_args() -> Result<Args, String> {
             "--remote" => args.remote = Some(value(&arg)?),
             "--pair" => args.pair = Some(value(&arg)?),
             "--name" => args.pair_name = Some(value(&arg)?),
-            "--relay" => args.relay = Some(value(&arg)?),
             "--pair-device" => args.pair_device = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
@@ -268,8 +263,6 @@ fn main() {
         Some(remote_modes::service_mode(&paths))
     } else if args.pair_device {
         Some(remote_modes::pair_device_mode(&paths))
-    } else if let Some(address) = &args.relay {
-        Some(remote_modes::relay_mode(address))
     } else if let Some(link) = &args.pair {
         Some(remote_modes::pair_mode(&paths, link, args.pair_name.as_deref()))
     } else if let Some(file) = &args.decode {

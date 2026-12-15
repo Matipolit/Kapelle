@@ -340,8 +340,13 @@ bytes it can't read.
   of their own, everything done there done on the host. It says when it
   isn't connected and reconnects by itself; a message sent meanwhile comes
   back to the composer.
-- **The relay:** `kapelle --relay 0.0.0.0:47101` on a server both can
-  reach, no data and no window. Give the host its address
+- **The relay:** `kapelle-relay`, a program of its own with no Qt (it
+  needs only the C library), for a server both can reach. Build it with
+  `cargo build --release -p kapelle-relay` and copy
+  `target/release/kapelle-relay` there; it listens on `0.0.0.0:47101` unless
+  given `--listen`, and keeps its key in `--key <file>`.
+  `data/kapelle-relay.service` runs it as a system service (the file says
+  how to install it). Give the host its address
   (`relay.example.org:47101`); devices learn it from the pairing link.
 - **Headless:** `kapelle --headless` serves devices too.
 - Several devices at once, beside the host's own window, each with its own

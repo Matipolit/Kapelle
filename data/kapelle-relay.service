@@ -1,0 +1,30 @@
+# The relay for Kapelle's remote access, as a system service on a server with a public address:
+#
+#   sudo install -m755 kapelle-relay /usr/local/bin/
+#   sudo install -m644 data/kapelle-relay.service /etc/systemd/system/
+#   sudo systemctl enable --now kapelle-relay
+#
+# Open TCP 47101 in the firewall (and forward it on the router). The key is kept in
+# /var/lib/kapelle-relay/; `journalctl -u kapelle-relay` shows it at the start.
+[Unit]
+Description=Kapelle relay for remote access
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/kapelle-relay --listen 0.0.0.0:47101 --key /var/lib/kapelle-relay/key
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+StateDirectory=kapelle-relay
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
