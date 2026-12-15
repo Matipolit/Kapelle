@@ -54,3 +54,17 @@ fails until it is). Run one file's tests with
 
 The code isn't kept in rustfmt's default style: never run `cargo fmt`
 over the tree. Match the surrounding code by hand.
+
+## Layout
+
+README.md's "Where things are" maps the crates. Two conventions keep it
+that way:
+
+- A new window property is one line in `crates/app/src/ui/session.rs`
+  (under the signal that says it changed), and a slot that only sends a
+  command is one line in `ui/backend.rs`'s `commands`. The test
+  `what_qml_uses_exists` fails if the QML uses a slot or property the Rust
+  side doesn't have.
+- "machine" names projects on another computer over ssh
+  (`core::machine`, `service/machine_*`); "remote" names remote access
+  only (`core::access`). Keep new names to that.
