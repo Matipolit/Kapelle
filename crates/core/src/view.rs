@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{attached, change};
+use crate::attachments::attached;
+use crate::change;
 use crate::markdown::{Block, blocks, placed_blocks};
 use crate::model::{
     ApprovalState, Id, Item, ItemBody, Project, QueuedMessage, RequestState, Thread, ThreadState, ToolKind, ToolStatus, Ts,

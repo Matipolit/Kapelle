@@ -53,18 +53,7 @@ pub fn markdown(paths: &[PathBuf]) -> String {
 /// between; before it instead if, after, the text's Markdown would take
 /// them in (a code block left open).
 pub fn attach(text: &str, paths: &[PathBuf], dir: &Path) -> String {
-    if paths.is_empty() {
-        return text.to_string();
-    }
-    let images = markdown(paths);
-    if text.trim().is_empty() {
-        return images;
-    }
-    let after = format!("{}\n\n{images}", text.trim_end());
-    if found_in(&after, dir) == paths {
-        return after;
-    }
-    format!("{images}\n\n{text}")
+    super::attach(text, paths, markdown, |after| found_in(after, dir) == paths)
 }
 
 /// The pasted images a message shows, in order: its Markdown images whose
