@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.1 — 2026-12-15
+
+- The relay is a program of its own, `kapelle-relay`, which needs no Qt:
+  only the C library, for a server with no desktop.
+  `data/kapelle-relay.service` runs it as a system service.
+  `kapelle --relay` is gone.
+- `tools/build-apk.py` builds a signed release APK of the Android app.
+
 ## 0.8.0 — 2026-12-15
 
 Every stage of the plan is here.
