@@ -9,7 +9,8 @@ asks Anthropic for your Claude plan's usage, with Claude Code's sign-in,
 for the usage meter.
 
 It is built in stages; `docs/superpowers/specs/` has the designs and
-`docs/superpowers/plans/` the plans. Stage 1, the core, is what is here.
+`docs/superpowers/plans/` the plans. Every stage of the core design is
+here now, the last being remote access (below) with its Android app.
 
 ## Running
 
@@ -221,7 +222,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   (Ctrl+0 fits it again), and Reload shows it as it is now, as zoomed.
   F11 gives the window the whole screen.
 
-Not there yet: remote access; the design lists it among stages 3 to 6.
+- **Remote access:** another Kapelle's window, or the Android app
+  (`android/`), shows and drives this Kapelle's threads; the agents keep
+  running here. See "Remote access" below.
 
 ## Settings without a screen
 
@@ -315,6 +318,47 @@ with no window or display on either side.
 
 `docs/remote-projects.md` is the guide to setting up a PC and working on
 it.
+
+## Remote access
+
+Off until Settings → Remote access turns it on. Then this Kapelle (the
+**host**) takes connections from paired devices: directly, on the address
+given (`0.0.0.0:47100` by default; on a LAN or Tailscale), and through a
+**relay** if one is given. Everything between a device and the host is
+end-to-end encrypted (Noise XX, X25519 and ChaCha20-Poly1305) with keys
+pinned at pairing; the relay only joins the two connections and copies
+bytes it can't read.
+
+- **Pairing:** Pair a device shows a link, `kapelle://pair?…`, and its QR
+  code, good for one device for 10 minutes. On the phone, open the link
+  or paste it into the app; on another Kapelle, paste it under Other
+  Kapelles (or `kapelle --pair '<link>'`). A host with no window prints
+  one with `kapelle --pair-device`. Devices are listed there, with Remove,
+  which also cuts a connected one off.
+- **A window on another Kapelle:** Open under Other Kapelles, or
+  `kapelle --remote <name>`: the host's projects and threads in a window
+  of their own, everything done there done on the host. It says when it
+  isn't connected and reconnects by itself; a message sent meanwhile comes
+  back to the composer.
+- **The relay:** `kapelle --relay 0.0.0.0:47101` on a server both can
+  reach, no data and no window. Give the host its address
+  (`relay.example.org:47101`); devices learn it from the pairing link.
+- **Headless:** `kapelle --headless` serves devices too.
+- Several devices at once, beside the host's own window, each with its own
+  thread open.
+
+In `config.json`:
+
+```json
+{
+  "remoteAccess": { "enabled": true, "listen": "0.0.0.0:47100", "relay": null, "devices": [] },
+  "remoteHosts": []
+}
+```
+
+The design, with the protocol, is
+`docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`;
+`android/README.md` builds and installs the app.
 
 ## What it needs
 

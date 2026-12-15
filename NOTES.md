@@ -1768,3 +1768,42 @@ live test.
   timed out once (10 s for an event) in a full `cargo test --workspace`
   and passed alone and in the next full run; it doesn't touch screens.
 
+
+## Remote access (2026-12-15)
+
+Built from `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`.
+
+- **One service, several views.** The service's single open thread became
+  one per client (`access::Hub`, the window being client 0): an item event
+  (`itemAdded`, `itemChanged`, `textAppended`, `queueChanged`, `jobOutput`)
+  goes only to clients with its thread open, `threadOpened` only to the one
+  that asked, everything else to all. Opening a thread someone else shows
+  first flushes the text gathered for them, so neither view loses a delta.
+  A client just let in is sent what the window gets at start, to it alone
+  (`Hub::only`).
+- **The client is a `service::Handle`** (`Handle::detached`): the window
+  can't tell another Kapelle from its own service. `--remote` windows claim
+  no instance and keep their own `ui-remote-<name>.json`.
+- **snow** (0.10, the default resolver with ChaCha20-Poly1305, SHA-256 and
+  curve25519 only) does the Noise; the transport is snow's stateless mode,
+  so the reading and writing halves keep their own nonces.
+- **Pairing secrets live in memory, or in a file** (`<data>/remote-access/
+  pairing`, written by `--pair-device`), so a headless host, running or
+  not, can pair. The link names the listen address as given, or this
+  computer's addresses when it listens on all of them; containers' and
+  VMs' bridges (`docker*`, `br-*`, `veth*`, `virbr*`, …) are left out.
+- **Seen with real binaries** (2026-12-15, on this laptop, throwaway data):
+  a headless host with `--seed-demo`, `--pair-device`, `--pair` from other
+  data, then a `--remote` window that showed the host's demo threads and a
+  thread opened over the connection.
+
+### Left for later
+
+- A window on another Kapelle opens a chip's attached file, or "Show me",
+  where the host is: the file path and waypipe are the host's.
+- The relay has no rate limits beyond its counts, and no TLS on its first
+  line (it says only which host is wanted).
+- Notifications in a `--remote` window come from the host's `notify`
+  events, so they are the host's notifications seen from here.
+- A connection's "Broken pipe" is logged when a pairing client closes as
+  the host greets it.
