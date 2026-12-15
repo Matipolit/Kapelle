@@ -12,6 +12,7 @@ mod common;
 mod machine_common;
 
 mod adapter;
+mod agy_adapter;
 
 mod codex_adapter;
 mod codex_server;
