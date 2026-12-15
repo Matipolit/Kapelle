@@ -23,7 +23,7 @@ more sender of those commands and reader of those events.
   `--headless`).
 - **Client**: a Kapelle window started with `--remote <host>`, or the
   Android app.
-- **Relay**: `kapelle --relay` on a server both can reach.
+- **Relay**: `kapelle-relay` on a server both can reach.
 - **Device**: a client a host has paired with.
 
 ## Goals
@@ -64,7 +64,7 @@ more sender of those commands and reader of those events.
   and host is encrypted and authenticated end to end with keys the relay
   never has.
 - **No account, no server of Kapelle's.** The relay is the user's own,
-  `kapelle --relay` on a box of theirs.
+  `kapelle-relay` on a box of theirs.
 
 ## Keys
 
@@ -216,8 +216,11 @@ loss with a backoff from 1 s to 60 s.
   link and its QR code, the devices with Remove) and an Other Kapelles list
   (add a pairing link, open one, remove one).
 - **Headless**: `--headless` serves clients when remote access is on.
-- **The relay**: `kapelle --relay <addr>` (e.g. `0.0.0.0:47101`), no data,
-  no window; its static key in `~/.local/share/kapelle/relay-key`.
+- **The relay**: `kapelle-relay [--listen <addr>] [--key <file>]` (by
+  default `0.0.0.0:47101` and `~/.local/share/kapelle/relay-key`), a crate
+  of its own (`crates/relay`) on the core alone, so the server needs no Qt;
+  no data, no window. (Built first as `kapelle --relay`; split out the same
+  day.)
 
 ## The Android app
 

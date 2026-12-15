@@ -1,0 +1,16 @@
+[package]
+name = "kapelle-relay"
+version.workspace = true
+edition = "2024"
+description = "The relay for Kapelle's remote access: joins clients to their hosts and copies bytes it can't read"
+
+# Only the core, which has no Qt: the relay runs on a server with no desktop.
+[dependencies]
+kapelle-core = { path = "../core" }
+tokio = { version = "1", features = ["rt", "net", "macros", "signal"] }
+log = "0.4"
+env_logger = "0.11"
+
+[[bin]]
+name = "kapelle-relay"
+path = "src/main.rs"

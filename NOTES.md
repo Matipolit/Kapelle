@@ -1801,6 +1801,10 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`.
 
 - A window on another Kapelle opens a chip's attached file, or "Show me",
   where the host is: the file path and waypipe are the host's.
+- **The relay is its own binary**, `kapelle-relay` (`crates/relay`, on
+  `kapelle-core` alone): a release build is 2.4 MB and `ldd` shows only
+  libc and libgcc_s, so a server needs no Qt. It isn't in the desktop
+  packages, which would bring Qt back.
 - The relay has no rate limits beyond its counts, and no TLS on its first
   line (it says only which host is wanted).
 - Notifications in a `--remote` window come from the host's `notify`
