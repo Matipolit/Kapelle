@@ -165,6 +165,7 @@ impl Live {
             bridge_program: program,
             usage: None,
             secrets: None,
+            waypipe: "waypipe".into(),
         };
         let (sender, events) = channel();
         let handle = service::spawn(config, Arc::new(move |event| {

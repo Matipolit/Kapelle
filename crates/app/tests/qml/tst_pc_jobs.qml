@@ -23,6 +23,13 @@ Item {
     }
 
     SignalSpy {
+        id: shownThere
+
+        target: strip
+        signalName: "showMeRequested"
+    }
+
+    SignalSpy {
         id: stopped
 
         target: strip
@@ -43,7 +50,9 @@ Item {
                 { id: "j-train", label: "train", command: "python train.py --epochs 40", startedAt: started },
                 { id: "j-eval", label: "eval", command: "python eval.py", startedAt: Date.now() - 14 * 60000 - 30000 },
             ]
+            strip.showMeMissing = ""
             watched.clear()
+            shownThere.clear()
             stopped.clear()
         }
 
@@ -187,11 +196,26 @@ Item {
             compare(train.ran, "2 h 3 min when PC disconnected")
             compare(strip.rows.itemAt(1).ran, "14 min when PC disconnected")
             verify(!train.showButton.enabled)
+            verify(!train.showMeButton.enabled)
             verify(!train.stopButton.enabled)
             compare(train.showButton.parent.QQC2.ToolTip.text, "PC is disconnected")
             strip.away = false
             verify(train.showButton.enabled)
             compare(train.ran, "2 h 3 min")
+        }
+
+        function test_show_me_starts_the_job_again_here() {
+            const eval_ = strip.rows.itemAt(1)
+            compare(eval_.showMeButton.text, "Show me")
+            verify(eval_.showMeButton.enabled)
+            compare(eval_.showMeButton.QQC2.ToolTip.text, "Show me: start this command again on PC, with its window here")
+            eval_.showMeButton.clicked()
+            compare(shownThere.count, 1)
+            compare(Array.from(shownThere.signalArguments[0]), ["j-eval"])
+            // Without waypipe on either end it says what is missing, and can't be pressed.
+            strip.showMeMissing = "waypipe isn't installed on PC"
+            verify(!eval_.showMeButton.enabled)
+            compare(eval_.showMeButton.QQC2.ToolTip.text, "Show me: waypipe isn't installed on PC")
         }
     }
 }

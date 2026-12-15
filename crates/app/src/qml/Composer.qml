@@ -273,7 +273,9 @@ ColumnLayout {
         machine: root.session.threadMachine
         away: root.session.threadMachineAway
         since: root.session.threadMachineSince
+        showMeMissing: root.session.threadShowMe ?? ""
         onStopRequested: job => Backend.stopJob(job)
+        onShowMeRequested: job => Backend.showJob(job)
         onWatchRequested: (job, watch) => Backend.watchJob(job, watch)
     }
 

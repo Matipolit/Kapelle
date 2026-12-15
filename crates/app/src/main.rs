@@ -330,6 +330,7 @@ fn main() {
         }),
         usage,
         secrets,
+        waypipe: "waypipe".into(),
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.

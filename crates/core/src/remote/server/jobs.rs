@@ -69,12 +69,12 @@ impl Jobs {
     /// Starts `command` in `dir` for `call`. Foreground and background jobs run alike; only the
     /// caller waits differently.
     pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        self.start_script(dir, Script { id: Id::new(), command, runs: command }, label, thread, foreground, call)
+        self.start_script(dir, Script { id: Id::new(), command, runs: command, cwd: None, env: &[], unset: &[] }, label, thread, foreground, call)
     }
 
     /// Starts the job `script.id`, which runs `script.runs` and is known as `script.command`.
     pub fn start_script(&mut self, dir: &str, script: Script, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        let Script { id, command, runs } = script;
+        let Script { id, command, runs, cwd, env, unset } = script;
         if !Path::new(dir).is_dir() {
             return Err(format!("No folder {dir} on this machine."));
         }
@@ -94,6 +94,7 @@ impl Jobs {
             status: JobStatus::Running,
             output_bytes: 0,
             foreground,
+            cwd: cwd.map(str::to_owned),
         };
         // Before the job starts: a service that dies right after starting it still knows the call
         // ran, and what it started.
@@ -101,7 +102,12 @@ impl Jobs {
             let _ = std::fs::remove_file(&path);
             return Err(format!("Couldn't note the job on this machine, so it wasn't started: {err}"));
         }
-        let spawned = Command::new("bash")
+        let mut bash = Command::new("bash");
+        for var in unset {
+            bash.env_remove(var);
+        }
+        let spawned = bash
+            .envs(env.iter().map(|(name, value)| (name, value)))
             .arg("-lc")
             .arg(runs)
             .current_dir(dir)
@@ -223,11 +229,16 @@ impl Jobs {
 }
 
 /// What a job runs: `runs`, the script given to bash, for `command`, what the job is listed as. The
-/// caller picks the job's id (new), so the script can name files after it.
+/// caller picks the job's id (new), so the script can name files after it. Its environment is the
+/// service's with `env` set and `unset` removed (the project's invisible screen). `cwd` is where the
+/// script starts its command, when not `dir`.
 pub struct Script<'a> {
     pub id: JobId,
     pub command: &'a str,
     pub runs: &'a str,
+    pub cwd: Option<&'a str>,
+    pub env: &'a [(String, String)],
+    pub unset: &'a [&'static str],
 }
 
 /// A job's output as it is written; see [`Jobs::watch`].
@@ -487,7 +498,7 @@ fn log_path(logs: &Path, job: JobId) -> PathBuf {
 
 /// When the process started, in clock ticks since boot: field 22 of `/proc/<pid>/stat`. With the pid
 /// it names one process across pid reuse.
-fn start_time(pid: i32) -> Option<u64> {
+pub(super) fn start_time(pid: i32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name, field 2, is in parentheses and may hold anything, so fields are counted
     // from its closing one; field 3 comes first after it.

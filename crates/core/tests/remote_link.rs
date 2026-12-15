@@ -504,7 +504,7 @@ async fn output_is_passed_on_once_and_watched_again_from_where_it_was() {
     link.reconnect_now();
     let (mut r, mut w) = answer(&mut ends, pc_hello()).await;
     assert_eq!(r.laptop_says().await, Some(ToPc::Watch { job, from: 11 }));
-    let info = JobInfo { id: job, dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1, status: JobStatus::Exited { code: 0, ended_at: 2 }, output_bytes: 11, foreground: false };
+    let info = JobInfo { id: job, dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1, status: JobStatus::Exited { code: 0, ended_at: 2 }, output_bytes: 11, foreground: false, cwd: None };
     w.reply(&ToLaptop::JobEnded { job: info.clone() }).await;
     assert_eq!(event_where(&mut events, |e| matches!(e, LinkEvent::JobEnded { .. })).await, LinkEvent::JobEnded { job: info });
     // All of its output came, so it isn't watched again.

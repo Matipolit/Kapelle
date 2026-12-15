@@ -46,6 +46,7 @@ mod remote_files;
 mod remote_jobs;
 mod remote_sessions;
 mod secrets;
+mod show_me;
 mod tasks;
 pub mod titles;
 mod turns;
@@ -128,6 +129,8 @@ pub struct ServiceConfig {
     /// Where the secrets the user gives agents are written: `secrets::dir_for(&paths)`, in this
     /// instance's runtime folder. `None`: nowhere, and an agent's request for one is refused.
     pub secrets: Option<PathBuf>,
+    /// What runs waypipe for "Show me": `waypipe`, looked for on `PATH`, or a path.
+    pub waypipe: String,
 }
 
 /// Where events go. Called on the service's thread.
@@ -165,6 +168,23 @@ impl Drop for Handle {
 }
 
 /// Starts the service. An `Err` says why it couldn't: the database.
+impl Service {
+    /// Whether waypipe is installed on this computer, for Test and Show me.
+    fn waypipe_here(&self) -> bool {
+        program_there(&self.waypipe)
+    }
+}
+
+/// Whether `program` can be run: an executable file at its path, or on `PATH` if it is a bare name.
+fn program_there(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    if program.contains('/') {
+        std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    } else {
+        crate::remote::on_path(program)
+    }
+}
+
 pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
     let (commands, receiver) = unbounded_channel();
     let (started, starting) = std::sync::mpsc::channel();
@@ -244,6 +264,8 @@ pub(crate) enum Internal {
     ToolCallEnded { thread: Id, call: CallId, outcome: Option<Outcome>, delivered: bool },
     /// The shared usage reading, as just read; `None`: Claude Code isn't signed in here.
     Usage(Option<crate::usage::UsageFile>),
+    /// A Show me with the key `key` ended, well or not.
+    ShowMeEnded { key: u64, ok: bool },
     /// An agent's own limits, as it last said them: Codex's.
     /// Limits reported by an agent (`codex` or `antigravity`).
     AgentLimits { provider: &'static str, limits: Vec<crate::usage::Limit> },
@@ -292,8 +314,10 @@ pub(crate) struct Service {
     /// Jobs and tool calls of threads on other machines.
     remote_jobs: remote_jobs::RemoteJobs,
     bridge_program: PathBuf,
-    /// Whether waypipe is installed on this computer, for Test.
-    waypipe_here: bool,
+    /// What runs waypipe, for Show me; whether it is installed is asked each time (`waypipe_here`).
+    waypipe: String,
+    /// The Show me processes running.
+    shown: show_me::Shown,
     /// How the plan's usage is fetched, until the task that does it starts.
     usage_fetcher: Option<crate::usage::Fetcher>,
     /// What the shared usage reading last held, and Codex's limits.
@@ -389,7 +413,8 @@ impl Service {
             mcp_tokens: HashMap::new(),
             remote_jobs: Default::default(),
             bridge_program: config.bridge_program,
-            waypipe_here: crate::remote::on_path("waypipe"),
+            waypipe: config.waypipe,
+            shown: Default::default(),
             usage: usage::Usage::new(config.usage.as_ref().map(|fetcher| fetcher.shared.clone()), usage_cache),
             usage_fetcher: config.usage,
             waits: Vec::new(),
@@ -501,6 +526,7 @@ impl Service {
             Command::TestMachine { name } => self.test_machine(name),
             Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
             Command::StopJob { thread, job } => self.stop_job(thread, job),
+            Command::ShowJob { thread, job } => self.show_job(thread, job),
             Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
             // The loop itself handles it.
             Command::Shutdown => {}
@@ -526,6 +552,7 @@ impl Service {
             Internal::T3Read { id, result } => self.t3_read(id, result),
             Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
+            Internal::ShowMeEnded { key, ok } => self.show_me_ended(key, ok),
             Internal::McpHello { token, reply } => {
                 let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
             }

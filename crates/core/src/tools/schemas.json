@@ -272,5 +272,23 @@
   "annotations": {
    "readOnlyHint": true
   }
+ },
+ {
+  "name": "Screenshot",
+  "description": "Takes a screenshot of the project's invisible screen on the project's machine (the PC) and returns it as an image. Apps with a window that the project's commands start open on that screen, not on anyone's desktop: Bash commands have WAYLAND_DISPLAY and DISPLAY set for it. To check a GUI app, start it with Bash (run_in_background), give it a moment to draw its window, then take a screenshot. The screen is 1920x1080, has no pointer or keyboard, and is the project's alone.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "window": {
+     "description": "\"screen\" (the default) for the whole screen, \"active\" for the active window only (usually the newest), with its frame",
+     "type": "string",
+     "enum": ["screen", "active"]
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
  }
 ]

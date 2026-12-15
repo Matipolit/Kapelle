@@ -2840,6 +2840,7 @@ mod tests {
             lingering: None,
             calls_running: 0,
             other_id_answered: false,
+            show_me: String::new(),
         }
     }
 

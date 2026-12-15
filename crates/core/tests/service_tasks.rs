@@ -350,7 +350,7 @@ fn delegate_task_in_a_project_on_another_machine_hands_codex_the_task() {
     let mut client = connect(&h, task);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "request_secret"]);
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot", "request_secret"]);
     assert_eq!(client.request(3, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "t", "task": "x" } }))["error"]["code"], -32602);
 }
 
@@ -415,7 +415,7 @@ fn delegate_task_in_a_project_on_another_machine_hands_antigravity_the_task() {
     let mut client = connect(&h, task);
     let listed = client.request(2, "tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "request_secret"]);
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot", "request_secret"]);
 }
 
 /// Delegates a task for the client's thread and returns its id.

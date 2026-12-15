@@ -231,6 +231,26 @@ async fn bash_keeps_cwd_between_calls() {
     .await;
 }
 
+#[tokio::test]
+async fn a_job_says_the_folder_its_command_started_in() {
+    local(async {
+        let tmp = pc_dir();
+        let (_work, dir) = real_dir();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let (paths, _service) = start_service(tmp.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let (a, b) = (Id::new(), Id::new());
+        run(&mut r, &mut w, a, &dir, "Bash", json!({"command": "cd sub"})).await;
+        // Where the session's shell had moved to: Show me starts the command again there.
+        let moved = run(&mut r, &mut w, a, &dir, "Bash", json!({"command": "true", "run_in_background": true})).await;
+        assert_eq!(moved.job_info.and_then(|info| info.cwd), Some(format!("{}/sub", s(&dir))));
+        // In the project's folder, it says nothing: that is the job's `dir`.
+        let stayed = run(&mut r, &mut w, b, &dir, "Bash", json!({"command": "true", "run_in_background": true})).await;
+        assert_eq!(stayed.job_info.map(|info| (info.dir, info.cwd)), Some((s(&dir).to_owned(), None)));
+    })
+    .await;
+}
+
 /// A corpus step's expected text as a pattern: `$DIR` the case's folder, `$ANY` any text within a
 /// line (lazily), `$REST` anything to the end, `$JOB` the job the output names.
 fn matches(pattern: &str, text: &str) -> bool {

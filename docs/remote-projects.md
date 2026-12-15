@@ -6,9 +6,10 @@ the project happens over there: reading, editing, searching, building,
 running, using the GPU. This guide calls the computer you sit at the
 laptop and the one with the project the PC.
 
-This is the third of four steps: the PC side, the tools, and now the
-window. What's still missing, programs with a window of their own on the
-PC, is listed at the end.
+All four steps are in: the PC side, the tools, the window, and programs
+with a window of their own on the PC, which open on an invisible screen
+there that the agent can take screenshots of. What's still missing is
+listed at the end.
 
 ## What you need
 
@@ -39,6 +40,15 @@ On the PC:
   Without it, Kapelle's service on the PC, and every command it started,
   ends when you log out of the PC's desktop.
 
+For programs with a window (see "Apps with a window", below), nothing is
+needed on a PC with Plasma; Kapelle installs nothing and says what's
+missing:
+
+- **On the PC:** `kwin_wayland` and `dbus-run-session` for the invisible
+  screen, `Xwayland` for X11 programs on it, and `spectacle` for the
+  agent's screenshots. Plasma on Wayland has all four.
+- **On both computers, for Show me:** `waypipe`.
+
 ## Setting up
 
 1. **Name the PC in Settings → Machines** ("Other machines…"). The last
@@ -56,8 +66,11 @@ On the PC:
 2. **Test it.** The machine's card has a Test button. It connects to the
    PC if Kapelle isn't connected yet, starting Kapelle's service there if
    it isn't running, and shows what answered: Kapelle's version, the PC's
-   system, CPUs and GPUs, its id, whether lingering is on, and whether
-   waypipe is on both computers (for the next step). A PC that doesn't
+   system, CPUs and GPUs, its id, whether lingering is on, whether
+   waypipe is on both computers (for Show me), and whether the PC can
+   have an invisible screen (`Invisible screen on PC: yes`, or what it
+   lacks: `no — kwin_wayland not installed there; windows open on its own
+   desktop`, `yes, without spectacle (no screenshots)`). A PC that doesn't
    answer within 35 seconds says so (`PC didn't answer in time.`), with
    ssh's last error if there was one.
 
@@ -81,7 +94,8 @@ machine is the window's "Data on it". `"sshCommand": "<program>"`, at the
 top level of the file, runs another program in place of `ssh`; only the
 file sets it. Then `kapelle --check-machine rtx` does what Test does, from
 a terminal and with no window on either side: it prints Kapelle's version,
-the PC's id, its system and CPU count, and `lingering: on` or `off`.
+the PC's id, its system and CPU count, `lingering: on` or `off`, whether
+waypipe is on each computer, and the invisible screen's line.
 
 A machine that still has projects can't be removed; its card names them.
 Remove those projects first. Removing a machine deletes nothing on it.
@@ -153,7 +167,8 @@ A thread in a PC project looks and works like any other. The differences:
   for it.
 - **Its tools are Kapelle's.** Read, Edit, Write, Glob, Grep and Bash
   behave like Claude Code's own and take paths on the PC. Three more
-  manage long commands: JobOutput, JobStop and Jobs. Claude Code's own
+  manage long commands: JobOutput, JobStop and Jobs; and Screenshot shows
+  the agent the project's invisible screen. Claude Code's own
   file and shell tools are switched off in these threads. Your MCP servers
   and skills stay.
 - **Claude Code runs in a stand-in folder on the laptop**, under Kapelle's
@@ -164,8 +179,8 @@ A thread in a PC project looks and works like any other. The differences:
   project's own `.claude` folder on the PC aren't listed, because Claude
   Code doesn't load them from the PC and couldn't run them.
 - **Permission modes** work as they do for Claude Code's own tools:
-  - *Ask*: reads and searches inside the project folder go through; the
-    rest asks.
+  - *Ask*: reads and searches inside the project folder go through, and
+    so do JobOutput, Jobs and Screenshot; the rest asks.
   - *Accept edits*: edits inside the project folder go through too.
   - *Full access*: nothing asks.
 
@@ -198,6 +213,8 @@ Every command the agent runs is a job on the PC.
   command, and how long it has run.
   - **Show output** shows its last lines, and follows them as they come.
     The window keeps the last 64 KiB of it; Hide output lets it go.
+  - **Show me** starts the job's command again with its window on the
+    laptop (see "Apps with a window").
   - **Stop job** asks first (``Stop job `train` on PC?``), then stops it
     on the PC. The agent is told, as for any job that ends.
 - **When a background job ends**, a row appears in the thread
@@ -218,6 +235,55 @@ Every command the agent runs is a job on the PC.
 
 The PC keeps each job's output in its data folder (`jobs/`) for 7 days,
 at most 1 GB in all, oldest first.
+
+## Apps with a window
+
+A program with a window that the agent runs on the PC (a game, a viewer,
+the app it is building) opens on an **invisible screen**: a KWin of its
+own on the PC, 1920x1080, with no monitor, which nobody sees and which
+doesn't touch the PC's desktop. GPU programs render on the PC's GPU as
+usual.
+
+- **Each project has its own screen.** The agent's commands have
+  `WAYLAND_DISPLAY` and `DISPLAY` set for it (and `XAUTHORITY`), so it
+  just runs the program, usually in the background. The screen starts
+  when the first program connects to it, which takes a few seconds once;
+  a project that never opens a window never starts one.
+- **The agent sees it with Screenshot**: the whole screen, or only the
+  active window (the newest, usually). Before any program has opened a
+  window, Screenshot says there's nothing to see yet. The screen has no
+  pointer or keyboard: the agent can look, not click. The PC keeps each
+  picture (the newest 100, in Kapelle's data there, `screenshots/`), and
+  the call's row in the chat is named after it: click it to see what the
+  agent saw, in the reader.
+- **Show me**, on a running job's row, starts the same command again in
+  the folder it started in through waypipe, with its window on the laptop, for
+  you to watch and use. It is a second run, not the agent's: it isn't one
+  of the agent's jobs, and what you do in it the agent doesn't see. It
+  lasts as long as waypipe's connection and Kapelle: closing the window,
+  losing the network for long, or quitting Kapelle ends it (the program
+  on the PC follows within about a minute). Only Wayland programs show
+  this way; waypipe carries no X11. Without waypipe on either computer
+  the button is off and its tooltip says where it's missing; if waypipe
+  fails at once, the window shows its last lines. Its output is kept in
+  `$XDG_RUNTIME_DIR/kapelle/default/show-me/` on the laptop. The PC
+  user's login shell must be a POSIX one (bash, zsh, dash), as ssh hands
+  it the command line.
+- **The screen lasts as long as Kapelle's service on the PC**, which
+  quits after 30 minutes with no connection and no running job. A program
+  the agent runs is a job, so it keeps the screen; one that escaped its
+  job (started with `nohup … &` in a foreground command) ends with the
+  screen. Everything the screen started, down to its own D-Bus services,
+  is stopped with it.
+- **The programs' D-Bus is the PC's own session bus**, as for any
+  command, so git's credential helpers and notifications behave as
+  before. A KDE program that allows one copy per session and already runs
+  on the PC's desktop hands over to that copy instead of opening on the
+  invisible screen.
+- **Without an invisible screen** (Test says what the PC lacks), programs
+  open where the service's environment says: on the PC's desktop if you
+  are logged in there, and Screenshot takes the desktop. Without
+  `Xwayland` there's no `DISPLAY`, so X11 programs can't open at all.
 
 ## Secrets for a PC project
 
@@ -305,15 +371,28 @@ the connection go; the next thing that needs the PC connects again.
 - **Work stops when you log out of the PC.** Lingering is off; Test says
   `Lingering: off`, and the machine's card says so too. Run
   `loginctl enable-linger` on the PC.
+- **A program doesn't appear in screenshots.** Ask the agent to read its
+  job's output (JobOutput): a program that can't reach the screen says
+  so there. The screen's own log is on the PC in
+  `$XDG_RUNTIME_DIR/kapelle/default/screens/kapelle-screen-<n>.log`, and
+  the service logs when a screen starts, ends or can't start. A screen
+  whose KWin ends within 10 seconds of starting turns the waiting programs
+  away (they fail to connect) and isn't started again for a pause that
+  doubles each time, up to a minute.
+- **Show me does nothing.** Check that `waypipe ssh rtx true` works from a
+  terminal on the laptop; Kapelle runs the same with `-o BatchMode=yes`
+  and its own `sshCommand`.
 - **Logs.** `RUST_LOG=debug kapelle` on the laptop. On the PC the service
   runs as a systemd user unit; `journalctl --user -u 'kapelle-remote-*'` shows it.
 
 ## Not there yet
 
-- **Plan 4, apps with a window:** running a program with a GUI on the PC,
-  such as a game or a viewer, on a screen nobody sees, with screenshots
-  for the agent and a way to show it to you. Test will then also say
-  whether that screen can be made on the PC.
+- **Watching the agent's own run live.** Show me is a second run; the
+  invisible screen isn't streamed to the laptop.
+- **Clicking and typing on the invisible screen.** The agent can only
+  look at it.
+- **Thumbnails in the chat.** A Screenshot's row opens its picture in the
+  reader, but shows none itself.
 
 `NOTES.md`, "Projects on another machine", has the details behind all of
-this, including what plan 3 left for later.
+this, including what plans 3 and 4 left for later.

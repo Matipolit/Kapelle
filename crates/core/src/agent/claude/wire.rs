@@ -32,6 +32,8 @@ pub struct Translator {
     streaming: Vec<Streaming>,
     /// Tool calls waiting for their result, by tool use id.
     tools: HashMap<String, ItemBody>,
+    /// The Screenshot calls among them, whose row becomes a read of the picture they kept.
+    shots: HashSet<String>,
     /// What those of them that are `kapelle` file changes change.
     changes: HashMap<String, Change>,
     /// The ids of calls to `ASK_TOOL`.
@@ -74,6 +76,7 @@ impl Translator {
             interrupted: false,
             streaming: Vec::new(),
             tools: HashMap::new(),
+            shots: HashSet::new(),
             changes: HashMap::new(),
             asks: HashSet::new(),
             parents: HashMap::new(),
@@ -310,6 +313,9 @@ impl Translator {
                         removed: None,
                     };
                     self.tools.insert(call.to_string(), body.clone());
+                    if name.strip_prefix(TOOL_PREFIX) == Some("Screenshot") {
+                        self.shots.insert(call.to_string());
+                    }
                     if let Some(change) = kapelle_change(name, &block["input"]) {
                         self.changes.insert(call.to_string(), change);
                     }
@@ -371,6 +377,11 @@ impl Translator {
             let change = self.changes.remove(call);
             let failed = block["is_error"].as_bool() == Some(true);
             let output = result_text(&block["content"]);
+            // A Screenshot that kept its picture opens it.
+            let (tool, title) = match (self.shots.remove(call), crate::tools::screenshot::kept_shot(&output)) {
+                (true, Some(path)) => (ToolKind::FileRead, path),
+                _ => (tool, title),
+            };
             let (added, removed) = match (changed_lines(&event["tool_use_result"]), change) {
                 (Some((added, removed)), _) if tool == ToolKind::FileChange => (Some(added), Some(removed)),
                 (_, Some(change)) if !failed => change.counts(&output),
@@ -1230,6 +1241,18 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_that_kept_its_picture_opens_it() {
+        let said = "The active window of this project's invisible screen. Kept on the PC as `/home/u/.local/share/kapelle/screenshots/1.png`.";
+        let ItemBody::ToolCall { tool, title, .. } = kapelle_call("Screenshot", json!({"window": "active"}), said, false) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::FileRead, "/home/u/.local/share/kapelle/screenshots/1.png"));
+        let ItemBody::ToolCall { tool, title, .. } = kapelle_call("Screenshot", json!({"window": "active"}), "Nothing has opened a window yet.", false) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Other, "active window"));
+        // Only a Screenshot's answer is taken to name its picture.
+        let ItemBody::ToolCall { tool, .. } = kapelle_call("Bash", json!({"command": "cat notes"}), said, false) else { panic!() };
+        assert_eq!(tool, ToolKind::Command);
+    }
+
+    #[test]
     fn mcp_tool_names_map_to_kinds() {
         let ours = |tool: &str, input: Value| describe_tool(&format!("mcp__kapelle__{tool}"), &input);
         assert_eq!(ours("Read", json!({"file_path": "/a/b.rs"})), (ToolKind::FileRead, "/a/b.rs".into()));
@@ -1241,6 +1264,8 @@ mod tests {
         assert_eq!(ours("JobOutput", json!({"job_id": "j-7"})), (ToolKind::Command, "j-7".into()));
         assert_eq!(ours("JobStop", json!({"job_id": "j-8"})), (ToolKind::Command, "j-8".into()));
         assert_eq!(ours("Jobs", json!({})), (ToolKind::Command, "jobs".into()));
+        assert_eq!(ours("Screenshot", json!({})), (ToolKind::Other, "screen".into()));
+        assert_eq!(ours("Screenshot", json!({"window": "active"})), (ToolKind::Other, "active window".into()));
         // Another server's tools aren't ours.
         assert_eq!(describe_tool("mcp__other__Read", &json!({"file_path": "/x"})), (ToolKind::Other, "mcp__other__Read".into()));
 
