@@ -158,26 +158,30 @@ impl Service {
         })
     }
 
-    /// Takes clients as the settings say, or stops.
+    /// Takes clients as the settings say, or stops. What the settings leave as it was goes on.
     pub(super) fn start_access(&mut self) {
-        self.access.host = None;
         self.access.problem = None;
-        self.access.relay = None;
         let settings = self.config.remote_access.clone();
         if !settings.enabled {
+            self.access.host = None;
+            self.access.relay = None;
             self.let_clients_go(|_| true);
-        } else {
-            match self.identity() {
-                Err(err) => self.access.problem = Some(err),
-                Ok(identity) => {
-                    let places = Places { listen: settings.listen.filter(|a| !a.trim().is_empty()), relay: settings.relay.filter(|a| !a.trim().is_empty()) };
-                    if places.listen.is_none() && places.relay.is_none() {
-                        self.access.problem = Some("Give an address to listen on or a relay, or nothing can reach this Kapelle.".into());
-                    }
-                    match Host::start(identity, &places, self.tell()) {
-                        Ok(host) => self.access.host = Some(host),
-                        Err(err) => self.access.problem = Some(err),
-                    }
+            return self.emit_remote_access();
+        }
+        match self.identity() {
+            Err(err) => self.access.problem = Some(err),
+            Ok(identity) => {
+                let places = Places { listen: settings.listen.filter(|a| !a.trim().is_empty()), relay: settings.relay.filter(|a| !a.trim().is_empty()) };
+                if places.listen.is_none() && places.relay.is_none() {
+                    self.access.problem = Some("Give an address to listen on or a relay, or nothing can reach this Kapelle.".into());
+                }
+                let tell = self.tell();
+                let host = self.access.host.get_or_insert_with(|| Host::new(identity, tell));
+                if host.relay_address() != places.relay.as_deref() {
+                    self.access.relay = None;
+                }
+                if let Err(err) = host.update(&places) {
+                    self.access.problem = Some(err);
                 }
             }
         }
@@ -213,6 +217,12 @@ impl Service {
                 }
             }
             ToService::Gone { client } => self.client_gone(client),
+            ToService::Listen { problem } => {
+                if self.access.host.is_some() {
+                    self.access.problem = Some(problem);
+                    self.emit_remote_access();
+                }
+            }
             ToService::Relay { up, reason } => {
                 if self.access.host.is_some() {
                     self.access.relay = Some((up, reason));
