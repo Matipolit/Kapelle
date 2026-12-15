@@ -25,7 +25,11 @@ use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure,
 use kapelle_core::secrets::Secret;
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
-use kapelle_core::view::{self, ChatRow, ChatView, Panel, ReaderRow, RowKind, RowOp, SideKind, SideRow, Speakers, Stripe, SubagentState, UiState};
+use kapelle_core::protocol as places;
+use kapelle_core::window::chat::{ChatRow, ChatView, Panel, RowKind, RowOp, Speakers, Stripe, SubagentState};
+use kapelle_core::window::reader::{self, ReaderRow};
+use kapelle_core::window::sidebar::{self, SideKind, SideRow};
+use kapelle_core::window::UiState;
 use qtbridge::{QListModel, QListModelBase, QModelItem, QmlObject, qobject};
 use serde_json::{Value, json};
 
@@ -62,7 +66,7 @@ pub struct Start {
 
 // ---- The models' rows
 
-/// A row of the sidebar: see `view::SideRow`. QML reads the fields by
+/// A row of the sidebar: see `sidebar::SideRow`. QML reads the fields by
 /// these names.
 #[derive(QModelItem, Default, Clone, PartialEq)]
 pub struct SideItem {
@@ -86,7 +90,7 @@ pub struct SideItem {
     /// for this computer.
     machine: String,
     /// Why that machine is marked: it is disconnected
-    /// (`view::machine_away`), or it isn't in the settings; empty when it
+    /// (`places::machine_away`), or it isn't in the settings; empty when it
     /// isn't.
     away: String,
     /// Working rows: `running on {name}` when its jobs there are all it does.
@@ -96,7 +100,7 @@ pub struct SideItem {
 impl From<SideRow> for SideItem {
     fn from(row: SideRow) -> SideItem {
         let away = match (row.away, row.unknown_machine) {
-            (_, true) => view::UNKNOWN_MACHINE_PROBLEM.to_owned(),
+            (_, true) => places::UNKNOWN_MACHINE_PROBLEM.to_owned(),
             (true, false) => format!("{} is disconnected", row.machine),
             (false, false) => String::new(),
         };
@@ -128,7 +132,7 @@ impl From<SideRow> for SideItem {
     }
 }
 
-/// A row of the chat: see `view::ChatRow`.
+/// A row of the chat: see `chat::ChatRow`.
 #[derive(QModelItem, Default, Clone, PartialEq)]
 pub struct ChatItem {
     row_id: String,
@@ -220,7 +224,7 @@ impl From<ChatRow> for ChatItem {
     }
 }
 
-/// A block of a Markdown file in the reader: see `view::ReaderRow`. It
+/// A block of a Markdown file in the reader: see `reader::ReaderRow`. It
 /// has the chat rows' fields too, as the same QML draws both.
 #[derive(QModelItem, Default, Clone, PartialEq)]
 pub struct ReaderItem {
@@ -408,7 +412,7 @@ pub struct Session {
     title_model: Value,
     /// How many threads are working now.
     working_count: i32,
-    /// What to ask before quitting (`view::quit_question`); empty when
+    /// What to ask before quitting (`sidebar::quit_question`); empty when
     /// nothing would be lost.
     quit_question: String,
     /// How many threads wait for the user: a question or a permission prompt.
@@ -502,13 +506,13 @@ pub struct Session {
     /// The other machine the open thread's project is on; empty for this
     /// computer.
     thread_machine: String,
-    /// That machine is disconnected (`view::machine_away`): since
+    /// That machine is disconnected (`places::machine_away`): since
     /// `thread_machine_since` (ms since the epoch), or refused with
     /// `thread_machine_problem`.
     thread_machine_away: bool,
     thread_machine_since: f64,
     thread_machine_problem: String,
-    /// That machine isn't in the settings (`view::Place::Unknown`): there
+    /// That machine isn't in the settings (`places::Place::Unknown`): there
     /// is nothing to reconnect.
     thread_machine_unknown: bool,
     /// How many of the open thread's jobs run on that machine.
@@ -1726,7 +1730,7 @@ impl Ui {
     /// How many threads of `project` the sidebar shows: its tasks go with
     /// their parents.
     fn threads_shown_in(&self, project: Id) -> usize {
-        self.threads.borrow().iter().filter(|view| view.thread.project == project && !view::is_task(view)).count()
+        self.threads.borrow().iter().filter(|view| view.thread.project == project && !view.is_task()).count()
     }
 
     /// Whether the service knows `thread`.
@@ -1838,10 +1842,10 @@ impl Ui {
     }
 
     /// Whether `project` is on another machine than this computer, in the
-    /// settings or not (`view::place`).
+    /// settings or not (`places::place`).
     fn on_another_machine(&self, project: Id) -> bool {
         let Some(machine) = self.projects.borrow().iter().find(|known| known.id == project).map(|known| known.machine) else { return false };
-        view::place(machine, self.here(), &self.other_machines()) != view::Place::Here
+        places::place(machine, self.here(), &self.other_machines()) != places::Place::Here
     }
 
     /// The machines other than this computer that Kapelle knows the id of:
@@ -1861,18 +1865,18 @@ impl Ui {
         let (machines, here) = (self.other_machines(), self.here());
         let machine = place.and_then(|(project, _)| self.projects.borrow().iter().find(|known| known.id == project).map(|project| project.machine));
         let jobs = place.map_or(0, |(_, jobs)| jobs.min(i32::MAX as u32) as i32);
-        let shown = match machine.map(|machine| view::place(machine, here, &machines)) {
-            Some(view::Place::On(machine)) => (
+        let shown = match machine.map(|machine| places::place(machine, here, &machines)) {
+            Some(places::Place::On(machine)) => (
                 machine.name.clone(),
-                view::machine_away(machine),
+                places::machine_away(machine),
                 machine.since as f64,
                 if machine.refused { machine.reason.clone().unwrap_or_default() } else { String::new() },
                 false,
                 jobs,
                 machine.show_me.clone(),
             ),
-            Some(view::Place::Unknown) => (view::UNKNOWN_MACHINE.to_owned(), true, 0.0, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true, jobs, String::new()),
-            Some(view::Place::Here) | None => (String::new(), false, 0.0, String::new(), false, jobs, String::new()),
+            Some(places::Place::Unknown) => (places::UNKNOWN_MACHINE.to_owned(), true, 0.0, places::UNKNOWN_MACHINE_PROBLEM.to_owned(), true, jobs, String::new()),
+            Some(places::Place::Here) | None => (String::new(), false, 0.0, String::new(), false, jobs, String::new()),
         };
         let mut session = self.session.borrow_mut();
         let now = (
@@ -1942,10 +1946,10 @@ impl Ui {
         let profiles = self.profiles();
         let shown = self.shown_profile();
         let rows = {
-            let (projects, threads) = view::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            view::sidebar(&projects, &threads, self.here(), &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
+            let (projects, threads) = profiles::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
+            sidebar::sidebar(&projects, &threads, self.here(), &self.other_machines(), &self.state.borrow().folds, &self.filter.borrow())
         };
-        let waiting = view::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
+        let waiting = profiles::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
         let listed: Vec<Value> = profiles
             .iter()
             .map(|profile| {
@@ -1965,9 +1969,9 @@ impl Ui {
             }
         }
         // A task is counted through its parent, which works and waits while it does (here and in the quit question).
-        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working && !view::is_task(view)).count() as i32;
-        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view::is_task(view)).count() as i32;
-        let question = view::quit_question(&self.threads.borrow(), &self.machines.borrow());
+        let working = self.threads.borrow().iter().filter(|view| view.state == ThreadState::Working && !view.is_task()).count() as i32;
+        let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view.is_task()).count() as i32;
+        let question = sidebar::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
         let mut session = self.session.borrow_mut();
         if session.working_count != working || session.waiting_count != waiting || session.quit_question != question {
@@ -2594,7 +2598,7 @@ impl Default for Backend {
                     }
                     Event::FileOpened { request, path, display, line, markdown, body } => {
                         let rows = match &body {
-                            FileBody::Text { text } if markdown => view::reader_rows(text),
+                            FileBody::Text { text } if markdown => reader::reader_rows(text),
                             _ => Vec::new(),
                         };
                         UiEvent::File { request, path, display, line, markdown, body, rows }
@@ -4697,7 +4701,7 @@ mod tests {
                 let items = ui.sidebar.borrow().items().to_vec();
                 items.iter().find(|item| item.title == title).map(|item| (item.machine.clone(), item.away.clone())).unwrap()
             };
-            let (unknown, problem) = (view::UNKNOWN_MACHINE.to_owned(), view::UNKNOWN_MACHINE_PROBLEM.to_owned());
+            let (unknown, problem) = (places::UNKNOWN_MACHINE.to_owned(), places::UNKNOWN_MACHINE_PROBLEM.to_owned());
             assert_eq!(mark("Train"), (unknown.clone(), problem.clone()));
             assert_eq!(mark("render"), (unknown.clone(), problem));
             assert_eq!(mark("Billing"), (String::new(), String::new()));
@@ -4705,7 +4709,7 @@ mod tests {
             ui.open_thread(train.thread.id);
             let session = ui.session.borrow();
             let shown = (session.thread_machine.clone(), session.thread_machine_away, session.thread_machine_problem.clone(), session.thread_machine_unknown);
-            assert_eq!(shown, (unknown, true, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true));
+            assert_eq!(shown, (unknown, true, places::UNKNOWN_MACHINE_PROBLEM.to_owned(), true));
         }
     }
 

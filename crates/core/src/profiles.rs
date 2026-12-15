@@ -5,7 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
 use crate::model::{Id, Project, Thread};
+use crate::protocol::ThreadView;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +44,40 @@ pub fn of_thread(profiles: &[Profile], thread: &Thread, project: Option<&Project
 /// The profile tied to `activity`, if one is.
 pub fn for_activity(profiles: &[Profile], activity: &str) -> Option<Id> {
     profiles.iter().find(|profile| profile.activity.as_deref() == Some(activity)).map(|profile| profile.id)
+}
+
+/// The projects and threads of profile `shown` (`crate::profiles::resolve`
+/// gives it): all of them while there are no profiles. Scratch is kept,
+/// with only the profile's chats.
+pub fn in_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Profile], shown: Option<Id>) -> (Vec<Project>, Vec<ThreadView>) {
+    if profiles.is_empty() {
+        return (projects.to_vec(), threads.to_vec());
+    }
+    let projects: Vec<Project> =
+        projects.iter().filter(|project| project.scratch || of_project(profiles, project) == shown).cloned().collect();
+    let threads = threads
+        .iter()
+        .filter(|view| {
+            let project = projects.iter().find(|project| project.id == view.thread.project);
+            project.is_some() && of_thread(profiles, &view.thread, project) == shown
+        })
+        .cloned()
+        .collect();
+    (projects, threads)
+}
+
+/// How many threads wait for the user (a question, a permission prompt) in
+/// each profile that has any. A task is counted through its parent, which
+/// waits while it does.
+pub fn waiting_by_profile(projects: &[Project], threads: &[ThreadView], profiles: &[Profile]) -> BTreeMap<Id, u32> {
+    let mut waiting = BTreeMap::new();
+    for view in threads.iter().filter(|view| view.needs_user && !view.is_task()) {
+        let project = projects.iter().find(|project| project.id == view.thread.project);
+        if let Some(profile) = of_thread(profiles, &view.thread, project) {
+            *waiting.entry(profile).or_insert(0) += 1;
+        }
+    }
+    waiting
 }
 
 #[cfg(test)]

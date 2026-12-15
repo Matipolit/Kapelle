@@ -234,6 +234,14 @@ pub struct ThreadView {
     pub jobs_running: u32,
 }
 
+impl ThreadView {
+    /// Whether it is another thread's task: it has no row of its own in the sidebar, and is
+    /// counted through its parent.
+    pub fn is_task(&self) -> bool {
+        self.thread.task.is_some()
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -556,6 +564,46 @@ pub struct MachineCheck {
 pub struct ImportFailure {
     pub title: String,
     pub message: String,
+}
+
+/// What the window calls the machine of a project whose machine isn't in
+/// the settings any more, or is there without an id.
+pub const UNKNOWN_MACHINE: &str = "unknown machine";
+
+/// Why such a project's machine can't be reached.
+pub const UNKNOWN_MACHINE_PROBLEM: &str = "This project's machine isn't in Kapelle's settings any more.";
+
+/// Where a project is, as the window shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place<'a> {
+    /// This computer.
+    Here,
+    /// One of the other machines in the settings.
+    On(&'a MachineView),
+    /// Another machine than this computer, but none in the settings (or
+    /// one there without an id): nothing can reach it.
+    Unknown,
+}
+
+/// Where a project on the machine with the id `machine` is. `here` is this
+/// computer's id; until it is known, a project on none of `machines` is
+/// taken to be here.
+pub fn place(machine: Id, here: Option<Id>, machines: &[MachineView]) -> Place<'_> {
+    if here == Some(machine) {
+        return Place::Here;
+    }
+    match machines.iter().find(|known| known.id == Some(machine)) {
+        Some(known) => Place::On(known),
+        None if here.is_some() => Place::Unknown,
+        None => Place::Here,
+    }
+}
+
+/// Whether `machine` is shown as disconnected: Kapelle keeps a link to it
+/// that isn't connected and has failed (a link on its first try is
+/// connecting, as the Machines page says), or it was refused.
+pub fn machine_away(machine: &MachineView) -> bool {
+    machine.refused || (machine.linked && !machine.connected && machine.reason.as_deref().is_some_and(|reason| !reason.is_empty()))
 }
 
 #[cfg(test)]
