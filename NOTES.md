@@ -1811,3 +1811,28 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`.
   events, so they are the host's notifications seen from here.
 - A connection's "Broken pipe" is logged when a pairing client closes as
   the host greets it.
+
+## The Android app, seen on an emulator (2026-12-15)
+
+Android 13 emulator (`kapelle33`), against a throwaway headless host on
+this laptop (fake claude, `--seed-demo`), reached at `10.0.2.2`, after the
+pickers, attachments and the bell came in:
+
+- A pairing link opened with `am start -a VIEW` brought up Add a Kapelle,
+  and the dialog was still there with its link after a rotation.
+- The model picker listed the host's three providers and their models;
+  choosing Codex's GPT-6-Luna wrote `{"provider": "codex", "model":
+  "gpt-6-luna", "options": {"effort": "high"}}` into the host's database
+  (the effort kept, Codex having it). A thread was switched back to Claude
+  before sending, as Codex there was the real one.
+- A 3000×2000 JPEG and a text file picked with the paperclip went with a
+  message: the host's `pasted/` got the image at 2000×1333, `attached/`
+  the file, and the sent message showed both as chips.
+- With the bell on, a turn that ended while the app was at the home screen
+  showed a notification (the thread's title, the host's name, the reply's
+  start); opening the app took it away; with the bell off, none came.
+  `ProcessLifecycleOwner` says the app went away only 700 ms after it did:
+  a turn that ends sooner counts as seen, and tells nothing.
+- Not tried there: the network change (the emulator's Wi-Fi wasn't
+  toggled), the relay, and a real phone.
+
