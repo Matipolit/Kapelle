@@ -32,7 +32,7 @@ use crate::profiles::Profile;
 use crate::protocol::{Command, Event, FileBody, ImageBody, NotifyKind, SettingsView, ThreadView};
 use crate::machine::link::LinkEvent;
 use crate::machine::wire::{CallId, Outcome};
-use crate::store::{Store, StoreResult};
+use crate::store::Store;
 use crate::t3;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
@@ -710,8 +710,7 @@ impl Service {
                 project
             }
         };
-        let stored = self.store.put_project(&project);
-        self.check(stored);
+        self.sink.check(self.store.put_project(&project));
         self.sidebar_dirty = true;
     }
 
@@ -722,8 +721,7 @@ impl Service {
             return;
         }
         project.title = title.to_string();
-        let stored = self.store.put_project(project);
-        self.check(stored);
+        self.sink.check(self.store.put_project(project));
         self.sidebar_dirty = true;
     }
 
@@ -733,8 +731,7 @@ impl Service {
             return;
         }
         project.color = Some(color);
-        let stored = self.store.put_project(project);
-        self.check(stored);
+        self.sink.check(self.store.put_project(project));
         self.sidebar_dirty = true;
     }
 
@@ -747,8 +744,7 @@ impl Service {
             return;
         }
         project.profile = Some(profile);
-        let stored = self.store.put_project(project);
-        self.check(stored);
+        self.sink.check(self.store.put_project(project));
         self.sidebar_dirty = true;
     }
 
@@ -762,8 +758,7 @@ impl Service {
             return;
         }
         thread.profile = Some(profile);
-        let stored = self.store.put_thread(thread);
-        self.check(stored);
+        self.sink.check(self.store.put_thread(thread));
         self.sidebar_dirty = true;
     }
 
@@ -777,8 +772,7 @@ impl Service {
         }
         self.projects.retain(|project| project.id != id);
         self.commands.remove(&id);
-        let deleted = self.store.delete_project(id);
-        self.check(deleted);
+        self.sink.check(self.store.delete_project(id));
         self.sidebar_dirty = true;
     }
 
@@ -1048,8 +1042,7 @@ impl Service {
                 info.problem = err.0;
             }
         }
-        let stored = self.store.set_providers(&self.providers);
-        self.check(stored);
+        self.sink.check(self.store.set_providers(&self.providers));
         self.emit(Event::Providers { providers: self.providers.clone() });
     }
 
@@ -1144,17 +1137,5 @@ impl Service {
             || self.threads.values().any(|known| {
                 known.task.as_ref().is_some_and(|link| link.parent == thread) && self.live.get(&known.id).is_some_and(Live::in_turn)
             })
-    }
-
-    /// A database call's result; a failure is told and logged, and `None`.
-    fn check<T>(&self, result: StoreResult<T>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(err) => {
-                log::error!("{err}");
-                self.emit(Event::Problem { message: format!("Kapelle couldn't save: {err}") });
-                None
-            }
-        }
     }
 }

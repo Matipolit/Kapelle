@@ -532,7 +532,7 @@ impl Service {
         self.count_jobs(thread);
         if let Some(queued) = self.enqueue_note(thread, note_title(&jobs), note_text(&jobs), false) {
             // The thread's notes that have left the queue since are let go of.
-            let waiting: HashSet<Id> = self.check(self.store.queue(thread)).unwrap_or_default().into_iter().map(|message| message.id).collect();
+            let waiting: HashSet<Id> = self.sink.check(self.store.queue(thread)).unwrap_or_default().into_iter().map(|message| message.id).collect();
             self.machine_jobs.queued.retain(|id, queued| queued.thread != thread || waiting.contains(id));
             self.machine_jobs.queued.insert(queued, Queued { thread, jobs });
         }

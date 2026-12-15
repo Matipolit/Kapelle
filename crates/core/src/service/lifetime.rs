@@ -132,8 +132,7 @@ impl Service {
         self.emit_background(thread);
         if let Some(known) = self.threads.get_mut(&thread) {
             known.session = None;
-            let stored = self.store.put_thread(known);
-            self.check(stored);
+            self.sink.check(self.store.put_thread(known));
         }
         match self.begin_session(thread, Then::Missing(text.clone())) {
             Ok(true) => self.carry_on_missing(thread, text),
@@ -218,8 +217,7 @@ impl Service {
         }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();
-            let stored = self.store.put_thread(known);
-            self.check(stored);
+            self.sink.check(self.store.put_thread(known));
         }
         self.hold_queue(thread);
         self.sidebar_dirty = true;
@@ -265,8 +263,7 @@ impl Service {
         }
         self.task_gone(thread);
         self.forget_thread(thread);
-        let deleted = self.store.delete_thread(thread);
-        self.check(deleted);
+        self.sink.check(self.store.delete_thread(thread));
         // The files attached to its messages go with it (pasted images,
         // in one folder for all threads, stay).
         let attached = self.paths.attached_dir().join(thread.to_string());

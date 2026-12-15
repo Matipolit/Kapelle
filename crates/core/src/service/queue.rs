@@ -35,8 +35,7 @@ impl Service {
     pub(super) fn change_thread(&mut self, thread: Id, change: impl FnOnce(&mut crate::model::Thread)) {
         let Some(known) = self.threads.get_mut(&thread) else { return };
         change(known);
-        let stored = self.store.put_thread(known);
-        self.check(stored);
+        self.sink.check(self.store.put_thread(known));
         self.sidebar_dirty = true;
     }
 
@@ -71,8 +70,7 @@ impl Service {
     /// A message for an agent that is busy.
     pub(super) fn enqueue(&mut self, thread: Id, text: String) {
         let message = QueuedMessage { id: Id::new(), thread, text, held: false, created_at: self.clock.now(), note: None };
-        let stored = self.store.put_queued(&message);
-        self.check(stored);
+        self.sink.check(self.store.put_queued(&message));
         self.emit_queue(thread);
     }
 
@@ -89,8 +87,7 @@ impl Service {
         let busy = live.is_some_and(|live| live.turn_running);
         let message = QueuedMessage { id: Id::new(), thread, text, held, created_at: self.clock.now(), note: Some(title) };
         if held || busy {
-            let stored = self.store.put_queued(&message);
-            self.check(stored);
+            self.sink.check(self.store.put_queued(&message));
             self.emit_queue(thread);
             Some(message.id)
         } else {
@@ -107,15 +104,14 @@ impl Service {
         if !self.live.get(&thread).is_some_and(|live| live.turn_running && !live.stopping) {
             return None;
         }
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         let notes: Vec<QueuedMessage> = queue.into_iter().filter(|message| message.note.is_some() && !message.held).collect();
         if notes.is_empty() {
             return None;
         }
         let mut texts = Vec::new();
         for message in notes {
-            let removed = self.store.delete_queued(message.id);
-            self.check(removed);
+            self.sink.check(self.store.delete_queued(message.id));
             let title = message.note.unwrap_or_default();
             texts.push(agent_note(&message.text));
             self.append_note(thread, ItemBody::JobNote { title, text: message.text, in_turn: true });
@@ -126,21 +122,20 @@ impl Service {
 
     /// `thread`'s queued message `queued`, if it still waits.
     pub(super) fn queued_message(&self, thread: Id, queued: Id) -> Option<QueuedMessage> {
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         queue.into_iter().find(|message| message.id == queued)
     }
 
     /// A queued message, changed, waits on in its place.
     pub(super) fn requeue(&mut self, message: QueuedMessage) {
-        let stored = self.store.put_queued(&message);
-        self.check(stored);
+        self.sink.check(self.store.put_queued(&message));
         self.emit_queue(message.thread);
     }
 
     /// The agent is free: the message that waited longest goes to it,
     /// unless it is held for the user.
     pub(super) fn send_next_queued(&mut self, thread: Id) {
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         if let Some(next) = queue.into_iter().find(|message| !message.held) {
             self.send_queued(next);
         }
@@ -151,7 +146,7 @@ impl Service {
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
             return;
         }
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         if let Some(message) = queue.into_iter().find(|message| message.id == queued) {
             self.send_queued(message);
         }
@@ -161,20 +156,17 @@ impl Service {
     /// delivered it stays, held, and the thread says why.
     fn send_queued(&mut self, mut message: QueuedMessage) {
         let thread = message.thread;
-        let removed = self.store.delete_queued(message.id);
-        self.check(removed);
+        self.sink.check(self.store.delete_queued(message.id));
         if let Err(why) = self.deliver(thread, &message.text, message.note.as_deref()) {
             message.held = true;
-            let kept = self.store.put_queued(&message);
-            self.check(kept);
+            self.sink.check(self.store.put_queued(&message));
             self.emit(Event::SendFailed { thread, text: String::new(), message: why, images: Vec::new(), files: Vec::new() });
         }
         self.emit_queue(thread);
     }
 
     pub(super) fn remove_queued(&mut self, thread: Id, queued: Id) {
-        let removed = self.store.delete_queued(queued);
-        self.check(removed);
+        self.sink.check(self.store.delete_queued(queued));
         self.emit_queue(thread);
     }
 
@@ -184,12 +176,11 @@ impl Service {
         if self.threads.get(&thread).is_some_and(|known| !known.held) {
             self.change_thread(thread, |known| known.held = true);
         }
-        let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+        let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
         let mut changed = false;
         for mut message in queue.into_iter().filter(|message| !message.held) {
             message.held = true;
-            let stored = self.store.put_queued(&message);
-            self.check(stored);
+            self.sink.check(self.store.put_queued(&message));
             changed = true;
         }
         if changed {
@@ -200,7 +191,7 @@ impl Service {
     /// Tells the window a thread's queue, if it is the one it shows.
     fn emit_queue(&self, thread: Id) {
         if self.sink.is_open(thread) {
-            let queue = self.check(self.store.queue(thread)).unwrap_or_default();
+            let queue = self.sink.check(self.store.queue(thread)).unwrap_or_default();
             self.emit(Event::QueueChanged { thread, queue });
         }
     }
