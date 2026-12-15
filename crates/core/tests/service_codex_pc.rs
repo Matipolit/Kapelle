@@ -4,7 +4,7 @@
 //! session lives.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use common::mcp::{Client, connect};
 use common::{Harness, default_model};
 use kapelle_core::model::{ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, Event};
-use remote_common::{MACHINE, Pc};
+use machine_common::{MACHINE, Pc};
 use serde_json::{Value, json};
 
 fn codex_model() -> ModelChoice {

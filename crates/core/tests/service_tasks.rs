@@ -1,7 +1,7 @@
 //! Tasks: one thread's agent hands work to another through the `kapelle` MCP server's task tools.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use kapelle_core::agent::TASKS_PROMPT;
 use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
-use remote_common::{MACHINE, Pc};
+use machine_common::{MACHINE, Pc};
 use serde_json::{Value, json};
 
 #[test]

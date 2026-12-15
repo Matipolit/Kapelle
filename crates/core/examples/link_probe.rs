@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kapelle_core::config::{Config, Paths};
-use kapelle_core::remote::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
-use kapelle_core::remote::wire::{Outcome, Reply, Request};
+use kapelle_core::machine::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
+use kapelle_core::machine::wire::{Outcome, Reply, Request};
 use kapelle_core::store::Store;
 use tokio::task::LocalSet;
 

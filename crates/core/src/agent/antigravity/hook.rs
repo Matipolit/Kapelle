@@ -10,12 +10,12 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::agent::AgentError;
+use crate::shell::quoted;
 
 /// The hook's shell command, which agy runs with `sh -c`: `program --agy-hook`, the program's path
 /// quoted for the shell, and should that fail (missing, crashed), a denial printed in its place:
 /// agy lets a call through when its hook exits non-zero with nothing said (1.5.30).
 pub fn command(program: &Path) -> String {
-    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let denial = json!({"decision": "deny", "reason": DENY_REASON}).to_string();
     format!("{} --agy-hook || printf '%s\\n' {}", quoted(&program.to_string_lossy()), quoted(&denial))
 }

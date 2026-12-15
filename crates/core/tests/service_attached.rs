@@ -126,7 +126,7 @@ fn pc_config() -> serde_json::Value {
 }
 
 /// The project in the PC's folder `work`, once added.
-fn project_on_pc(h: &Harness, pc: &crate::remote_common::Pc) -> Id {
+fn project_on_pc(h: &Harness, pc: &crate::machine_common::Pc) -> Id {
     h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
@@ -135,7 +135,7 @@ fn project_on_pc(h: &Harness, pc: &crate::remote_common::Pc) -> Id {
 
 #[test]
 fn in_a_project_on_another_machine_files_are_copied_there_first() {
-    use crate::remote_common::{MACHINE, Pc};
+    use crate::machine_common::{MACHINE, Pc};
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config("turn", pc_config(), pc.dialer());
     let project = project_on_pc(&h, &pc);
@@ -174,7 +174,7 @@ fn eventually_gone(path: &Path) {
 
 #[test]
 fn a_pc_too_old_for_files_has_them_named_as_not_available() {
-    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    use crate::machine_common::{BeforeSecrets, MACHINE, Pc};
     let pc = Pc::start(MACHINE);
     let older = BeforeSecrets::files(&pc, false);
     let h = Harness::with_config("turn", pc_config(), older.dialer());
@@ -188,7 +188,7 @@ fn a_pc_too_old_for_files_has_them_named_as_not_available() {
 
 #[test]
 fn a_pc_that_never_answers_for_a_file_is_waited_for_a_while() {
-    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    use crate::machine_common::{BeforeSecrets, MACHINE, Pc};
     let pc = Pc::start(MACHINE);
     let silent = BeforeSecrets::files(&pc, true);
     let h = Harness::with_ask_wait("turn", pc_config(), silent.dialer(), std::time::Duration::from_millis(300));
@@ -202,7 +202,7 @@ fn a_pc_that_never_answers_for_a_file_is_waited_for_a_while() {
 
 #[test]
 fn a_thread_stopped_while_its_files_are_on_the_way_never_sends_the_message() {
-    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    use crate::machine_common::{BeforeSecrets, MACHINE, Pc};
     let pc = Pc::start(MACHINE);
     let silent = BeforeSecrets::files(&pc, true);
     let h = Harness::with_config("turn", pc_config(), silent.dialer());
@@ -236,7 +236,7 @@ fn a_message_refused_after_its_files_were_saved_leaves_nothing_and_goes_back_who
 
 #[test]
 fn answers_for_a_stopped_messages_files_are_not_the_next_ones() {
-    use crate::remote_common::{BeforeSecrets, MACHINE, Pc};
+    use crate::machine_common::{BeforeSecrets, MACHINE, Pc};
     let pc = Pc::start(MACHINE);
     let silent = BeforeSecrets::files(&pc, true);
     let h = Harness::with_ask_wait("hang", pc_config(), silent.dialer(), std::time::Duration::from_secs(2));

@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use kapelle_core::config::{Config, Paths};
 use kapelle_core::mcp;
-use kapelle_core::remote::decode::decode_stream;
-use kapelle_core::remote::on_path;
-use kapelle_core::remote::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
-use kapelle_core::remote::relay::{DirectStarter, Starter, SystemdStarter, relay};
-use kapelle_core::remote::server::{ServeError, ServerConfig, serve};
-use kapelle_core::remote::wire::{Outcome, Reply, Request};
+use kapelle_core::machine::decode::decode_stream;
+use kapelle_core::machine::on_path;
+use kapelle_core::machine::link::{LinkConfig, LinkEvent, SshDial, spawn_link};
+use kapelle_core::machine::serve::{DirectStarter, Starter, SystemdStarter, relay};
+use kapelle_core::machine::server::{ServeError, ServerConfig, serve};
+use kapelle_core::machine::wire::{Outcome, Reply, Request};
 use kapelle_core::store::Store;
 use kapelle_core::model::Id;
 use tokio::io::AsyncWriteExt;
@@ -180,7 +180,7 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
                     None => "unknown",
                 };
                 println!("waypipe: here {}, on {destination} {there}", if on_path("waypipe") { "yes" } else { "no" });
-                println!("{}", kapelle_core::remote::screen_report(destination, status.screen, &status.screen_missing));
+                println!("{}", kapelle_core::machine::screen_report(destination, status.screen, &status.screen_missing));
                 Ok(())
             }
             Ok(Some(Err(message))) => Err(message),

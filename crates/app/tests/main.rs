@@ -2,7 +2,7 @@
 //! a module of it, as kapelle-core's are (one binary links once and is
 //! built once a version, not once a file).
 //!
-//!   cargo test -p kapelle --test integration remote::
+//!   cargo test -p kapelle --test integration machine::
 //!
 //! runs one file's tests (a filter is a part of the test's name, which
 //! begins with its file's).
@@ -11,8 +11,8 @@ mod add_project;
 mod antigravity_live;
 mod codex_live;
 mod headless;
-mod remote;
-mod remote_live;
+mod machine;
+mod machine_live;
 mod seed_pc;
 
 /// With autotests off, a file put in tests/ is built only as a module here.

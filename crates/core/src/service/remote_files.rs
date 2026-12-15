@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use crate::files;
 use crate::model::Id;
 use crate::protocol::{Event, FileBody, ImageBody};
-use crate::remote::MAX_FRAME;
-use crate::remote::link::LinkHandle;
-use crate::remote::wire::{FileKind, Outcome, Reply, Request};
+use crate::machine::MAX_FRAME;
+use crate::machine::link::LinkHandle;
+use crate::machine::wire::{FileKind, Outcome, Reply, Request};
 
 use super::Service;
 use super::machines::Asked;

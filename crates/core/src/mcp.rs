@@ -29,9 +29,9 @@ use tokio::sync::oneshot;
 
 use crate::config::ensure_private_dir;
 use crate::model::Id;
-use crate::remote::MAX_FRAME;
-use crate::remote::link::{LinkHandle, RESULT_GONE};
-use crate::remote::wire::{Block, Outcome, Reply, Request};
+use crate::machine::MAX_FRAME;
+use crate::machine::link::{LinkHandle, RESULT_GONE};
+use crate::machine::wire::{Block, Outcome, Reply, Request};
 use crate::service::Internal;
 
 /// The MCP version answered to a client that names none: the one Claude Code 2.1.332 asks for.
@@ -52,11 +52,11 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// The nine tools of a project on another machine, as `tools/list` gives them.
-static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/schemas.json")).expect("schemas.json is JSON"));
+static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/schemas.json")).expect("schemas.json is JSON"));
 /// The five task tools, as `tools/list` gives them.
-static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/task_schemas.json")).expect("task_schemas.json is JSON"));
+static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/task_schemas.json")).expect("task_schemas.json is JSON"));
 /// `request_secret`, as `tools/list` gives it.
-static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("tools/secret_schema.json")).expect("secret_schema.json is JSON"));
+static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("machine/tools/secret_schema.json")).expect("secret_schema.json is JSON"));
 
 /// What a session's connection is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -507,7 +507,7 @@ fn call_result(outcome: Option<&Outcome>) -> Value {
                 .iter()
                 .map(|block| match block {
                     Block::Text(text) => json!({ "type": "text", "text": text }),
-                    Block::Image { mime, data } => json!({ "type": "image", "data": base64(data), "mimeType": mime }),
+                    Block::Image { mime, data } => json!({ "type": "image", "data": crate::files::base64(data), "mimeType": mime }),
                 })
                 .collect();
             json!({ "content": content, "isError": output.is_error })
@@ -530,19 +530,6 @@ async fn ask<T>(service: &UnboundedSender<Internal>, question: impl FnOnce(onesh
     answer.await.ok()
 }
 
-/// Standard base64 (RFC 4648), padded.
-fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (at, byte)| n | u32::from(*byte) << (16 - 8 * at));
-        for at in 0..4 {
-            out.push(if at <= chunk.len() { LETTERS[(n >> (18 - 6 * at) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::future::Future;
@@ -554,31 +541,12 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::remote::PROTOCOL_VERSION;
-    use crate::remote::frame::{read_frame, write_frame};
-    use crate::remote::link::{Dial, LinkConfig, Streams, spawn_link};
-    use crate::remote::wire::{CallId, Decoded, Hello, ToLaptop, ToPc, ToolOutput, decode, encode};
+    use crate::machine::PROTOCOL_VERSION;
+    use crate::machine::frame::{read_frame, write_frame};
+    use crate::machine::link::{Dial, LinkConfig, Streams, spawn_link};
+    use crate::machine::wire::{CallId, Decoded, Hello, ToLaptop, ToPc, ToolOutput, decode, encode};
 
     const THREAD: Id = Id(uuid::Uuid::from_bytes([0x7e; 16]));
-
-    #[test]
-    fn base64_known_vectors() {
-        // RFC 4648, section 10, and the two letters past `z` and `9`.
-        let vectors: [(&[u8], &str); 9] = [
-            (b"", ""),
-            (b"f", "Zg=="),
-            (b"fo", "Zm8="),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg=="),
-            (b"fooba", "Zm9vYmE="),
-            (b"foobar", "Zm9vYmFy"),
-            (&[0xfb, 0xff], "+/8="),
-            (&[0x00, 0x10, 0x83, 0x10, 0x51, 0x87, 0x20, 0x92, 0x8b, 0x30, 0xd3, 0x8f, 0x41, 0x14, 0x93, 0x51, 0x55, 0x97, 0x61, 0x96, 0x9b, 0x71, 0xd7, 0x9f, 0x82, 0x18, 0xa3, 0x92, 0x59, 0xa7, 0xa2, 0x9a, 0xab, 0xb2, 0xdb, 0xaf, 0xc3, 0x1c, 0xb3, 0xd3, 0x5d, 0xb7, 0xe3, 0x9e, 0xbb, 0xf3, 0xdf, 0xbf], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"),
-        ];
-        for (bytes, text) in vectors {
-            assert_eq!(base64(bytes), text, "{bytes:?}");
-        }
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_accept_pauses_taking_connections() {

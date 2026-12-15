@@ -994,7 +994,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
         format!("Machine id {}", check.id),
         lingering.to_owned(),
         waypipe,
-        kapelle_core::remote::screen_report(name, check.screen_there, &check.screen_missing),
+        kapelle_core::machine::screen_report(name, check.screen_there, &check.screen_missing),
     ]
 }
 

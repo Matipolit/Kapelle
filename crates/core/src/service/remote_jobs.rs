@@ -30,7 +30,7 @@ use super::Service;
 use super::machines::Asked;
 use crate::model::{Id, PcCall, PcJob, Ts};
 use crate::protocol::Event;
-use crate::remote::wire::{CallId, JobId, JobInfo, JobStatus, Outcome, Reply, Request};
+use crate::machine::wire::{CallId, JobId, JobInfo, JobStatus, Outcome, Reply, Request};
 
 /// Jobs that end this close to the first one share its note.
 const GATHER: Duration = Duration::from_secs(2);

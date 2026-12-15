@@ -16,8 +16,8 @@ use super::{Internal, Service};
 use crate::config::ensure_private_dir;
 use crate::model::Id;
 use crate::protocol::Event;
-use crate::remote::show_me;
-use crate::remote::wire::JobId;
+use crate::machine::show_me;
+use crate::machine::wire::JobId;
 
 /// A Show me that ends sooner than this, and not well, failed to start: the user is told why.
 const FAILED_START: Duration = Duration::from_secs(30);
