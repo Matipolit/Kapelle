@@ -21,6 +21,18 @@ cd android
 
 The APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
+A signed release APK, versioned as Kapelle is (its version, the build's
+time and commit), comes from the repository's root:
+
+```sh
+tools/build-apk.py          # --test runs the JVM tests first
+```
+
+It prints the APK's path, in `target/android/`. The first run makes the
+release key, `~/.local/share/kapelle/android-release.jks`, with its
+password in `android-release.json` beside it: keep a copy of both, since an
+update signed with another key won't install over the app.
+
 ## Installing
 
 With USB debugging on and the phone plugged in:

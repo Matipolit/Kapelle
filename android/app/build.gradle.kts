@@ -14,8 +14,9 @@ android {
         applicationId = "org.kapelle.android"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // tools/build-apk.py gives a release its version: Kapelle's, with the build's time and commit.
+        versionCode = providers.gradleProperty("kapelleVersionCode").map(String::toInt).getOrElse(1)
+        versionName = providers.gradleProperty("kapelleVersionName").getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -26,9 +27,26 @@ android {
         getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
     }
 
+    // The release key, from tools/build-apk.py (which keeps it outside the repository); without
+    // it, a release build is unsigned.
+    val releaseStore = providers.gradleProperty("kapelleStoreFile").orNull
+    signingConfigs {
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = providers.gradleProperty("kapelleStorePassword").get()
+                keyAlias = providers.gradleProperty("kapelleKeyAlias").get()
+                keyPassword = providers.gradleProperty("kapelleStorePassword").get()
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseStore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {
