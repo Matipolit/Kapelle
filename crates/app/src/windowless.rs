@@ -1,6 +1,7 @@
-//! The modes of the binary that talk to or are a Kapelle service on another machine, the bridge
-//! Claude Code starts for the `kapelle` tools and the hooks the agents run: they load no Qt and
-//! don't claim the data's instance, so they run on a PC with no display and beside a running window.
+//! The modes of the binary that run without a window: those that talk to or are a Kapelle service
+//! on another machine, the bridge Claude Code starts for the `kapelle` tools, the hooks the agents
+//! run, and pairing for remote access. They load no Qt and don't claim the data's instance, so they
+//! run on a PC with no display and beside a running window.
 
 use std::path::Path;
 use std::sync::Arc;
