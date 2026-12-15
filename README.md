@@ -405,7 +405,7 @@ crates/core/src/            everything that isn't Qt (kapelle-core)
                             wire, the service there (server/) and its tools (tools/)
   access/                   reaching this Kapelle from a phone or another Kapelle:
                             Noise, pairing, the relay, host and client
-  mcp.rs                    the `kapelle` MCP server the agents call
+  mcp/                      the `kapelle` MCP server the agents call
   store.rs, config.rs       the database and the settings file
 crates/app/src/             the window and the command line (kapelle)
   main.rs, windowless.rs    the flags; the modes that run without a window

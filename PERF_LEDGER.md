@@ -28,7 +28,7 @@ machine: i7-1365U (12 threads), 31 GB, Ubuntu, kernel 7.0.0-44, governor
 
 Opening the 500-item thread, from asking to its rows being in the list:
 86 ms, 61 ms and 108 ms in three starts (the Markdown is parsed on the
-service's thread; see `ui.rs`).
+service's thread; see `ui/bridge.rs`).
 
 ### Against the targets
 
