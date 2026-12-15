@@ -2,7 +2,6 @@
 //! start, grow and finish, and turns that end.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
@@ -19,7 +18,8 @@ use crate::model::{
     Thread, ThreadState, TitleSource, ToolStatus, Ts, first_line_title, next_project_color, thread_state,
 };
 use crate::protocol::Event;
-use crate::{attached, pasted, scratch};
+use crate::attachments::{Staged, pasted};
+use crate::scratch;
 
 /// What a thread is doing right now. Threads with nothing going on have none.
 #[derive(Default)]
@@ -227,33 +227,16 @@ impl Service {
         // Pasted images and attached files are kept as files the message
         // links to: from here on its text carries them, wherever it goes.
         let written = text.clone();
-        let pasted = match self.save_pasted(&images) {
-            Ok(paths) => paths,
+        let folder = self.paths.attached_dir().join(thread.to_string());
+        let staged = match Staged::save(&self.paths.pasted_dir(), &folder, &images, &files) {
+            Ok(staged) => staged,
             Err(message) => return self.emit(Event::SendFailed { thread, text, message, images, files }),
         };
-        let saved = match self.save_attached(thread, &files) {
-            Ok(saved) => saved,
-            Err(message) => {
-                for path in pasted {
-                    let _ = std::fs::remove_file(path);
-                }
-                return self.emit(Event::SendFailed { thread, text, message, images, files });
-            }
-        };
-        let text = pasted::attach(&text, &pasted, &self.paths.pasted_dir());
-        let text = attached::attach(&text, &saved, &self.paths.attached_dir());
-        // A message not taken leaves nothing: what was saved for it goes, and
-        // it goes back as it came, its images and files for the composer to
-        // hold again.
+        let text = staged.attach(&text, &self.paths.pasted_dir(), &self.paths.attached_dir());
+        // A message not taken leaves nothing: what was saved for it goes (with
+        // `staged`), and it goes back as it came, its images and files for the
+        // composer to hold again.
         let refuse = |service: &Service, message: String| {
-            for path in &pasted {
-                let _ = std::fs::remove_file(path);
-            }
-            for file in &saved {
-                let _ = std::fs::remove_file(&file.path);
-            }
-            // Only if empty: the thread's earlier files stay.
-            let _ = std::fs::remove_dir(service.paths.attached_dir().join(thread.to_string()));
             service.emit(Event::SendFailed { thread, text: written.clone(), message, images: images.clone(), files: files.clone() });
         };
         let now = self.clock.now();
@@ -288,10 +271,9 @@ impl Service {
         if is_new {
             // Named by what was written, before the images and files it
             // shows; without words, by its first image or file.
-            let first_file = saved.first().and_then(|file| file.path.file_name()).map(|name| name.to_string_lossy().into_owned());
-            let title = match first_file {
+            let title = match staged.first_file() {
                 _ if !written.trim().is_empty() => first_line_title(&written),
-                Some(name) if pasted.is_empty() => first_line_title(&name),
+                Some(name) if !staged.has_images() => first_line_title(&name),
                 _ => first_line_title(&text),
             };
             let made = Thread { profile: if project.scratch { profile } else { None }, ..self.new_thread(thread, &project, title, model.clone(), permission_mode, now) };
@@ -328,6 +310,7 @@ impl Service {
         self.set_thread_options(thread, model, permission_mode);
         if self.live.get(&thread).is_some_and(|live| live.turn_running) {
             // The agent is busy: the message waits its turn.
+            staged.keep();
             return self.enqueue(thread, text);
         }
         if let Err(message) = self.deliver(thread, &text, None) {
@@ -345,6 +328,7 @@ impl Service {
             }
             return refuse(self, message);
         }
+        staged.keep();
         if is_new {
             self.request_title(thread, super::titles::first_message_input(&text), false);
         }
@@ -376,44 +360,6 @@ impl Service {
             switched: Vec::new(),
             task: None,
         }
-    }
-
-    /// Saves pasted images; if one can't be, none is kept.
-    fn save_pasted(&self, images: &[PastedImage]) -> Result<Vec<PathBuf>, String> {
-        let dir = self.paths.pasted_dir();
-        let mut saved = Vec::new();
-        for image in images {
-            match pasted::save(&dir, image) {
-                Ok(path) => saved.push(path),
-                Err(message) => {
-                    for path in saved {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    return Err(message);
-                }
-            }
-        }
-        Ok(saved)
-    }
-
-    /// Saves attached files in `thread`'s folder; if one can't be, none is kept.
-    fn save_attached(&self, thread: Id, files: &[AttachedFile]) -> Result<Vec<attached::Saved>, String> {
-        let dir = self.paths.attached_dir().join(thread.to_string());
-        let mut saved = Vec::new();
-        for file in files {
-            match attached::save(&dir, file) {
-                Ok(file) => saved.push(file),
-                Err(message) => {
-                    for file in saved {
-                        let _ = std::fs::remove_file(file.path);
-                    }
-                    // Only if empty: the thread's earlier files stay.
-                    let _ = std::fs::remove_dir(&dir);
-                    return Err(message);
-                }
-            }
-        }
-        Ok(saved)
     }
 
     /// The pasted images a message links to, read to go to the agent; those

@@ -140,19 +140,7 @@ pub fn markdown(saved: &[Saved]) -> String {
 /// before it instead if, after, the text's Markdown would take them in (a
 /// code block left open). `root`: the folder threads' files are kept in.
 pub fn attach(text: &str, saved: &[Saved], root: &Path) -> String {
-    if saved.is_empty() {
-        return text.to_string();
-    }
-    let links = markdown(saved);
-    if text.trim().is_empty() {
-        return links;
-    }
-    let after = format!("{}\n\n{links}", text.trim_end());
-    let paths: Vec<PathBuf> = saved.iter().map(|file| file.path.clone()).collect();
-    if found_in(&after, root).into_iter().map(|found| found.path).collect::<Vec<_>>() == paths {
-        return after;
-    }
-    format!("{links}\n\n{text}")
+    super::attach(text, saved, markdown, |after| found_in(after, root).iter().map(|found| &found.path).eq(saved.iter().map(|file| &file.path)))
 }
 
 /// The links in `text` that are a line of their own and have a title, with

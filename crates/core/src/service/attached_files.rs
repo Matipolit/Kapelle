@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::Service;
 use super::machines::Asked;
 use crate::agent::remote::TOOL_PREFIX;
-use crate::attached;
+use crate::attachments::attached;
 use crate::model::Id;
 use crate::machine::wire::{Outcome, Reply, Request};
 

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::collections::{HashMap, VecDeque};
 
 use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, TaskEnd, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, ThreadState};
-use kapelle_core::attached;
+use kapelle_core::attachments::attached;
 use kapelle_core::files;
 use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, ImportFailure, MachineCheck, MachineView, NotifyKind, SecretAsk, SettingsView, ThreadView};
