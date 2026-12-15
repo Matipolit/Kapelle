@@ -1512,3 +1512,55 @@ fn a_jobs_output_is_shown_from_its_tail_and_kept_to_64_kib() {
     ui.watch_job(train.id, true);
     assert_eq!(outputs(&ui), json!({}));
 }
+
+/// Every `Backend.<slot>(…)` and `session.<property>` the QML (and its tests) uses is one the
+/// Rust side has: a typo, or a slot renamed on one side only, fails here rather than as a
+/// warning at run time.
+#[test]
+fn what_qml_uses_exists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let camel = |name: &str| {
+        let mut parts = name.split('_');
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let mut chars = part.chars();
+            out.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+            out.push_str(chars.as_str());
+        }
+        out
+    };
+    let words = |text: &str, before: &str, after: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(before)
+            .filter_map(|(at, _)| {
+                let rest = &text[at + before.len()..];
+                let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                rest[name.len()..].starts_with(after).then_some(name)
+            })
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let (session, backend) = (read("src/ui/session.rs"), read("src/ui/backend.rs"));
+    let mut properties = words(&session, " \"", "\":");
+    // What QML (its tests) calls on the session: its signals.
+    properties.extend(words(&session, "        fn ", "("));
+    assert!(properties.len() > 70, "{properties:?}");
+    let mut slots = words(&backend, "        fn ", "(ui");
+    slots.extend(words(&backend, "#[qslot]\n    fn ", "(&self"));
+    let slots: std::collections::BTreeSet<String> = slots.iter().map(|slot| camel(slot)).collect();
+    assert!(slots.len() > 80, "{slots:?}");
+    let mut qml = String::new();
+    for dir in ["src/qml", "src/qml/rows", "tests/qml"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "qml") {
+                qml.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let missing_slots: Vec<String> = words(&qml, "Backend.", "(").into_iter().filter(|slot| !slots.contains(slot)).collect();
+    assert!(missing_slots.is_empty(), "slots QML calls that Backend hasn't: {missing_slots:?}");
+    let used: std::collections::BTreeSet<String> = words(&qml, "session.", "").into_iter().filter(|name| name.chars().next().is_some_and(|c| c.is_ascii_lowercase())).collect();
+    let missing: Vec<&String> = used.iter().filter(|name| !properties.contains(*name)).collect();
+    assert!(missing.is_empty(), "session properties QML reads that Session hasn't: {missing:?}");
+}
