@@ -1,7 +1,7 @@
 //! What the window and the service say to each other. Plain data that can be
 //! written as JSON: the window never reads the service's state any other
-//! way, so a remote Kapelle can later be one more sender of these commands
-//! and reader of these events.
+//! way, so another Kapelle's window and the Android app (`crate::access`)
+//! send these commands and read these events too.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -85,7 +85,6 @@ pub enum Command {
     RemoveQueued { thread: Id, queued: Id },
     /// `None`: titles are the first line of the first message.
     SetTitleModel { model: Option<ModelChoice> },
-    RefreshProviders,
     /// `target` as written in the chat: `src/ui.rs:42`. In `thread`'s own
     /// folder if it has one, else in the project's.
     ReadFile {
@@ -340,7 +339,7 @@ pub enum Event {
     },
     /// New output of a job `WatchJob` watches, decoded lossily.
     JobOutput { thread: Id, job: Id, text: String },
-    /// The plan's usage, sent when it changes; never while Claude Code isn't signed in here.
+    /// The plans' usage, sent when it changes; never while there is no reading of any agent's.
     Usage { usage: UsageView },
     /// A top-level thread just started waiting for the user or ended its turn, sent right after
     /// the sidebar that shows it. The window decides whether the user needs telling.
@@ -472,7 +471,7 @@ pub struct UsageView {
     /// Antigravity's, from `agy usage --json`.
     #[serde(default)]
     pub antigravity: Vec<Limit>,
-    /// When Claude's were read, in unix seconds.
+    /// When the newest of the three was read, in unix seconds.
     pub fetched_at: Option<i64>,
     /// Why the last try to read them failed, if it did: `UsageFile::error`.
     pub error: Option<String>,
@@ -621,7 +620,6 @@ mod tests {
             Command::RemoveQueued { thread: id(), queued: id() },
             Command::SetTitleModel { model: Some(model.clone()) },
             Command::SetTitleModel { model: None },
-            Command::RefreshProviders,
             Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
             Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
             Command::ListCommands { project: id() },
@@ -640,12 +638,21 @@ mod tests {
             Command::WatchJob { thread: id(), job: id(), watch: true },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
+            Command::SetRemoteAccess { enabled: true, listen: Some("0.0.0.0:7373".into()), relay: Some("relay.example:7374".into()) },
+            Command::SetRemoteAccess { enabled: false, listen: None, relay: None },
+            Command::SetRelayPassword { password: Some(Secret("hunter2".into())) },
+            Command::SetRelayPassword { password: None },
+            Command::PairDevice,
+            Command::CancelPairing,
+            Command::RemoveDevice { key: "k1".into() },
+            Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
+            Command::RemoveRemoteHost { name: "Desk".into() },
             Command::Shutdown,
         ];
-        // One of each variant (SetTitleModel and SetTextSize twice).
+        // One of each of the 52 variants (four of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 46);
+        assert_eq!(names.len(), 52);
         commands.iter().for_each(round_trip);
     }
 
@@ -847,10 +854,41 @@ mod tests {
                     SecretAsk { id: id(), label: "Router login".into(), reason: "To read its logs.".into(), placeholder: None },
                 ],
             },
+            Event::Usage {
+                usage: UsageView {
+                    limits: vec![Limit { kind: "session".into(), label: "Session".into(), percent: 31.0, resets_at: Some(1_800) }],
+                    codex: vec![Limit { kind: "codex".into(), label: "Codex · 5-hour".into(), percent: 4.5, resets_at: None }],
+                    antigravity: Vec::new(),
+                    fetched_at: Some(1_000),
+                    error: Some("rate_limited".into()),
+                },
+            },
+            Event::Notify { thread: thread.id, kind: NotifyKind::Waiting, title: "t".into(), body: "Asks to run Bash".into() },
+            Event::Notify { thread: thread.id, kind: NotifyKind::Failed, title: "t".into(), body: "Stopped with an error".into() },
+            Event::RemoteAccess {
+                view: RemoteAccessView {
+                    enabled: true,
+                    listen: Some("0.0.0.0:7373".into()),
+                    relay: Some("relay.example:7374".into()),
+                    key: Some("k0".into()),
+                    problem: Some("The port is taken.".into()),
+                    relay_up: Some(false),
+                    relay_reason: Some("wrong password".into()),
+                    relay_password_set: true,
+                    devices: vec![DeviceView { name: "Phone".into(), key: "k1".into(), paired: 1_700_000_000, connected: 2 }],
+                    pairing: Some(PairingView { link: "kapelle://pair?name=Desk".into(), qr: "data:image/png;base64,AA==".into(), until: 1_700_000_600 }),
+                    hosts: vec![RemoteHostView { name: "Desk".into(), key: "k2".into(), direct: vec!["desk.lan:7373".into()], relay: None }],
+                    pairing_with_host: true,
+                    paired_with_host: Some("Paired with Desk.".into()),
+                },
+            },
+            Event::RemoteAccess { view: RemoteAccessView::default() },
+            Event::RemoteHost { name: "Desk".into(), connected: false, reason: Some("no route".into()) },
         ];
+        // One of each of the 27 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 27);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },
