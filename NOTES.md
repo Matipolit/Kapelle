@@ -93,7 +93,7 @@ went wrong on the way and what to watch for.
   attached `QQC2.ScrollBar`; `crates/app/tests/qml/tst_wheel_scroller.qml`
   turns a synthetic wheel at several speeds.
 - **The chat is laid out from the bottom up, newest row first**
-  (`verticalLayoutDirection: BottomToTop`; `newest_first` in `ui.rs` turns
+  (`verticalLayoutDirection: BottomToTop`; `newest_first` in `ui/models.rs` turns
   the view's row changes round). In reading order it had to jump to its
   end when a thread opened, and with rows of unknown heights the list made
   a delegate for every row on the way; `reuseItems` then kept them all.
@@ -1109,7 +1109,7 @@ From the reviews of plan 3, small and not fixed there:
   - `close_unused_links` trusts the stamp; `follow_links` scans every link
     at every turn of the loop.
   - `Connecting…` relies on a failure's reason never being `""`.
-  - The rule "projects on a machine" is written twice (ui.rs and
+  - The rule "projects on a machine" is written twice (ui/machines.rs and
     machines.rs).
 - **Tests:**
   - Not tested: reads pending when a refusal comes or the machine is
@@ -1119,7 +1119,7 @@ From the reviews of plan 3, small and not fixed there:
     reaching AddProject; the smoke run's folders arriving; the PC's accept
     pause (by ruling); that Use this computer shows only on a machine
     refused for another computer (the page needs `Backend`, so it has no
-    QML test: the field is tested in `ui.rs`, the page in the smoke run).
+    QML test: the field is tested in `ui/tests.rs`, the page in the smoke run).
   - `restart_with_the_pc_away` relies on a margin in the backoff's timing;
     `--check-machine`'s test guesses where waypipe is (use `on_path`).
   - The MCP test client is copied three times (`service_machines`,
@@ -1563,7 +1563,7 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 - **Projects on another machine:** `hand_over` first sends each file with
   `Request::PutFile` (12; answered `Reply::FilePath`, 13), waits for every
   answer (or `ask_wait`), then hands the message over naming the PC's
-  paths (`service/attached_files.rs`, `Live::placing`). The PC writes
+  paths (`service/machine_attached.rs`, `Live::placing`). The PC writes
   `attached/<thread>/<name>` in its own data folder, replacing a file so
   named, so sending again (a lost conversation's resend) does no harm. A
   PC too old answers that it doesn't know the request: the agent is told
