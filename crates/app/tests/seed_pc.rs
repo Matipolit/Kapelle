@@ -1,8 +1,9 @@
 //! `kapelle --seed-pc <ssh command>`: made-up data for pictures and the smoke run, put only into
 //! data that is new, so a real config and its machines are never rewritten.
 
+use crate::common::{self, stderr};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 
 use kapelle_core::store::Store;
 
@@ -16,7 +17,7 @@ impl Env {
     }
 
     fn config_file(&self) -> PathBuf {
-        self.dir.path().join("config/kapelle/profiles/t/config.json")
+        common::config_file(self.dir.path())
     }
 
     fn database(&self) -> PathBuf {
@@ -28,21 +29,10 @@ impl Env {
     }
 
     fn seed_with(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_kapelle"))
-            .args(args)
-            .env("XDG_DATA_HOME", self.dir.path().join("data"))
-            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
-            .env("XDG_RUNTIME_DIR", self.dir.path())
-            .env_remove("RUST_LOG")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        common::kapelle(self.dir.path(), args).output().unwrap()
     }
 }
 
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 fn render_projects(database: &Path) -> usize {
     Store::open(database).unwrap().projects().unwrap().iter().filter(|project| project.title == "render").count()

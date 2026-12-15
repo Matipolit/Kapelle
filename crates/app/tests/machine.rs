@@ -1,6 +1,7 @@
 //! The binary's remote modes, end to end: `--check-machine` through a fake ssh that runs
 //! `kapelle --serve` here, which starts `kapelle --remote-service`; `--mcp-bridge`; and `--agy-hook`.
 
+use crate::common::{self, stdout};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -20,28 +21,13 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config/kapelle/profiles/t");
         std::fs::create_dir_all(&config).unwrap();
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_ssh.sh");
+        let fake = common::fake_ssh();
         std::fs::write(config.join("config.json"), format!(r#"{{"sshCommand": "{}"}}"#, fake.display())).unwrap();
         Env { dir }
     }
 
     fn kapelle(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kapelle"));
-        command
-            .args(args)
-            .env("XDG_DATA_HOME", self.dir.path().join("data"))
-            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
-            .env("XDG_RUNTIME_DIR", self.dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("KAPELLE_BIN", env!("CARGO_BIN_EXE_kapelle"))
-            .env("KAPELLE_REMOTE_START", "direct")
-            .env("KAPELLE_REMOTE_IDLE_SECS", "2")
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("DISPLAY")
-            .env_remove("QT_QPA_PLATFORM")
-            .env_remove("KAPELLE_REMOTE_CAPTURE")
-            .stdin(Stdio::null());
-        command
+        common::kapelle(self.dir.path(), args)
     }
 
     fn check(&self, command: &mut Command) -> Output {
@@ -54,9 +40,6 @@ impl Env {
     }
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
 
 #[test]
 fn check_machine_reports_the_other_side() {
