@@ -1,8 +1,8 @@
 //! Jobs on the PC: commands whose output goes to disk and which outlive whoever started them.
 
-use crate::machine_common;
+use crate::machine_common::{self, local};
 
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -20,7 +20,6 @@ use kapelle_core::machine::{MAX_READ, OUTPUT_PIECE};
 use kapelle_core::clock::SystemClock;
 use machine_common::{PcDir, pc_dir};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep, timeout};
 
 struct Setup {
@@ -80,10 +79,6 @@ impl Setup {
             sleep(Duration::from_millis(10)).await;
         }
     }
-}
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
 }
 
 async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {

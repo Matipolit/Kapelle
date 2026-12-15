@@ -1,10 +1,9 @@
 //! The relay ssh starts: it reaches the PC's service, starting it if it isn't running, and passes
 //! bytes through until either side ends.
 
-use crate::machine_common;
+use crate::machine_common::{self, local};
 
 use std::cell::Cell;
-use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,12 +15,7 @@ use kapelle_core::machine::server::serve;
 use kapelle_core::machine::wire::{CallId, Decoded, Hello, Outcome, Reply, Request, ToLaptop, ToPc, decode, encode};
 use machine_common::*;
 use tokio::io::{DuplexStream, split};
-use tokio::task::LocalSet;
 use tokio::time::{Instant, timeout};
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
-}
 
 /// Says hello through the relay's far end and pings; returns once the pong is back.
 async fn hello_and_ping(far: DuplexStream) -> DuplexStream {

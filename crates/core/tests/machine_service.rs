@@ -1,9 +1,8 @@
 //! The PC side's service, spoken to frame by frame over its socket.
 
-use crate::machine_common;
+use crate::machine_common::{self, local, run_job};
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,19 +17,11 @@ use kapelle_core::secrets::Secret;
 use minicbor::bytes::ByteVec;
 use kapelle_core::clock::{Clock, SystemClock};
 use machine_common::*;
-use tokio::task::{JoinHandle, LocalSet};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 const HOUR_MS: Ts = 3_600_000;
 const DAY_MS: Ts = 24 * HOUR_MS;
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
-}
-
-fn run_job(dir: &Path, command: &str, foreground: bool) -> Request {
-    Request::RunJob { dir: dir.to_str().unwrap().to_owned(), command: command.to_owned(), label: "test".into(), thread: None, foreground }
-}
 
 /// The job a `JobStarted` names.
 fn started(outcome: Outcome) -> Id {

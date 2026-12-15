@@ -1,7 +1,7 @@
 //! The laptop's link to the PC's service: calls that wait across lost connections, output that
 //! resumes where it was, reconnects that back off, and PCs it refuses.
 
-use crate::machine_common;
+use crate::machine_common::{self, local, run_job};
 
 use std::future::Future;
 use std::io;
@@ -23,16 +23,7 @@ use machine_common::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
-}
-
-fn run_job(dir: &Path, command: &str, foreground: bool) -> Request {
-    Request::RunJob { dir: dir.to_str().unwrap().to_owned(), command: command.to_owned(), label: "test".into(), thread: None, foreground }
-}
 
 /// The next event within 5 s.
 async fn event(events: &mut UnboundedReceiver<LinkEvent>) -> LinkEvent {

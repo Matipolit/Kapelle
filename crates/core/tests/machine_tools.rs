@@ -3,10 +3,9 @@
 //! against Claude Code 2.1.332's own (`tests/corpus/claude-2.1.332/bash.json`), with the texts the
 //! plan's rulings adapt.
 
-use crate::machine_common;
+use crate::machine_common::{self, local};
 
 use std::fs;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,14 +16,9 @@ use kapelle_core::machine::job::{JobInfo, JobStatus};
 use kapelle_core::machine::output::{Block, ToolOutput};
 use machine_common::*;
 use serde_json::{Value, json};
-use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep, timeout};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/claude-2.1.332");
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
-}
 
 /// A temp folder by its real path, as `pwd -P` prints it.
 fn real_dir() -> (PcDir, PathBuf) {

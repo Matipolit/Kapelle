@@ -3,10 +3,9 @@
 //! KWin, its D-Bus session and spectacle are stand-ins (`machine_common::stand_in_screens`); the
 //! live test at the end starts the real ones on this computer, with `KAPELLE_LIVE=1`.
 
-use crate::machine_common;
+use crate::machine_common::{self, local};
 
 use std::fs;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,12 +15,7 @@ use kapelle_core::machine::wire::{Outcome, Reply, Request, ToLaptop, ToPc};
 use kapelle_core::machine::output::{Block, ToolOutput};
 use machine_common::*;
 use serde_json::{Value, json};
-use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep};
-
-async fn local<F: Future>(body: F) -> F::Output {
-    LocalSet::new().run_until(body).await
-}
 
 async fn ask(r: &mut FramedRead, w: &mut FramedWrite, request: Request) -> Outcome {
     let call = call_id();
