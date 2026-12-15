@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(names(Offer::default()), Vec::<&str>::new());
         assert!(!Offer::default().any());
         assert_eq!(names(Offer { pc: false, tasks: true, secrets: true }), ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
-        assert_eq!(names(Offer { pc: true, tasks: false, secrets: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs"]);
+        assert_eq!(names(Offer { pc: true, tasks: false, secrets: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot"]);
         assert_eq!(names(Offer { pc: false, tasks: false, secrets: true }), ["request_secret"]);
         let pc = Offer { pc: true, tasks: false, secrets: true };
         assert!(pc.offers("Read") && pc.offers("request_secret") && !pc.offers("agents"));

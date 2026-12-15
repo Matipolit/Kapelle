@@ -155,3 +155,28 @@ under way. On the laptop's 100 Hz screen, a large window of the installed
 Kapelle took 17% of the render engine for it. `Spinner.qml` turns the same
 gear in steps of 15° (it has 8 teeth: a third of a tooth), 12 a second, set
 by the clock so that all spinners step in the same frame.
+
+## The invisible screen, 2026-12-15
+
+command: `KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration
+  remote_screen::live -- --ignored --nocapture` (debug build): a service in
+  a temporary folder on this computer, its project's first Bash call
+  starting `glxgears` in the background, then Screenshot every 2 s until a
+  picture comes; memory from `VmRSS` in `/proc/<pid>/status` of every
+  process in the screen's session while glxgears runs (KWin's `smaps` can't
+  be read: it has capabilities).
+machine: the laptop of the baseline (Iris Xe), KWin 6.6.7. Not the PC.
+
+| what | value |
+|---|---|
+| Bash call to the first picture (KWin, Xwayland and the app starting) | 2.3–2.6 s |
+| a screenshot (spectacle, 1920x1080 PNG, about 31 KB) | 0.25 s |
+| the screen's session, resident | 305 MB in 7 processes |
+| of which `kwin_wayland --virtual` | 197 MB |
+| of which `Xwayland` | 87 MB (PSS 27 MB) |
+| a project whose commands never open a window | nothing: two sockets |
+
+RSS counts the shared libraries in every process; Xwayland's PSS was a
+third of its RSS. A running screen still costs a desktop's compositor,
+which is why KWin starts only when an app connects and not with the
+project's first command.

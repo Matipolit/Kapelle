@@ -7,6 +7,7 @@ pub mod bash;
 pub mod context;
 mod edit;
 mod read;
+pub mod screenshot;
 mod search;
 
 use std::collections::HashMap;

@@ -445,7 +445,9 @@ impl Service {
             gpus: status.gpus,
             lingering: status.lingering,
             waypipe_there: status.waypipe,
-            waypipe_here: self.waypipe_here,
+            waypipe_here: self.waypipe_here(),
+            screen_there: status.screen,
+            screen_missing: status.screen_missing,
         };
         self.emit(Event::MachineTested { name: machine, check: Some(check), problem: None });
     }
@@ -502,9 +504,10 @@ impl Service {
             let gpus = if status.gpus.is_empty() { "no GPU found".to_owned() } else { status.gpus.join(", ") };
             log::info!("remote: {machine} is {}, {gpus}, {} CPUs, Kapelle {}", status.os, status.cpus, status.kapelle);
             let lingering = state.status.as_ref().map(|known| known.lingering) != Some(status.lingering);
+            let waypipe = state.status.as_ref().map(|known| known.waypipe) != Some(status.waypipe);
             state.status = Some(status);
-            // The window says when it is off.
-            if lingering {
+            // The window says when it is off, and what Show me lacks.
+            if lingering || waypipe {
                 self.emit_machines();
             }
         }
@@ -607,6 +610,7 @@ impl Service {
                     lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
                     calls_running: self.calls_running_on(&machine.name),
                     other_id_answered: state.is_some_and(|state| state.refused && state.answered.is_some()),
+                    show_me: self.show_me_missing(&machine.name),
                 }
             })
             .collect();

@@ -424,6 +424,15 @@ pub struct MachineStatus {
     /// Whether waypipe is installed there; `None` from a Kapelle that doesn't say.
     #[n(5)]
     pub waypipe: Option<bool>,
+    /// Whether an invisible screen can be had there (`kwin_wayland` and `dbus-run-session`
+    /// installed); `None` from a Kapelle that doesn't say.
+    #[n(6)]
+    pub screen: Option<bool>,
+    /// What is missing there for the invisible screen and its screenshots: `kwin_wayland`,
+    /// `dbus-run-session`, `XDG_RUNTIME_DIR`, `Xwayland` (X11 apps), `spectacle` (screenshots).
+    #[n(7)]
+    #[cbor(default)]
+    pub screen_missing: Vec<String>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -450,6 +459,10 @@ pub struct JobInfo {
     #[n(8)]
     #[cbor(default)]
     pub foreground: bool,
+    /// The folder its command started in, when not `dir` (a Bash session that had moved on);
+    /// `None`: `dir`, or a PC older than this, which doesn't say.
+    #[n(9)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]
@@ -601,7 +614,7 @@ mod tests {
     }
 
     fn info(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: Some(id(9)), started_at: 1000, status, output_bytes: 42, foreground: false, cwd: None }
     }
 
     fn round<T: Encode<()> + for<'a> Decode<'a, ()> + Debug + PartialEq>(v: T) {
@@ -651,17 +664,18 @@ mod tests {
         }
         let replies = vec![
             Reply::Pong,
-            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()], waypipe: Some(true) }),
+            Reply::Status(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 8, lingering: true, gpus: vec!["RTX 4090".into()], waypipe: Some(true), screen: Some(true), screen_missing: vec!["spectacle".into()] }),
             Reply::JobStarted { job: id(7) },
             Reply::JobFinished { job: info(7, JobStatus::Exited { code: 0, ended_at: 20 }), tail: ByteVec::from(b"done\n".to_vec()) },
             Reply::Jobs { jobs: statuses.iter().map(|s| info(8, s.clone())).collect(), more: true },
             Reply::Jobs { jobs: vec![JobInfo { foreground: true, ..info(8, JobStatus::Running) }], more: false },
+            Reply::Jobs { jobs: vec![JobInfo { cwd: Some("/work/sub".into()), ..info(8, JobStatus::Running) }], more: false },
             Reply::Output { from: 3, bytes: ByteVec::from(vec![1, 2, 3]), ended: true, size: Some(6) },
             Reply::Stopped,
             Reply::Tool(ToolOutput::text("hi")),
             Reply::Tool(ToolOutput { blocks: vec![Block::Text("a".into()), Block::Image { mime: "image/png".into(), data: ByteVec::from(vec![1, 2]) }], is_error: true, job: Some(id(5)), job_info: None }),
             Reply::Tool(ToolOutput { job: Some(id(7)), job_info: Some(Box::new(info(7, JobStatus::Running))), ..ToolOutput::text("started") }),
-            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![], waypipe: None } },
+            Reply::ProjectContext { files: vec![InstructionFile { path: "/w/CLAUDE.md".into(), text: "be kind".into() }], status: MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 2, lingering: false, gpus: vec![], waypipe: None, screen: None, screen_missing: vec![] } },
             Reply::Dir { path: "/home/u".into(), folders: vec!["a".into(), ".b".into()] },
             Reply::File { path: "/home/u/notes.md".into(), kind: FileKind::File, size: 3, bytes: ByteVec::from(b"hi\n".to_vec()) },
             Reply::File { path: "/w/gone".into(), kind: FileKind::Missing, size: 0, bytes: ByteVec::from(Vec::new()) },
@@ -744,7 +758,7 @@ mod tests {
         output_bytes: u64,
         #[n(8)]
         foreground: bool,
-        #[n(9)]
+        #[n(10)]
         gpu: String,
     }
 
@@ -801,7 +815,7 @@ mod tests {
     fn fields_added_later_default_from_an_older_peer() {
         let v1 = JobInfoV1 { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0 };
         let bytes = minicbor::to_vec(ReplyV1::Jobs { jobs: vec![v1] }).unwrap();
-        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false };
+        let want = JobInfo { id: id(1), dir: "/w".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 5, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None };
         assert_eq!(decode::<Reply>(&bytes).unwrap(), Decoded::Message(Reply::Jobs { jobs: vec![want], more: false }));
         let bytes = minicbor::to_vec(ReplyV1::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false }).unwrap();
         let sizeless = Reply::Output { from: 2, bytes: ByteVec::from(b"ab".to_vec()), ended: false, size: None };
@@ -929,7 +943,7 @@ mod tests {
     #[test]
     fn a_status_without_gpus_has_none() {
         let bytes = minicbor::to_vec(MachineStatusV1 { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true }).unwrap();
-        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: None }));
+        assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(MachineStatus { kapelle: "0.1.0".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: None, screen: None, screen_missing: vec![] }));
     }
 
     #[derive(Encode, Decode, Debug)]
@@ -950,11 +964,37 @@ mod tests {
     fn machine_status_without_waypipe_reads_as_none() {
         let older = MachineStatusV2 { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()] };
         let bytes = minicbor::to_vec(&older).unwrap();
-        let status = MachineStatus { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()], waypipe: None };
+        let status = MachineStatus { kapelle: "0.5.1".into(), os: "linux".into(), cpus: 4, lingering: false, gpus: vec!["RTX 4090".into()], waypipe: None, screen: None, screen_missing: vec![] };
         assert_eq!(decode::<MachineStatus>(&bytes).unwrap(), Decoded::Message(status));
         // And an older Kapelle reads one that says, without it.
-        let newer = MachineStatus { kapelle: "0.5.2".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(false) };
+        let newer = MachineStatus { kapelle: "0.5.2".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(false), screen: None, screen_missing: vec![] };
         assert!(matches!(decode::<MachineStatusV2>(&encode(&newer)).unwrap(), Decoded::Message(MachineStatusV2 { lingering: true, .. })));
+    }
+
+    #[derive(Encode, Decode, Debug)]
+    struct MachineStatusV3 {
+        #[n(0)]
+        kapelle: String,
+        #[n(1)]
+        os: String,
+        #[n(2)]
+        cpus: u32,
+        #[n(3)]
+        lingering: bool,
+        #[n(4)]
+        gpus: Vec<String>,
+        #[n(5)]
+        waypipe: Option<bool>,
+    }
+
+    #[test]
+    fn machine_status_without_the_screen_reads_as_unknown() {
+        let older = MachineStatusV3 { kapelle: "0.7.12".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(true) };
+        let status = MachineStatus { kapelle: "0.7.12".into(), os: "linux".into(), cpus: 4, lingering: true, gpus: vec![], waypipe: Some(true), screen: None, screen_missing: vec![] };
+        assert_eq!(decode::<MachineStatus>(&minicbor::to_vec(&older).unwrap()).unwrap(), Decoded::Message(status.clone()));
+        // An older Kapelle reads one that says, without it.
+        let newer = MachineStatus { screen: Some(false), screen_missing: vec!["kwin_wayland".into()], ..status };
+        assert!(matches!(decode::<MachineStatusV3>(&encode(&newer)).unwrap(), Decoded::Message(MachineStatusV3 { waypipe: Some(true), .. })));
     }
 
     #[test]

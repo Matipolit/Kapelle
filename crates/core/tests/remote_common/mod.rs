@@ -149,11 +149,54 @@ pub fn paths_in(dir: &Path) -> Paths {
     Paths { data_dir: dir.join("data"), config_file: dir.join("config.json"), runtime_dir: dir.join("run") }
 }
 
-/// A service's settings with its places inside `dir`, its secrets in `dir/secrets`.
+/// A service's settings with its places inside `dir`, its secrets in `dir/secrets`, and invisible
+/// screens made of stand-ins (`stand_in_screens`).
 pub fn config_in(dir: &Path) -> ServerConfig {
     let mut config = ServerConfig::new(paths_in(dir), MACHINE);
     config.secrets = Some(dir.join("secrets"));
+    stand_in_screens(&mut config, dir);
     config
+}
+
+/// A tiny picture: what the stand-in spectacle "takes".
+pub fn shot_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::DynamicImage::new_rgb8(4, 3).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    bytes
+}
+
+/// Gives a test PC invisible screens whose sockets and files are in `dir` (`dir/screen-run` for the
+/// Wayland sockets, `dir/x11` for the X ones), and whose programs are stand-ins in `dir/screen-bin`:
+/// `dbus-run-session` gives a fake bus address; `kwin_wayland` writes its pid to `dir/kwin.pid` and
+/// sleeps until stopped; `spectacle` writes its arguments to `dir/spectacle.args` and its
+/// environment to `dir/spectacle.env`, and "takes" `shot_png()`. Nothing touches the desktop.
+pub fn stand_in_screens(config: &mut ServerConfig, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("screen-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(dir.join("screen-run")).unwrap();
+    std::fs::write(dir.join("shot.png"), shot_png()).unwrap();
+    let script = |name: &str, body: String| {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let d = dir.display();
+    let dbus = script("dbus-run-session", "shift\nDBUS_SESSION_BUS_ADDRESS=unix:path=/stand-in/bus exec \"$@\"\n".into());
+    let kwin = script("kwin_wayland", format!("echo $$ > {d}/kwin.pid\nexec sleep 600\n"));
+    config.spectacle = script("spectacle", format!("env > {d}/spectacle.env\necho \"$@\" > {d}/spectacle.args\nfor last; do :; done\ncp {d}/shot.png \"$last\"\n"));
+    config.screen_support = kapelle_core::remote::server::screen::Support::all();
+    config.screens = Some(kapelle_core::remote::server::screen::ScreenConfig {
+        runtime_dir: dir.join("screen-run"),
+        files: dir.join("screen-files"),
+        x11_dir: Some(dir.join("x11")),
+        lock_dir: dir.to_path_buf(),
+        kwin,
+        dbus_run_session: dbus,
+        width: 1920,
+        height: 1080,
+    });
 }
 
 /// Runs `serve` on the current `LocalSet`.
@@ -452,6 +495,7 @@ impl Pc {
         std::fs::create_dir(&home).unwrap();
         let home = std::fs::canonicalize(home).unwrap();
         let mut config = ServerConfig::new(paths_in(dir.path()), machine);
+        stand_in_screens(&mut config, dir.path());
         config.home = Some(home.clone());
         let secrets = dir.path().join("secrets");
         config.secrets = Some(secrets.clone());

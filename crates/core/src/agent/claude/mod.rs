@@ -452,9 +452,11 @@ mod tests {
             lingering: true,
             gpus: gpus.iter().map(|gpu| gpu.to_string()).collect(),
             waypipe: None,
+            screen: None,
+            screen_missing: Vec::new(),
         };
         let first = "You are working on the machine `rtx` (Fedora Linux 43, RTX 4090, RTX 3060, 16 CPUs), in the folder `/home/u/work`. \
-Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.";
         let files = [
             InstructionFile { path: "/home/u/CLAUDE.md".into(), text: "Be brief.".into() },
             InstructionFile { path: "/home/u/work/CLAUDE.md".into(), text: "Use tabs.\n".into() },
@@ -471,12 +473,17 @@ Contents of /home/u/work/CLAUDE.md:\n\nUse tabs.\n"
         assert_eq!(
             remote::prompt("rtx", "/w", Some(&status(&[])), &[]),
             "You are working on the machine `rtx` (Fedora Linux 43, no GPU found, 16 CPUs), in the folder `/w`. \
-Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it."
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you."
         );
         // What the machine is, not known: the parenthesis is left out.
         let plain = "You are working on the machine `rtx`, in the folder `/w`. \
-Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop and Jobs); every path they take is on that machine. This computer's folder is a stand-in; don't use it.";
+Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.";
         assert_eq!(remote::prompt("rtx", "/w", None, &[]), plain);
+        // A machine without an invisible screen: windows open on its desktop.
+        let no_screen = MachineStatus { screen: Some(false), screen_missing: vec!["kwin_wayland".into()], ..status(&[]) };
+        assert!(remote::prompt("rtx", "/w", Some(&no_screen), &[]).ends_with(
+            "don't use it. There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop."
+        ));
         assert_eq!(
             remote::fallback_prompt("rtx", "/w", "it didn't answer in time"),
             format!(

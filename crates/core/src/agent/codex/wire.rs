@@ -836,7 +836,7 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
                 }
                 (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string(), None),
                 (Some("kapelle"), Some(tool)) if is_pc_tool(tool) => {
-                    let (kind, title) = remote::row(tool, arguments);
+                    let (kind, title) = remote::finished_row(tool, arguments, &output);
                     (kind, title, Change::of(tool, arguments))
                 }
                 _ => (ToolKind::Other, title, None),

@@ -180,6 +180,7 @@ pub fn check_machine_mode(paths: &Paths, profile: &str, destination: &str) -> Re
                     None => "unknown",
                 };
                 println!("waypipe: here {}, on {destination} {there}", if on_path("waypipe") { "yes" } else { "no" });
+                println!("{}", kapelle_core::remote::screen_report(destination, status.screen, &status.screen_missing));
                 Ok(())
             }
             Ok(Some(Err(message))) => Err(message),

@@ -329,6 +329,7 @@ impl Service {
                     status: JobStatus::Running,
                     output_bytes: 0,
                     foreground: false,
+                    cwd: None,
                 };
                 restored.push(Running { thread: thread.id, machine: machine.name.clone(), info, ended: job.ended });
             }
@@ -613,6 +614,12 @@ impl Service {
         let (call, outcome) = link.call(Request::ReadOutput { job, from: u64::MAX, max: 0 });
         self.ask_until(call, Asked::OutputSize { thread, job }, outcome, self.timings.ask_wait);
         self.remote_jobs.watched.insert(job, Watch { thread, machine, sizing: Some(call), held: Vec::new() });
+    }
+
+    /// The machine `thread`'s job `job` runs on, and the job, if it runs.
+    pub(super) fn running_job_info(&self, thread: Id, job: JobId) -> Option<(String, JobInfo)> {
+        let running = self.remote_jobs.running.get(&job)?;
+        (running.thread == thread && !running.ended).then(|| (running.machine.clone(), running.info.clone()))
     }
 
     /// The machine `thread`'s job `job` runs on, if it does.
@@ -917,7 +924,7 @@ mod tests {
 
     fn info(status: JobStatus) -> JobInfo {
         let id = Id(uuid::Uuid::from_bytes([7; 16]));
-        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false }
+        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false, cwd: None }
     }
 
     #[test]

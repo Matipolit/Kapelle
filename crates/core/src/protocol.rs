@@ -146,6 +146,9 @@ pub enum Command {
     /// Stops `thread`'s job `job` on its machine; its end comes as any
     /// job's, in a note. A job that isn't the thread's is left alone.
     StopJob { thread: Id, job: Id },
+    /// Starts `thread`'s job `job` again on its machine through waypipe,
+    /// its window on this computer ("Show me").
+    ShowJob { thread: Id, job: Id },
     /// Streams the output of `thread`'s job `job` as `Event::JobOutput`
     /// while `watch`, from its last 64 KiB on. A watch ends with `watch:
     /// false`, when another thread is opened or this one closed, and when
@@ -413,6 +416,10 @@ pub struct MachineView {
     /// which `AcceptMachine` takes it to be.
     #[serde(default)]
     pub other_id_answered: bool,
+    /// Why "Show me" can't start its jobs' apps here (waypipe missing on
+    /// either end); empty when it can.
+    #[serde(default)]
+    pub show_me: String,
 }
 
 /// What a machine said of itself when it was tested.
@@ -432,6 +439,14 @@ pub struct MachineCheck {
     pub waypipe_there: Option<bool>,
     /// Whether waypipe is installed on this computer.
     pub waypipe_here: bool,
+    /// Whether an invisible screen can be had there; `None`: its Kapelle
+    /// is older than the question.
+    #[serde(default)]
+    pub screen_there: Option<bool>,
+    /// What it lacks for the invisible screen and its screenshots
+    /// (`MachineStatus::screen_missing`).
+    #[serde(default)]
+    pub screen_missing: Vec<String>,
 }
 
 /// A chat the import couldn't bring in, and why.
@@ -519,6 +534,7 @@ mod tests {
             Command::TestMachine { name: "PC".into() },
             Command::ListFolders { request: id(), machine: "PC".into(), path: String::new() },
             Command::StopJob { thread: id(), job: id() },
+            Command::ShowJob { thread: id(), job: id() },
             Command::WatchJob { thread: id(), job: id(), watch: true },
             Command::ListT3Chats,
             Command::ImportT3Chats { chats: vec!["t-1".into(), "t-2".into()], profile: None },
@@ -527,7 +543,7 @@ mod tests {
         // One of each variant (SetTitleModel and SetTextSize twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 45);
+        assert_eq!(names.len(), 46);
         commands.iter().for_each(round_trip);
     }
 
@@ -682,6 +698,7 @@ mod tests {
                         lingering: Some(false),
                         calls_running: 1,
                         other_id_answered: false,
+                        show_me: String::new(),
                     },
                     MachineView {
                         name: "Lab".into(),
@@ -697,6 +714,7 @@ mod tests {
                         lingering: None,
                         calls_running: 0,
                         other_id_answered: true,
+                        show_me: String::new(),
                     },
                 ],
             },
@@ -711,6 +729,8 @@ mod tests {
                     lingering: true,
                     waypipe_there: Some(true),
                     waypipe_here: false,
+                    screen_there: Some(true),
+                    screen_missing: vec!["spectacle".into()],
                 }),
                 problem: None,
             },
@@ -770,7 +790,7 @@ mod tests {
             {"name": "PC", "id": null, "connected": false, "since": 5, "reason": null, "jobsRunning": 0}
         ]}))
         .unwrap();
-        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0, other_id_answered: false };
+        let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0, other_id_answered: false, show_me: String::new() };
         assert_eq!(machines, Event::Machines { machines: vec![shown] });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addMachine", "name": "PC", "ssh": "pc"})).unwrap();
         assert_eq!(add, Command::AddMachine { name: "PC".into(), ssh: "pc".into(), data: None });

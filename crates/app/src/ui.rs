@@ -503,6 +503,9 @@ pub struct Session {
     thread_machine_unknown: bool,
     /// How many of the open thread's jobs run on that machine.
     thread_jobs: i32,
+    /// Why "Show me" can't start that machine's jobs' apps here
+    /// (`MachineView::show_me`); empty when it can.
+    thread_show_me: String,
     /// The open thread's jobs on that machine that haven't ended:
     /// `[{id, label, command, startedAt}]`, `startedAt` in ms since the
     /// epoch by that machine's clock.
@@ -576,6 +579,7 @@ impl Session {
     qproperty!("threadMachineProblem", Member = thread_machine_problem, Notify = thread_machine_changed);
     qproperty!("threadMachineUnknown", Member = thread_machine_unknown, Notify = thread_machine_changed);
     qproperty!("threadJobs", Member = thread_jobs, Notify = thread_machine_changed);
+    qproperty!("threadShowMe", Member = thread_show_me, Notify = thread_machine_changed);
     qproperty!("pcJobs", Member = pc_jobs, Notify = pc_jobs_changed);
     qproperty!("jobOutputs", Member = job_outputs, Notify = job_outputs_changed);
     qproperty!("usage", Member = usage, Notify = usage_changed);
@@ -965,6 +969,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
         format!("Machine id {}", check.id),
         lingering.to_owned(),
         waypipe,
+        kapelle_core::remote::screen_report(name, check.screen_there, &check.screen_missing),
     ]
 }
 
@@ -1823,9 +1828,10 @@ impl Ui {
                 if machine.refused { machine.reason.clone().unwrap_or_default() } else { String::new() },
                 false,
                 jobs,
+                machine.show_me.clone(),
             ),
-            Some(view::Place::Unknown) => (view::UNKNOWN_MACHINE.to_owned(), true, 0.0, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true, jobs),
-            Some(view::Place::Here) | None => (String::new(), false, 0.0, String::new(), false, jobs),
+            Some(view::Place::Unknown) => (view::UNKNOWN_MACHINE.to_owned(), true, 0.0, view::UNKNOWN_MACHINE_PROBLEM.to_owned(), true, jobs, String::new()),
+            Some(view::Place::Here) | None => (String::new(), false, 0.0, String::new(), false, jobs, String::new()),
         };
         let mut session = self.session.borrow_mut();
         let now = (
@@ -1835,6 +1841,7 @@ impl Ui {
             session.thread_machine_problem.clone(),
             session.thread_machine_unknown,
             session.thread_jobs,
+            session.thread_show_me.clone(),
         );
         if now != shown {
             (
@@ -1844,6 +1851,7 @@ impl Ui {
                 session.thread_machine_problem,
                 session.thread_machine_unknown,
                 session.thread_jobs,
+                session.thread_show_me,
             ) = shown;
             session.thread_machine_changed();
         }
@@ -2971,6 +2979,15 @@ impl Backend {
     fn stop_job(&self, job: String) {
         if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
             self.ui.send(Command::StopJob { thread, job });
+        }
+    }
+
+    /// Starts the open thread's job `job` again on its machine, its window
+    /// here ("Show me").
+    #[qslot]
+    fn show_job(&self, job: String) {
+        if let (Some(thread), Some(job)) = (self.ui.open.get(), id(&job)) {
+            self.ui.send(Command::ShowJob { thread, job });
         }
     }
 
@@ -4373,6 +4390,7 @@ mod tests {
             lingering: None,
             calls_running: 0,
             other_id_answered: false,
+            show_me: String::new(),
         }
     }
 
@@ -4386,6 +4404,8 @@ mod tests {
             lingering,
             waypipe_there,
             waypipe_here,
+            screen_there: Some(true),
+            screen_missing: Vec::new(),
         }
     }
 
@@ -4624,9 +4644,15 @@ mod tests {
         let refused = MachineView { connected: false, refused: true, reason: Some("PC answers as another computer.".into()), ..connected.clone() };
         ui.service_event(Event::Machines { machines: vec![refused] });
         assert_eq!(shown(&ui), ("PC".into(), true, 5.0, "PC answers as another computer.".into(), 2));
+        // What Show me lacks there.
+        assert_eq!(ui.session.borrow().thread_show_me, "");
+        let without = MachineView { show_me: "waypipe isn't installed on PC".into(), ..connected.clone() };
+        ui.service_event(Event::Machines { machines: vec![without] });
+        assert_eq!(ui.session.borrow().thread_show_me, "waypipe isn't installed on PC");
         // A thread here has no machine.
         ui.open_thread(invoice.thread.id);
         assert_eq!(shown(&ui), (String::new(), false, 0.0, String::new(), 0));
+        assert_eq!(ui.session.borrow().thread_show_me, "");
     }
 
     #[test]
@@ -4725,6 +4751,7 @@ mod tests {
                 "Machine id 6f1c0f3e-0000-4000-8000-000000000001",
                 "Lingering: on",
                 "waypipe: on both",
+                "Invisible screen on PC: yes",
             ]
         );
         let lines = test_lines("PC", &check(&[], false, Some(false), true));
@@ -4734,6 +4761,9 @@ mod tests {
         assert_eq!(test_lines("PC", &check(&[], true, Some(true), false))[4], "waypipe: only on PC");
         assert_eq!(test_lines("PC", &check(&[], true, Some(false), false))[4], "waypipe: on neither");
         assert_eq!(test_lines("PC", &check(&[], true, None, true))[4], "waypipe on PC: unknown (its Kapelle is older)");
+        let without = MachineCheck { screen_there: Some(false), screen_missing: vec!["kwin_wayland".into()], ..check(&[], true, None, true) };
+        assert_eq!(test_lines("PC", &without)[5], "Invisible screen on PC: no — kwin_wayland not installed there; windows open on its own desktop");
+        assert_eq!(test_lines("PC", &MachineCheck { screen_there: None, ..without })[5], "Invisible screen on PC: unknown (its Kapelle is older)");
     }
 
     fn pc_job(label: &str, started_at: i64, ended: bool) -> PcJob {

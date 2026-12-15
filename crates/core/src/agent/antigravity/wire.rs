@@ -567,13 +567,14 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     // their bare names; a call on another machine as Claude's would, with its input as the
     // `kapelle` server takes it.
     let pretty = |shown: &Value| if shown.is_null() { String::new() } else { serde_json::to_string_pretty(shown).unwrap_or_default() };
+    let output = extract_output(update);
     let (tool, title, change, input) = match ours {
         Some("delegate_task") => {
             let named = raw_input["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
             (ToolKind::Subagent, named.map_or(title, String::from), None, pretty(raw_input))
         }
         Some(pc) if is_pc_tool(pc) => {
-            let (tool, title) = remote::row(pc, raw_input);
+            let (tool, title) = remote::finished_row(pc, raw_input, &output);
             (tool, title, Change::of(pc, raw_input), pretty(&without_summary(raw_input)))
         }
         Some(task) => (ToolKind::Other, task.to_string(), None, pretty(raw_input)),
@@ -585,7 +586,6 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
         }
         None => (tool, title, None, pretty(raw_input)),
     };
-    let output = extract_output(update);
     let status = match update["status"].as_str() {
         Some("completed") => ToolStatus::Done,
         Some("failed" | "cancelled" | "error") => ToolStatus::Failed,
