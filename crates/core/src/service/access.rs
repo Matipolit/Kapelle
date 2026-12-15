@@ -229,7 +229,10 @@ impl Service {
         let known = self.config.remote_access.devices.iter().any(|device| device.key == key);
         if !known {
             let now = Instant::now();
-            let paired = hello.pair.as_deref().is_some_and(|given| self.access.pairing.as_ref().is_some_and(|secret| secret.matches(given, now)));
+            let kept = self.paths.data_dir.join("remote-access/pairing");
+            let paired = hello.pair.as_deref().is_some_and(|given| {
+                self.access.pairing.as_ref().is_some_and(|secret| secret.matches(given, now)) || pairing::take_secret_file(&kept, given, self.clock.now() / 1000)
+            });
             if !paired {
                 return Err(match hello.pair {
                     Some(_) => "The pairing link is wrong or no longer good; make a new one.".into(),
@@ -358,15 +361,7 @@ impl Service {
         let now = self.clock.now() / 1000;
         let pairing = self.access.pairing.as_ref().filter(|secret| secret.until > Instant::now()).and_then(|secret| {
             let key = self.access.identity.as_ref()?.key();
-            let port = settings.listen.as_deref().and_then(|listen| listen.rsplit_once(':')).and_then(|(_, port)| port.parse().ok());
-            let link = Link {
-                host: key,
-                secret: secret.hex.clone(),
-                name: host_name(),
-                direct: port.map(pairing::local_addresses).unwrap_or_default(),
-                relay: settings.relay.clone(),
-            }
-            .to_url();
+            let link = pairing::host_link(key, &host_name(), settings, &secret.hex).to_url();
             let left = secret.until.saturating_duration_since(Instant::now()).as_secs() as i64;
             Some(PairingView { qr: qr_png(&link), link, until: now + left })
         });

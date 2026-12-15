@@ -70,6 +70,44 @@ impl Link {
     }
 }
 
+/// The pairing link of the host with `key`, named `name`, taking clients as `settings` say, for
+/// the secret `secret`: its addresses are this computer's, on the port it listens on.
+pub fn host_link(key: Key, name: &str, settings: &crate::config::RemoteAccessConfig, secret: &str) -> Link {
+    let direct = match settings.listen.as_deref().map(str::trim).and_then(|listen| listen.rsplit_once(':')) {
+        None => Vec::new(),
+        // Every address: this computer's own.
+        Some((host, port)) if matches!(host, "" | "0.0.0.0" | "[::]" | "::") => port.parse().map(local_addresses).unwrap_or_default(),
+        Some((host, port)) => vec![format!("{host}:{port}")],
+    };
+    Link { host: key, secret: secret.to_string(), name: name.to_string(), direct, relay: settings.relay.clone() }
+}
+
+/// A pairing secret kept in a file (`kapelle --pair-device`), for a host with no window to show
+/// one, running or not: `{"secret": hex, "until": unix seconds}`.
+pub fn write_secret_file(path: &std::path::Path, secret: &str, until: i64) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        crate::config::ensure_private_dir(dir)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(serde_json::json!({ "secret": secret, "until": until }).to_string().as_bytes())
+}
+
+/// Whether `given` is the secret kept at `path` and still good at `now` (unix seconds); a secret
+/// that matches is used up, and the file goes.
+pub fn take_secret_file(path: &std::path::Path, given: &str, now: i64) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(kept) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let (Some(secret), Some(until)) = (kept["secret"].as_str(), kept["until"].as_i64()) else { return false };
+    let matches = now < until && given.len() == secret.len() && given.bytes().zip(secret.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+    if matches || now >= until {
+        let _ = std::fs::remove_file(path);
+    }
+    matches
+}
+
 /// A pairing secret in force.
 #[derive(Clone, Debug)]
 pub struct Secret {
@@ -142,6 +180,11 @@ pub fn local_addresses(port: u16) -> Vec<String> {
             if entry.ifa_addr.is_null() || entry.ifa_flags & libc::IFF_UP as u32 == 0 || entry.ifa_flags & libc::IFF_LOOPBACK as u32 != 0 {
                 continue;
             }
+            // Containers' and virtual machines' bridges: nothing outside this computer reaches them.
+            let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy();
+            if ["docker", "br-", "veth", "virbr", "lxc", "podman", "cni", "vmnet", "vboxnet"].iter().any(|bridge| name.starts_with(bridge)) {
+                continue;
+            }
             match i32::from((*entry.ifa_addr).sa_family) {
                 libc::AF_INET => {
                     let addr = &*(entry.ifa_addr as *const libc::sockaddr_in);
@@ -196,6 +239,19 @@ mod tests {
         assert!(Link::parse("https://example.org").is_err());
         let named = Link::parse(&format!("kapelle://pair?v=1&k={key}&s=00&d=1.2.3.4:5")).unwrap();
         assert!(named.name.starts_with("Kapelle "));
+    }
+
+    #[test]
+    fn a_kept_secret_is_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote-access/pairing");
+        write_secret_file(&path, "00ff", 100).unwrap();
+        assert!(!take_secret_file(&path, "00fe", 50));
+        assert!(take_secret_file(&path, "00ff", 50));
+        assert!(!take_secret_file(&path, "00ff", 50));
+        write_secret_file(&path, "00ff", 100).unwrap();
+        assert!(!take_secret_file(&path, "00ff", 100));
+        assert!(!path.exists());
     }
 
     #[test]

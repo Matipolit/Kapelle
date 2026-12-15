@@ -31,7 +31,7 @@ grep-searcher = "0.1.18"
 grep-matcher = "0.1.10"
 # Remote access: the end-to-end encryption between clients and hosts, and the pairing QR code.
 snow = { version = "0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom", "std"] }
-qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
