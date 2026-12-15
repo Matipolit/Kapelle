@@ -792,11 +792,10 @@ ColumnLayout {
     }
 
     // "Are you sure?", for what can't be taken back.
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: confirm
 
         property var action: null
-        property string actionText: "OK"
 
         function ask(title, subtitle, actionText, action) {
             confirm.title = title
@@ -806,22 +805,9 @@ ColumnLayout {
             open()
         }
 
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: confirm.actionText
-                icon.name: "edit-delete"
-                onTriggered: {
-                    confirm.close()
-                    if (confirm.action)
-                        confirm.action()
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: confirm.close()
-            }
-        ]
+        onConfirmed: {
+            if (confirm.action)
+                confirm.action()
+        }
     }
 }

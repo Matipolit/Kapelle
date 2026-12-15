@@ -225,25 +225,16 @@ Kirigami.ApplicationWindow {
         onActivated: Backend.newThread(window.session.threadProject)
     }
 
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: quitPrompt
 
         title: "Quit Kapelle?"
         // What quitting stops, and what it leaves running on other machines.
         subtitle: window.session.quitQuestion
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Quit"
-                icon.name: "application-exit"
-                onTriggered: window.quit()
-            },
-            Kirigami.Action {
-                text: "Keep running"
-                icon.name: "dialog-cancel"
-                onTriggered: quitPrompt.close()
-            }
-        ]
+        actionText: "Quit"
+        actionIcon: "application-exit"
+        cancelText: "Keep running"
+        onConfirmed: window.quit()
     }
 
     title: (session.threadTitle !== "" ? session.threadTitle + " — " : "") + (session.remoteHost !== "" ? "Kapelle on " + session.remoteHost : "Kapelle")
