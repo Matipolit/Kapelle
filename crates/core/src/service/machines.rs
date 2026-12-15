@@ -696,7 +696,7 @@ impl Service {
                 *machine = to.to_owned();
             }
         }
-        self.remote_jobs.machine_renamed(from, to);
+        self.machine_jobs.machine_renamed(from, to);
     }
 
     /// Refused while projects are on it: they would be left with no way to their folders.

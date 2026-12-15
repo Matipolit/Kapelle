@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::attached_files::Placed;
-use super::remote_sessions::Then;
+use super::machine_attached::Placed;
+use super::machine_sessions::Then;
 use super::turns::{Live, Session};
 use super::{Service, handover};
 use crate::agent::{AgentError, SessionCommand};

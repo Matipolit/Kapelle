@@ -37,16 +37,16 @@ use crate::t3;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 mod access;
-mod attached_files;
+mod machine_attached;
 mod handover;
 mod import;
 mod lifetime;
 mod machines;
 mod notify;
 mod queue;
-mod remote_files;
-mod remote_jobs;
-mod remote_sessions;
+mod machine_files;
+mod machine_jobs;
+mod machine_sessions;
 mod secrets;
 mod show_me;
 mod tasks;
@@ -55,7 +55,7 @@ mod turns;
 mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
-pub use remote_jobs::agent_note;
+pub use machine_jobs::agent_note;
 pub use access::host_name;
 use turns::Live;
 
@@ -312,7 +312,7 @@ pub(crate) struct Service {
     /// The token each session's bridge shows, and the session's thread.
     mcp_tokens: HashMap<String, Id>,
     /// Jobs and tool calls of threads on other machines.
-    remote_jobs: remote_jobs::RemoteJobs,
+    machine_jobs: machine_jobs::MachineJobs,
     bridge_program: PathBuf,
     /// What runs waypipe, for Show me; whether it is installed is asked each time (`waypipe_here`).
     waypipe: String,
@@ -340,7 +340,7 @@ pub(crate) struct Service {
     /// learns of the end by itself first. Not kept over a restart.
     task_notes: HashMap<Id, Id>,
     /// The `kapelle` tool calls held until the user answers, by their approval's request.
-    held: HashMap<String, remote_sessions::Held>,
+    held: HashMap<String, machine_sessions::Held>,
     /// The rows of its running or waiting tasks each parent's strip was last sent with.
     task_strips: HashMap<Id, Vec<BackgroundTask>>,
     /// A task used a tool: its parent's strip may show another.
@@ -412,7 +412,7 @@ impl Service {
             dialer: config.dialer,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
-            remote_jobs: Default::default(),
+            machine_jobs: Default::default(),
             bridge_program: config.bridge_program,
             waypipe: config.waypipe,
             shown: Default::default(),
