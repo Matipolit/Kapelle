@@ -39,35 +39,62 @@ fun interface Dialer {
 }
 
 object TcpDialer : Dialer {
+    /** How long the direct addresses have before the relay is tried beside them. */
+    const val RELAY_HEAD_START_MS = 500L
+
+    /**
+     * Every direct address at once, and the relay after a head start; the first to answer is
+     * kept, the rest closed. On mobile data the host's LAN addresses only time out, and tried one
+     * by one they kept the relay waiting for seconds each.
+     */
     override fun dial(host: Host): Socket {
-        val problems = mutableListOf<String>()
-        for (address in host.direct) {
-            try {
-                val (name, port) = splitAddress(address)
-                val socket = Socket()
-                try {
-                    socket.connect(InetSocketAddress(name, port), CONNECT_TIMEOUT_MS)
-                    socket.tcpNoDelay = true
-                    return socket
-                } catch (e: IOException) {
-                    socket.close()
-                    throw e
-                }
-            } catch (e: Exception) {
-                problems += "$address: ${why(e)}"
-            }
-        }
         val relay = host.relay
-        if (relay != null) {
-            try {
-                return joinThroughRelay(relay, host.key)
-            } catch (e: RefusedException) {
-                problems += "relay $relay: ${e.reason}"
-            } catch (e: Exception) {
-                problems += "relay $relay: ${why(e)}"
+        val attempts = host.direct.map { address -> address to { connectDirect(address) } } +
+            listOfNotNull(relay?.let { "relay $it" to { joinThroughRelay(it, host.key) } })
+        if (attempts.isEmpty()) throw IOException("No address to reach ${host.name} at.")
+        val results = java.util.concurrent.LinkedBlockingQueue<Pair<String, Result<Socket>>>()
+        val won = AtomicBoolean(false)
+        for ((label, attempt) in attempts) {
+            thread(name = "kapelle-dial", isDaemon = true) {
+                if (label.startsWith("relay ") && host.direct.isNotEmpty()) {
+                    Thread.sleep(RELAY_HEAD_START_MS)
+                    if (won.get()) {
+                        results.put(label to Result.failure(IOException("not needed")))
+                        return@thread
+                    }
+                }
+                val result = runCatching { attempt() }
+                val socket = result.getOrNull()
+                if (socket != null && !won.compareAndSet(false, true)) {
+                    // Another answered first.
+                    runCatching { socket.close() }
+                    results.put(label to Result.failure(IOException("not needed")))
+                } else {
+                    results.put(label to result)
+                }
             }
         }
-        throw IOException(if (problems.isEmpty()) "No address to reach ${host.name} at." else problems.joinToString("; "))
+        val problems = mutableListOf<String>()
+        repeat(attempts.size) {
+            val (label, result) = results.take()
+            result.getOrNull()?.let { return it }
+            val e = result.exceptionOrNull()
+            problems += "$label: ${if (e is RefusedException) e.reason else why(e as? Exception ?: IOException(e))}"
+        }
+        throw IOException(problems.joinToString("; "))
+    }
+
+    private fun connectDirect(address: String): Socket {
+        val (name, port) = splitAddress(address)
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress(name, port), CONNECT_TIMEOUT_MS)
+            socket.tcpNoDelay = true
+            return socket
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
     }
 
     /** What went wrong, in a few words for the user. */

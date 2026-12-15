@@ -56,15 +56,27 @@ class HostSession(
 
     val host get() = _state.value.host
     private var job: Job? = null
+    /**
+     * Which run of the connection loop is the current one. A run that was let go (a pause, a
+     * network change) may still be blocked dialling; when it wakes it changes nothing.
+     */
+    private val generation = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var connection: Connection? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
 
     val running get() = job?.isActive == true
 
+    /** A new run of the loop, the one before let go. */
+    private fun startLoop() {
+        job?.cancel()
+        val gen = generation.incrementAndGet()
+        job = scope.launch(Dispatchers.IO) { run(gen) }
+    }
+
     fun start() {
         if (running) return
-        job = scope.launch(Dispatchers.IO) { run() }
+        startLoop()
         scope.launch(Dispatchers.IO) {
             for (command in outbox) {
                 val conn = connection
@@ -80,6 +92,7 @@ class HostSession(
 
     /** Ends the connection and stops trying. */
     fun stop() {
+        generation.incrementAndGet()
         job?.cancel()
         job = null
         connection?.close()
@@ -90,6 +103,7 @@ class HostSession(
 
     /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
     fun pause() {
+        generation.incrementAndGet()
         job?.cancel()
         job = null
         connection?.close()
@@ -100,34 +114,53 @@ class HostSession(
     /** Tries now instead of at the next backoff (also after a refusal). */
     fun reconnectNow() {
         if (!running) {
-            job = scope.launch(Dispatchers.IO) { run() }
+            startLoop()
         } else {
             wake.trySend(Unit)
         }
     }
 
-    private suspend fun run() {
+    /**
+     * The phone's network changed (Wi-Fi gone, mobile data come): the connection on the old
+     * network is dead without knowing it, and a dial under way may be stuck on it. Both are let
+     * go and the host is dialled again at once, from the first backoff step. Nothing happens
+     * while paused or refused.
+     */
+    fun networkChanged() {
+        val link = _state.value.link
+        if (link is Link.Refused || (link is Link.Idle && !running)) return
+        connection?.close()
+        backoff.reset()
+        startLoop()
+    }
+
+    private suspend fun run(gen: Int) {
+        // Every change below is this run's only while it is the current one.
+        fun current() = gen == generation.get() && job?.isActive != false
         var attempt = 0
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && current()) {
             attempt++
+            // A wake asked for before this try is answered by it.
+            wake.tryReceive()
             _state.update { it.copy(link = Link.Connecting(attempt)) }
             val conn = try {
-                // Blocks (at most the dial and handshake timeouts); a pause
-                // meanwhile is seen right after.
+                // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
+                // right after.
                 Connection.open(host, identity, pairSecret, dialer).also {
-                    if (!currentCoroutineContext().isActive) {
+                    if (!currentCoroutineContext().isActive || !current()) {
                         it.close()
                         return
                     }
                 }
             } catch (e: RefusedException) {
-                _state.update { it.copy(link = Link.Refused(e.reason), pairing = false) }
+                if (current()) _state.update { it.copy(link = Link.Refused(e.reason), pairing = false) }
                 return
             } catch (e: WrongKeyException) {
-                _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
+                if (current()) _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
                 return
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!current()) return
                 val wait = backoff.next()
                 _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(it))) }
                 withTimeoutOrNull(wait) { wake.receive() }
@@ -152,8 +185,10 @@ class HostSession(
                 closed.await()
             } finally {
                 conn.close()
-                connection = null
+                // A newer run may have its own connection by now.
+                if (connection === conn) connection = null
             }
+            if (!current()) return
             if (why is RefusedException) {
                 _state.update { it.copy(link = Link.Refused(why.reason)) }
                 return
