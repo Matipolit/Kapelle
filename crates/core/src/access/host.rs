@@ -33,6 +33,8 @@ pub enum ToService {
     Gone { client: ClientId },
     /// The registration at the relay is up, or isn't, and why.
     Relay { up: bool, reason: Option<String> },
+    /// The port to listen on stayed taken.
+    Listen { problem: String },
 }
 
 /// A client let in: its number, where its events come from, and what it is told.
@@ -54,36 +56,88 @@ pub struct Places {
 }
 
 /// The host's tasks; dropping it stops taking clients (those connected stay until the service
-/// lets them go).
+/// lets them go). Its two parts, the listener and the registration at the relay, change apart:
+/// a part whose address stays as it was goes on untouched.
 pub struct Host {
-    tasks: Vec<JoinHandle<()>>,
+    me: Arc<Identity>,
+    tell: Tell,
+    listen: Option<(String, JoinHandle<()>)>,
+    relay: Option<(String, JoinHandle<()>)>,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        for (_, task) in self.listen.iter().chain(&self.relay) {
             task.abort();
         }
     }
 }
 
+/// How long a port taken by a listener just let go is tried again: an aborted task lets its
+/// socket go only when the runtime next comes to it.
+const REBIND_FOR: Duration = Duration::from_secs(3);
+const REBIND_EVERY: Duration = Duration::from_millis(50);
+
+fn bind(listen: &str) -> std::io::Result<TcpListener> {
+    let listener = std::net::TcpListener::bind(listen)?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
+}
+
 impl Host {
-    /// Starts taking clients at `places`. Called inside a Tokio runtime. `Err`: the port can't be
-    /// listened on.
-    pub fn start(me: Identity, places: &Places, tell: Tell) -> Result<Host, String> {
-        let me = Arc::new(me);
-        let mut tasks = Vec::new();
-        if let Some(listen) = &places.listen {
-            let listener = std::net::TcpListener::bind(listen.as_str()).map_err(|err| format!("couldn't listen on {listen}: {err}"))?;
-            listener.set_nonblocking(true).map_err(|err| err.to_string())?;
-            let listener = TcpListener::from_std(listener).map_err(|err| err.to_string())?;
-            log::info!("remote access: listening on {}", listener.local_addr().map_or_else(|_| listen.clone(), |a| a.to_string()));
-            tasks.push(tokio::spawn(take_clients(listener, me.clone(), tell.clone())));
+    /// Takes no clients until `update` says where. Called inside a Tokio runtime.
+    pub fn new(me: Identity, tell: Tell) -> Host {
+        Host { me: Arc::new(me), tell, listen: None, relay: None }
+    }
+
+    /// The relay it registers at.
+    pub fn relay_address(&self) -> Option<&str> {
+        self.relay.as_ref().map(|(address, _)| address.as_str())
+    }
+
+    /// Takes clients at `places` from now on. `Err`: the port can't be listened on; the relay is
+    /// registered at all the same. A port still held by a listener just let go is tried again
+    /// for a moment, and if it stays taken, `ToService::Listen` says so.
+    pub fn update(&mut self, places: &Places) -> Result<(), String> {
+        if self.relay.as_ref().map(|(address, _)| address) != places.relay.as_ref() {
+            if let Some((_, task)) = self.relay.take() {
+                task.abort();
+            }
+            if let Some(relay) = &places.relay {
+                self.relay = Some((relay.clone(), tokio::spawn(stay_registered(relay.clone(), self.me.clone(), self.tell.clone()))));
+            }
         }
-        if let Some(relay) = &places.relay {
-            tasks.push(tokio::spawn(stay_registered(relay.clone(), me, tell)));
+        if self.listen.as_ref().map(|(address, _)| address) == places.listen.as_ref() {
+            return Ok(());
         }
-        Ok(Host { tasks })
+        if let Some((_, task)) = self.listen.take() {
+            task.abort();
+        }
+        let Some(listen) = places.listen.clone() else { return Ok(()) };
+        let (me, tell) = (self.me.clone(), self.tell.clone());
+        let task = match bind(&listen) {
+            Ok(listener) => {
+                log::info!("remote access: listening on {listen}");
+                tokio::spawn(take_clients(listener, me, tell))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => tokio::spawn(async move {
+                let until = Instant::now() + REBIND_FOR;
+                loop {
+                    tokio::time::sleep(REBIND_EVERY).await;
+                    match bind(&listen) {
+                        Ok(listener) => {
+                            log::info!("remote access: listening on {listen}");
+                            return take_clients(listener, me, tell).await;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < until => {}
+                        Err(err) => return tell(ToService::Listen { problem: format!("couldn't listen on {listen}: {err}") }),
+                    }
+                }
+            }),
+            Err(err) => return Err(format!("couldn't listen on {listen}: {err}")),
+        };
+        self.listen = Some((places.listen.clone().unwrap_or_default(), task));
+        Ok(())
     }
 }
 

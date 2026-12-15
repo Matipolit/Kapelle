@@ -262,3 +262,31 @@ fn the_relay_registers_a_key_only_for_its_holder() {
         assert!(joined.is_err_and(|err| err.to_string().contains("isn't reachable")));
     });
 }
+
+#[test]
+fn editing_the_relay_leaves_the_listener_as_it_was() {
+    // Seen in the window: each edit started the listener again on the port its last one still
+    // held, "Address already in use", and the relay was then never tried.
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let key = host_key(&h);
+    let relay_port = start_relay();
+    h.send(Command::SetRemoteAccess { enabled: true, listen: Some(format!("127.0.0.1:{port}")), relay: Some(format!("127.0.0.1:{relay_port}")) });
+    let shown = view(&h, |view| view.relay_up == Some(true));
+    assert_eq!(shown.problem, None);
+    let mut c = Client::connect(host_of(key, port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+}
+
+#[test]
+fn a_new_listen_address_on_the_same_port_takes_it_over() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let key = host_key(&h);
+    h.send(Command::SetRemoteAccess { enabled: true, listen: Some(format!("0.0.0.0:{port}")), relay: None });
+    let mut c = Client::connect(host_of(key, port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.problem.is_some())), "{:?}", h.history());
+}
