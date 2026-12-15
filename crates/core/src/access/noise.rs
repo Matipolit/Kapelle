@@ -8,7 +8,7 @@ use std::sync::Arc;
 use snow::StatelessTransportState;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{Identity, Key, Message, Read};
+use super::{Identity, Incoming, Key, Message};
 
 pub const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 pub const PROLOGUE: &[u8] = b"kapelle-remote-1";
@@ -169,7 +169,7 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
     }
 
     /// The next message, or `None` at the end. A message that isn't one is an error.
-    pub async fn recv(&mut self) -> io::Result<Option<Read>> {
+    pub async fn recv(&mut self) -> io::Result<Option<Incoming>> {
         match self.recv_bytes().await? {
             None => Ok(None),
             Some(bytes) => Message::from_json(&bytes).map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
@@ -204,7 +204,7 @@ mod tests {
         // Bigger than one transport message.
         let big = "x".repeat(200_000);
         c_send.send_bytes(big.as_bytes()).await.unwrap();
-        assert!(matches!(h_recv.recv().await.unwrap(), Some(Read::Message(Message::Ping(7)))));
+        assert!(matches!(h_recv.recv().await.unwrap(), Some(Incoming::Message(Message::Ping(7)))));
         assert_eq!(h_recv.recv_bytes().await.unwrap().unwrap(), big.as_bytes());
     }
 
