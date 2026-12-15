@@ -23,4 +23,5 @@ pub mod shell;
 pub mod store;
 pub mod t3;
 pub mod usage;
-pub mod view;
+pub mod window;
+

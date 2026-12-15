@@ -34,7 +34,7 @@ use crate::machine::link::LinkEvent;
 use crate::machine::wire::{CallId, Outcome};
 use crate::store::{Store, StoreResult};
 use crate::t3;
-use crate::view::UNKNOWN_MACHINE_PROBLEM;
+use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 mod access;
 mod attached_files;

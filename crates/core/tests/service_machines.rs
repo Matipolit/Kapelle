@@ -20,7 +20,7 @@ use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, 
 use kapelle_core::machine::link::Dial;
 use kapelle_core::clock::Clock;
 use kapelle_core::service::Dialer;
-use kapelle_core::view::UNKNOWN_MACHINE_PROBLEM;
+use kapelle_core::protocol::UNKNOWN_MACHINE_PROBLEM;
 use machine_common::{BeforeReadFile, Cut, Flaky, Gate, MACHINE, Newer, Pc, Swap, UNREACHABLE};
 use serde_json::{Value, json};
 

@@ -26,7 +26,7 @@ use crate::machine::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spa
 use crate::machine::wire::{CallId, Outcome, Reply, Request};
 use crate::machine::job::JobId;
 use crate::machine::status::MachineStatus;
-use crate::view::UNKNOWN_MACHINE_PROBLEM;
+use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 use super::{Internal, Service, secrets};
 
@@ -521,7 +521,7 @@ impl Service {
     }
 
     /// Whether Kapelle keeps a link to the machine named `machine` that lost it or failed to reach
-    /// it, and says why: the window shows it disconnected (`view::machine_away`). A link still on
+    /// it, and says why: the window shows it disconnected (`protocol::machine_away`). A link still on
     /// its first dial isn't.
     pub(super) fn machine_lost(&self, machine: &str) -> bool {
         let reason = |state: &MachineState| state.reason.as_deref().is_some_and(|reason| !reason.is_empty());
