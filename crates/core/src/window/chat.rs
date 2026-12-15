@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::attachments::attached;
-use crate::change;
+use crate::window::change;
 use crate::markdown::{Block, blocks};
 use crate::model::{ApprovalState, Id, Item, ItemBody, QueuedMessage, RequestState, Thread, ToolKind, ToolStatus, Ts};
 

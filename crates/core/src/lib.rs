@@ -4,7 +4,6 @@
 pub mod access;
 pub mod agent;
 pub mod attachments;
-pub mod change;
 pub mod clock;
 pub mod composer_style;
 pub mod config;
