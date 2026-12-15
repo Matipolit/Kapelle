@@ -3,12 +3,15 @@ package org.kapelle.android.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import org.kapelle.android.model.Attachment
 import org.kapelle.android.protocol.AttachedFile
 import org.kapelle.android.protocol.PastedImage
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 /** The most one file may be, as the host takes it. */
@@ -60,11 +63,14 @@ fun readAttachment(context: Context, uri: Uri): Result<Attachment> = runCatching
 }
 
 /** `bytes` as an image to send, or null when it can't be read as one (it goes as a file). */
-private fun image(name: String, type: String, bytes: ByteArray): Attachment? {
+internal fun image(name: String, type: String, bytes: ByteArray): Attachment? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    if (type in SENT_AS_IS && maxOf(bounds.outWidth, bounds.outHeight) <= MAX_EDGE) {
+    // A camera keeps the sensor's way up and says in EXIF how to turn it; decoding ignores that,
+    // so a photo that needs turning is turned here (and goes re-encoded).
+    val turn = orientation(bytes)
+    if (type in SENT_AS_IS && turn.isIdentity && maxOf(bounds.outWidth, bounds.outHeight) <= MAX_EDGE) {
         return Attachment(name, bytes.size.toLong(), image = PastedImage(type, base64(bytes)))
     }
     // Decoded about twice the size wanted at most, then scaled to it.
@@ -72,11 +78,29 @@ private fun image(name: String, type: String, bytes: ByteArray): Attachment? {
     while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
     val scale = MAX_EDGE.toFloat() / maxOf(decoded.width, decoded.height)
-    val sized = if (scale < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true) else decoded
+    val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true) else decoded
+    val sized = if (turn.isIdentity) scaled else Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, turn, true)
     // A PNG keeps its transparency; anything else becomes a JPEG.
     val png = type == "image/png"
     val out = ByteArrayOutputStream()
     sized.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, out)
     val encoded = out.toByteArray()
     return Attachment(name, encoded.size.toLong(), image = PastedImage(if (png) "image/png" else "image/jpeg", base64(encoded)))
+}
+
+/** How the EXIF of `bytes` says to turn the picture to be the right way up; none when it says nothing. */
+private fun orientation(bytes: ByteArray): Matrix {
+    val matrix = Matrix()
+    val tag = runCatching { ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+        .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    when (tag) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+    }
+    return matrix
 }
