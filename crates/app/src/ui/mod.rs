@@ -66,9 +66,13 @@ pub struct Start {
 
 mod backend;
 mod bridge;
+mod machines;
 mod models;
+mod notifications;
+mod profile_shown;
 mod session;
 mod state;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
