@@ -683,7 +683,7 @@ fn take_x_lock(lock: &Path) -> io::Result<bool> {
     for _ in 0..2 {
         match OpenOptions::new().write(true).create_new(true).mode(0o444).open(lock) {
             Ok(mut file) => {
-                write!(file, "{:>10}\n", std::process::id())?;
+                writeln!(file, "{:>10}", std::process::id())?;
                 return Ok(true);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
