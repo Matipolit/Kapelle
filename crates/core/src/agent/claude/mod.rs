@@ -52,8 +52,7 @@ impl ClaudeAdapter {
 
     /// That folder, made if it wasn't there.
     fn scratch_folder(&self) -> std::io::Result<&std::path::Path> {
-        std::fs::create_dir_all(&self.scratch)?;
-        Ok(&self.scratch)
+        super::made(&self.scratch)
     }
 
     /// More environment for the processes started.
@@ -84,14 +83,7 @@ impl ClaudeAdapter {
     }
 
     fn start_error(&self, err: std::io::Error) -> AgentError {
-        let program = self.program.display();
-        AgentError(match err.kind() {
-            std::io::ErrorKind::NotFound if self.program.components().count() == 1 => {
-                format!("Kapelle looked for `{program}` on PATH and didn't find it.")
-            }
-            std::io::ErrorKind::NotFound => format!("Kapelle looked for `{program}` and didn't find it."),
-            _ => format!("`{program}` couldn't be started: {err}"),
-        })
+        super::start_error(&self.program, err)
     }
 }
 
@@ -394,31 +386,16 @@ async fn last_lines(stream: impl tokio::io::AsyncRead + Unpin) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::path::Path;
 
     use super::*;
     use crate::agent::prompt::{KAPELLE_PROMPT, TASKS_PROMPT, usage_line};
     use crate::agent::{Bridge, UsageForAgents, machine};
-    use crate::model::Id;
     use crate::machine::wire::InstructionFile;
     use crate::machine::status::MachineStatus;
 
     fn spec(resume: Option<&str>, fork: bool) -> SessionSpec {
-        SessionSpec {
-            cwd: "/w".into(),
-            model: "m".into(),
-            options: BTreeMap::new(),
-            permission_mode: PermissionMode::FullAccess,
-            resume: resume.map(String::from),
-            fork,
-            new_session: Id::new(),
-            remote: None,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        SessionSpec { resume: resume.map(String::from), fork, ..SessionSpec::new(Path::new("/w"), "m") }
     }
 
     /// What follows `flag`.

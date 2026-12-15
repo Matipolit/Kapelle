@@ -8,25 +8,12 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use kapelle_core::agent::{Adapter, AgentEvent, Answer, MachineSession, SessionCommand, SessionSpec, TurnOutcome};
-use kapelle_core::model::{Id, ItemBody, PermissionMode};
+use kapelle_core::model::{ItemBody, PermissionMode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
 
 fn spec(cwd: &Path) -> SessionSpec {
-    SessionSpec {
-        cwd: cwd.to_path_buf(),
-        model: "gpt-6.2-sol".into(),
-        options: BTreeMap::from([("effort".to_string(), "low".to_string())]),
-        permission_mode: PermissionMode::FullAccess,
-        resume: None,
-        fork: false,
-        new_session: Id::new(),
-        remote: None,
-        usage: None,
-        bridge: None,
-        tasks: false,
-        read_dirs: Vec::new(),
-    }
+    SessionSpec { options: BTreeMap::from([("effort".to_string(), "low".to_string())]), ..SessionSpec::new(cwd, "gpt-6.2-sol") }
 }
 
 fn finished(event: &AgentEvent) -> bool {

@@ -107,19 +107,11 @@ impl AntigravityAdapter {
     }
 
     fn scratch_folder(&self) -> std::io::Result<&std::path::Path> {
-        std::fs::create_dir_all(&self.scratch)?;
-        Ok(&self.scratch)
+        super::made(&self.scratch)
     }
 
     fn start_error(&self, err: std::io::Error) -> AgentError {
-        let program = self.program.display();
-        AgentError(match err.kind() {
-            std::io::ErrorKind::NotFound if self.program.components().count() == 1 => {
-                format!("Kapelle looked for `{program}` on PATH and didn't find it.")
-            }
-            std::io::ErrorKind::NotFound => format!("Kapelle looked for `{program}` and didn't find it."),
-            _ => format!("`{program}` couldn't be started: {err}"),
-        })
+        super::start_error(&self.program, err)
     }
 }
 
@@ -278,23 +270,9 @@ fn said(err: RpcError) -> AgentError {
 mod tests {
     use super::*;
     use crate::agent::MachineSession;
-    use crate::model::Id;
 
     fn spec(cwd: &std::path::Path, remote: Option<MachineSession>) -> SessionSpec {
-        SessionSpec {
-            cwd: cwd.to_path_buf(),
-            model: String::new(),
-            options: Default::default(),
-            permission_mode: PermissionMode::Ask,
-            resume: None,
-            fork: false,
-            new_session: Id::new(),
-            remote,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        SessionSpec { permission_mode: PermissionMode::Ask, remote, ..SessionSpec::new(cwd, "") }
     }
 
     #[tokio::test]
