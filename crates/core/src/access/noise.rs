@@ -1,0 +1,234 @@
+//! The encrypted connection: a Noise XX handshake over any byte stream, then a stream of messages,
+//! each a 4-byte big-endian length and that many bytes, carried in Noise transport messages that
+//! are each a 2-byte big-endian length and that many bytes.
+
+use std::io;
+use std::sync::Arc;
+
+use snow::StatelessTransportState;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use super::{Identity, Key, Message, Read};
+
+pub const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+pub const PROLOGUE: &[u8] = b"kapelle-remote-1";
+/// The most a Noise message may be.
+const MAX_NOISE: usize = 65535;
+/// What ChaChaPoly adds to each.
+const TAG: usize = 16;
+/// The most plaintext one transport message carries.
+pub const MAX_PLAIN: usize = MAX_NOISE - TAG;
+/// The most one message may be.
+pub const MAX_MESSAGE: usize = 64 << 20;
+
+pub(crate) fn params() -> snow::params::NoiseParams {
+    PATTERN.parse().expect("the pattern is one snow knows")
+}
+
+fn broken(err: snow::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("the encryption failed: {err}"))
+}
+
+async fn write_noise<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
+    let mut out = Vec::with_capacity(2 + bytes.len());
+    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(bytes);
+    w.write_all(&out).await?;
+    w.flush().await
+}
+
+/// The next Noise message, or `None` when the stream ends cleanly before one.
+async fn read_noise<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0u8; 2];
+    match r.read(&mut header[..1]).await? {
+        0 => return Ok(None),
+        _ => r.read_exact(&mut header[1..]).await?,
+    };
+    let mut body = vec![0u8; u16::from_be_bytes(header) as usize];
+    r.read_exact(&mut body).await?;
+    Ok(Some(body))
+}
+
+/// Runs the handshake on `stream`, as the initiator (the side that connected) or not. Gives the
+/// other side's key and the encryption for what follows.
+pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, me: &Identity, initiator: bool) -> io::Result<(Key, Arc<StatelessTransportState>)> {
+    let builder = snow::Builder::new(params()).local_private_key(me.private()).map_err(broken)?.prologue(PROLOGUE).map_err(broken)?;
+    let mut state = if initiator { builder.build_initiator() } else { builder.build_responder() }.map_err(broken)?;
+    let mut buffer = vec![0u8; MAX_NOISE];
+    while !state.is_handshake_finished() {
+        if state.is_my_turn() {
+            let len = state.write_message(&[], &mut buffer).map_err(broken)?;
+            write_noise(stream, &buffer[..len]).await?;
+        } else {
+            let message = read_noise(stream).await?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left during the handshake"))?;
+            state.read_message(&message, &mut buffer).map_err(broken)?;
+        }
+    }
+    let peer = state.get_remote_static().filter(|key| key.len() == 32).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the other side sent no key"))?;
+    let mut key = [0; 32];
+    key.copy_from_slice(peer);
+    Ok((Key(key), Arc::new(state.into_stateless_transport_mode().map_err(broken)?)))
+}
+
+/// The sending half of an encrypted connection.
+pub struct Sender<W> {
+    state: Arc<StatelessTransportState>,
+    nonce: u64,
+    w: W,
+}
+
+/// The receiving half.
+pub struct Receiver<R> {
+    state: Arc<StatelessTransportState>,
+    nonce: u64,
+    r: R,
+    /// Plaintext received and not yet handed out.
+    buffer: Vec<u8>,
+}
+
+/// The two halves of the connection made by `handshake`.
+pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
+    (Receiver { state: state.clone(), nonce: 0, r, buffer: Vec::new() }, Sender { state, nonce: 0, w })
+}
+
+impl<W: AsyncWrite + Unpin> Sender<W> {
+    /// Sends `bytes` as one message.
+    pub async fn send_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > MAX_MESSAGE {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a message of {} bytes is over the limit of {MAX_MESSAGE}", bytes.len())));
+        }
+        let mut plain = Vec::with_capacity(4 + bytes.len());
+        plain.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        plain.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(plain.len() + plain.len().div_ceil(MAX_PLAIN) * (2 + TAG));
+        let mut sealed = vec![0u8; MAX_NOISE];
+        for piece in plain.chunks(MAX_PLAIN) {
+            let len = self.state.write_message(self.nonce, piece, &mut sealed).map_err(broken)?;
+            self.nonce += 1;
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+            out.extend_from_slice(&sealed[..len]);
+        }
+        self.w.write_all(&out).await?;
+        self.w.flush().await
+    }
+
+    pub async fn send(&mut self, message: &Message) -> io::Result<()> {
+        self.send_bytes(&message.to_json()).await
+    }
+
+    pub async fn shutdown(&mut self) {
+        let _ = self.w.shutdown().await;
+    }
+}
+
+impl<R: AsyncRead + Unpin> Receiver<R> {
+    /// The next message's bytes, or `None` when the other side ended cleanly between messages.
+    pub async fn recv_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let mut plain = vec![0u8; MAX_NOISE];
+        loop {
+            if self.buffer.len() >= 4 {
+                let len = u32::from_be_bytes(self.buffer[..4].try_into().expect("four bytes")) as usize;
+                if len > MAX_MESSAGE {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message of {len} bytes is over the limit of {MAX_MESSAGE}")));
+                }
+                if self.buffer.len() >= 4 + len {
+                    let message = self.buffer[4..4 + len].to_vec();
+                    self.buffer.drain(..4 + len);
+                    return Ok(Some(message));
+                }
+            }
+            let Some(sealed) = read_noise(&mut self.r).await? else {
+                if self.buffer.is_empty() {
+                    return Ok(None);
+                }
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message"));
+            };
+            let len = self.state.read_message(self.nonce, &sealed, &mut plain).map_err(broken)?;
+            self.nonce += 1;
+            self.buffer.extend_from_slice(&plain[..len]);
+        }
+    }
+
+    /// The next message, or `None` at the end. A message that isn't one is an error.
+    pub async fn recv(&mut self) -> io::Result<Option<Read>> {
+        match self.recv_bytes().await? {
+            None => Ok(None),
+            Some(bytes) => Message::from_json(&bytes).map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::duplex;
+
+    async fn pair() -> ((Key, Arc<StatelessTransportState>), (Key, Arc<StatelessTransportState>), Identity, Identity, tokio::io::DuplexStream, tokio::io::DuplexStream) {
+        let (mut a, mut b) = duplex(1 << 20);
+        let (client, host) = (Identity::generate(), Identity::generate());
+        let (c, h) = tokio::join!(handshake(&mut a, &client, true), handshake(&mut b, &host, false));
+        (c.unwrap(), h.unwrap(), client, host, a, b)
+    }
+
+    #[tokio::test]
+    async fn both_sides_learn_the_others_key_and_talk() {
+        let ((host_key, c_state), (client_key, h_state), client, host, a, b) = pair().await;
+        assert_eq!(host_key, host.key());
+        assert_eq!(client_key, client.key());
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (_, mut c_send) = split(c_state, ar, aw);
+        let (mut h_recv, _) = split(h_state, br, bw);
+        c_send.send(&Message::Ping(7)).await.unwrap();
+        // Bigger than one transport message.
+        let big = "x".repeat(200_000);
+        c_send.send_bytes(big.as_bytes()).await.unwrap();
+        assert!(matches!(h_recv.recv().await.unwrap(), Some(Read::Message(Message::Ping(7)))));
+        assert_eq!(h_recv.recv_bytes().await.unwrap().unwrap(), big.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn what_travels_is_sealed() {
+        let ((_, c_state), _, _, _, a, mut b) = pair().await;
+        let (ar, aw) = tokio::io::split(a);
+        let (_, mut c_send) = split(c_state, ar, aw);
+        c_send.send_bytes(b"the secret phrase").await.unwrap();
+        let mut seen = vec![0u8; 256];
+        let n = b.read(&mut seen).await.unwrap();
+        assert!(!seen[..n].windows(6).any(|w| w == b"secret"));
+    }
+
+    #[tokio::test]
+    async fn a_message_split_anywhere_is_read_whole() {
+        let ((_, c_state), (_, h_state), _, _, a, b) = pair().await;
+        // Messages sealed one byte of plaintext at a time.
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (_, mut sender) = split(c_state, ar, aw);
+        let mut plain = 5u32.to_be_bytes().to_vec();
+        plain.extend_from_slice(b"hello");
+        let mut sealed = vec![0u8; MAX_NOISE];
+        for byte in plain {
+            let len = sender.state.write_message(sender.nonce, &[byte], &mut sealed).unwrap();
+            sender.nonce += 1;
+            write_noise(&mut sender.w, &sealed[..len]).await.unwrap();
+        }
+        let (mut receiver, _) = split(h_state, br, bw);
+        assert_eq!(receiver.recv_bytes().await.unwrap().unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_limit_is_refused() {
+        let ((_, c_state), (_, h_state), _, _, a, b) = pair().await;
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (_, mut sender) = split(c_state, ar, aw);
+        assert!(sender.send_bytes(&vec![0; MAX_MESSAGE + 1]).await.is_err());
+        let plain = ((MAX_MESSAGE + 1) as u32).to_be_bytes();
+        let mut sealed = vec![0u8; MAX_NOISE];
+        let len = sender.state.write_message(0, &plain, &mut sealed).unwrap();
+        write_noise(&mut sender.w, &sealed[..len]).await.unwrap();
+        let (mut receiver, _) = split(h_state, br, bw);
+        assert!(receiver.recv_bytes().await.is_err());
+    }
+}

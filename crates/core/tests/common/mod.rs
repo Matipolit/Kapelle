@@ -614,7 +614,12 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
 
 /// Waits, for up to two seconds, until `done` says so.
 pub fn eventually(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    eventually_within(what, Duration::from_secs(2), done);
+}
+
+/// Waits, for up to `time`, until `done` says so.
+pub fn eventually_within(what: &str, time: Duration, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + time;
     while !done() {
         assert!(Instant::now() < deadline, "never happened: {what}");
         std::thread::sleep(Duration::from_millis(10));

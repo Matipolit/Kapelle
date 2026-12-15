@@ -1,0 +1,264 @@
+//! Remote access: clients beside the window, pairing, and the relay, against a real service on the
+//! fake `claude`, over real TCP on this computer.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use common::*;
+use kapelle_core::access::pairing::Link;
+use kapelle_core::access::{Identity, client, relay};
+use kapelle_core::config::{Config, RemoteHost};
+use kapelle_core::model::{Id, ItemBody, ThreadState};
+use kapelle_core::protocol::{Command, Event, RemoteAccessView};
+use kapelle_core::service::{self, Handle};
+use serde_json::json;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A free port on this computer's loopback.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// A window of another Kapelle on this one: its handle and what it was sent.
+struct Client {
+    handle: Handle,
+    events: Receiver<Event>,
+    seen: Vec<Event>,
+}
+
+impl Client {
+    fn connect(host: RemoteHost, me: Identity) -> Client {
+        let (tx, events) = channel();
+        let sink: service::EventSink = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
+        Client { handle: client::spawn(host, me, "test client".into(), sink).unwrap(), events, seen: Vec::new() }
+    }
+
+    fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+        let until = Instant::now() + WAIT;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).unwrap_or_else(|_| panic!("the client wasn't sent what it waited for; it got {:#?}", self.seen));
+            self.seen.push(event.clone());
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    fn send(&self, command: Command) {
+        self.handle.send(command);
+    }
+}
+
+fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
+    RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None }
+}
+
+/// A host taking clients on `port`, with `devices` paired.
+fn host(port: u16, devices: &[&Identity]) -> Harness {
+    let devices: Vec<_> = devices.iter().map(|me| json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })).collect();
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": devices } });
+    Harness::with_config("turn", config, service::ssh_dialer())
+}
+
+fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
+    match h.seen_or_wait(|event| matches!(event, Event::RemoteAccess { view } if wanted(view))) {
+        Event::RemoteAccess { view } => view,
+        _ => unreachable!(),
+    }
+}
+
+fn host_key(h: &Harness) -> kapelle_core::access::Key {
+    view(h, |view| view.key.is_some()).key.unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_paired_client_drives_the_host_and_gets_only_its_threads_items() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    // What the window gets at the start.
+    c.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == h.project())));
+
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    c.send(send(t, h.project(), "from afar"));
+    c.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "from afar")));
+    c.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { text, streaming: false } if text == "one")));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    // The window has no thread open: none of that thread's items reached it.
+    assert!(!h.history().iter().any(|e| matches!(e, Event::ItemAdded { item } | Event::ItemChanged { item } if item.thread == t)));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::ThreadOpened { .. })));
+
+    // The window opening it too gets it whole, and both get the next turn.
+    h.send(Command::OpenThread { thread: t });
+    h.wait(|e| matches!(e, Event::ThreadOpened { thread, items, .. } if *thread == t && !items.is_empty()));
+    c.send(send(t, h.project(), "again"));
+    h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "again")));
+    c.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "again")));
+    // The host lists the device as connected.
+    view(&h, |view| view.devices.iter().any(|d| d.connected == 1));
+}
+
+#[test]
+fn a_client_cant_quit_the_host() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    c.wait(|e| matches!(e, Event::Sidebar { .. }));
+    // Its own Shutdown ends only its connection; a command after it doesn't reach the host.
+    drop(c);
+    h.send(Command::RenameProject { project: h.project(), title: "still here".into() });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects[0].title == "still here"));
+    view(&h, |view| view.devices.iter().all(|d| d.connected == 0));
+}
+
+#[test]
+fn an_unpaired_device_is_refused() {
+    let port = free_port();
+    let h = host(port, &[]);
+    let mut c = Client::connect(host_of(host_key(&h), port), Identity::generate());
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    assert!(matches!(&refused, Event::RemoteHost { reason: Some(reason), .. } if reason.contains("isn't paired")), "{refused:?}");
+}
+
+#[test]
+fn a_client_checks_the_hosts_key() {
+    let me = Identity::generate();
+    let port = free_port();
+    let _h = host(port, &[&me]);
+    let mut c = Client::connect(host_of(Identity::generate().key(), port), me);
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    assert!(matches!(&refused, Event::RemoteHost { reason: Some(reason), .. } if reason.contains("another computer")), "{refused:?}");
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+}
+
+#[test]
+fn a_pairing_link_pairs_one_device_once() {
+    let port = free_port();
+    let h = host(port, &[]);
+    h.send(Command::PairDevice);
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    assert!(shown.qr.starts_with("data:image/png;base64,"));
+    let mut link = Link::parse(&shown.link).unwrap();
+    // The link names this computer's addresses; the test reaches it on loopback.
+    link.direct = vec![format!("127.0.0.1:{port}")];
+
+    let phone = Identity::generate();
+    let paired = runtime().block_on(client::pair(&link, &phone, "Pixel")).unwrap();
+    assert_eq!(paired.key, host_key(&h));
+    let after = view(&h, |view| !view.devices.is_empty());
+    assert_eq!(after.devices[0].name, "Pixel");
+    assert_eq!(after.devices[0].key, phone.key().to_string());
+    assert!(after.pairing.is_none());
+    assert_eq!(Config::load(&h.config_file()).remote_access.devices[0].key, phone.key());
+
+    // The same link again, from another device: used.
+    let again = runtime().block_on(client::pair(&link, &Identity::generate(), "thief"));
+    assert!(matches!(again, Err(client::Refusal::Refused(ref reason)) if reason.contains("pairing link")), "{again:?}");
+
+    // The paired one connects without a secret now.
+    let mut c = Client::connect(host_of(paired.key, port), phone);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+}
+
+#[test]
+fn removing_a_device_cuts_it_off() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let key = me.key().to_string();
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    h.send(Command::RemoveDevice { key });
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    // And it isn't let back in.
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(_), .. } ));
+    let _ = refused;
+    view(&h, |view| view.devices.is_empty());
+}
+
+#[test]
+fn turning_remote_access_off_cuts_clients_off() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    h.send(Command::SetRemoteAccess { enabled: false, listen: Some(format!("127.0.0.1:{port}")), relay: None });
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    assert!(!Config::load(&h.config_file()).remote_access.enabled);
+}
+
+#[test]
+fn a_message_sent_while_away_is_handed_back() {
+    let me = Identity::generate();
+    let port = free_port();
+    // Nothing listens there.
+    let mut c = Client::connect(host_of(Identity::generate().key(), port), me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    let t = Id::new();
+    c.send(send(t, Id::new(), "lost?"));
+    let back = c.wait(|e| matches!(e, Event::SendFailed { .. }));
+    assert!(matches!(back, Event::SendFailed { thread, text, .. } if thread == t && text == "lost?"));
+}
+
+/// A relay on this computer, on its own thread.
+fn start_relay() -> u16 {
+    let port = free_port();
+    std::thread::spawn(move || {
+        runtime().block_on(async move {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            relay::serve(listener, Identity::generate()).await.unwrap();
+        })
+    });
+    // Until it listens.
+    eventually("the relay listens", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    port
+}
+
+#[test]
+fn a_client_reaches_its_host_through_the_relay() {
+    let relay_port = start_relay();
+    let me = Identity::generate();
+    let devices = vec![json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })];
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": null, "relay": format!("127.0.0.1:{relay_port}"), "devices": devices } });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    view(&h, |view| view.relay_up == Some(true));
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let mut c = Client::connect(host, me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    c.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == h.project())));
+}
+
+#[test]
+fn the_relay_registers_a_key_only_for_its_holder() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let relay_port = start_relay();
+    let owner = Identity::generate();
+    runtime().block_on(async {
+        // Someone else claiming the owner's key: the handshake shows another key, and the relay hangs up.
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", relay_port)).await.unwrap();
+        stream.write_all(format!("HOST {}\n", owner.key()).as_bytes()).await.unwrap();
+        let thief = Identity::generate();
+        let _ = kapelle_core::access::noise::handshake(&mut stream, &thief, true).await;
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(WAIT, stream.read_to_end(&mut rest)).await.expect("the relay hangs up");
+        // So a client asking for that key finds no host.
+        let joined = relay::join(&format!("127.0.0.1:{relay_port}"), owner.key()).await;
+        assert!(joined.is_err_and(|err| err.to_string().contains("isn't reachable")));
+    });
+}

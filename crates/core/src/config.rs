@@ -161,6 +161,54 @@ pub struct Config {
     /// Groups of projects, the first where those in none are
     /// (`crate::profiles`); none: one group, as before profiles.
     pub profiles: Vec<Profile>,
+    /// Other Kapelles and the Android app driving this one (`crate::access`).
+    pub remote_access: RemoteAccessConfig,
+    /// Other Kapelles this one can open as a client.
+    pub remote_hosts: Vec<RemoteHost>,
+}
+
+/// Whether, and where, this Kapelle takes clients, and which.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteAccessConfig {
+    pub enabled: bool,
+    /// `host:port` to take direct connections on; `None`: none.
+    pub listen: Option<String>,
+    /// `host:port` of a relay to be reachable through; `None`: none.
+    pub relay: Option<String>,
+    /// The clients let in.
+    pub devices: Vec<Device>,
+}
+
+impl Default for RemoteAccessConfig {
+    fn default() -> RemoteAccessConfig {
+        RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, devices: Vec::new() }
+    }
+}
+
+/// A client paired with this Kapelle.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub name: String,
+    pub key: crate::access::Key,
+    /// When it paired, in unix seconds.
+    #[serde(default)]
+    pub paired: i64,
+}
+
+/// Another Kapelle this one can drive.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHost {
+    pub name: String,
+    pub key: crate::access::Key,
+    /// Addresses to try first, `host:port`.
+    #[serde(default)]
+    pub direct: Vec<String>,
+    /// Its relay, `host:port`.
+    #[serde(default)]
+    pub relay: Option<String>,
 }
 
 impl Config {
@@ -276,6 +324,8 @@ impl Default for Config {
             machines: Vec::new(),
             ssh_command: "ssh".into(),
             profiles: Vec::new(),
+            remote_access: RemoteAccessConfig::default(),
+            remote_hosts: Vec::new(),
         }
     }
 }
@@ -329,6 +379,13 @@ mod tests {
             machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
             ssh_command: "/usr/bin/ssh".into(),
             profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],
+            remote_access: RemoteAccessConfig {
+                enabled: true,
+                listen: None,
+                relay: Some("relay.example.org:47101".into()),
+                devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800 }],
+            },
+            remote_hosts: vec![RemoteHost { name: "laptop".into(), key: crate::access::Identity::generate().key(), direct: vec!["192.168.1.20:47100".into()], relay: None }],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);

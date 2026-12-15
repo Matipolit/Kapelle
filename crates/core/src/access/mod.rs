@@ -1,0 +1,266 @@
+//! Remote access: another Kapelle's window, or the Android app, driving this Kapelle's threads.
+//! `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md` has the design.
+//!
+//! A client and a host talk Noise XX, end to end, directly or through a relay that only copies
+//! bytes; after the handshake each side sends JSON messages (`Message`), the client `Command`s and
+//! the host `Event`s, as the window and the service exchange them in one process.
+
+pub mod client;
+pub mod host;
+pub mod noise;
+pub mod pairing;
+pub mod relay;
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{Command, Event};
+
+/// The version of the protocol this build speaks.
+pub const PROTOCOL: u32 = 1;
+/// The port a host listens on unless told otherwise.
+pub const DEFAULT_PORT: u16 = 47100;
+/// The port a relay listens on unless told otherwise.
+pub const DEFAULT_RELAY_PORT: u16 = 47101;
+
+/// An installation's public key: who it is to its peers and to the relay.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key(pub [u8; 32]);
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&hex(&self.0))
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Key({})", &hex(&self.0)[..16])
+    }
+}
+
+impl FromStr for Key {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Key, String> {
+        let bytes = unhex(text.trim()).filter(|bytes| bytes.len() == 32).ok_or_else(|| format!("`{text}` isn't a key (64 hex digits)"))?;
+        let mut key = [0; 32];
+        key.copy_from_slice(&bytes);
+        Ok(Key(key))
+    }
+}
+
+impl Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Key, D::Error> {
+        String::deserialize(deserializer)?.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl Key {
+    /// The first 8 digits, for showing which key is which.
+    pub fn short(&self) -> String {
+        hex(&self.0[..4])
+    }
+}
+
+/// This installation's key pair.
+#[derive(Clone)]
+pub struct Identity {
+    private: [u8; 32],
+    public: Key,
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Identity({:?})", self.public)
+    }
+}
+
+impl Identity {
+    pub fn generate() -> Identity {
+        let pair = snow::Builder::new(noise::params()).generate_keypair().expect("the platform has randomness");
+        let mut private = [0; 32];
+        private.copy_from_slice(&pair.private);
+        let mut public = [0; 32];
+        public.copy_from_slice(&pair.public);
+        Identity { private, public: Key(public) }
+    }
+
+    /// The key pair kept at `path` (the private key then the public, 64 bytes), made and kept
+    /// there (mode 0600, in a private folder) if there is none.
+    pub fn load_or_make(path: &Path) -> io::Result<Identity> {
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() == 64 => {
+                let mut private = [0; 32];
+                private.copy_from_slice(&bytes[..32]);
+                let mut public = [0; 32];
+                public.copy_from_slice(&bytes[32..]);
+                Ok(Identity { private, public: Key(public) })
+            }
+            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't a key Kapelle made", path.display()))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Some(dir) = path.parent() {
+                    crate::config::ensure_private_dir(dir)?;
+                }
+                let made = Identity::generate();
+                let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(path)?;
+                file.write_all(&made.private)?;
+                file.write_all(&made.public.0)?;
+                file.sync_all()?;
+                Ok(made)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn key(&self) -> Key {
+        self.public
+    }
+
+    pub(crate) fn private(&self) -> &[u8; 32] {
+        &self.private
+    }
+}
+
+/// What a client says first.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hello {
+    pub protocol: u32,
+    /// What the client is called, as the host lists it once paired.
+    pub name: String,
+    /// The program and its version: `kapelle 0.8.0`, `android 0.1`.
+    #[serde(default)]
+    pub client: String,
+    /// The pairing secret, in hex, when pairing.
+    #[serde(default)]
+    pub pair: Option<String>,
+}
+
+/// The host's answer to a hello it takes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Welcome {
+    pub protocol: u32,
+    /// What the host calls itself.
+    pub name: String,
+    /// Its Kapelle's version.
+    pub kapelle: String,
+    pub key: Key,
+}
+
+/// One message on a connection between a client and a host: a JSON object with one key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Message {
+    Hello(Hello),
+    Welcome(Welcome),
+    Refused { reason: String },
+    Command(Box<Command>),
+    Event(Box<Event>),
+    Ping(u64),
+    Pong(u64),
+}
+
+/// What a message read off a connection turned out to be.
+#[derive(Debug)]
+pub enum Read {
+    Message(Message),
+    /// A command this build can't read (from a newer client): what serde said.
+    BadCommand(String),
+    /// Something this build doesn't know, to be skipped.
+    Unknown,
+}
+
+impl Message {
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("messages are always JSON")
+    }
+
+    /// `bytes` read as a message. `Err` when it isn't a JSON object of one key.
+    pub fn from_json(bytes: &[u8]) -> Result<Read, String> {
+        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|err| format!("not JSON: {err}"))?;
+        let Some((key, _)) = value.as_object().filter(|object| object.len() == 1).and_then(|object| object.iter().next()) else {
+            return Err("not an object of one key".into());
+        };
+        let key = key.clone();
+        match serde_json::from_value::<Message>(value) {
+            Ok(message) => Ok(Read::Message(message)),
+            Err(err) if key == "command" => Ok(Read::BadCommand(err.to_string())),
+            Err(err) if matches!(key.as_str(), "hello" | "welcome" | "refused" | "event" | "ping" | "pong") => Err(format!("a `{key}` this build can't read: {err}")),
+            Err(_) => Ok(Read::Unknown),
+        }
+    }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect()
+}
+
+/// `count` random bytes.
+pub(crate) fn random_bytes(count: usize) -> Vec<u8> {
+    // A fresh key pair's private half is 32 random bytes from the platform.
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        out.extend_from_slice(&Identity::generate().private);
+    }
+    out.truncate(count);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_goes_to_hex_and_back() {
+        let key = Identity::generate().key();
+        assert_eq!(key.to_string().len(), 64);
+        assert_eq!(key.to_string().parse::<Key>().unwrap(), key);
+        assert!("abc".parse::<Key>().is_err());
+        assert_eq!(serde_json::to_string(&key).unwrap(), format!("\"{key}\""));
+    }
+
+    #[test]
+    fn messages_are_objects_of_one_key() {
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None });
+        let json = String::from_utf8(hello.to_json()).unwrap();
+        assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
+        assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);
+        assert!(matches!(Message::from_json(br#"{"ping":3}"#), Ok(Read::Message(Message::Ping(3)))));
+        assert!(matches!(Message::from_json(br#"{"later":{}}"#), Ok(Read::Unknown)));
+        assert!(matches!(Message::from_json(br#"{"command":{"type":"flyToTheMoon"}}"#), Ok(Read::BadCommand(_))));
+        assert!(Message::from_json(br#"{"ping":1,"pong":2}"#).is_err());
+        let command = Message::Command(Box::new(Command::Stop { thread: crate::model::Id::new() }));
+        assert!(matches!(Message::from_json(&command.to_json()), Ok(Read::Message(Message::Command(_)))));
+    }
+
+    #[test]
+    fn a_key_pair_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote-access/key");
+        let made = Identity::load_or_make(&path).unwrap();
+        let again = Identity::load_or_make(&path).unwrap();
+        assert_eq!(made.key(), again.key());
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}

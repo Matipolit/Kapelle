@@ -1,0 +1,252 @@
+//! The client's side: connects to a host, directly or through its relay, and hands back what
+//! `service::spawn` hands the window, a `Handle` to send commands with and events in a sink, so
+//! a window can show another Kapelle's threads as it shows its own.
+
+use std::io;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::{Instant, timeout};
+
+use super::noise::{self, Receiver, Sender};
+use super::pairing::Link;
+use super::relay::{self, GIVE_UP, PING_AFTER};
+use super::{Hello, Identity, Key, Message, PROTOCOL, Read, Welcome};
+use crate::config::RemoteHost;
+use crate::model::Id;
+use crate::protocol::{Command, Event};
+use crate::service::{EventSink, Handle};
+
+/// How long the handshake and the host's answer may take.
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
+
+type Connection = (Receiver<OwnedReadHalf>, Sender<OwnedWriteHalf>);
+
+/// Connects to the host with `key`: at each of `direct` in turn, then through `relay`. The
+/// connection is the host's only if its key is `key`.
+pub async fn dial(key: Key, direct: &[String], relay: Option<&str>, me: &Identity) -> Result<Connection, String> {
+    let mut failed = Vec::new();
+    for address in direct {
+        match relay::connect(address).await {
+            Ok(stream) => match secure(stream, key, me).await {
+                Ok(connection) => return Ok(connection),
+                Err(err) => failed.push(format!("{address}: {err}")),
+            },
+            Err(err) => failed.push(format!("{address}: {err}")),
+        }
+    }
+    if let Some(relay) = relay {
+        match relay::join(relay, key).await {
+            Ok(stream) => match secure(stream, key, me).await {
+                Ok(connection) => return Ok(connection),
+                Err(err) => failed.push(format!("through {relay}: {err}")),
+            },
+            Err(err) => failed.push(format!("through {relay}: {err}")),
+        }
+    }
+    if failed.is_empty() {
+        return Err("there is no address and no relay to reach it by".into());
+    }
+    Err(failed.join("; "))
+}
+
+async fn secure(mut stream: tokio::net::TcpStream, key: Key, me: &Identity) -> io::Result<Connection> {
+    let (peer, transport) = timeout(ANSWER_WAIT, noise::handshake(&mut stream, me, true)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the handshake took too long"))??;
+    if peer != key {
+        return Err(io::Error::other(format!("another computer answered there (key {} where {} was expected)", peer.short(), key.short())));
+    }
+    let (r, w) = stream.into_split();
+    Ok(noise::split(transport, r, w))
+}
+
+/// Says hello and waits for the answer.
+async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Receiver<R>, sender: &mut Sender<W>, hello: Hello) -> Result<Welcome, Refusal> {
+    sender.send(&Message::Hello(hello)).await.map_err(|err| Refusal::Failed(err.to_string()))?;
+    loop {
+        match timeout(ANSWER_WAIT, receiver.recv()).await {
+            Err(_) => return Err(Refusal::Failed("it didn't answer".into())),
+            Ok(Err(err)) => return Err(Refusal::Failed(err.to_string())),
+            Ok(Ok(None)) => return Err(Refusal::Failed("it closed the connection".into())),
+            Ok(Ok(Some(Read::Message(Message::Welcome(welcome))))) => return Ok(welcome),
+            Ok(Ok(Some(Read::Message(Message::Refused { reason })))) => return Err(Refusal::Refused(reason)),
+            Ok(Ok(Some(_))) => {}
+        }
+    }
+}
+
+/// Why a connection didn't come about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// The host said no, with words for the user.
+    Refused(String),
+    /// It couldn't be reached or broke off.
+    Failed(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Refused(reason) => write!(f, "it refused: {reason}"),
+            Refusal::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+fn hello(name: &str, pair: Option<String>) -> Hello {
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair }
+}
+
+/// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`.
+pub async fn pair(link: &Link, me: &Identity, name: &str) -> Result<RemoteHost, Refusal> {
+    let (mut receiver, mut sender) = dial(link.host, &link.direct, link.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
+    let welcome = greet(&mut receiver, &mut sender, hello(name, Some(link.secret.clone()))).await?;
+    sender.shutdown().await;
+    Ok(RemoteHost { name: if welcome.name.is_empty() { link.name.clone() } else { welcome.name }, key: link.host, direct: link.direct.clone(), relay: link.relay.clone() })
+}
+
+/// Connects to `host` as `name` and keeps connected until the handle is dropped, as a service
+/// would run: the window's commands go to the host, the host's events to `sink`. Whether it is
+/// connected comes in `Event::RemoteHost`.
+pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> Result<Handle, String> {
+    let (commands, receiver) = unbounded_channel();
+    let thread = std::thread::Builder::new()
+        .name("kapelle-remote".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            runtime.block_on(stay_connected(host, me, name, sink, receiver));
+        })
+        .map_err(|err| format!("couldn't start the connection's thread: {err}"))?;
+    Ok(Handle::detached(commands, thread))
+}
+
+/// What the client keeps across connections.
+struct Kept {
+    /// The thread the window has open, opened again on a new connection.
+    open: Option<Id>,
+}
+
+impl Kept {
+    fn follow(&mut self, command: &Command) {
+        match command {
+            Command::OpenThread { thread } => self.open = Some(*thread),
+            Command::CloseThread => self.open = None,
+            _ => {}
+        }
+    }
+}
+
+async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>) {
+    let mut kept = Kept { open: None };
+    let mut backoff = Duration::from_secs(1);
+    let say = |connected: bool, reason: Option<String>| sink(Event::RemoteHost { name: host.name.clone(), connected, reason });
+    loop {
+        let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
+            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None)).await {
+                Ok(_) => {
+                    say(true, None);
+                    let since = Instant::now();
+                    let ended = connected(&mut receiver, &mut sender, &mut commands, &mut kept, &sink).await;
+                    if since.elapsed() >= Duration::from_secs(60) {
+                        backoff = Duration::from_secs(1);
+                    }
+                    match ended {
+                        Ended::Quit => return sender.shutdown().await,
+                        Ended::Lost(reason) => reason,
+                    }
+                }
+                Err(refusal) => refusal.to_string(),
+            },
+            Err(reason) => reason,
+        };
+        say(false, Some(reason));
+        // Offline until the next try: what can't wait is answered here.
+        let retry = Instant::now() + backoff;
+        backoff = (backoff * 2).min(Duration::from_secs(60));
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None | Some(Command::Shutdown) => return,
+                    Some(command) => {
+                        kept.follow(&command);
+                        offline(&command, &host.name, &sink);
+                    }
+                },
+                _ = tokio::time::sleep_until(retry) => break,
+            }
+        }
+    }
+}
+
+/// A command sent while the host can't be reached: a message is handed back, as a send that failed.
+fn offline(command: &Command, host: &str, sink: &EventSink) {
+    if let Command::Send { thread, text, images, files, .. } = command {
+        sink(Event::SendFailed { thread: *thread, text: text.clone(), message: format!("Not connected to {host}; try again once it is."), images: images.clone(), files: files.clone() });
+    }
+}
+
+enum Ended {
+    /// The window is closing.
+    Quit,
+    /// The connection broke, and why.
+    Lost(String),
+}
+
+async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    receiver: &mut Receiver<R>,
+    sender: &mut Sender<W>,
+    commands: &mut UnboundedReceiver<Command>,
+    kept: &mut Kept,
+    sink: &EventSink,
+) -> Ended {
+    if let Some(thread) = kept.open
+        && let Err(err) = sender.send(&Message::Command(Box::new(Command::OpenThread { thread }))).await
+    {
+        return Ended::Lost(err.to_string());
+    }
+    let mut last = Instant::now();
+    let mut pinged = 0;
+    loop {
+        let quiet = last.elapsed();
+        if quiet >= GIVE_UP {
+            return Ended::Lost("the host went quiet".into());
+        }
+        let wait = if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet };
+        let sent = tokio::select! {
+            command = commands.recv() => match command {
+                None | Some(Command::Shutdown) => return Ended::Quit,
+                Some(command) => {
+                    kept.follow(&command);
+                    sender.send(&Message::Command(Box::new(command))).await
+                }
+            },
+            read = receiver.recv() => match read {
+                Ok(None) => return Ended::Lost("the host closed the connection".into()),
+                Err(err) => return Ended::Lost(err.to_string()),
+                Ok(Some(read)) => {
+                    last = Instant::now();
+                    match read {
+                        Read::Message(Message::Event(event)) => {
+                            sink(*event);
+                            Ok(())
+                        }
+                        Read::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await,
+                        _ => Ok(()),
+                    }
+                }
+            },
+            _ = tokio::time::sleep(wait) => {
+                if last.elapsed() >= PING_AFTER {
+                    pinged += 1;
+                    sender.send(&Message::Ping(pinged)).await
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(err) = sent {
+            return Ended::Lost(err.to_string());
+        }
+    }
+}

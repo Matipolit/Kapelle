@@ -236,7 +236,7 @@ Kirigami.ApplicationWindow {
         ]
     }
 
-    title: session.threadTitle !== "" ? session.threadTitle + " — Kapelle" : "Kapelle"
+    title: (session.threadTitle !== "" ? session.threadTitle + " — " : "") + (session.remoteHost !== "" ? "Kapelle on " + session.remoteHost : "Kapelle")
     visible: true
     width: 1100
     height: 720
@@ -297,6 +297,9 @@ Kirigami.ApplicationWindow {
             openSettings()
         if (Qt.application.arguments.includes("--machines"))
             openMachines()
+        // `--remote-access`: the settings on remote access (for pictures).
+        if (Qt.application.arguments.includes("--remote-access"))
+            openSettings("remote")
         if (Qt.application.arguments.includes("--import-t3"))
             openImport()
         if (argument("--add-on") !== "")
@@ -383,6 +386,15 @@ Kirigami.ApplicationWindow {
                         Layout.margins: Kirigami.Units.smallSpacing
                         type: Kirigami.MessageType.Error
                         text: window.session.problem
+                        visible: text !== ""
+                    }
+
+                    // A window on another Kapelle that can't reach it.
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        Layout.margins: Kirigami.Units.smallSpacing
+                        type: Kirigami.MessageType.Warning
+                        text: window.session.remoteState
                         visible: text !== ""
                     }
 

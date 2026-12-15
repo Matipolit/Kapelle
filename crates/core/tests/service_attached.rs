@@ -252,7 +252,8 @@ fn answers_for_a_stopped_messages_files_are_not_the_next_ones() {
     // second message's.
     h.send(send_files(t, project, "second", vec![], vec![file("b.txt", b"b")]));
     h.wait_thread(t, |v| v.turn_running);
-    common::eventually("the second message went", || !user_texts(&h.log()).is_empty());
+    // Its file waits up to the 2 s `ask_wait` for the silent PC first.
+    common::eventually_within("the second message went", std::time::Duration::from_secs(10), || !user_texts(&h.log()).is_empty());
     let told = user_texts(&h.log());
     assert_eq!(told.len(), 1, "{told:?}");
     // After the history the session owed, the first message among it.
