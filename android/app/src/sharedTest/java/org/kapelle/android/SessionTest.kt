@@ -257,4 +257,48 @@ class SessionTest {
         assertTrue(retry.problem, retry.problem.contains("host not registered"))
         other.stop()
     }
+
+    @Test
+    fun a_network_change_lets_a_dead_connection_go_and_dials_again_at_once() {
+        // Wi-Fi turned off: the connection made on it never hears of it (the host doesn't drop
+        // it here either), and the app must not wait for its 75 s of silence.
+        val fake = FakeHost().also { hosts += it }
+        val session = HostSession(host(fake), identity, null, scope, backoff = Backoff(30_000, 30_000)).also { it.start() }
+        waitFor(session, "online") { it.link as? Link.Online }
+        fake.accepted.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("No first connection.")
+        session.networkChanged()
+        fake.accepted.poll(3, TimeUnit.SECONDS) ?: throw AssertionError("No new connection after the network changed.")
+        waitFor(session, "online again") { it.link as? Link.Online }
+        session.stop()
+    }
+
+    @Test
+    fun a_network_change_while_paused_dials_nothing() {
+        val fake = FakeHost().also { hosts += it }
+        val session = session(host(fake))
+        waitFor(session, "online") { it.link as? Link.Online }
+        fake.accepted.poll(5, TimeUnit.SECONDS)
+        session.pause()
+        session.networkChanged()
+        assertEquals(null, fake.accepted.poll(500, TimeUnit.MILLISECONDS))
+        assertEquals(Link.Idle, session.state.value.link)
+        session.stop()
+    }
+
+    @Test
+    fun a_direct_address_that_never_answers_doesnt_keep_the_relay_waiting() {
+        // On mobile data the host's LAN addresses only time out (5 s each).
+        val silent = ServerSocket(0, 1).also { it.soTimeout = 1 }
+        // A listener that never accepts, its backlog filled: a connect to it hangs.
+        val filler = List(4) { runCatching { Socket().apply { connect(java.net.InetSocketAddress("127.0.0.1", silent.localPort), 200) } }.getOrNull() }
+        val fake = FakeHost(relay = "OK").also { hosts += it }
+        val started = System.currentTimeMillis()
+        val session = session(Host("link name", fake.static.public.toHex(), listOf("10.255.255.1:47100", "127.0.0.1:${silent.localPort}"), fake.address))
+        waitFor(session, "online through the relay") { it.link as? Link.Online }
+        val took = System.currentTimeMillis() - started
+        assertTrue("took $took ms", took < 4_000)
+        session.stop()
+        filler.forEach { runCatching { it?.close() } }
+        silent.close()
+    }
 }

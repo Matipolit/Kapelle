@@ -290,3 +290,23 @@ fn a_new_listen_address_on_the_same_port_takes_it_over() {
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
     assert!(!h.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.problem.is_some())), "{:?}", h.history());
 }
+
+#[test]
+fn an_address_that_never_answers_doesnt_keep_the_relay_waiting() {
+    // Seen from another network, a host's LAN addresses only time out.
+    let relay_port = start_relay();
+    let me = Identity::generate();
+    let devices = vec![json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })];
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": null, "relay": format!("127.0.0.1:{relay_port}"), "devices": devices } });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    view(&h, |view| view.relay_up == Some(true));
+    // A listener that never takes a connection, its backlog filled: a connect to it hangs.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let _filler: Vec<_> = (0..64).filter_map(|_| std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(50)).ok()).collect();
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: vec![format!("127.0.0.1:{port}"), "10.255.255.1:47100".into()], relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let started = Instant::now();
+    let mut c = Client::connect(host, me);
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+    assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+}

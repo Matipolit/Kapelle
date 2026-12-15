@@ -72,12 +72,29 @@ class KapelleApp : Application() {
             override fun onStop(owner: LifecycleOwner) = wentBackground()
         })
         watchWork()
+        // A connection belongs to the network it was made on: when the phone's default network
+        // changes (Wi-Fi off, mobile data on) it is dead without knowing it, so the host is
+        // dialled again on the new one at once.
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            private var current: Network? = null
+            private var first = true
+
             override fun onAvailable(network: Network) {
-                scope.launch {
-                    val s = _session.value ?: return@launch
-                    if (s.state.value.link is Link.Retrying) s.reconnectNow()
+                val before = current
+                current = network
+                // The first call names the network there already is.
+                if (first) {
+                    first = false
+                    return
                 }
+                if (before == network) return
+                scope.launch { _session.value?.networkChanged() }
+            }
+
+            override fun onLost(network: Network) {
+                if (network != current) return
+                current = null
+                scope.launch { _session.value?.networkChanged() }
             }
         })
     }

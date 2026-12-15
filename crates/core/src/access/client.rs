@@ -24,30 +24,43 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
 type Connection = (Receiver<OwnedReadHalf>, Sender<OwnedWriteHalf>);
 
-/// Connects to the host with `key`: at each of `direct` in turn, then through `relay`. The
-/// connection is the host's only if its key is `key`.
+/// How long the direct addresses have before the relay is tried beside them.
+const RELAY_HEAD_START: Duration = Duration::from_millis(500);
+
+/// Connects to the host with `key`: at every one of `direct` at once, and through `relay` after a
+/// head start; the first to answer is kept. The connection is the host's only if its key is
+/// `key`. (One by one, a host's LAN addresses seen from another network kept the relay waiting
+/// for each to time out.)
 pub async fn dial(key: Key, direct: &[String], relay: Option<&str>, me: &Identity) -> Result<Connection, String> {
-    let mut failed = Vec::new();
+    let mut attempts = tokio::task::JoinSet::new();
     for address in direct {
-        match relay::connect(address).await {
-            Ok(stream) => match secure(stream, key, me).await {
-                Ok(connection) => return Ok(connection),
-                Err(err) => failed.push(format!("{address}: {err}")),
-            },
-            Err(err) => failed.push(format!("{address}: {err}")),
-        }
+        let (address, me) = (address.clone(), me.clone());
+        attempts.spawn(async move {
+            let made = async { secure(relay::connect(&address).await?, key, &me).await }.await;
+            (address, made)
+        });
     }
     if let Some(relay) = relay {
-        match relay::join(relay, key).await {
-            Ok(stream) => match secure(stream, key, me).await {
-                Ok(connection) => return Ok(connection),
-                Err(err) => failed.push(format!("through {relay}: {err}")),
-            },
-            Err(err) => failed.push(format!("through {relay}: {err}")),
-        }
+        let (relay, me, wait) = (relay.to_string(), me.clone(), !direct.is_empty());
+        attempts.spawn(async move {
+            if wait {
+                tokio::time::sleep(RELAY_HEAD_START).await;
+            }
+            let made = async { secure(relay::join(&relay, key).await?, key, &me).await }.await;
+            (format!("through {relay}"), made)
+        });
     }
-    if failed.is_empty() {
+    if attempts.is_empty() {
         return Err("there is no address and no relay to reach it by".into());
+    }
+    let mut failed = Vec::new();
+    while let Some(done) = attempts.join_next().await {
+        match done {
+            // The others are let go with the set.
+            Ok((_, Ok(connection))) => return Ok(connection),
+            Ok((label, Err(err))) => failed.push(format!("{label}: {err}")),
+            Err(err) => failed.push(err.to_string()),
+        }
     }
     Err(failed.join("; "))
 }

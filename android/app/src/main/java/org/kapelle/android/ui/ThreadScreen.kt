@@ -175,9 +175,10 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        // The banner above the rows, not under them: it says why nothing comes, and "Now" is tapped.
+        Column(Modifier.fillMaxSize().padding(padding)) {
             LinkBanner(state, onRetry = { session.reconnectNow() })
-            when {
+            Box(Modifier.weight(1f).fillMaxWidth()) { when {
                 chat == null || (!chat.loaded && items.isEmpty()) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (state.link is Link.Online) CircularProgressIndicator()
                 }
@@ -210,7 +211,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                         }
                     }
                 }
-            }
+            } }
         }
     }
 }
