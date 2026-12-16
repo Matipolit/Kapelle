@@ -3,6 +3,17 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.9 — 2026-12-16
+
+- The Android app stays connected in the background as long as a
+  computer is open in it, so a thread that wants you after a quiet
+  stretch still reaches the phone and the watch: Android had cut its
+  network within seconds of it leaving the screen. A switch on the list
+  of computers keeps the old way (only while a thread works). It asks
+  once to be let off battery optimization, connects again to the last
+  computer when started anew, and tries an unreachable one every five
+  minutes after ten.
+
 ## 0.8.8 — 2026-12-16
 
 - A question's notification in the Android app has a button for each of
