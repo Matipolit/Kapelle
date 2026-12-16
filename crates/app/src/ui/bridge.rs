@@ -100,7 +100,7 @@ impl Default for Backend {
                 deliver(match event {
                     // Parsed here, on the service's thread, so that opening a
                     // long thread doesn't hold up the window.
-                    Event::ThreadOpened { thread, items, queue } => {
+                    Event::ThreadOpened { thread, items, queue, .. } => {
                         UiEvent::Opened { thread, view: Box::new(ChatView::open("", items, queue)) }
                     }
                     Event::FileOpened { request, path, display, line, markdown, body } => {
