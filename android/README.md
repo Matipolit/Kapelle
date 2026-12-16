@@ -16,8 +16,9 @@ composer, questions, approvals and secret asks, Stop and settle.
   top bar, is on. The app must be connected: while a thread works and the
   app is away, a foreground service keeps it so. Their buttons answer
   without opening the app: **Allow**, **Deny** or **Stop** on an approval,
-  **Answer** (one of its options, or words of your own) on a question that
-  asks one thing, **Reply** on a turn that ended. For a thread that isn't
+  a button for each of a question's options (when it asks one thing),
+  with **Answer** for words of your own, **Reply** on a turn that ended.
+  The phone has room for two options' buttons, a watch for all of them. For a thread that isn't
   the one open, the app opens it for a moment to learn what it waits on,
   then opens again the one that was. A button connects to the host first
   if need be. A watch paired with the phone shows the same buttons.
