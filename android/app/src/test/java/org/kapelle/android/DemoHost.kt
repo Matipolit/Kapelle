@@ -105,6 +105,31 @@ class DemoHost {
             item(b, """{"kind":"assistantMessage","text":"Three beds of **1.2 × 3 m**, with paths of","streaming":true}"""),
         )
         jobs[b] = mutableListOf(Triple("6f1c0f3e-0000-4000-8000-0000000000c1", "Train the yield model", "python train.py --epochs 40"))
+        // A long thread, to see it come a part at a time.
+        val long = threads[5].id
+        items[long] = (1..200).flatMap { n ->
+            listOf(
+                item(long, """{"kind":"userMessage","text":"Step $n of the release."}"""),
+                item(long, """{"kind":"toolCall","tool":"command","title":"cargo test (step $n)","input":"cargo test","output":"test result: ok","status":"done","added":null,"removed":null}"""),
+                item(long, """{"kind":"assistantMessage","text":"Step **$n** is done.","streaming":false}"""),
+            )
+        }.toMutableList()
+    }
+
+    /** As Kapelle's `page`: the `rows` rows before the row of `before` (null: the end), each with what is under it. */
+    private fun page(list: List<JsonObject>, before: String?, rows: Int): Pair<List<JsonObject>, Boolean> {
+        val byId = list.associateBy { it["id"]!!.jsonPrimitive.content }
+        fun parent(item: JsonObject) = (item["parent"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in byId }
+        fun row(item: JsonObject): String {
+            var top = item
+            repeat(list.size) { top = parent(top)?.let { byId[it] } ?: return top["id"]!!.jsonPrimitive.content }
+            return top["id"]!!.jsonPrimitive.content
+        }
+        val tops = list.filter { parent(it) == null }.map { it["id"]!!.jsonPrimitive.content }
+        val end = if (before == null) tops.size else tops.indexOf(byId[before]?.let(::row)).takeIf { it >= 0 } ?: return emptyList<JsonObject>() to false
+        val start = maxOf(0, end - maxOf(1, rows))
+        val chosen = tops.subList(start, end).toSet()
+        return list.filter { row(it) in chosen } to (start > 0)
     }
 
     private fun sidebar(): String {
@@ -145,7 +170,7 @@ class DemoHost {
             devices += key
         }
         val client = Client(stream)
-        client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.8.0-demo","key":"${static.public.toHex()}"}}""")
+        client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.8.10-demo","key":"${static.public.toHex()}"}}""")
         client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"]}]}""")
         client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
             "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
@@ -174,10 +199,11 @@ class DemoHost {
         val thread = c["thread"]?.jsonPrimitive?.content
         println("Command: $c")
         when (type) {
-            "openThread" -> {
+            "openThread", "openThreadEnd" -> {
                 client.open = thread
-                val list = items[thread!!] ?: emptyList()
-                client.event("""{"type":"threadOpened","thread":"$thread","items":[${list.joinToString(",")}],"queue":[]}""")
+                val all = items[thread!!] ?: emptyList()
+                val (list, earlier) = c["rows"]?.jsonPrimitive?.content?.toInt()?.let { page(all, null, it) } ?: (all to false)
+                client.event("""{"type":"threadOpened","thread":"$thread","items":[${list.joinToString(",")}],"queue":[],"earlier":$earlier}""")
                 if (thread == threads[0].id) {
                     client.event("""{"type":"secrets","thread":"$thread","asks":[{"id":"ask1","label":"the sudo password","reason":"To install adb's udev rules.","placeholder":"password"}]}""")
                 }
@@ -186,6 +212,13 @@ class DemoHost {
                 }
             }
             "closeThread" -> client.open = null
+            "readItems" -> {
+                val before = (c["before"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val (list, earlier) = page(items[thread!!] ?: emptyList(), before, c["rows"]!!.jsonPrimitive.content.toInt())
+                // As over a slow link, to see the earlier rows coming.
+                Thread.sleep(400)
+                client.event("""{"type":"itemsRead","thread":"$thread","items":[${list.joinToString(",")}],"earlier":$earlier}""")
+            }
             "send" -> thread(isDaemon = true) { reply(thread!!, c["project"]!!.jsonPrimitive.content, c["text"]!!.jsonPrimitive.content) }
             "answerApproval" -> change(thread!!, c["item"]!!.jsonPrimitive.content) { body ->
                 buildJsonObject { body.forEach { (k, v) -> put(k, v) }; put("state", if (c["allow"]!!.jsonPrimitive.content == "true") "allowed" else "denied") }

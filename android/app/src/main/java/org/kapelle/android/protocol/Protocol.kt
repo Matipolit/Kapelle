@@ -248,7 +248,10 @@ data class BackgroundTask(
 @Serializable(with = EventSerializer::class)
 sealed interface Event {
     @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null, val here: String? = null) : Event
-    @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList()) : Event
+    /** `earlier`: rows before these were left out (`openThreadEnd`); `itemsRead` brings them. */
+    @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList(), val earlier: Boolean = false) : Event
+    /** What `readItems` asked for, in order; `earlier`: there are rows before these. */
+    @Serializable data class ItemsRead(val thread: String, val items: List<Item>, val earlier: Boolean = false) : Event
     @Serializable data class ItemAdded(val item: Item) : Event
     @Serializable data class ItemChanged(val item: Item) : Event
     @Serializable data class TextAppended(val thread: String, val item: String, val delta: String) : Event
@@ -292,6 +295,7 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
         when (element.jsonObject["type"]?.jsonPrimitive?.content) {
             "sidebar" -> Event.Sidebar.serializer()
             "threadOpened" -> Event.ThreadOpened.serializer()
+            "itemsRead" -> Event.ItemsRead.serializer()
             "itemAdded" -> Event.ItemAdded.serializer()
             "itemChanged" -> Event.ItemChanged.serializer()
             "textAppended" -> Event.TextAppended.serializer()
@@ -332,6 +336,13 @@ object Commands {
     private fun modelJson(model: ModelChoice) = wireJson.encodeToJsonElement(ModelChoice.serializer(), model)
 
     fun openThread(thread: String) = command("openThread", thread)
+    /** The thread, with only its last `rows` rows (Kapelle 0.8.10 and later). */
+    fun openThreadEnd(thread: String, rows: Int) = command("openThreadEnd", thread) { put("rows", rows) }
+    /** `rows` rows of `thread` before the row of `before`, or its last; what is open stays (0.8.10 and later). */
+    fun readItems(thread: String, before: String?, rows: Int) = command("readItems", thread) {
+        before?.let { put("before", it) }
+        put("rows", rows)
+    }
     fun closeThread() = command("closeThread")
     fun send(
         thread: String,

@@ -599,6 +599,8 @@ impl Ui {
             }
             // Its rows were built on the service's thread: see `Opened`.
             Event::ThreadOpened { .. } => {}
+            // A remote client's: the window opens threads whole.
+            Event::ItemsRead { .. } => {}
             Event::ItemAdded { item } if Some(item.thread) == open => {
                 let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_added(item);

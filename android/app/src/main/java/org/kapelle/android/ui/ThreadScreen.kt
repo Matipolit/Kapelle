@@ -332,6 +332,18 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                             stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
                         }
                     }
+                    // When the rows were first drawn, against the log's "thread opened".
+                    LaunchedEffect(Unit) {
+                        androidx.compose.runtime.withFrameNanos {}
+                        android.util.Log.i("Kapelle", "thread drawn: ${top.size} rows")
+                    }
+                    // Near the oldest row shown, the ones before it are asked for.
+                    val earlier = chat.earlier
+                    LaunchedEffect(listState, earlier, top.size) {
+                        if (earlier) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+                            .filter { it >= top.size - EARLIER_AHEAD }
+                            .collect { session.readEarlier() }
+                    }
                     LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
                         if (stick && top.isNotEmpty()) listState.scrollToItem(0)
                     }
@@ -344,6 +356,11 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                         ) {
                             items(top.asReversed(), key = { it.id }) { item ->
                                 ItemRow(item, childrenOf(item.id), childrenOf, actions)
+                            }
+                            if (earlier) item(key = "earlier") {
+                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                }
                             }
                         }
                     }
@@ -542,3 +559,6 @@ private fun QueuedLine(queued: QueuedMessage, session: HostSession, thread: Stri
         }
     }
 }
+
+/** How many rows before the oldest one shown the earlier ones are asked for. */
+private const val EARLIER_AHEAD = 30
