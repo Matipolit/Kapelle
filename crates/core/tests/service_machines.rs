@@ -990,6 +990,31 @@ fn folders_on_a_machine_are_listed() {
 }
 
 #[test]
+fn folders_on_this_computer_are_listed_for_machine_none() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let here = tempfile::tempdir().unwrap();
+    for name in ["src", ".git", "Docs"] {
+        std::fs::create_dir(here.path().join(name)).unwrap();
+    }
+    std::fs::write(here.path().join("notes.txt"), "").unwrap();
+    let path = std::fs::canonicalize(here.path()).unwrap().to_str().unwrap().to_owned();
+    let request = ask_folders(&h, "", &path);
+    let event = h.wait(|e| matches!(e, Event::Folders { request: of, .. } if *of == request));
+    let Event::Folders { machine, path: listed_path, folders, problem, .. } = event else { unreachable!() };
+    assert_eq!((machine.as_str(), listed_path.as_str(), problem), ("", path.as_str(), None));
+    assert_eq!(folders, ["Docs", "src", ".git"]);
+    // A file: why not, as a machine says it.
+    let file = here.path().join("notes.txt");
+    let request = ask_folders(&h, "", file.to_str().unwrap());
+    let refused = format!("{} isn't a folder on {}.", file.display(), hostname());
+    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some(refused)));
+    // No machine was dialled for it.
+    assert_eq!(ways.cut("pc").dials(), 0);
+}
+
+#[test]
 fn folders_on_a_machine_that_doesnt_answer() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);

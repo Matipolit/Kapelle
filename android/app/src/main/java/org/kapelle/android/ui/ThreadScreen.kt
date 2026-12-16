@@ -94,6 +94,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import org.kapelle.android.model.profileOf
 import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.Link
@@ -111,7 +115,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val view = state.thread(thread)
     val project = (view?.project ?: chat?.newIn)?.let { state.project(it) }
     val snackbar = remember { SnackbarHostState() }
-    var draft by rememberSaveable(thread) { mutableStateOf("") }
+    var draft by rememberSaveable(thread, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     val listState = rememberLazyListState()
     val attachments by session.attachments.byThread.collectAsState()
     val attached = attachments[thread] ?: emptyList()
@@ -138,7 +142,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                 is Notice.Problem -> snackbar.showSnackbar(notice.message)
                 is Notice.SendFailed -> if (notice.thread == thread) {
                     // The message wasn't taken: it comes back to the composer.
-                    if (draft.isBlank()) draft = notice.text
+                    if (draft.text.isBlank()) draft = TextFieldValue(notice.text, TextRange(notice.text.length))
                     snackbar.showSnackbar(notice.message)
                 }
             }
@@ -160,6 +164,47 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val childrenOf: (String) -> List<Item> = { children[it] ?: emptyList() }
     val working = view?.state == "working"
     val running = view?.turnRunning == true || (working && !view.needsUser)
+    // The dialog open from the thread's menu: rename, move or delete.
+    var asking by remember(thread) { mutableStateOf<String?>(null) }
+    if (view != null) when (asking) {
+        "rename" -> RenameDialog("Rename thread", view.title, onRename = {
+            session.renameThread(thread, it)
+            asking = null
+        }, onDismiss = { asking = null })
+        "move" -> ProfileDialog("Move to profile", state.profiles, profileOf(state.profiles, view, project), onPick = {
+            session.moveThread(thread, it)
+            asking = null
+        }, onDismiss = { asking = null })
+        "delete" -> ConfirmDialog(
+            "Delete this thread?",
+            "\"${view.title}\" and everything in it is deleted from Kapelle${if (working) "; its agent is stopped" else ""}. This can't be undone.",
+            "Delete",
+            onConfirm = {
+                asking = null
+                session.deleteThread(thread)
+                app.back()
+            },
+            onDismiss = { asking = null },
+        )
+    }
+    state.reading?.let { ReaderDialog(it, onClose = { session.closeFile() }) }
+    // Links to the host's files, and its images, in this thread's replies.
+    val projectId = project?.id
+    val images = chat?.images ?: emptyMap()
+    val links = remember(session, thread, projectId, images, view != null) {
+        object : ChatLinks {
+            override fun openFile(target: String) {
+                projectId?.let { session.openFile(it, if (view != null) thread else null, target) }
+            }
+            override fun image(target: String) = images[target]
+            override fun loadImage(target: String) = session.readImage(target)
+        }
+    }
+    // The commands the agent takes, for the composer's suggestions.
+    LaunchedEffect(projectId, state.link is Link.Online) {
+        if (projectId != null && state.link is Link.Online) session.listCommands(projectId)
+    }
+    val commands = projectId?.let { state.commands[it] } ?: emptyList()
 
     Scaffold(
         topBar = {
@@ -194,17 +239,37 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Thread menu") }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                val online = state.link is Link.Online
                                 if (view.state == "settled") {
-                                    DropdownMenuItem(text = { Text("Unsettle") }, onClick = {
+                                    DropdownMenuItem(text = { Text("Unsettle") }, enabled = online, onClick = {
                                         menu = false
                                         session.unsettle(thread)
                                     })
                                 } else {
-                                    DropdownMenuItem(text = { Text("Settle") }, enabled = !working, onClick = {
+                                    DropdownMenuItem(text = { Text("Settle") }, enabled = online && !working, onClick = {
                                         menu = false
                                         session.settle(thread)
                                     })
                                 }
+                                DropdownMenuItem(text = { Text("Rename") }, enabled = online, onClick = {
+                                    menu = false
+                                    asking = "rename"
+                                })
+                                DropdownMenuItem(text = { Text("New title from the chat") }, enabled = online, onClick = {
+                                    menu = false
+                                    session.regenerateTitle(thread)
+                                })
+                                // A scratch chat has a profile of its own; other threads go with their project.
+                                if (project?.scratch == true && state.profiles.size > 1) {
+                                    DropdownMenuItem(text = { Text("Move to profile") }, enabled = online, onClick = {
+                                        menu = false
+                                        asking = "move"
+                                    })
+                                }
+                                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, enabled = online, onClick = {
+                                    menu = false
+                                    asking = "delete"
+                                })
                             }
                         }
                     }
@@ -215,18 +280,27 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         bottomBar = {
             Column(Modifier.navigationBarsPadding().imePadding()) {
                 state.secrets[thread]?.let { asks -> asks.forEach { ask -> SecretCard(ask, session, thread) } }
+                WorkPanel(
+                    jobs = view?.pcJobs?.filter { !it.ended } ?: emptyList(),
+                    tasks = chat?.background ?: emptyList(),
+                    outputs = chat?.jobOutputs ?: emptyMap(),
+                    machine = project?.let { state.machineOf(it) },
+                    onWatch = { job, watch -> session.watchJob(thread, job, watch) },
+                    onStop = { session.stopJob(thread, it) },
+                )
                 chat?.queue?.forEach { queued -> QueuedLine(queued, session, thread) }
                 if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.attachments.remove(thread, it) })
+                CommandSuggestions(draft.text, commands, onPick = { "/${it.name} ".let { picked -> draft = TextFieldValue(picked, TextRange(picked.length)) } })
                 Pickers(state, thread, session)
                 Composer(
                     text = draft,
                     onText = { draft = it },
-                    canSend = state.link is Link.Online && (draft.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
+                    canSend = state.link is Link.Online && (draft.text.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
                     running = running,
                     onAttach = { pick.launch(arrayOf("*/*")) },
                     onSend = {
-                        if (session.send(draft.trim())) {
-                            draft = ""
+                        if (session.send(draft.text.trim())) {
+                            draft = TextFieldValue("")
                             stick = true
                             sent++
                         }
@@ -261,14 +335,16 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
                         if (stick && top.isNotEmpty()) listState.scrollToItem(0)
                     }
-                    LazyColumn(
-                        state = listState,
-                        reverseLayout = true,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                    ) {
-                        items(top.asReversed(), key = { it.id }) { item ->
-                            ItemRow(item, childrenOf(item.id), childrenOf, actions)
+                    CompositionLocalProvider(LocalChatLinks provides links) {
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = true,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                        ) {
+                            items(top.asReversed(), key = { it.id }) { item ->
+                                ItemRow(item, childrenOf(item.id), childrenOf, actions)
+                            }
                         }
                     }
                 }
@@ -384,7 +460,7 @@ private fun PickerChip(label: String, icon: ImageVector, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Composer(text: String, onText: (String) -> Unit, canSend: Boolean, running: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onStop: () -> Unit) {
+private fun Composer(text: TextFieldValue, onText: (TextFieldValue) -> Unit, canSend: Boolean, running: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onStop: () -> Unit) {
     Surface(tonalElevation = 2.dp) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
             IconButton(onClick = onAttach, modifier = Modifier.padding(bottom = 4.dp)) { Icon(Icons.Default.AttachFile, "Attach files") }

@@ -1,14 +1,19 @@
 package org.kapelle.android.model
 
+import org.kapelle.android.protocol.BackgroundTask
 import org.kapelle.android.protocol.Event
+import org.kapelle.android.protocol.FileBody
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
+import org.kapelle.android.protocol.MachineView
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.ProviderInfo
 import org.kapelle.android.protocol.QueuedMessage
 import org.kapelle.android.protocol.SecretAsk
 import org.kapelle.android.protocol.SettingsView
+import org.kapelle.android.protocol.SlashCommand
 import org.kapelle.android.protocol.ThreadView
+import org.kapelle.android.protocol.UsageView
 
 /** How the connection to a host is. */
 sealed interface Link {
@@ -30,12 +35,27 @@ data class ChatState(
     val loaded: Boolean = false,
     val items: List<Item> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(),
+    /** What its agent runs in the background now. */
+    val background: List<BackgroundTask> = emptyList(),
     /**
      * What the pickers chose: for a new thread, what its first message goes with; for one that
      * is there, what was asked of the host until its sidebar shows it.
      */
     val picked: Choice? = null,
+    /** By target as the chat wrote it: the images its replies show, as the host read them. */
+    val images: Map<String, FileBody> = emptyMap(),
+    /** The jobs whose output is watched, with what came of it (the last [JOB_OUTPUT_CHARS]). */
+    val jobOutputs: Map<String, String> = emptyMap(),
 )
+
+/** How much of a watched job's output is kept, as the desktop keeps it. */
+const val JOB_OUTPUT_CHARS = 64 * 1024
+
+/** A file the reader shows: asked for, then as the host read it. */
+data class Reading(val request: String, val target: String, val opened: Event.FileOpened? = null)
+
+/** A folder being browsed to add a project: on `machine` (`""`: the host itself), as the host listed it. */
+data class Browsing(val request: String, val machine: String, val answer: Event.Folders? = null)
 
 data class HostState(
     val host: Host,
@@ -52,9 +72,28 @@ data class HostState(
     val chat: ChatState? = null,
     /** By thread: the secrets its agent waits for. */
     val secrets: Map<String, List<SecretAsk>> = emptyMap(),
+    /** The host's own machine id, as its projects have it. */
+    val here: String? = null,
+    val machines: List<MachineView> = emptyList(),
+    val usage: UsageView? = null,
+    /** By project: the commands its agent takes, once asked for. */
+    val commands: Map<String, List<SlashCommand>> = emptyMap(),
+    /** The profile the user picked to see; [shownProfile] is the one shown. */
+    val profile: String? = null,
+    val reading: Reading? = null,
+    val browsing: Browsing? = null,
 ) {
     fun thread(id: String): ThreadView? = threads.firstOrNull { it.id == id }
     fun project(id: String): Project? = projects.firstOrNull { it.id == id }
+
+    val profiles get() = settings?.profiles ?: emptyList()
+
+    /** The profile shown: the one picked if it is there, else the first. */
+    val shownProfile get() = resolveProfile(profiles, profile)
+
+    /** The name of the machine `project` is on; `null`: the host itself (or one it doesn't name). */
+    fun machineOf(project: Project): String? =
+        if (project.machine.isEmpty() || project.machine == here) null else machines.firstOrNull { it.id == project.machine }?.name
 
     /** A thread works (a turn, background work, or waiting for the user). */
     val anyWorking get() = threads.any { it.state == "working" }
@@ -70,7 +109,7 @@ data class HostState(
 
 /** What `event` changes. */
 fun HostState.apply(event: Event): HostState = when (event) {
-    is Event.Sidebar -> copy(synced = true, projects = event.projects, threads = event.threads, scratch = event.scratch).let { next ->
+    is Event.Sidebar -> copy(synced = true, projects = event.projects, threads = event.threads, scratch = event.scratch, here = event.here ?: here).let { next ->
         // A choice the host now shows is its own again.
         val chat = next.chat
         val view = chat?.let { c -> event.threads.firstOrNull { it.id == c.thread } }
@@ -80,7 +119,8 @@ fun HostState.apply(event: Event): HostState = when (event) {
     is Event.Providers -> copy(providers = event.providers)
     is Event.ThreadOpened ->
         if (chat?.thread != event.thread) this
-        else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue))
+        // Watched output starts again from the job's last 64 KiB.
+        else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue, jobOutputs = chat.jobOutputs.mapValues { "" }))
     is Event.ItemAdded -> withItem(event.item)
     is Event.ItemChanged -> withItem(event.item)
     is Event.TextAppended -> withChat(event.thread) { chat ->
@@ -97,7 +137,18 @@ fun HostState.apply(event: Event): HostState = when (event) {
         }
     }
     is Event.QueueChanged -> withChat(event.thread) { it.copy(queue = event.queue) }
+    is Event.Background -> withChat(event.thread) { it.copy(background = event.tasks) }
     is Event.Secrets -> copy(secrets = if (event.asks.isEmpty()) secrets - event.thread else secrets + (event.thread to event.asks))
+    is Event.Usage -> copy(usage = event.usage)
+    is Event.Commands -> copy(commands = commands + (event.project to event.commands))
+    is Event.Machines -> copy(machines = event.machines)
+    is Event.Folders -> if (browsing?.request == event.request) copy(browsing = browsing.copy(answer = event)) else this
+    is Event.FileOpened -> if (reading?.request == event.request) copy(reading = reading.copy(opened = event)) else this
+    is Event.ImageRead -> withChat(event.thread ?: "") { it.copy(images = it.images + (event.target to event.body)) }
+    is Event.JobOutput -> withChat(event.thread) { chat ->
+        val before = chat.jobOutputs[event.job] ?: return@withChat chat
+        chat.copy(jobOutputs = chat.jobOutputs + (event.job to (before + event.text).takeLast(JOB_OUTPUT_CHARS)))
+    }
     is Event.SendFailed, is Event.Problem, is Event.Notify, is Event.Other -> this
 }
 

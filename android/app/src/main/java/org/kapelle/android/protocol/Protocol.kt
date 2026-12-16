@@ -41,14 +41,30 @@ typealias PermissionMode = String
 @Serializable
 data class Project(
     val id: String,
+    /** The machine it is on, by id: the host's own (`Sidebar.here`) or one of its machines. */
+    val machine: String = "",
     val title: String,
     val lastUsedAt: Long = 0,
     val color: Int? = null,
     val scratch: Boolean = false,
+    /** The profile it is in; `null`: the first. */
+    val profile: String? = null,
 )
 
 @Serializable
 data class TaskLink(val parent: String, val title: String = "")
+
+/** A thread's job on the machine its project is on (`model::PcJob`). */
+@Serializable
+data class PcJob(
+    val id: String,
+    val label: String = "",
+    val command: String = "",
+    /** By the other machine's clock, in ms. */
+    val startedAt: Long = 0,
+    /** It ended, and the thread hasn't had its note yet. */
+    val ended: Boolean = false,
+)
 
 /** A thread as the sidebar has it: `Thread`'s fields beside the view's. */
 @Serializable
@@ -60,6 +76,9 @@ data class ThreadView(
     val permissionMode: PermissionMode,
     val lastActivityAt: Long = 0,
     val task: TaskLink? = null,
+    /** A scratch chat's profile; other threads are in their project's. */
+    val profile: String? = null,
+    val pcJobs: List<PcJob> = emptyList(),
     /** `working`, `active` or `settled`. */
     val state: String,
     val needsUser: Boolean = false,
@@ -69,7 +88,49 @@ data class ThreadView(
 )
 
 @Serializable
-data class SettingsView(val defaultModel: ModelChoice, val defaultPermissionMode: PermissionMode)
+data class Profile(val id: String, val name: String)
+
+@Serializable
+data class SettingsView(
+    val defaultModel: ModelChoice,
+    val defaultPermissionMode: PermissionMode,
+    /** Whether the usage meter shows each provider's limits. */
+    val showClaudeUsage: Boolean = true,
+    val showCodexUsage: Boolean = true,
+    val showAntigravityUsage: Boolean = true,
+    val profiles: List<Profile> = emptyList(),
+)
+
+/** A command the agent takes in a project's folder, without its slash. */
+@Serializable
+data class SlashCommand(val name: String, val description: String = "", val argumentHint: String = "")
+
+/** One of the plan's limits: `percent` of it used, reset at `resetsAt` (unix seconds). */
+@Serializable
+data class Limit(val kind: String = "", val label: String = "", val percent: Double = 0.0, val resetsAt: Long? = null)
+
+@Serializable
+data class UsageView(
+    /** Claude's: `session`, `weekly_all`, … */
+    val limits: List<Limit> = emptyList(),
+    val codex: List<Limit> = emptyList(),
+    val antigravity: List<Limit> = emptyList(),
+    /** When Claude's were read, unix seconds. */
+    val fetchedAt: Long? = null,
+    val error: String? = null,
+)
+
+/** Another machine of the host's, as far as the app needs it: where a project can be added. */
+@Serializable
+data class MachineView(val name: String, val id: String? = null, val connected: Boolean = false, val reason: String? = null, val refused: Boolean = false)
+
+/**
+ * A file or an image the host read (`FileBody`, `ImageBody`), by `kind`: `text` (its `text`),
+ * `image` (its `url`, `data:<type>;base64,…`), `notText`, `notImage`, `tooLarge` (its `bytes`),
+ * `missing` or `unreadable` (its `message`).
+ */
+@Serializable
+data class FileBody(val kind: String, val text: String? = null, val url: String? = null, val bytes: Long? = null, val message: String? = null)
 
 /** Something to pick for a model, such as its effort (`effort`, with `low`…`max`). */
 @Serializable
@@ -171,9 +232,22 @@ data class QueuedMessage(val id: String, val text: String, val held: Boolean = f
 @Serializable
 data class SecretAsk(val id: String, val label: String, val reason: String = "", val placeholder: String? = null)
 
+@Serializable
+data class BackgroundTask(
+    val id: String,
+    /** `subagent`, `command` or `task`. */
+    val kind: String = "",
+    val agent: String = "",
+    val description: String = "",
+    val item: String? = null,
+    val lastTool: String = "",
+    val startedAt: Long = 0,
+    val state: String = "",
+)
+
 @Serializable(with = EventSerializer::class)
 sealed interface Event {
-    @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null) : Event
+    @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null, val here: String? = null) : Event
     @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList()) : Event
     @Serializable data class ItemAdded(val item: Item) : Event
     @Serializable data class ItemChanged(val item: Item) : Event
@@ -193,7 +267,23 @@ sealed interface Event {
     /** `kind`: waiting, finished or failed. */
     @Serializable data class Notify(val thread: String, val kind: String, val title: String, val body: String) : Event
     @Serializable data class Secrets(val thread: String, val asks: List<SecretAsk>) : Event
-    /** One the app doesn't use: machines, usage, files, background work, T3 import, … */
+    @Serializable data class Background(val thread: String, val tasks: List<BackgroundTask>) : Event
+    @Serializable data class Usage(val usage: UsageView) : Event
+    @Serializable data class Commands(val project: String, val commands: List<SlashCommand>) : Event
+    @Serializable data class Machines(val machines: List<MachineView>) : Event
+    /** `path`: as the machine answered it, `""` when it couldn't be listed (`problem` says why). */
+    @Serializable data class Folders(val request: String, val machine: String, val path: String, val folders: List<String> = emptyList(), val problem: String? = null) : Event
+    @Serializable data class FileOpened(
+        val request: String,
+        val path: String,
+        val display: String,
+        val line: Int? = null,
+        val markdown: Boolean = false,
+        val body: FileBody,
+    ) : Event
+    @Serializable data class ImageRead(val project: String, val thread: String? = null, val target: String, val body: FileBody) : Event
+    @Serializable data class JobOutput(val thread: String, val job: String, val text: String) : Event
+    /** One the app doesn't use: remote access, T3 import, … */
     @Serializable data class Other(val type: String = "") : Event
 }
 
@@ -212,6 +302,14 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
             "problem" -> Event.Problem.serializer()
             "notify" -> Event.Notify.serializer()
             "secrets" -> Event.Secrets.serializer()
+            "background" -> Event.Background.serializer()
+            "usage" -> Event.Usage.serializer()
+            "commands" -> Event.Commands.serializer()
+            "machines" -> Event.Machines.serializer()
+            "folders" -> Event.Folders.serializer()
+            "fileOpened" -> Event.FileOpened.serializer()
+            "imageRead" -> Event.ImageRead.serializer()
+            "jobOutput" -> Event.JobOutput.serializer()
             else -> Event.Other.serializer()
         }
 }
@@ -243,6 +341,8 @@ object Commands {
         permissionMode: PermissionMode,
         images: List<PastedImage> = emptyList(),
         files: List<AttachedFile> = emptyList(),
+        /** A new scratch chat's profile. */
+        profile: String? = null,
     ) =
         command("send", thread) {
             put("project", project)
@@ -251,7 +351,79 @@ object Commands {
             put("files", wireJson.encodeToJsonElement(ListSerializer(AttachedFile.serializer()), files))
             put("model", modelJson(model))
             put("permissionMode", permissionMode)
-            put("profile", JsonNull)
+            put("profile", profile.json())
+        }
+
+    private fun String?.json() = this?.let { JsonPrimitive(it) } ?: JsonNull
+
+    /** The folder `path` on the machine named `machine` (`null`: the host itself), into `profile`. */
+    fun addProject(path: String, profile: String?, machine: String?) =
+        command("addProject") {
+            put("path", path)
+            put("profile", profile.json())
+            put("machine", machine.json())
+        }
+    fun renameProject(project: String, title: String) =
+        command("renameProject") {
+            put("project", project)
+            put("title", title)
+        }
+    fun setProjectColor(project: String, color: Int) =
+        command("setProjectColor") {
+            put("project", project)
+            put("color", color)
+        }
+    fun removeProject(project: String) = command("removeProject") { put("project", project) }
+    fun moveProject(project: String, profile: String) =
+        command("moveProject") {
+            put("project", project)
+            put("profile", profile)
+        }
+    /** A scratch chat to another profile (other threads go with their project). */
+    fun moveThread(thread: String, profile: String) =
+        command("moveThread") {
+            put("thread", thread)
+            put("profile", profile)
+        }
+    fun renameThread(thread: String, title: String) =
+        command("renameThread") {
+            put("thread", thread)
+            put("title", title)
+        }
+    fun regenerateTitle(thread: String) = command("regenerateTitle") { put("thread", thread) }
+    fun deleteThread(thread: String) = command("deleteThread") { put("thread", thread) }
+    /** `target` as the chat wrote it (`src/ui.rs:42`): `Event.FileOpened` answers `request`. */
+    fun readFile(request: String, project: String, thread: String?, target: String) =
+        command("readFile") {
+            put("request", request)
+            put("project", project)
+            put("thread", thread.json())
+            put("target", target)
+        }
+    fun readImage(project: String, thread: String?, target: String) =
+        command("readImage") {
+            put("project", project)
+            put("thread", thread.json())
+            put("target", target)
+        }
+    fun listCommands(project: String) = command("listCommands") { put("project", project) }
+    /** The folders in `path` (`""`: home) on the machine named `machine` (`""`: the host itself). */
+    fun listFolders(request: String, machine: String, path: String) =
+        command("listFolders") {
+            put("request", request)
+            put("machine", machine)
+            put("path", path)
+        }
+    fun stopJob(thread: String, job: String) =
+        command("stopJob") {
+            put("thread", thread)
+            put("job", job)
+        }
+    fun watchJob(thread: String, job: String, watch: Boolean) =
+        command("watchJob") {
+            put("thread", thread)
+            put("job", job)
+            put("watch", watch)
         }
 
     /** The model, its options and the permission mode `thread` takes from its next message on. */

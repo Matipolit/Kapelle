@@ -140,7 +140,7 @@ pub enum Command {
     /// `Event::MachineTested`.
     TestMachine { name: String },
     /// The folders in `path` on the machine named `machine` (`""`: its
-    /// home folder): `Event::Folders`.
+    /// home folder; machine `""`: this computer): `Event::Folders`.
     ListFolders { request: Id, machine: String, path: String },
     /// Stops `thread`'s job `job` on its machine; its end comes as any
     /// job's, in a note. A job that isn't the thread's is left alone.
