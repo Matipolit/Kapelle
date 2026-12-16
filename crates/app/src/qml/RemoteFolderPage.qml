@@ -64,13 +64,6 @@ Kirigami.ScrollablePage {
             pathField.text = shown
     }
 
-    // Only while this page is the top layer.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-
     header: QQC2.ToolBar {
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing

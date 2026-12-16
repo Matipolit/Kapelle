@@ -8,7 +8,7 @@ import org.kde.kirigamiaddons.delegates as Delegates
 import kapelle
 
 // What is working, then the projects with their threads. See
-// `kapelle_core::view::sidebar` for the order.
+// `kapelle_core::window::sidebar::sidebar` for the order.
 ColumnLayout {
     id: root
 
@@ -181,7 +181,7 @@ ColumnLayout {
     }
 
     // Narrows the list to the threads whose title, or whose project's
-    // title, holds every word typed (`kapelle_core::view::sidebar`).
+    // title, holds every word typed (`kapelle_core::window::sidebar::sidebar`).
     Kirigami.SearchField {
         id: filter
 
@@ -792,11 +792,10 @@ ColumnLayout {
     }
 
     // "Are you sure?", for what can't be taken back.
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: confirm
 
         property var action: null
-        property string actionText: "OK"
 
         function ask(title, subtitle, actionText, action) {
             confirm.title = title
@@ -806,22 +805,9 @@ ColumnLayout {
             open()
         }
 
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: confirm.actionText
-                icon.name: "edit-delete"
-                onTriggered: {
-                    confirm.close()
-                    if (confirm.action)
-                        confirm.action()
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: confirm.close()
-            }
-        ]
+        onConfirmed: {
+            if (confirm.action)
+                confirm.action()
+        }
     }
 }

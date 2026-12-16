@@ -1,7 +1,7 @@
 //! What the service tells of a thread that starts waiting for the user or ends its turn.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use common::mcp::{connect, idle_thread_in};
 use common::*;
 use kapelle_core::model::{Id, ItemBody, ThreadState};
 use kapelle_core::protocol::{Command, Event, NotifyKind};
-use remote_common::{Gate, MACHINE, Pc};
+use machine_common::{Gate, MACHINE, Pc};
 use serde_json::json;
 
 /// Every notification told so far, with its thread.

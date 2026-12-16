@@ -13,7 +13,6 @@ FormCard.FormCardPage {
     id: page
 
     required property var session
-    readonly property bool asking: false
 
     readonly property var access: session.remoteAccess ?? ({})
     readonly property var devices: access.devices ?? []
@@ -30,13 +29,6 @@ FormCard.FormCardPage {
     }
 
     title: "Remote access"
-
-    // When it is a layer of its own: Esc closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
 
     Timer {
         running: page.pairing !== null

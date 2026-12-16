@@ -9,56 +9,19 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::channel;
+use std::time::Instant;
 
 use kapelle_core::agent::Adapter;
 use kapelle_core::agent::codex::CodexAdapter;
 use kapelle_core::config::Paths;
 use kapelle_core::model::{ApprovalState, Id, Item, ItemBody, ModelChoice, PermissionMode, ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::service::{self, Handle, ServiceConfig, SystemClock, Timings};
+
+use crate::common::{Live, TURN};
+use kapelle_core::clock::SystemClock;
+use kapelle_core::service::{self, ServiceConfig, Timings};
 use serde_json::json;
-
-/// How long the real thing may take for one step.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// How long the turn may take.
-const TURN: Duration = Duration::from_secs(180);
-
-struct Live {
-    _dir: tempfile::TempDir,
-    handle: Option<Handle>,
-    events: Receiver<Event>,
-    seen: RefCell<Vec<Event>>,
-}
-
-impl Live {
-    fn send(&self, command: Command) {
-        self.handle.as_ref().unwrap().send(command);
-    }
-
-    /// The next event `wanted` accepts, or `None` after `time`.
-    fn wait_for(&self, time: Duration, wanted: impl Fn(&Event) -> bool) -> Option<Event> {
-        let deadline = Instant::now() + time;
-        loop {
-            match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(event) => {
-                    self.seen.borrow_mut().push(event.clone());
-                    if wanted(&event) {
-                        return Some(event);
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => panic!("the service ended; seen: {:#?}", self.seen.borrow()),
-            }
-        }
-    }
-
-    fn wait(&self, wanted: impl Fn(&Event) -> bool) -> Event {
-        self.wait_for(PATIENCE, wanted).unwrap_or_else(|| panic!("waited {PATIENCE:?} in vain; seen: {:#?}", self.seen.borrow()))
-    }
-}
 
 #[test]
 #[ignore = "runs the real codex; set KAPELLE_LIVE=1"]

@@ -58,13 +58,6 @@ FormCard.FormCardPage {
         }
     }
 
-    // When it is a layer of its own and asks nothing: Esc closes it.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-
     header: Kirigami.InlineMessage {
         position: Kirigami.InlineMessage.Position.Header
         type: Kirigami.MessageType.Error
@@ -426,7 +419,7 @@ FormCard.FormCardPage {
         }
     }
 
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: acceptMachine
 
         property string name: ""
@@ -438,26 +431,15 @@ FormCard.FormCardPage {
 
         title: "Use the computer that answers as “" + name + "” now?"
         subtitle: "Its projects are run on that computer from now on. The jobs Kapelle followed on the computer before are no longer followed."
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Use this computer"
-                icon.name: "computer"
-                onTriggered: {
-                    acceptMachine.close()
-                    page.problem = ""
-                    Backend.acceptMachine(acceptMachine.name)
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: acceptMachine.close()
-            }
-        ]
+        actionText: "Use this computer"
+        actionIcon: "computer"
+        onConfirmed: {
+            page.problem = ""
+            Backend.acceptMachine(acceptMachine.name)
+        }
     }
 
-    Kirigami.PromptDialog {
+    ConfirmDialog {
         id: removeMachine
 
         property string name: ""
@@ -469,22 +451,10 @@ FormCard.FormCardPage {
 
         title: "Remove the machine “" + name + "”?"
         subtitle: "Kapelle stops reaching it. Nothing on it is deleted."
-        standardButtons: Kirigami.Dialog.NoButton
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Remove"
-                icon.name: "edit-delete"
-                onTriggered: {
-                    removeMachine.close()
-                    page.problem = ""
-                    Backend.removeMachine(removeMachine.name)
-                }
-            },
-            Kirigami.Action {
-                text: "Cancel"
-                icon.name: "dialog-cancel"
-                onTriggered: removeMachine.close()
-            }
-        ]
+        actionText: "Remove"
+        onConfirmed: {
+            page.problem = ""
+            Backend.removeMachine(removeMachine.name)
+        }
     }
 }

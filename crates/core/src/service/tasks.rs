@@ -11,10 +11,10 @@ use tokio::time::Instant;
 
 use super::Service;
 use crate::mcp;
-use crate::model::{BackgroundTask, Id, Item, ItemBody, ModelChoice, Project, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
+use crate::model::{BackgroundTask, Id, ItemBody, ModelChoice, ProviderInfo, TaskEnd, TaskLink, Thread, TitleSource, ToolKind};
 
 impl Service {
-    /// The tools `thread`'s session is offered: the nine if its project is on another machine,
+    /// The tools `thread`'s session is offered: the ten if its project is on another machine,
     /// the task tools unless it is itself a task, and `request_secret`. A thread that is gone is
     /// offered nothing, and so is every thread when the service couldn't listen for the bridges.
     pub(super) fn offer(&self, thread: Id) -> mcp::Offer {
@@ -48,14 +48,14 @@ impl Service {
     /// work in its project with its models and their efforts.
     fn agents(&self, thread: Id) -> Result<String, String> {
         let known = self.threads.get(&thread).ok_or("This thread is gone.")?;
-        let project = self.projects.iter().find(|project| project.id == known.project).ok_or("This thread's project is gone.")?;
+        self.projects.iter().find(|project| project.id == known.project).ok_or("This thread's project is gone.")?;
         let model = &known.model;
         let mut text = format!("You are {} ({}), model {}", model.provider, self.agent_name(&model.provider), model.model);
         if let Some(effort) = model.options.get("effort") {
             text.push_str(&format!(", effort {effort}"));
         }
         text.push_str(".\n\nThe agents a task can be given to, with their models and efforts:");
-        for info in self.providers.iter().filter(|info| self.usable(info, project).is_ok()) {
+        for info in self.providers.iter().filter(|info| info.available) {
             text.push_str(&format!("\n- {} ({}): ", info.id, info.name));
             if info.models.is_empty() {
                 text.push_str("its models aren't known yet");
@@ -101,7 +101,9 @@ impl Service {
             .iter()
             .find(|info| info.id == agent)
             .ok_or_else(|| format!("Kapelle has no agent called `{agent}`. Call agents to see which there are."))?;
-        self.usable(info, &project)?;
+        if !info.available {
+            return Err(info.problem.clone());
+        }
         let model = self.task_model(info, &own, text("model"), text("effort"))?;
         let now = self.clock.now();
         let id = Id::new();
@@ -119,8 +121,7 @@ impl Service {
             // As if it had never been asked for.
             self.threads.remove(&id);
             self.live.remove(&id);
-            let undone = self.store.delete_thread(id);
-            self.check(undone);
+            self.sink.check(self.store.delete_thread(id));
             return Err(message);
         }
         let known = &self.threads[&id];
@@ -454,8 +455,7 @@ impl Service {
         // The tool it used last, for its parent's strip, looked up once.
         let unknown = self.live.get(&task).is_some_and(|live| live.last_tool.is_none());
         if unknown && self.threads.get(&task).is_some_and(|known| known.task.is_some()) {
-            let items = self.store.items(task).unwrap_or_default();
-            let used = last_tool(&items).cloned().unwrap_or_default();
+            let used = self.store.last_tool(task).ok().flatten().unwrap_or_default();
             if let Some(live) = self.live.get_mut(&task) {
                 live.last_tool = Some(used);
             }
@@ -497,21 +497,12 @@ impl Service {
         if !state.ended() {
             return report;
         }
-        let items = self.store.items(task).unwrap_or_default();
-        if state == TaskState::Failed {
-            let why = items.iter().rev().find_map(|item| match &item.body {
-                ItemBody::Error { message } => Some(message),
-                _ => None,
-            });
-            if let Some(why) = why {
-                report.push_str(&format!("\nError: {why}"));
-            }
+        if state == TaskState::Failed
+            && let Some(why) = self.store.last_failure(task).ok().flatten()
+        {
+            report.push_str(&format!("\nError: {why}"));
         }
-        let said = items.iter().rev().find_map(|item| match &item.body {
-            ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text),
-            _ => None,
-        });
-        match said {
+        match self.store.last_said(task).ok().flatten() {
             Some(text) => report.push_str(&format!("\nResult:\n{text}")),
             None => report.push_str("\nIt said nothing."),
         }
@@ -525,8 +516,7 @@ impl Service {
             return format!("Task {task}: gone");
         }
         let mut line = format!("{}: {}", self.task_name(task), self.task_state(task).word());
-        let items = self.store.items(task).unwrap_or_default();
-        if let Some(tool) = last_tool(&items) {
+        if let Some(tool) = self.store.last_tool(task).ok().flatten() {
             line.push_str(&format!("; last tool: {tool}"));
         }
         line
@@ -629,16 +619,6 @@ impl Service {
         }
     }
 
-    /// Whether the agent `provider` can work in `project`, and why not when it can't.
-    pub(super) fn usable(&self, provider: &ProviderInfo, project: &Project) -> Result<(), String> {
-        if !provider.available {
-            return Err(provider.problem.clone());
-        }
-        if project.is_remote(self.store.machine()) && self.adapter(&provider.id).is_some_and(|adapter| !adapter.works_on_other_machines()) {
-            return Err(format!("{} doesn't work in projects on another machine.", provider.name));
-        }
-        Ok(())
-    }
 }
 
 /// The longest a `task_wait` waits, in seconds, and how long it waits when it isn't told.
@@ -681,14 +661,6 @@ impl TaskState {
     pub(super) fn ended(self) -> bool {
         matches!(self, TaskState::Done | TaskState::Failed | TaskState::Stopped)
     }
-}
-
-/// The title of the last tool call among `items`.
-fn last_tool(items: &[Item]) -> Option<&String> {
-    items.iter().rev().find_map(|item| match &item.body {
-        ItemBody::ToolCall { title, .. } => Some(title),
-        _ => None,
-    })
 }
 
 /// The tasks a task tool's input names; `None` when it names none.

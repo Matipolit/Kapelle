@@ -12,7 +12,7 @@ pub const SECRET_LIFE: Duration = Duration::from_secs(10 * 60);
 
 /// What a pairing link says.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Link {
+pub struct PairingLink {
     pub host: Key,
     /// The one-time secret, in hex.
     pub secret: String,
@@ -24,7 +24,7 @@ pub struct Link {
     pub relay: Option<String>,
 }
 
-impl Link {
+impl PairingLink {
     pub fn to_url(&self) -> String {
         let mut url = format!("kapelle://pair?v=1&k={}&s={}&n={}", self.host, self.secret, encode(&self.name));
         if !self.direct.is_empty() {
@@ -36,10 +36,10 @@ impl Link {
         url
     }
 
-    pub fn parse(text: &str) -> Result<Link, String> {
+    pub fn parse(text: &str) -> Result<PairingLink, String> {
         let text = text.trim();
         let query = text.strip_prefix("kapelle://pair?").ok_or("a pairing link starts with kapelle://pair?")?;
-        let mut link = Link { host: Key([0; 32]), secret: String::new(), name: String::new(), direct: Vec::new(), relay: None };
+        let mut link = PairingLink { host: Key([0; 32]), secret: String::new(), name: String::new(), direct: Vec::new(), relay: None };
         let mut has_key = false;
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -72,14 +72,14 @@ impl Link {
 
 /// The pairing link of the host with `key`, named `name`, taking clients as `settings` say, for
 /// the secret `secret`: its addresses are this computer's, on the port it listens on.
-pub fn host_link(key: Key, name: &str, settings: &crate::config::RemoteAccessConfig, secret: &str) -> Link {
+pub fn host_link(key: Key, name: &str, settings: &crate::config::RemoteAccessConfig, secret: &str) -> PairingLink {
     let direct = match settings.listen.as_deref().map(str::trim).and_then(|listen| listen.rsplit_once(':')) {
         None => Vec::new(),
         // Every address: this computer's own.
         Some((host, port)) if matches!(host, "" | "0.0.0.0" | "[::]" | "::") => port.parse().map(local_addresses).unwrap_or_default(),
         Some((host, port)) => vec![format!("{host}:{port}")],
     };
-    Link { host: key, secret: secret.to_string(), name: name.to_string(), direct, relay: settings.relay.clone() }
+    PairingLink { host: key, secret: secret.to_string(), name: name.to_string(), direct, relay: settings.relay.clone() }
 }
 
 /// A pairing secret kept in a file (`kapelle --pair-device`), for a host with no window to show
@@ -110,14 +110,14 @@ pub fn take_secret_file(path: &std::path::Path, given: &str, now: i64) -> bool {
 
 /// A pairing secret in force.
 #[derive(Clone, Debug)]
-pub struct Secret {
+pub struct PairingSecret {
     pub hex: String,
     pub until: Instant,
 }
 
-impl Secret {
-    pub fn new(now: Instant) -> Secret {
-        Secret { hex: hex(&random_bytes(16)), until: now + SECRET_LIFE }
+impl PairingSecret {
+    pub fn new(now: Instant) -> PairingSecret {
+        PairingSecret { hex: hex(&random_bytes(16)), until: now + SECRET_LIFE }
     }
 
     /// Whether `given` is this secret, still in force at `now`. Compared in constant time.
@@ -194,7 +194,7 @@ pub fn local_addresses(port: u16) -> Vec<String> {
                 libc::AF_INET6 => {
                     let addr = &*(entry.ifa_addr as *const libc::sockaddr_in6);
                     let ip = std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr);
-                    // Link-local ones need an interface to be reached by.
+                    // PairingLink-local ones need an interface to be reached by.
                     if ip.segments()[0] & 0xffc0 != 0xfe80 {
                         v6.push(format!("[{ip}]:{port}"));
                     }
@@ -210,6 +210,35 @@ pub fn local_addresses(port: u16) -> Vec<String> {
     v4
 }
 
+/// This computer's name.
+pub fn host_name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is as long as said; gethostname writes a NUL-ended name into it.
+    let ok = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(0);
+    let name = if ok { String::from_utf8_lossy(&buffer[..end]).into_owned() } else { String::new() };
+    if name.is_empty() { "Kapelle".into() } else { name }
+}
+
+/// `text` as a QR code in a PNG: `data:image/png;base64,…`.
+pub fn qr_png(text: &str) -> String {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return String::new() };
+    let width = code.width();
+    let colors = code.to_colors();
+    let (scale, quiet) = (6u32, 4u32);
+    let side = (width as u32 + 2 * quiet) * scale;
+    let image = image::GrayImage::from_fn(side, side, |x, y| {
+        let (mx, my) = ((x / scale) as i64 - quiet as i64, (y / scale) as i64 - quiet as i64);
+        let dark = mx >= 0 && my >= 0 && (mx as usize) < width && (my as usize) < width && colors[my as usize * width + mx as usize] == qrcode::Color::Dark;
+        image::Luma([if dark { 0 } else { 255 }])
+    });
+    let mut png = Vec::new();
+    if image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+        return String::new();
+    }
+    format!("data:image/png;base64,{}", crate::files::base64(&png))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,7 +246,7 @@ mod tests {
 
     #[test]
     fn a_link_goes_to_text_and_back() {
-        let link = Link {
+        let link = PairingLink {
             host: Identity::generate().key(),
             secret: "00ff".into(),
             name: "Mat's laptop & co".into(),
@@ -226,18 +255,18 @@ mod tests {
         };
         let url = link.to_url();
         assert!(url.starts_with("kapelle://pair?v=1&k="));
-        assert_eq!(Link::parse(&url).unwrap(), link);
-        assert_eq!(Link::parse(&format!("  {url}\n")).unwrap(), link);
+        assert_eq!(PairingLink::parse(&url).unwrap(), link);
+        assert_eq!(PairingLink::parse(&format!("  {url}\n")).unwrap(), link);
     }
 
     #[test]
     fn a_link_without_a_way_in_is_refused() {
         let key = Identity::generate().key();
-        assert!(Link::parse(&format!("kapelle://pair?v=1&k={key}&s=00")).is_err());
-        assert!(Link::parse(&format!("kapelle://pair?v=1&k={key}&d=1.2.3.4:5")).is_err());
-        assert!(Link::parse(&format!("kapelle://pair?v=2&k={key}&s=00&d=1.2.3.4:5")).is_err());
-        assert!(Link::parse("https://example.org").is_err());
-        let named = Link::parse(&format!("kapelle://pair?v=1&k={key}&s=00&d=1.2.3.4:5")).unwrap();
+        assert!(PairingLink::parse(&format!("kapelle://pair?v=1&k={key}&s=00")).is_err());
+        assert!(PairingLink::parse(&format!("kapelle://pair?v=1&k={key}&d=1.2.3.4:5")).is_err());
+        assert!(PairingLink::parse(&format!("kapelle://pair?v=2&k={key}&s=00&d=1.2.3.4:5")).is_err());
+        assert!(PairingLink::parse("https://example.org").is_err());
+        let named = PairingLink::parse(&format!("kapelle://pair?v=1&k={key}&s=00&d=1.2.3.4:5")).unwrap();
         assert!(named.name.starts_with("Kapelle "));
     }
 
@@ -257,7 +286,7 @@ mod tests {
     #[test]
     fn a_secret_matches_while_in_force() {
         let now = Instant::now();
-        let secret = Secret::new(now);
+        let secret = PairingSecret::new(now);
         assert_eq!(secret.hex.len(), 32);
         assert!(secret.matches(&secret.hex.clone(), now));
         assert!(!secret.matches("00", now));

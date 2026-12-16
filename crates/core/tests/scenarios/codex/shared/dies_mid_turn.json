@@ -1,0 +1,26 @@
+{
+ "method": "turn/start",
+ "times": 99,
+ "result": {
+  "turn": {
+   "id": "$TURN",
+   "status": "inProgress",
+   "items": []
+  }
+ },
+ "then": [
+  {
+   "replay": "interrupt",
+   "until": {
+    "method": "item/agentMessage/delta"
+   }
+  },
+  {
+   "sleep_ms": 100
+  },
+  {
+   "exit": 3,
+   "stderr": "boom"
+  }
+ ]
+}

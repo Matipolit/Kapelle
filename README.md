@@ -384,6 +384,42 @@ Linux only for now.
 
 ## Developing
 
+### Where things are
+
+Kapelle is one actor, the **service**, that owns every thread and runs the
+agents; windows and phones are clients of it. They speak `Command`s and
+`Event`s (`crates/core/src/protocol.rs`, JSON), the same in-process, over
+remote access, and from the Android app.
+
+```
+crates/core/src/            everything that isn't Qt (kapelle-core)
+  protocol.rs, model.rs     what the service and its clients say, and the stored data
+  service/                  the actor: mod.rs has its loop, deadlines and command table;
+                            each file adds one concern (turns, queue, tasks, machines, …)
+  agent/                    the agents: the `Adapter` trait (mod.rs), what every agent is
+                            told (prompt.rs), one shared JSON-RPC process (rpc.rs) that
+                            codex/ and antigravity/ each speak as a `Dialect`, claude/
+  window/                   what a window shows, without a window: chat rows, sidebar
+                            rows, reader rows, what is kept in ui.json
+  machine/                  projects on another computer over ssh: the link, its CBOR
+                            wire, the service there (server/) and its tools (tools/)
+  access/                   reaching this Kapelle from a phone or another Kapelle:
+                            Noise, pairing, the relay, host and client
+  mcp/                      the `kapelle` MCP server the agents call
+  store.rs, config.rs       the database and the settings file
+crates/app/src/             the window and the command line (kapelle)
+  main.rs, windowless.rs    the flags; the modes that run without a window
+  ui/                       the Qt binding: session.rs (one line a property),
+                            backend.rs (one line a slot that sends a command),
+                            state.rs (what the window knows), models.rs, bridge.rs
+  qml/                      the window itself
+crates/relay/               kapelle-relay, the relay for remote access
+android/                    the Android client
+```
+
+"Machine" always means another computer reached over ssh; "remote access"
+is reaching this Kapelle from elsewhere.
+
 ```sh
 cargo test --workspace          # no test runs the real claude
 tools/qml-smoke.sh              # the window, the settings and the reader load without QML complaints
@@ -405,11 +441,11 @@ After Claude Code updates:
 ```sh
 tools/check-claude.sh                                                # its flags and model list; free
 KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live:: -- --ignored   # a real turn on Haiku; about a cent
-KAPELLE_LIVE=1 cargo test -p kapelle --test integration remote_live:: -- --ignored # a project on a "PC" (this computer); a few cents
+KAPELLE_LIVE=1 cargo test -p kapelle --test integration machine_live:: -- --ignored # a project on a "PC" (this computer); a few cents
 tools/probe_claude.py                                                # the behaviours behind the recorded fixtures; a few cents
 ```
 
-Against a real PC, `remote_live` takes `KAPELLE_LIVE_SSH=<ssh destination>`;
+Against a real PC, `machine_live` takes `KAPELLE_LIVE_SSH=<ssh destination>`;
 NOTES.md ("The tools against the real PC") has the development build and
 the ssh wrapper it uses there.
 

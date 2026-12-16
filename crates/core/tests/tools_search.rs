@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use kapelle_core::model::Id;
-use kapelle_core::remote::wire::{Block, ToolOutput};
-use kapelle_core::tools::{ReadRecords, ToolContext, run_file_tool};
+use kapelle_core::machine::output::{Block, ToolOutput};
+use kapelle_core::machine::tools::{ReadRecords, ToolContext, run_file_tool};
 use serde_json::{Value, json};
 
 struct Tree {

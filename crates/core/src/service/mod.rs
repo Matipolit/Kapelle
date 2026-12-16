@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
 use crate::agent::{Adapter, AgentError, AgentEvent};
+use crate::clock::Clock;
 use crate::config::{Config, Paths};
 use crate::model::{
     BackgroundTask, Id, ModelInfo, PROJECT_COLORS, Project, ProviderInfo, SlashCommand, Thread, Ts, next_project_color, thread_state,
@@ -29,47 +30,38 @@ use crate::files;
 use crate::mcp;
 use crate::profiles::Profile;
 use crate::protocol::{Command, Event, FileBody, ImageBody, NotifyKind, SettingsView, ThreadView};
-use crate::remote::link::LinkEvent;
-use crate::remote::wire::{CallId, Outcome};
-use crate::store::{Store, StoreResult};
+use crate::machine::link::LinkEvent;
+use crate::machine::wire::{CallId, Outcome};
+use crate::store::Store;
 use crate::t3;
-use crate::view::UNKNOWN_MACHINE_PROBLEM;
+use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 mod access;
-mod attached_files;
+mod dispatch;
 mod handover;
 mod import;
 mod lifetime;
+mod machine_attached;
+mod machine_files;
+mod machine_jobs;
+mod machine_sessions;
 mod machines;
 mod notify;
+mod projects;
 mod queue;
-mod remote_files;
-mod remote_jobs;
-mod remote_sessions;
+mod reader;
 mod secrets;
+mod settings;
 mod show_me;
 mod tasks;
 pub mod titles;
+mod tools_socket;
 mod turns;
 mod usage;
 
 pub use machines::{Dialer, ssh_dialer};
-pub use remote_jobs::agent_note;
-pub use access::host_name;
+pub use machine_jobs::agent_note;
 use turns::Live;
-
-/// What time it is, so that tests can say.
-pub trait Clock: Send + Sync {
-    fn now(&self) -> Ts;
-}
-
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Ts {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as Ts)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timings {
@@ -190,7 +182,7 @@ fn program_there(program: &str) -> bool {
     if program.contains('/') {
         std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     } else {
-        crate::remote::on_path(program)
+        crate::machine::on_path(program)
     }
 }
 
@@ -324,7 +316,7 @@ pub(crate) struct Service {
     /// The token each session's bridge shows, and the session's thread.
     mcp_tokens: HashMap<String, Id>,
     /// Jobs and tool calls of threads on other machines.
-    remote_jobs: remote_jobs::RemoteJobs,
+    machine_jobs: machine_jobs::MachineJobs,
     bridge_program: PathBuf,
     /// What runs waypipe, for Show me; whether it is installed is asked each time (`waypipe_here`).
     waypipe: String,
@@ -352,7 +344,7 @@ pub(crate) struct Service {
     /// learns of the end by itself first. Not kept over a restart.
     task_notes: HashMap<Id, Id>,
     /// The `kapelle` tool calls held until the user answers, by their approval's request.
-    held: HashMap<String, remote_sessions::Held>,
+    held: HashMap<String, machine_sessions::Held>,
     /// The rows of its running or waiting tasks each parent's strip was last sent with.
     task_strips: HashMap<Id, Vec<BackgroundTask>>,
     /// A task used a tool: its parent's strip may show another.
@@ -424,7 +416,7 @@ impl Service {
             dialer: config.dialer,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
-            remote_jobs: Default::default(),
+            machine_jobs: Default::default(),
             bridge_program: config.bridge_program,
             waypipe: config.waypipe,
             shown: Default::default(),
@@ -484,140 +476,6 @@ impl Service {
             }
         }
         self.shutdown(&mut internal).await;
-    }
-
-    fn command(&mut self, command: Command) {
-        match command {
-            Command::AddProject { path, profile, machine: Some(machine) } => self.add_project_on(path, profile, machine),
-            Command::AddProject { path, profile, machine: None } => self.add_project(path, profile),
-            Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
-                if self.projects.iter().any(|known| known.id == project && known.scratch) =>
-            {
-                self.emit(Event::Problem { message: "Scratch can't be renamed, recoloured or removed.".into() })
-            }
-            Command::RenameProject { project, title } => self.rename_project(project, title),
-            Command::SetProjectColor { project, color } => self.set_project_color(project, color),
-            Command::RemoveProject { project } => self.remove_project(project),
-            Command::MoveProject { project, profile } => self.move_project(project, profile),
-            Command::MoveThread { thread, profile } => self.move_thread(thread, profile),
-            Command::AddProfile { name } => self.add_profile(name),
-            Command::RenameProfile { profile, name } => self.rename_profile(profile, name),
-            Command::RemoveProfile { profile } => self.remove_profile(profile),
-            Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
-            // `command_from` handles them, knowing who sent them.
-            Command::OpenThread { .. } | Command::CloseThread => {}
-            Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
-                self.send(thread, project, text, images, files, model, permission_mode, profile)
-            }
-            Command::Stop { thread } => self.stop(thread),
-            Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
-            Command::AnswerApproval { thread, item, allow } => self.answer_approval(thread, item, allow),
-            Command::GiveSecret { thread, ask, value } => self.give_secret(thread, ask, value),
-            Command::RefuseSecret { thread, ask } => self.refuse_secret(thread, ask),
-            Command::SetThreadOptions { thread, model, permission_mode } => {
-                self.set_thread_options(thread, model, permission_mode);
-            }
-            Command::RenameThread { thread, title } => self.rename_thread(thread, title),
-            Command::RegenerateTitle { thread } => self.regenerate_title(thread),
-            Command::SetTitleModel { model } => self.set_title_model(model),
-            Command::Settle { thread } => self.settle(thread),
-            Command::Unsettle { thread } => self.unsettle(thread),
-            Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
-            Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
-            Command::DeleteThread { thread } => self.delete_thread(thread),
-            Command::RefreshProviders => self.describe_providers(),
-            Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
-            Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
-            Command::ListCommands { project } => self.list_commands(project),
-            Command::SetTextSize { size } => self.set_text_size(size),
-            Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
-            Command::ListT3Chats => self.list_t3_chats(),
-            Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
-            Command::ReconnectMachine { name } => self.reconnect_machine(name),
-            Command::AddMachine { name, ssh, data } => self.add_machine(name, ssh, data),
-            Command::EditMachine { name, new_name, ssh, data } => self.edit_machine(&name, new_name, ssh, data),
-            Command::RemoveMachine { name } => self.remove_machine(&name),
-            Command::AcceptMachine { name } => self.accept_machine(&name),
-            Command::TestMachine { name } => self.test_machine(name),
-            Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
-            Command::StopJob { thread, job } => self.stop_job(thread, job),
-            Command::ShowJob { thread, job } => self.show_job(thread, job),
-            Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
-            Command::SetRemoteAccess { enabled, listen, relay } => self.set_remote_access(enabled, listen, relay),
-            Command::SetRelayPassword { password } => self.set_relay_password(password.map(|password| password.expose().to_string())),
-            Command::PairDevice => self.pair_device(),
-            Command::CancelPairing => self.cancel_pairing(),
-            Command::RemoveDevice { key } => self.remove_device(&key),
-            Command::PairWithHost { link } => self.pair_with_host(link),
-            Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
-            // The loop itself handles it.
-            Command::Shutdown => {}
-        }
-    }
-
-    /// A command from the window or a remote client: which thread each has open is theirs.
-    fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
-        match command {
-            Command::OpenThread { thread } => self.open_thread(client, thread),
-            Command::CloseThread => self.close_thread_for(client),
-            // A client can't quit the host.
-            Command::Shutdown => {}
-            command => self.command(command),
-        }
-    }
-
-    fn internal(&mut self, event: Internal) {
-        match event {
-            Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
-            Internal::Described { provider, result } => self.described(provider, result),
-            Internal::Commands { project, result } => {
-                self.listing.remove(&project);
-                match result {
-                    Ok(commands) => self.commands_listed(project, commands),
-                    Err(err) => log::warn!("couldn't list the commands: {err}"),
-                }
-            }
-            Internal::Titled { thread, replace, result } => match result {
-                Ok(raw) => self.titled(thread, replace, raw),
-                Err(err) => log::warn!("no title was written: {err}"),
-            },
-            Internal::T3Listed { result } => self.t3_listed(result),
-            Internal::T3Read { id, result } => self.t3_read(id, result),
-            Internal::Link { link, event } => self.link_event(link, event),
-            Internal::Answered { call, outcome } => self.answered(call, outcome),
-            Internal::ShowMeEnded { key, ok } => self.show_me_ended(key, ok),
-            Internal::McpHello { token, reply } => {
-                let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
-            }
-            Internal::McpRoute { token, reply } => {
-                let _ = reply.send(self.tools_route(&token));
-            }
-            Internal::McpToken { thread, reply } => {
-                let _ = reply.send(self.mcp_token_for(thread));
-            }
-            Internal::McpAway { token, reply } => {
-                let _ = reply.send(self.machine_away(&token));
-            }
-            Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
-            Internal::McpLetGo => {
-                self.let_go_of_held();
-                self.let_go_of_secrets();
-            }
-            // A hook that went away (its time was up) leaves the notes in the queue.
-            Internal::McpNotes { token, reply } if !reply.is_closed() => {
-                if let Err(Some(_)) = reply.send(self.take_notes(&token)) {
-                    log::warn!("mcp: a hook went as its notes were taken; the agent wasn't told them");
-                }
-            }
-            Internal::McpNotes { .. } => {}
-            Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
-            Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
-            Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
-            Internal::Usage(file) => self.usage_read(file),
-            Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
-            Internal::Access(message) => self.access_message(message),
-            Internal::PairedWithHost(result) => self.paired_with_host(result),
-        }
     }
 
     /// The earliest moment something is due.
@@ -682,392 +540,6 @@ impl Service {
                 Ok(None) | Err(_) => break,
             }
         }
-    }
-
-    // ---- Projects
-
-    fn add_project(&mut self, path: PathBuf, profile: Option<Id>) {
-        if !path.is_dir() {
-            return self.emit(Event::Problem { message: format!("{} isn't a folder.", path.display()) });
-        }
-        self.keep_project(self.store.machine(), path, profile);
-    }
-
-    /// The project in the folder `path` on `machine`, made if it is new.
-    fn keep_project(&mut self, machine: Id, path: PathBuf, profile: Option<Id>) {
-        let now = self.clock.now();
-        let project = match self.projects.iter_mut().find(|project| project.machine == machine && project.path == path) {
-            // Added again where it isn't listed: it is wanted there.
-            Some(known) => {
-                known.last_used_at = now;
-                if profile.is_some() {
-                    known.profile = profile;
-                }
-                known.clone()
-            }
-            None => {
-                let title = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-                let color = Some(next_project_color(&self.projects));
-                let project = Project {
-                    id: Id::new(),
-                    machine,
-                    title,
-                    path,
-                    created_at: now,
-                    last_used_at: now,
-                    color,
-                    scratch: false,
-                    profile,
-                };
-                self.projects.push(project.clone());
-                project
-            }
-        };
-        let stored = self.store.put_project(&project);
-        self.check(stored);
-        self.sidebar_dirty = true;
-    }
-
-    fn rename_project(&mut self, id: Id, title: String) {
-        let title = title.trim();
-        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else { return };
-        if title.is_empty() {
-            return;
-        }
-        project.title = title.to_string();
-        let stored = self.store.put_project(project);
-        self.check(stored);
-        self.sidebar_dirty = true;
-    }
-
-    fn set_project_color(&mut self, id: Id, color: u8) {
-        let Some(project) = self.projects.iter_mut().find(|project| project.id == id) else { return };
-        if color >= PROJECT_COLORS || project.color == Some(color) {
-            return;
-        }
-        project.color = Some(color);
-        let stored = self.store.put_project(project);
-        self.check(stored);
-        self.sidebar_dirty = true;
-    }
-
-    fn move_project(&mut self, id: Id, profile: Id) {
-        if !self.config.profiles.iter().any(|known| known.id == profile) {
-            return;
-        }
-        let Some(project) = self.projects.iter_mut().find(|project| project.id == id && !project.scratch) else { return };
-        if project.profile == Some(profile) {
-            return;
-        }
-        project.profile = Some(profile);
-        let stored = self.store.put_project(project);
-        self.check(stored);
-        self.sidebar_dirty = true;
-    }
-
-    /// Only a scratch chat has a profile of its own.
-    fn move_thread(&mut self, id: Id, profile: Id) {
-        if !self.config.profiles.iter().any(|known| known.id == profile) {
-            return;
-        }
-        let Some(thread) = self.threads.get_mut(&id) else { return };
-        if thread.profile == Some(profile) || !self.projects.iter().any(|project| project.id == thread.project && project.scratch) {
-            return;
-        }
-        thread.profile = Some(profile);
-        let stored = self.store.put_thread(thread);
-        self.check(stored);
-        self.sidebar_dirty = true;
-    }
-
-    fn remove_project(&mut self, id: Id) {
-        let gone: Vec<Id> = self.threads.values().filter(|thread| thread.project == id).map(|thread| thread.id).collect();
-        for thread in &gone {
-            self.forget_thread(*thread);
-        }
-        if self.projects.iter().any(|project| project.id == id && project.is_remote(self.store.machine())) {
-            self.remove_stand_in(id);
-        }
-        self.projects.retain(|project| project.id != id);
-        self.commands.remove(&id);
-        let deleted = self.store.delete_project(id);
-        self.check(deleted);
-        self.sidebar_dirty = true;
-    }
-
-    /// Drops what is held in memory for a thread; its agent is closed.
-    fn forget_thread(&mut self, thread: Id) {
-        self.cancel_held(thread, "The thread was deleted.");
-        self.withdraw_secrets(thread, "The thread was deleted.");
-        self.forget_secret_files(thread);
-        if let Some(starting) = self.live.remove(&thread).and_then(|live| live.starting) {
-            starting.give_up();
-        }
-        self.forget_jobs_of(thread);
-        self.drop_mcp_token(thread);
-        self.threads.remove(&thread);
-        self.sink.forget(thread);
-    }
-
-    /// Reads a file for the reader: the one `target` means in a project.
-    /// Anew each time, as an agent may be changing it.
-    /// Where a thread works: its own folder if it has one, else its
-    /// project's. The scratch project's folder is known before it is made.
-    pub(super) fn folder(&self, project: Id, thread: Option<Id>) -> Option<PathBuf> {
-        if let Some(folder) = thread.and_then(|thread| self.threads.get(&thread)).and_then(|thread| thread.folder.clone()) {
-            return Some(folder);
-        }
-        match self.projects.iter().find(|known| known.id == project) {
-            Some(known) => Some(known.path.clone()),
-            None if project == self.store.scratch() => Some(self.paths.scratch_dir()),
-            None => None,
-        }
-    }
-
-    fn read_file(&mut self, request: Id, project: Id, thread: Option<Id>, target: &str) {
-        let Some(folder) = self.folder(project, thread) else {
-            return self.emit(Event::FileOpened {
-                request,
-                path: target.into(),
-                display: target.into(),
-                line: None,
-                markdown: false,
-                body: FileBody::Missing,
-            });
-        };
-        if self.on_unknown_machine(project) {
-            let found = files::resolve_target(&folder, Path::new("~"), target);
-            return self.file_opened(request, &folder, found.path, found.line, FileBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() });
-        }
-        if let Some(machine) = self.remote_machine_of(project) {
-            return self.read_remote_file(request, machine, folder, target);
-        }
-        let home = dirs::home_dir().unwrap_or_default();
-        let found = files::resolve_target(&folder, &home, target);
-        self.emit(Event::FileOpened {
-            request,
-            display: files::display_path(&folder, &found.path),
-            line: found.line,
-            markdown: files::is_markdown(&found.path),
-            body: files::read(&found.path),
-            path: found.path,
-        });
-    }
-
-    /// Reads an image an agent showed: `target` as its Markdown wrote it.
-    fn read_image(&mut self, project: Id, thread: Option<Id>, target: String) {
-        let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
-            (Some(_), _) if self.on_unknown_machine(project) => ImageBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() },
-            (Some(machine), Some(folder)) => return self.read_remote_image(project, thread, target, machine, folder),
-            (None, Some(folder)) => {
-                let home = dirs::home_dir().unwrap_or_default();
-                files::read_image(&files::resolve_image(&folder, &home, &target))
-            }
-            (_, None) => ImageBody::Missing,
-        };
-        self.emit(Event::ImageRead { project, thread, target, body });
-    }
-
-    /// The commands the agent takes in a project: known ones at once, else
-    /// asked for in the background.
-    fn list_commands(&mut self, project: Id) {
-        if let Some(commands) = self.commands.get(&project) {
-            return self.emit(Event::Commands { project, commands: commands.clone() });
-        }
-        // A project on another machine has those its sessions take, in its
-        // stand-in folder here: its own `.claude` there isn't loaded.
-        let (folder, made) = match self.remote_machine_of(project) {
-            Some(_) => (self.paths.stand_in(project), true),
-            None => match self.folder(project, None) {
-                Some(folder) => {
-                    let scratch = folder == self.paths.scratch_dir();
-                    (folder, scratch)
-                }
-                None => return,
-            },
-        };
-        if made && let Err(err) = std::fs::create_dir_all(&folder) {
-            return self.emit(Event::Problem { message: format!("Kapelle couldn't make {}: {err}", folder.display()) });
-        }
-        let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {
-            return;
-        };
-        if !self.listing.insert(project) {
-            return;
-        }
-        let (listing, internal) = (adapter.commands(folder), self.internal.clone());
-        tokio::spawn(async move {
-            let _ = internal.send(Internal::Commands { project, result: listing.await });
-        });
-    }
-
-    pub(crate) fn commands_listed(&mut self, project: Id, commands: Vec<SlashCommand>) {
-        if self.commands.get(&project) == Some(&commands) {
-            return;
-        }
-        self.commands.insert(project, commands.clone());
-        self.emit(Event::Commands { project, commands });
-    }
-
-    fn set_text_size(&mut self, size: Option<u32>) {
-        self.config.text_size = size.map(|size| size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
-        self.save_config();
-    }
-
-    fn set_usage_shown(&mut self, provider: &str, shown: bool) {
-        match provider {
-            "claude" => self.config.show_claude_usage = shown,
-            "codex" => self.config.show_codex_usage = shown,
-            "antigravity" => self.config.show_antigravity_usage = shown,
-            _ => return,
-        }
-        self.save_config();
-    }
-
-    /// Writes the config and tells the window.
-    fn save_config(&mut self) {
-        if let Err(err) = self.config.save(&self.paths.config_file) {
-            self.emit(Event::Problem { message: format!("Kapelle couldn't save its settings: {err}") });
-        }
-        self.emit_settings();
-    }
-
-    // ---- The `kapelle` tools: the task tools, and the tools of projects on other machines
-
-    /// Listens for the bridges the agents start for the `kapelle` tools (`mcp`). Without them no
-    /// session is given the server, which an agent might fail to start without (Codex is told it is
-    /// required): sessions of projects on other machines have no tools at all, and no thread can
-    /// hand a task to another agent; the rest works.
-    fn listen_for_tools(&mut self) {
-        let socket = self.paths.mcp_socket();
-        match mcp::listen(&socket) {
-            Ok((listener, file)) => {
-                self.tools_socket = Some(file);
-                tokio::spawn(mcp::serve(listener, self.internal.clone()));
-            }
-            Err(err) => {
-                log::error!("couldn't listen on {}: {err}", socket.display());
-                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools and no thread can hand off a task: {err}", socket.display()) });
-            }
-        }
-    }
-
-    /// The token the bridge of `thread`'s session shows, made the first time; it is dropped when
-    /// the session ends.
-    pub(crate) fn mcp_token_for(&mut self, thread: Id) -> String {
-        if let Some((token, _)) = self.mcp_tokens.iter().find(|(_, known)| **known == thread) {
-            return token.clone();
-        }
-        let token = mcp::new_token();
-        self.mcp_tokens.insert(token.clone(), thread);
-        token
-    }
-
-    /// `thread`'s session ended: its bridge's token is no longer good.
-    pub(super) fn drop_mcp_token(&mut self, thread: Id) {
-        self.mcp_tokens.retain(|_, known| *known != thread);
-    }
-
-    /// Where the tool calls of the session with `token` go: its thread's machine, in its
-    /// project's folder there.
-    fn tools_route(&mut self, token: &str) -> Result<mcp::Route, String> {
-        let thread = *self.mcp_tokens.get(token).ok_or("This session has ended in Kapelle.")?;
-        let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
-        let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
-        if !project.is_remote(self.store.machine()) {
-            return Err("This thread's project is on this computer, where its agent's own tools work; of the kapelle tools, only the task tools are for it.".into());
-        }
-        let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());
-        // It would wait for good.
-        if let Some(reason) = self.machine_refused(&self.machine_name(machine)) {
-            return Err(reason.to_owned());
-        }
-        Ok(mcp::Route { thread, link: self.link(machine)?, dir })
-    }
-
-    // ---- Profiles
-
-    fn add_profile(&mut self, name: String) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        self.config.profiles.push(Profile { id: Id::new(), name: name.to_string(), activity: None });
-        self.save_config();
-        self.sidebar_dirty = true;
-    }
-
-    fn rename_profile(&mut self, id: Id, name: String) {
-        let name = name.trim();
-        let Some(profile) = self.config.profiles.iter_mut().find(|profile| profile.id == id) else { return };
-        if name.is_empty() || profile.name == name {
-            return;
-        }
-        profile.name = name.to_string();
-        self.save_config();
-    }
-
-    /// What was in it is in the first profile after, by itself: a project
-    /// naming no profile there is.
-    fn remove_profile(&mut self, id: Id) {
-        let before = self.config.profiles.len();
-        self.config.profiles.retain(|profile| profile.id != id);
-        if self.config.profiles.len() == before {
-            return;
-        }
-        self.save_config();
-        self.sidebar_dirty = true;
-    }
-
-    fn set_profile_activity(&mut self, id: Id, activity: Option<String>) {
-        if !self.config.profiles.iter().any(|profile| profile.id == id) {
-            return;
-        }
-        let activity = activity.filter(|activity| !activity.is_empty());
-        for profile in &mut self.config.profiles {
-            if profile.id == id {
-                profile.activity = activity.clone();
-            } else if activity.is_some() && profile.activity == activity {
-                profile.activity = None;
-            }
-        }
-        self.save_config();
-    }
-
-    // ---- Providers
-
-    /// Asks every adapter, in the background, what it offers.
-    fn describe_providers(&self) {
-        for adapter in &self.adapters {
-            let (provider, describing, internal) = (adapter.provider(), adapter.describe(), self.internal.clone());
-            tokio::spawn(async move {
-                let _ = internal.send(Internal::Described { provider, result: describing.await });
-            });
-        }
-    }
-
-    fn described(&mut self, provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError>) {
-        let Some(info) = self.providers.iter_mut().find(|info| info.id == provider) else { return };
-        match result {
-            Ok((account, models)) => {
-                info.account = account;
-                info.models = models;
-                info.available = true;
-                info.problem.clear();
-            }
-            // What was last known of its models stays.
-            Err(err) => {
-                info.available = false;
-                info.problem = err.0;
-            }
-        }
-        let stored = self.store.set_providers(&self.providers);
-        self.check(stored);
-        self.emit(Event::Providers { providers: self.providers.clone() });
-    }
-
-    pub(crate) fn adapter(&self, provider: &str) -> Option<Arc<dyn Adapter>> {
-        self.adapters.iter().find(|adapter| adapter.provider() == provider).cloned()
     }
 
     // ---- What the window is told
@@ -1157,17 +629,5 @@ impl Service {
             || self.threads.values().any(|known| {
                 known.task.as_ref().is_some_and(|link| link.parent == thread) && self.live.get(&known.id).is_some_and(Live::in_turn)
             })
-    }
-
-    /// A database call's result; a failure is told and logged, and `None`.
-    fn check<T>(&self, result: StoreResult<T>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(err) => {
-                log::error!("{err}");
-                self.emit(Event::Problem { message: format!("Kapelle couldn't save: {err}") });
-                None
-            }
-        }
     }
 }

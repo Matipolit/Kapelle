@@ -59,7 +59,7 @@ pub(super) fn history(items: &[Item], speaker: &dyn Fn(Ts) -> String, budget: us
     };
     for item in items[..before].iter().filter(|item| item.parent.is_none()) {
         match &item.body {
-            ItemBody::UserMessage { text } => block(&mut blocks, &mut lines, Some(format!("User: {}", crate::attached::for_history(text)))),
+            ItemBody::UserMessage { text } => block(&mut blocks, &mut lines, Some(format!("User: {}", crate::attachments::attached::for_history(text)))),
             ItemBody::AssistantMessage { text, .. } => block(&mut blocks, &mut lines, Some(format!("{}: {text}", speaker(item.created_at)))),
             ItemBody::ToolCall { tool, title, status, .. } => {
                 let failed = if *status == ToolStatus::Failed { " (failed)" } else { "" };

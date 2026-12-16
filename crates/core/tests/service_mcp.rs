@@ -2,7 +2,7 @@
 //! then speaks JSON-RPC a line at a time; `tools/call` is run on the thread's machine.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::io::{BufRead, ErrorKind, Write};
 use std::time::{Duration, Instant};
@@ -12,8 +12,8 @@ use common::{Harness, send};
 use kapelle_core::model::{Id, Project};
 use kapelle_core::protocol::Event;
 use kapelle_core::protocol::Command;
-use kapelle_core::remote::server::store::JobStore;
-use remote_common::{MACHINE, Pc, Swap};
+use kapelle_core::machine::server::store::JobStore;
+use machine_common::{MACHINE, Pc, Swap};
 use serde_json::{Value, json};
 
 /// A service whose agent keeps its first turn running, so the thread's session lives as long as

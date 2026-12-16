@@ -2,19 +2,11 @@
 //! begin, how full the context is, what runs in the background, the
 //! commands on offer, images, project colours and the text size.
 
-use crate::common;
+use crate::common::{self, items};
 
 use common::*;
 use kapelle_core::model::{Id, ItemBody, PROJECT_COLORS, ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, Event, ImageBody};
-
-fn items(h: &Harness, thread: Id) -> Vec<kapelle_core::model::Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { .. })) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
-}
 
 #[test]
 fn a_turn_the_agent_begins_itself_is_marked_and_its_tasks_are_told() {

@@ -1,0 +1,22 @@
+{
+ "method": "turn/interrupt",
+ "times": 99,
+ "cancels": true,
+ "result": {},
+ "then": [
+  {
+   "send": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "status": "interrupted",
+      "error": null,
+      "items": []
+     }
+    }
+   }
+  }
+ ]
+}

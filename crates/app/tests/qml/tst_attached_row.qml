@@ -16,7 +16,6 @@ Item {
         row_id: "i:f"
         item: "i"
         kind: "attached"
-        depth: 1
         text: ""
         lang: ""
         title: ""

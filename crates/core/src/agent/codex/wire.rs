@@ -6,11 +6,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::server::RpcError;
-use crate::agent::claude::KAPELLE_PROMPT;
-use crate::agent::claude::wire::cut;
-use crate::agent::remote::{self, Change};
-use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TextRequest, TurnOutcome, is_task_tool};
+use crate::agent::rpc::RpcError;
+use crate::agent::{cut, prompt};
+use crate::agent::machine::{self, Change};
+use crate::agent::{AgentError, AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, SessionSpec, TextRequest, TurnOutcome, is_task_tool};
 use crate::mcp::is_pc_tool;
 use crate::usage::Limit;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
@@ -60,22 +59,12 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
     if spec.remote.is_some() {
         config["features"] = json!({ "shell_tool": false, "view_image": false });
     }
-    // The remote prompt says where it works; the usage file is on this computer, not there.
-    let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
-    match (&spec.remote, &spec.usage) {
-        (Some(remote), _) => prompt.push(remote.prompt.clone()),
-        (None, Some(usage)) => prompt.push(crate::agent::usage_line(&usage.file, false)),
-        (None, None) => {}
-    }
-    if spec.tasks {
-        prompt.push(TASKS_PROMPT.into());
-    }
     let mut params = json!({
         "cwd": spec.cwd,
         "model": spec.model,
         "approvalPolicy": approval,
         "sandbox": sandbox,
-        "developerInstructions": prompt.join("\n\n"),
+        "developerInstructions": prompt::appended(spec, false),
         "config": config,
     });
     if let Some(thread) = &spec.resume {
@@ -836,7 +825,7 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
                 }
                 (Some("kapelle"), Some(tool)) if is_task_tool(tool) => (ToolKind::Other, tool.to_string(), None),
                 (Some("kapelle"), Some(tool)) if is_pc_tool(tool) => {
-                    let (kind, title) = remote::finished_row(tool, arguments, &output);
+                    let (kind, title) = machine::finished_row(tool, arguments, &output);
                     (kind, title, Change::of(tool, arguments))
                 }
                 _ => (ToolKind::Other, title, None),
@@ -934,10 +923,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::agent::claude::KAPELLE_PROMPT;
-    use crate::agent::codex::server::RpcError;
-    use crate::agent::{AgentEvent, Answer, Bridge, SessionSpec, TASKS_PROMPT, TurnOutcome};
-    use crate::model::{ApprovalState, Id, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
+    use crate::agent::prompt::KAPELLE_PROMPT;
+    use crate::agent::rpc::RpcError;
+    use crate::agent::prompt::TASKS_PROMPT;
+    use crate::agent::{AgentEvent, Answer, Bridge, SessionSpec, TurnOutcome};
+    use crate::model::{ApprovalState, ItemBody, PastedImage, PermissionMode, ToolKind, ToolStatus};
 
 
 
@@ -970,20 +960,8 @@ mod tests {
     }
 
     fn spec(resume: Option<&str>, fork: bool, effort: Option<&str>) -> SessionSpec {
-        SessionSpec {
-            cwd: "/w".into(),
-            model: "gpt-6.2-sol".into(),
-            options: effort.map(|effort| BTreeMap::from([("effort".to_string(), effort.to_string())])).unwrap_or_default(),
-            permission_mode: PermissionMode::FullAccess,
-            resume: resume.map(String::from),
-            fork,
-            new_session: Id::new(),
-            remote: None,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        let options = effort.map(|effort| BTreeMap::from([("effort".to_string(), effort.to_string())])).unwrap_or_default();
+        SessionSpec { options, resume: resume.map(String::from), fork, ..SessionSpec::new(std::path::Path::new("/w"), "gpt-6.2-sol") }
     }
 
     #[test]
@@ -991,8 +969,8 @@ mod tests {
         let file = std::path::PathBuf::from("/run/user/1000/claude-usage/usage.json");
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: file.clone() };
         let params = thread_params(&SessionSpec { usage: Some(usage), ..spec(None, false, None) });
-        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::usage_line(&file, false)));
-        assert!(!crate::agent::usage_line(&file, false).contains("tells you"));
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}", crate::agent::prompt::usage_line(&file, false)));
+        assert!(!crate::agent::prompt::usage_line(&file, false).contains("tells you"));
     }
 
     #[test]
@@ -1065,7 +1043,7 @@ mod tests {
         let file = std::path::PathBuf::from("/run/usage.json");
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: file.clone() };
         let params = thread_params(&SessionSpec { usage: Some(usage), ..with(None, false) });
-        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}\n\n{TASKS_PROMPT}", crate::agent::usage_line(&file, false)));
+        assert_eq!(params["developerInstructions"].as_str().unwrap(), format!("{KAPELLE_PROMPT}\n\n{}\n\n{TASKS_PROMPT}", crate::agent::prompt::usage_line(&file, false)));
         // A session with the server but not the task tools isn't told of them.
         let params = thread_params(&SessionSpec { tasks: false, ..with(None, false) });
         assert_eq!(params["developerInstructions"], KAPELLE_PROMPT);
@@ -1074,7 +1052,7 @@ mod tests {
     #[test]
     fn thread_params_for_a_project_on_another_machine() {
         let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
-        let remote = crate::agent::RemoteSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
+        let remote = crate::agent::MachineSession { tools: "WebSearch".into(), prompt: "You are working on the machine `PC`.".into(), hook: String::new() };
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
         let pc = SessionSpec { cwd: "/stand-in".into(), remote: Some(remote), bridge: Some(bridge), usage: Some(usage), tasks: true, ..spec(None, false, None) };
         let params = thread_params(&pc);
@@ -1342,9 +1320,9 @@ mod tests {
     #[test]
     fn missing_is_recognised() {
         let error = &fixture("missing")[0]["error"];
-        let error = RpcError { code: error["code"].as_i64().unwrap(), message: error["message"].as_str().unwrap().into(), data: Value::Null };
+        let error = RpcError { code: error["code"].as_i64().unwrap(), message: error["message"].as_str().unwrap().into() };
         assert!(is_missing(&error));
-        let other = RpcError { code: -32600, message: "invalid session id: invalid character".into(), data: Value::Null };
+        let other = RpcError { code: -32600, message: "invalid session id: invalid character".into() };
         assert!(!is_missing(&other));
     }
 

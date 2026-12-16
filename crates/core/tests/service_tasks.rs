@@ -1,17 +1,17 @@
 //! Tasks: one thread's agent hands work to another through the `kapelle` MCP server's task tools.
 
-use crate::common;
-use crate::remote_common;
+use crate::common::{self, items};
+use crate::machine_common;
 
 use std::time::Duration;
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
 use common::{Harness, argvs, closed_sessions, codex_requests, eventually, has_pair, send, session_argvs, stdin_lines, user_texts};
-use kapelle_core::agent::TASKS_PROMPT;
+use kapelle_core::agent::prompt::TASKS_PROMPT;
 use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, QueuedMessage, TaskEnd, Thread, ThreadState, TitleSource, ToolKind};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::store::Store;
-use remote_common::{MACHINE, Pc};
+use machine_common::{MACHINE, Pc};
 use serde_json::{Value, json};
 
 #[test]
@@ -141,7 +141,7 @@ fn a_bare_named_tool_is_asked_about() {
     let thread = send_asking(&h, h.project(), "Who is there?");
     h.wait_thread(thread, |view| view.needs_user);
     assert_eq!(answers(&h), []);
-    let asked = items_of(&h, thread).into_iter().filter(|item| matches!(&item.body, ItemBody::Approval { tool, .. } if tool == "agents")).count();
+    let asked = items(&h, thread).into_iter().filter(|item| matches!(&item.body, ItemBody::Approval { tool, .. } if tool == "agents")).count();
     assert_eq!(asked, 1);
 }
 
@@ -440,13 +440,6 @@ fn told_by_notes(h: &Harness, parent: Id, tasks: &[Id]) -> Client {
     connect(h, parent)
 }
 
-/// The items of `thread`, as opening it shows them.
-fn items_of(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) else { unreachable!() };
-    items
-}
-
 #[test]
 fn task_status_reports_the_result() {
     let h = Harness::with_codex("turn", "service");
@@ -464,7 +457,7 @@ fn task_status_reports_the_result() {
     let said = format!("Task {claude} \"Count files\" (Claude · default): done\nResult:\none");
     assert_eq!(text, said);
     // Codex's used tools: the line names the last; its result is its last message.
-    let items = items_of(&h, codex);
+    let items = items(&h, codex);
     let tool = items.iter().rev().find_map(|item| match &item.body {
         ItemBody::ToolCall { title, .. } => Some(title.clone()),
         _ => None,
@@ -519,7 +512,7 @@ fn task_cancel_stops_a_running_task() {
     let mut client = told_by_notes(&h, parent, &[task]);
     let text = text_of(&client.call(4, "task_status", json!({ "tasks": [task.to_string()] })));
     assert!(text.starts_with(&format!("Task {task} \"Count files\" (Codex · gpt-6.2-sol): stopped\n")), "{text}");
-    assert_eq!(items_of(&h, task).last().map(|item| &item.body), Some(&ItemBody::notice("Stopped.")));
+    assert_eq!(items(&h, task).last().map(|item| &item.body), Some(&ItemBody::notice("Stopped.")));
     // Once more: it has ended already, and stays as it is.
     let text = text_of(&client.call(5, "task_cancel", json!({ "tasks": [task.to_string()] })));
     assert_eq!(text, format!("Task {task} \"Count files\": had already ended (stopped)."));
@@ -627,7 +620,7 @@ fn task_wait_tells_once_that_a_task_needs_the_user() {
     assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
     assert_eq!(text, format!("Waited 1 s; still running: 1.\n{needs}"));
     // The user answers; the task ends, and a wait gives its result.
-    let item = items_of(&h, task).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the task's approval");
+    let item = items(&h, task).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the task's approval");
     h.send(Command::AnswerApproval { thread: task, item: item.id, allow: true });
     let text = text_of(&client.call(5, "task_wait", json!({ "tasks": [task.to_string()], "timeout_seconds": 60 })));
     assert!(text.starts_with(&format!("Task {task} \"Probe\" (Claude · default): done")), "{text}");
@@ -961,7 +954,7 @@ fn a_parent_needs_the_user_while_its_task_does() {
     let parent = thread_in(&h, h.project());
     let asked = h.wait_thread(parent, |view| view.needs_user);
     assert!(asked.needs_user);
-    let item = items_of(&h, parent).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the parent's approval");
+    let item = items(&h, parent).into_iter().find(|item| matches!(item.body, ItemBody::Approval { .. })).expect("the parent's approval");
     h.send(Command::AnswerApproval { thread: parent, item: item.id, allow: true });
     h.wait_thread(parent, |view| !view.needs_user && view.state == ThreadState::Active);
     let mut client = connect(&h, parent);

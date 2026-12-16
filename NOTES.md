@@ -93,7 +93,7 @@ went wrong on the way and what to watch for.
   attached `QQC2.ScrollBar`; `crates/app/tests/qml/tst_wheel_scroller.qml`
   turns a synthetic wheel at several speeds.
 - **The chat is laid out from the bottom up, newest row first**
-  (`verticalLayoutDirection: BottomToTop`; `newest_first` in `ui.rs` turns
+  (`verticalLayoutDirection: BottomToTop`; `newest_first` in `ui/models.rs` turns
   the view's row changes round). In reading order it had to jump to its
   end when a thread opened, and with rows of unknown heights the list made
   a delegate for every row on the way; `reuseItems` then kept them all.
@@ -599,7 +599,7 @@ as the result is in. About six cents a run.
   tool_result in the stream was identical to the one in the API request. The
   edit and write groups were also run in `acceptEdits`: identical. Two runs
   of each group gave the same text once ids and paths were replaced.
-- **Definitions.** Read, Edit, Write and Bash in `crates/core/src/tools/schemas.json`
+- **Definitions.** Read, Edit, Write and Bash in `crates/core/src/machine/tools/schemas.json`
   are the ones the probe's stream-json session sent, with these changes:
   "from the local filesystem" and the like became "on the project's machine
   (the PC). Every path is on that machine, not on this computer."; Read loses
@@ -807,7 +807,7 @@ stream-json, in an empty folder.
 
 ### The tools against the real PC
 
-`crates/app/tests/remote_live.rs` runs the real `claude` on Haiku with a
+`crates/app/tests/machine_live.rs` runs the real `claude` on Haiku with a
 project on a PC: one turn reads `notes.txt`, edits its second line and runs
 `wc -l`; a second starts `sleep 3; echo bg-done` in the background, and
 the job's note starts a third turn. A second test measures a tool call
@@ -850,7 +850,7 @@ exec ssh "$@"
 
 ```sh
 KAPELLE_LIVE=1 KAPELLE_LIVE_SSH=rtx KAPELLE_LIVE_SSH_COMMAND=/tmp/kapelle-dev-ssh/ssh \
-    cargo test -p kapelle --test integration remote_live:: -- --ignored --nocapture
+    cargo test -p kapelle --test integration machine_live:: -- --ignored --nocapture
 ```
 
 The test uses the PC's data `dev` and the wrapper only from its own
@@ -978,7 +978,7 @@ decided on the way, and what was left.
   their folders.
 - **Disconnected is said only while Kapelle keeps a link** to the machine
   (`MachineView.linked`), and not during a first dial:
-  `view::machine_away` is "refused, or linked, not connected and with a
+  `protocol::machine_away` is "refused, or linked, not connected and with a
   reason". Every failed try and every loss sets a reason and connecting
   clears it, so "linked, not connected, no reason" is a first try, which
   the Machines page calls `Connecting…`. The sidebar, the thread's header
@@ -1109,7 +1109,7 @@ From the reviews of plan 3, small and not fixed there:
   - `close_unused_links` trusts the stamp; `follow_links` scans every link
     at every turn of the loop.
   - `Connecting…` relies on a failure's reason never being `""`.
-  - The rule "projects on a machine" is written twice (ui.rs and
+  - The rule "projects on a machine" is written twice (ui/machines.rs and
     machines.rs).
 - **Tests:**
   - Not tested: reads pending when a refusal comes or the machine is
@@ -1119,11 +1119,11 @@ From the reviews of plan 3, small and not fixed there:
     reaching AddProject; the smoke run's folders arriving; the PC's accept
     pause (by ruling); that Use this computer shows only on a machine
     refused for another computer (the page needs `Backend`, so it has no
-    QML test: the field is tested in `ui.rs`, the page in the smoke run).
+    QML test: the field is tested in `ui/tests.rs`, the page in the smoke run).
   - `restart_with_the_pc_away` relies on a margin in the backoff's timing;
     `--check-machine`'s test guesses where waypipe is (use `on_path`).
   - The MCP test client is copied three times (`service_machines`,
-    `service_mcp`, `service_remote_jobs`): move it to `tests/common`.
+    `service_mcp`, `service_machine_jobs`): move it to `tests/common`.
     `FakePc::failing`'s `dials` is unused. The seed's note lacks the job id
     real notes carry.
 
@@ -1263,7 +1263,7 @@ in `service_tasks.rs` that only lists a model and opens sessions. Neither
 fake has a model's habits: whether a real Codex, in code mode especially,
 keeps a shell of its own on this computer, or a real agy reaches for a
 tool the hook denies and gives up, only the live runs show
-(`crates/app/tests/remote_live.rs`). They were run on 2026-12-04 and
+(`crates/app/tests/machine_live.rs`). They were run on 2026-12-04 and
 passed: in `a_real_codex_turn_on_a_pc_project` (gpt-6-luna, low) and
 `a_real_agy_turn_on_a_pc_project` (Gemini 4 Neon, low) each agent read
 and edited the file and ran `wc -l` and `pwd` through the `kapelle`
@@ -1311,7 +1311,7 @@ can show is what each agent reports of its subagents:
   below the prompt. While it runs, the wire lists it in the strip
   (`AgentEvent::Tasks`, keyed by its call), as Claude's and Codex's are.
 
-The row looks the same for every kind (`view::SubagentState` in its
+The row looks the same for every kind (`window::chat::SubagentState` in its
 `data`): its state, `running`, `needs the user`, `done`, `failed` or
 `stopped`, its agent (and model or type when known), and the tool it used
 last. An agent's own subagent's state comes from its call and its
@@ -1349,7 +1349,7 @@ What was seen live and what wasn't:
   `journalctl --user -u 'kapelle-remote-*'` and
   `systemctl --user stop 'kapelle-remote-dev-*'` match it as before.
 - **A project on a machine not in the settings** (taken out by hand, or
-  there without its id) is on `view::UNKNOWN_MACHINE`: red in the
+  there without its id) is on `protocol::UNKNOWN_MACHINE`: red in the
   sidebar, a bar with no Reconnect, and the reader answers
   `UNKNOWN_MACHINE_PROBLEM` without reading here. The window couldn't tell
   before: it learnt this computer's id from Scratch's project, which isn't
@@ -1563,7 +1563,7 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 - **Projects on another machine:** `hand_over` first sends each file with
   `Request::PutFile` (12; answered `Reply::FilePath`, 13), waits for every
   answer (or `ask_wait`), then hands the message over naming the PC's
-  paths (`service/attached_files.rs`, `Live::placing`). The PC writes
+  paths (`service/machine_attached.rs`, `Live::placing`). The PC writes
   `attached/<thread>/<name>` in its own data folder, replacing a file so
   named, so sending again (a lost conversation's resend) does no harm. A
   PC too old answers that it doesn't know the request: the agent is told

@@ -1,0 +1,5 @@
+{"on": [
+  {"method": "initialize", "times": 99, "result": {"protocolVersion": 1, "agentCapabilities": {}}},
+  {"method": "session/new", "times": 99, "result": {"sessionId": "$THREAD"}, "then": [{"sleep_ms": 100}, {"orphan_s": 3}, {"exit": 3, "stderr": "boom"}]},
+  {"method": "session/close", "times": 99, "result": {}}
+]}

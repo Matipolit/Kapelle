@@ -1,0 +1,7 @@
+{
+ "method": "thread/unsubscribe",
+ "times": 99,
+ "result": {
+  "status": "unsubscribed"
+ }
+}

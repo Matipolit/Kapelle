@@ -14,6 +14,14 @@ use serde::de::DeserializeOwned;
 
 use crate::model::{Id, Item, ItemBody, Project, ProviderInfo, QueuedMessage, Thread};
 
+/// Adds a thread, or replaces the one with its id; its items stay.
+const PUT_THREAD: &str = "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)
+     ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body";
+
+/// Puts an item at the end of its thread.
+const APPEND_ITEM: &str = "INSERT INTO items (id, thread, position, body)
+     VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE thread = ?2), ?3)";
+
 /// What `PRAGMA user_version` says of a database this code wrote.
 const SCHEMA_VERSION: i64 = 1;
 
@@ -137,17 +145,15 @@ impl Store {
     pub fn put_project(&self, project: &Project) -> StoreResult<()> {
         // Not INSERT OR REPLACE: replacing deletes the old row first, and
         // what hangs on it would go with it.
-        self.db.execute(
+        self.exec(
             "INSERT INTO projects (id, body) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET body = excluded.body",
             params![project.id.to_string(), json(project)?],
-        )?;
-        Ok(())
+        )
     }
 
     /// Its threads, their items and queued messages go too.
     pub fn delete_project(&self, id: Id) -> StoreResult<()> {
-        self.db.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])?;
-        Ok(())
+        self.exec("DELETE FROM projects WHERE id = ?1", [id.to_string()])
     }
 
     pub fn threads(&self) -> StoreResult<Vec<Thread>> {
@@ -156,36 +162,22 @@ impl Store {
 
     /// Adds the thread, or replaces the one with its id; its items stay.
     pub fn put_thread(&self, thread: &Thread) -> StoreResult<()> {
-        self.db.execute(
-            "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body",
-            params![thread.id.to_string(), thread.project.to_string(), json(thread)?],
-        )?;
-        Ok(())
+        self.exec(PUT_THREAD, params![thread.id.to_string(), thread.project.to_string(), json(thread)?])
     }
 
     /// The thread and its items, in order, all or none.
     pub fn import_thread(&self, thread: &Thread, items: &[Item]) -> StoreResult<()> {
         let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body",
-            params![thread.id.to_string(), thread.project.to_string(), json(thread)?],
-        )?;
+        tx.execute(PUT_THREAD, params![thread.id.to_string(), thread.project.to_string(), json(thread)?])?;
         for item in items {
-            tx.execute(
-                "INSERT INTO items (id, thread, position, body)
-                 VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE thread = ?2), ?3)",
-                params![item.id.to_string(), item.thread.to_string(), json(item)?],
-            )?;
+            tx.execute(APPEND_ITEM, params![item.id.to_string(), item.thread.to_string(), json(item)?])?;
         }
         tx.commit()?;
         Ok(())
     }
 
     pub fn delete_thread(&self, id: Id) -> StoreResult<()> {
-        self.db.execute("DELETE FROM threads WHERE id = ?1", [id.to_string()])?;
-        Ok(())
+        self.exec("DELETE FROM threads WHERE id = ?1", [id.to_string()])
     }
 
     /// In the order they were appended.
@@ -214,6 +206,42 @@ impl Store {
         }))
     }
 
+    /// The title of the last tool call in the thread, however far back.
+    pub fn last_tool(&self, thread: Id) -> StoreResult<Option<String>> {
+        Ok(self.last_of(thread, "toolCall", false)?.and_then(|item| match item.body {
+            ItemBody::ToolCall { title, .. } => Some(title),
+            _ => None,
+        }))
+    }
+
+    /// The text of the agent's last message in the thread, however far back: not a subagent's.
+    pub fn last_said(&self, thread: Id) -> StoreResult<Option<String>> {
+        Ok(self.last_of(thread, "assistantMessage", true)?.and_then(|item| match item.body {
+            ItemBody::AssistantMessage { text, .. } => Some(text),
+            _ => None,
+        }))
+    }
+
+    /// The message of the last error in the thread, however far back.
+    pub fn last_failure(&self, thread: Id) -> StoreResult<Option<String>> {
+        Ok(self.last_of(thread, "error", false)?.and_then(|item| match item.body {
+            ItemBody::Error { message } => Some(message),
+            _ => None,
+        }))
+    }
+
+    /// The thread's last item whose body is of `kind`, as the body's JSON names it; `top_level`:
+    /// among those of no subagent. That one row is read, not the thread.
+    fn last_of(&self, thread: Id, kind: &str, top_level: bool) -> StoreResult<Option<Item>> {
+        let sql = if top_level {
+            "SELECT body FROM items WHERE thread = ?1 AND json_extract(body, '$.body.kind') = ?2 AND json_extract(body, '$.parent') IS NULL
+             ORDER BY position DESC LIMIT 1"
+        } else {
+            "SELECT body FROM items WHERE thread = ?1 AND json_extract(body, '$.body.kind') = ?2 ORDER BY position DESC LIMIT 1"
+        };
+        Ok(self.bodies(sql, params![thread.to_string(), kind])?.pop())
+    }
+
     /// The last items of a thread, newest first: as far back as anything looks for the last of a kind.
     fn latest(&self, thread: Id) -> StoreResult<Vec<Item>> {
         self.bodies("SELECT body FROM items WHERE thread = ?1 ORDER BY position DESC LIMIT 200", [thread.to_string()])
@@ -221,23 +249,16 @@ impl Store {
 
     /// Puts the item at the end of its thread.
     pub fn append_item(&self, item: &Item) -> StoreResult<()> {
-        self.db.execute(
-            "INSERT INTO items (id, thread, position, body)
-             VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE thread = ?2), ?3)",
-            params![item.id.to_string(), item.thread.to_string(), json(item)?],
-        )?;
-        Ok(())
+        self.exec(APPEND_ITEM, params![item.id.to_string(), item.thread.to_string(), json(item)?])
     }
 
     /// Replaces the item with this id; it keeps its place.
     pub fn update_item(&self, item: &Item) -> StoreResult<()> {
-        self.db.execute("UPDATE items SET body = ?2 WHERE id = ?1", params![item.id.to_string(), json(item)?])?;
-        Ok(())
+        self.exec("UPDATE items SET body = ?2 WHERE id = ?1", params![item.id.to_string(), json(item)?])
     }
 
     pub fn delete_item(&self, id: Id) -> StoreResult<()> {
-        self.db.execute("DELETE FROM items WHERE id = ?1", [id.to_string()])?;
-        Ok(())
+        self.exec("DELETE FROM items WHERE id = ?1", [id.to_string()])
     }
 
     /// Oldest first.
@@ -246,23 +267,20 @@ impl Store {
     }
 
     pub fn put_queued(&self, message: &QueuedMessage) -> StoreResult<()> {
-        self.db.execute(
+        self.exec(
             "INSERT INTO queued (id, thread, created_at, body) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET body = excluded.body",
             params![message.id.to_string(), message.thread.to_string(), message.created_at, json(message)?],
-        )?;
-        Ok(())
+        )
     }
 
     pub fn delete_queued(&self, id: Id) -> StoreResult<()> {
-        self.db.execute("DELETE FROM queued WHERE id = ?1", [id.to_string()])?;
-        Ok(())
+        self.exec("DELETE FROM queued WHERE id = ?1", [id.to_string()])
     }
 
     /// Every queued message of every thread waits for the user from now on.
     pub fn hold_all_queued(&self) -> StoreResult<()> {
-        self.db.execute("UPDATE queued SET body = json_set(body, '$.held', json('true'))", [])?;
-        Ok(())
+        self.exec("UPDATE queued SET body = json_set(body, '$.held', json('true'))", [])
     }
 
     /// The providers and their models as last seen.
@@ -275,10 +293,12 @@ impl Store {
     }
 
     pub fn set_providers(&self, providers: &[ProviderInfo]) -> StoreResult<()> {
-        self.db.execute(
-            "INSERT INTO providers (id, body) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET body = excluded.body",
-            [json(&providers)?],
-        )?;
+        self.exec("INSERT INTO providers (id, body) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET body = excluded.body", [json(&providers)?])
+    }
+
+    /// Runs one statement that answers nothing.
+    fn exec<P: rusqlite::Params>(&self, sql: &str, params: P) -> StoreResult<()> {
+        self.db.execute(sql, params)?;
         Ok(())
     }
 
@@ -302,7 +322,7 @@ fn json<T: Serialize + ?Sized>(value: &T) -> StoreResult<String> {
 mod tests {
     use super::*;
     use crate::model::tests::thread_at;
-    use crate::model::{ItemBody, ModelInfo, PcCall, PcJob, PermissionMode, Ts};
+    use crate::model::{ItemBody, ModelInfo, PcCall, PcJob, PermissionMode, ToolKind, ToolStatus, Ts};
 
     fn project(at: Ts) -> Project {
         Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: at, last_used_at: at, color: None, scratch: false, profile: None }
@@ -438,6 +458,35 @@ mod tests {
         let d = item(thread.id, "d");
         store.append_item(&d).unwrap();
         assert_eq!(store.items(thread.id).unwrap().last(), Some(&d));
+    }
+
+    #[test]
+    fn the_last_of_a_kind_is_found_however_far_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, thread) = seeded(&dir.path().join("k.sqlite"));
+        assert_eq!((store.last_tool(thread.id).unwrap(), store.last_said(thread.id).unwrap(), store.last_failure(thread.id).unwrap()), (None, None, None));
+        let with = |body: ItemBody, parent: Option<Id>| Item { body, parent, ..item(thread.id, "") };
+        let said = |text: &str, parent| with(ItemBody::AssistantMessage { text: text.into(), streaming: false }, parent);
+        let tool = |title: &str| {
+            with(ItemBody::ToolCall { tool: ToolKind::Command, title: title.into(), input: String::new(), output: String::new(), status: ToolStatus::Done, added: None, removed: None }, None)
+        };
+        let agent = Id::new();
+        let mut items = vec![with(ItemBody::Error { message: "first".into() }, None), said("mine", None), with(ItemBody::Error { message: "why".into() }, Some(agent)), tool("ls")];
+        // Further back than `latest` looks.
+        items.extend((0..250).map(|n| said(&format!("inner {n}"), Some(agent))));
+        for item in &items {
+            store.append_item(item).unwrap();
+        }
+        assert_eq!(store.last_tool(thread.id).unwrap().as_deref(), Some("ls"));
+        assert_eq!(store.last_said(thread.id).unwrap().as_deref(), Some("mine"));
+        assert_eq!(store.last_failure(thread.id).unwrap().as_deref(), Some("why"));
+        // As reading every item finds them.
+        let all = store.items(thread.id).unwrap();
+        let last_said = all.iter().rev().find_map(|item| match &item.body {
+            ItemBody::AssistantMessage { text, .. } if item.parent.is_none() => Some(text.clone()),
+            _ => None,
+        });
+        assert_eq!(store.last_said(thread.id).unwrap(), last_said);
     }
 
     #[test]

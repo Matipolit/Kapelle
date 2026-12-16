@@ -59,6 +59,18 @@ pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {
         .start_wait(CODEX_START_WAIT)
 }
 
+/// An Antigravity adapter on the fake Codex, which stands in for `agy acp` too, following
+/// `scenarios/agy/<name>.json`, logging to `log`.
+pub fn fake_agy_adapter(name: &str, log: &Path) -> AntigravityAdapter {
+    AntigravityAdapter::new(fake_codex())
+        .env("FAKE_CODEX_SCENARIO", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios/agy").join(format!("{name}.json")).to_str().unwrap())
+        .env("FAKE_CODEX_LOG", log.to_str().unwrap())
+        .scratch(log.with_file_name("agy-scratch"))
+        .graces(Graces { stop: GRACE, close: GRACE })
+        .idle(CODEX_IDLE)
+        .start_wait(CODEX_START_WAIT)
+}
+
 /// The JSON-RPC requests Kapelle sent the fake Codex, in order, every process's.
 pub fn codex_requests(log: &Path) -> Vec<Value> {
     read_log(log).into_iter().filter_map(|mut entry| entry.get_mut("in").map(Value::take)).filter(|line| line.get("method").is_some() && line.get("id").is_some()).collect()
@@ -192,7 +204,8 @@ use kapelle_core::agent::Adapter;
 use kapelle_core::config::Paths;
 use kapelle_core::model::{Id, ModelChoice, PastedImage, PermissionMode, Project, Thread, Ts};
 use kapelle_core::protocol::{Command, Event, ThreadView};
-use kapelle_core::service::{self, Clock, Dialer, Handle, ServiceConfig, Timings};
+use kapelle_core::clock::Clock;
+use kapelle_core::service::{self, Dialer, Handle, ServiceConfig, Timings};
 
 /// The system's clock, moved by however much a test says.
 #[derive(Default)]
@@ -208,7 +221,7 @@ impl OffsetClock {
 
 impl Clock for OffsetClock {
     fn now(&self) -> Ts {
-        service::SystemClock.now() + self.offset.load(Ordering::SeqCst)
+        kapelle_core::clock::SystemClock.now() + self.offset.load(Ordering::SeqCst)
     }
 }
 
@@ -357,7 +370,7 @@ impl Harness {
         if let Some(response) = usage {
             // Signed in, with a reading fetched just now.
             std::fs::write(dir.path().join("credentials.json"), r#"{"claudeAiOauth": {"accessToken": "t"}}"#).unwrap();
-            let fetched_at = service::SystemClock.now() / 1000;
+            let fetched_at = kapelle_core::clock::SystemClock.now() / 1000;
             let file = kapelle_core::usage::UsageFile { version: 1, fetched_at: Some(fetched_at), response: Some(response), error: None, retry_after: None };
             file.write(&dir.path().join("shared/usage.json")).unwrap();
         }
@@ -610,6 +623,13 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
     )
     .expect("the service starts");
     (handle, events)
+}
+
+/// The items of `thread`, as opening it shows them.
+pub fn items(h: &Harness, thread: Id) -> Vec<kapelle_core::model::Item> {
+    h.send(Command::OpenThread { thread });
+    let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) else { unreachable!() };
+    items
 }
 
 /// Waits, for up to two seconds, until `done` says so.

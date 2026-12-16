@@ -70,6 +70,14 @@ class HostStore(private val dir: File) {
     private val finishFile = File(dir, "finish-notify.json")
     private val finishSerializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
 
+    /** Writes `file` aside and renames it into place, so that it is never there half written. */
+    private fun replace(file: File, write: (File) -> Unit) {
+        dir.mkdirs()
+        val temp = File(dir, "${file.name}.new")
+        write(temp)
+        temp.renameTo(file)
+    }
+
     /** By host key: the threads whose turns ending the user wants to be told of. */
     @Synchronized
     fun finishWatched(): Map<String, Set<String>> =
@@ -77,11 +85,8 @@ class HostStore(private val dir: File) {
         else runCatching { wireJson.decodeFromString(finishSerializer, finishFile.readText()).mapValues { it.value.toSet() } }.getOrDefault(emptyMap())
 
     @Synchronized
-    fun saveFinishWatched(watched: Map<String, Set<String>>) {
-        dir.mkdirs()
-        val temp = File(dir, "finish-notify.json.new")
+    fun saveFinishWatched(watched: Map<String, Set<String>>) = replace(finishFile) { temp ->
         temp.writeText(wireJson.encodeToString(finishSerializer, watched.filterValues { it.isNotEmpty() }.mapValues { it.value.sorted() }))
-        temp.renameTo(finishFile)
     }
 
     /** The app's static key pair, made on first use. */
@@ -92,12 +97,11 @@ class HostStore(private val dir: File) {
             if (bytes.size == 32) return KeyPair.fromPrivate(bytes)
         }
         val pair = KeyPair.generate()
-        dir.mkdirs()
-        val temp = File(dir, "remote-key.new")
-        temp.writeBytes(pair.private)
-        temp.setReadable(false, false)
-        temp.setReadable(true, true)
-        temp.renameTo(keyFile)
+        replace(keyFile) { temp ->
+            temp.writeBytes(pair.private)
+            temp.setReadable(false, false)
+            temp.setReadable(true, true)
+        }
         return pair
     }
 
@@ -107,12 +111,7 @@ class HostStore(private val dir: File) {
         else runCatching { wireJson.decodeFromString(hostsSerializer, hostsFile.readText()) }.getOrDefault(emptyList())
 
     @Synchronized
-    fun save(hosts: List<Host>) {
-        dir.mkdirs()
-        val temp = File(dir, "hosts.json.new")
-        temp.writeText(wireJson.encodeToString(hostsSerializer, hosts))
-        temp.renameTo(hostsFile)
-    }
+    fun save(hosts: List<Host>) = replace(hostsFile) { temp -> temp.writeText(wireJson.encodeToString(hostsSerializer, hosts)) }
 
     /** Keeps `host`, replacing one with the same key. */
     @Synchronized

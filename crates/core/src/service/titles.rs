@@ -123,7 +123,7 @@ impl Service {
         if !self.threads.contains_key(&thread) {
             return;
         }
-        let items = self.check(self.store.items(thread)).unwrap_or_default();
+        let items = self.sink.check(self.store.items(thread)).unwrap_or_default();
         if self.config.title_model.is_some() {
             return self.request_title(thread, title_input(&items), true);
         }

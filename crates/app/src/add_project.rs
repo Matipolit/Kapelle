@@ -12,7 +12,8 @@ use std::time::Duration;
 use kapelle_core::config::Config;
 use kapelle_core::model::{Id, Project, Ts};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::service::{Clock, ServiceConfig, SystemClock};
+use kapelle_core::clock::{Clock, SystemClock};
+use kapelle_core::service::ServiceConfig;
 
 use crate::instance;
 

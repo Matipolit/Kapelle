@@ -1,7 +1,7 @@
 //! Codex threads through the whole service, on the fake `codex` beside the fake `claude`.
 
-use crate::common;
-use crate::remote_common;
+use crate::common::{self, items};
+use crate::machine_common;
 
 use std::path::Path;
 
@@ -18,14 +18,6 @@ fn codex_model() -> ModelChoice {
 /// A message to `thread` on Codex.
 fn send_codex(thread: Id, project: Id, text: &str) -> Command {
     Command::Send { thread, project, text: text.into(), images: Vec::new(), files: Vec::new(), model: codex_model(), permission_mode: PermissionMode::FullAccess, profile: None }
-}
-
-fn items(h: &Harness, thread: Id) -> Vec<Item> {
-    h.send(Command::OpenThread { thread });
-    match h.wait(|e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread)) {
-        Event::ThreadOpened { items, .. } => items,
-        _ => unreachable!(),
-    }
 }
 
 /// The requests of `method` Kapelle sent the fake Codex.
@@ -271,7 +263,7 @@ fn switching_back_before_a_message_keeps_the_conversation() {
 
 #[test]
 fn a_codex_thread_in_a_project_on_another_machine_runs_on_a_process_of_its_own() {
-    let pc = remote_common::Pc::start(remote_common::MACHINE);
+    let pc = machine_common::Pc::start(machine_common::MACHINE);
     let h = Harness::with_config_and_codex("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service_hang");
     let folder = pc.folder("work");
     std::fs::write(folder.join("CLAUDE.md"), "Use tabs.\n").unwrap();

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
-use super::server::{FromServer, NOT_HANDLED, RpcError, Server, Token};
+use crate::agent::rpc::{FromServer, NOT_HANDLED, RpcError, Server, Token};
 use super::wire::{self, Translator};
 use crate::agent::{AgentEvent, Graces, SessionCommand, SessionSpec, TurnOutcome};
 use crate::model::PermissionMode;
@@ -222,7 +222,7 @@ impl Session {
                 if self.active_turn.is_some() {
                     self.server.notify("session/cancel", json!({ "sessionId": self.session_id }));
                 }
-                self.server.drop_session(&self.session_id, self.token);
+                self.server.close(&self.session_id, self.token);
                 return Some(String::new());
             }
         }
