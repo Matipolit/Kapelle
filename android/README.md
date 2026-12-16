@@ -13,8 +13,16 @@ composer, questions, approvals and secret asks, Stop and settle.
   10 MB a file. They show as chips until sent, and in the sent message.
 - **Notifications:** a thread waiting for you (a question, an approval, a
   secret) always says so; one whose turn ended only if its bell, in its
-  top bar, is on. The app must be connected: while a thread works and the
-  app is away, a foreground service keeps it so. Their buttons answer
+  top bar, is on. The app must be connected for them, and Android cuts a
+  background app's network within seconds, so a foreground service keeps
+  the connection while the app is away: as long as a computer is open in
+  it (**Stay connected in the background**, on the list of computers, on
+  by default), or, turned off, only while a thread works. The app asks
+  once to be let off battery optimization (on a Samsung, also keep it out
+  of Sleeping and Deep sleeping apps). A computer unreachable for 10
+  minutes is tried every 5 minutes while the app is away. Started anew
+  (an update, Android making room), the app connects again to the
+  computer last open. Their buttons answer
   without opening the app: **Allow**, **Deny** or **Stop** on an approval,
   a button for each of a question's options (when it asks one thing),
   with **Answer** for words of your own, **Reply** on a turn that ended.

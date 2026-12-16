@@ -19,6 +19,21 @@ data class Host(
     val relay: String? = null,
 )
 
+/** The app's own settings, kept between runs. */
+@Serializable
+data class AppSettings(
+    /**
+     * The computer open stays connected while the app is away, its foreground service running, so
+     * that what a thread does is told at once (Android cuts a background app's network within
+     * seconds); off: only while a thread works.
+     */
+    val stayConnected: Boolean = true,
+    /** The key of the computer last opened: connected again when the app starts anew. */
+    val lastHost: String? = null,
+    /** The user was asked once to let the app off battery optimization. */
+    val askedBattery: Boolean = false,
+)
+
 /** `kapelle://pair?v=1&k=<key>&s=<secret>&n=<name>&d=<addr>,<addr>&r=<relay>` */
 data class PairingLink(val host: Host, val secret: String) {
     companion object {
@@ -88,6 +103,16 @@ class HostStore(private val dir: File) {
     fun saveFinishWatched(watched: Map<String, Set<String>>) = replace(finishFile) { temp ->
         temp.writeText(wireJson.encodeToString(finishSerializer, watched.filterValues { it.isNotEmpty() }.mapValues { it.value.sorted() }))
     }
+
+    private val settingsFile = File(dir, "settings.json")
+
+    @Synchronized
+    fun settings(): AppSettings =
+        if (!settingsFile.exists()) AppSettings()
+        else runCatching { wireJson.decodeFromString(AppSettings.serializer(), settingsFile.readText()) }.getOrDefault(AppSettings())
+
+    @Synchronized
+    fun saveSettings(settings: AppSettings) = replace(settingsFile) { temp -> temp.writeText(wireJson.encodeToString(AppSettings.serializer(), settings)) }
 
     private val profilesFile = File(dir, "profiles.json")
     private val profilesSerializer = MapSerializer(String.serializer(), String.serializer())

@@ -53,7 +53,7 @@ class Notifications(private val context: Context) {
         )
         manager.createNotificationChannel(
             NotificationChannel(KEEPING, "Connection", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while the app keeps its connection for a working thread."
+                description = "Shown while the app keeps its connection to a computer, to tell you when a thread wants you."
                 setShowBadge(false)
             },
         )
@@ -194,8 +194,14 @@ class Notifications(private val context: Context) {
     fun keeping(hostName: String, working: Int): Notification =
         Notification.Builder(context, KEEPING)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(if (working == 1) "A thread is working" else "$working threads are working")
-            .setContentText("Connected to ${hostName.ifEmpty { "Kapelle" }}")
+            .setContentTitle(
+                when (working) {
+                    0 -> "Connected to ${hostName.ifEmpty { "Kapelle" }}"
+                    1 -> "A thread is working"
+                    else -> "$working threads are working"
+                },
+            )
+            .setContentText(if (working == 0) "Tells you when a thread wants you" else "Connected to ${hostName.ifEmpty { "Kapelle" }}")
             .setOngoing(true)
             .setContentIntent(openIntent(null, null, 0))
             .build()
