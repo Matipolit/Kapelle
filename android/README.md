@@ -27,8 +27,9 @@ composer, questions, approvals and secret asks, Stop and settle.
   a button for each of a question's options (when it asks one thing),
   with **Answer** for words of your own, **Reply** on a turn that ended.
   The phone has room for two options' buttons, a watch for all of them. For a thread that isn't
-  the one open, the app opens it for a moment to learn what it waits on,
-  then opens again the one that was. A button connects to the host first
+  the one open, the app reads its last rows to learn what it waits on (a
+  host before 0.8.10: opens it for a moment, then opens again the one that
+  was). A button connects to the host first
   if need be. A watch paired with the phone shows the same buttons.
 - **Projects:** the folder button adds one, browsed on the host (or one of
   its machines) from its home folder, or typed. Each project's menu
@@ -36,6 +37,9 @@ composer, questions, approvals and secret asks, Stop and settle.
 - **Profiles:** with more than one, chips under the top bar show one at a
   time, each saying how many of its threads wait for you; the app
   remembers the one picked, by host.
+- **Long threads** come a part at a time: the last 150 rows, then the
+  ones before as the list is scrolled up to them (from a host before
+  0.8.10, whole).
 - **Threads:** the thread's menu renames it, has the agent write a new
   title, moves a scratch chat to another profile, or deletes it.
 - **The usage meter**, as the desktop's: Claude's 5-hour and weekly

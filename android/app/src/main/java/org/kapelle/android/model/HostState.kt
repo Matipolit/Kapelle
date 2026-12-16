@@ -46,7 +46,17 @@ data class ChatState(
     val images: Map<String, FileBody> = emptyMap(),
     /** The jobs whose output is watched, with what came of it (the last [JOB_OUTPUT_CHARS]). */
     val jobOutputs: Map<String, String> = emptyMap(),
+    /** The host left out rows before these: they come as the list is scrolled up to them. */
+    val earlier: Boolean = false,
+    /** Earlier rows were asked for and haven't come yet. */
+    val readingEarlier: Boolean = false,
 )
+
+/** A thread's rows: its items with no parent among them (a subagent's items sit under its tool call). */
+fun rowsOf(items: List<Item>): List<Item> {
+    val ids = items.mapTo(HashSet()) { it.id }
+    return items.filter { it.parent == null || it.parent !in ids }
+}
 
 /** How much of a watched job's output is kept, as the desktop keeps it. */
 const val JOB_OUTPUT_CHARS = 64 * 1024
@@ -120,7 +130,15 @@ fun HostState.apply(event: Event): HostState = when (event) {
     is Event.ThreadOpened ->
         if (chat?.thread != event.thread) this
         // Watched output starts again from the job's last 64 KiB.
-        else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue, jobOutputs = chat.jobOutputs.mapValues { "" }))
+        else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue, jobOutputs = chat.jobOutputs.mapValues { "" }, earlier = event.earlier, readingEarlier = false))
+    // Earlier rows go before the ones shown; a read for a notification is no business of the chat's.
+    is Event.ItemsRead -> withChat(event.thread) { chat ->
+        if (!chat.readingEarlier) chat
+        else {
+            val shown = chat.items.mapTo(HashSet()) { it.id }
+            chat.copy(items = event.items.filter { it.id !in shown } + chat.items, earlier = event.earlier, readingEarlier = false)
+        }
+    }
     is Event.ItemAdded -> withItem(event.item)
     is Event.ItemChanged -> withItem(event.item)
     is Event.TextAppended -> withChat(event.thread) { chat ->

@@ -195,7 +195,8 @@ class HostSession(
             conn.start(onMessage = ::received, onClosed = { closed.complete(it) })
             // The thread shown is opened again: its rows come anew and
             // replace the ones shown meanwhile.
-            _state.value.chat?.let { chat -> queue(Commands.openThread(chat.thread)) }
+            // As many rows as were shown, so that what was scrolled back to stays.
+            _state.value.chat?.let { chat -> queue(opening(chat.thread, maxOf(PAGE_ROWS, rowsOf(chat.items).size))) }
             val why = try {
                 closed.await()
             } finally {
@@ -229,9 +230,13 @@ class HostSession(
 
     private fun received(message: Message) {
         val event = (message as? Message.EventMessage)?.event ?: return
+        val applyStart = System.nanoTime()
         _state.update { it.apply(event) }
         when (event) {
+            is Event.ItemsRead -> peeking[event.thread]?.complete(event.items)
             is Event.ThreadOpened -> {
+                val asked = openedAt.remove(event.thread)
+                android.util.Log.i("Kapelle", "thread opened: ${event.items.size} items, ${asked?.let { "${(applyStart - it) / 1_000_000} ms after asking, " } ?: ""}taken in ${(System.nanoTime() - applyStart) / 1_000_000} ms")
                 peeking[event.thread]?.complete(event.items)
                 // Opening a thread ends the watches of the one before: the shown thread's go on.
                 val chat = _state.value.chat
@@ -259,14 +264,33 @@ class HostSession(
     fun openThread(thread: String) {
         imagesAsked.clear()
         _state.update { it.copy(chat = ChatState(thread)) }
-        command(Commands.openThread(thread))
+        openedAt[thread] = System.nanoTime()
+        command(opening(thread))
     }
+
+    /** Whether the host sends a thread a part at a time (Kapelle 0.8.10 and later). */
+    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { versionAtLeast(it, "0.8.10") } == true
+
+    /** What opens `thread`: its last `rows` rows where the host can, else all of it. */
+    private fun opening(thread: String, rows: Int = PAGE_ROWS) = if (inParts) Commands.openThreadEnd(thread, rows) else Commands.openThread(thread)
+
+    /** Asks for the rows before the ones shown, unless they are all there or already asked for. */
+    fun readEarlier() {
+        val chat = _state.value.chat ?: return
+        val first = chat.items.firstOrNull() ?: return
+        if (!chat.loaded || !chat.earlier || chat.readingEarlier || !online) return
+        _state.update { state -> state.copy(chat = state.chat?.takeIf { it.thread == chat.thread }?.copy(readingEarlier = true) ?: state.chat) }
+        queue(Commands.readItems(chat.thread, first.id, PAGE_ROWS))
+    }
+
+    /** When each thread was asked for, to log how long it took to come. */
+    private val openedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** An empty thread in `project`; it is made by its first message. */
     fun newThread(project: String): String {
         val thread = UUID.randomUUID().toString()
         _state.update { it.copy(chat = ChatState(thread, newIn = project, loaded = true)) }
-        command(Commands.openThread(thread))
+        command(opening(thread))
         return thread
     }
 
@@ -402,6 +426,13 @@ class HostSession(
         if (!online) return@withLock null
         val got = CompletableDeferred<List<org.kapelle.android.protocol.Item>>()
         peeking[thread] = got
+        // A newer host reads it without opening it, and the shown thread isn't sent again.
+        if (inParts) return@withLock try {
+            queue(Commands.readItems(thread, null, PEEK_ROWS))
+            withTimeoutOrNull(timeout) { got.await() }
+        } finally {
+            peeking.remove(thread)
+        }
         try {
             queue(Commands.openThread(thread))
             withTimeoutOrNull(timeout) { got.await() }
@@ -423,4 +454,23 @@ class HostSession(
         val view = _state.value.thread(thread) ?: return false
         return command(Commands.send(thread, view.project, text, view.model, view.permissionMode))
     }
+}
+
+/** How many rows of a thread come at a time: a long thread's 30 MB took seconds to come whole. */
+const val PAGE_ROWS = 150
+
+/** How many of a thread's last rows a notification looks through for what it waits on. */
+const val PEEK_ROWS = 40
+
+/** Whether Kapelle `version` ("0.8.10", "0.9.0+2026…") is `least` or newer. */
+fun versionAtLeast(version: String, least: String): Boolean {
+    fun parts(v: String) = v.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+    val a = parts(version)
+    val b = parts(least)
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return true
 }

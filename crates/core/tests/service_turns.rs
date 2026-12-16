@@ -101,7 +101,7 @@ fn history_survives_a_restart() {
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     h.restart();
     h.send(Command::OpenThread { thread: t });
-    let Event::ThreadOpened { thread, items, queue } = h.wait(|e| matches!(e, Event::ThreadOpened { .. })) else { unreachable!() };
+    let Event::ThreadOpened { thread, items, queue, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { .. })) else { unreachable!() };
     assert_eq!(thread, t);
     assert!(queue.is_empty());
     let bodies: Vec<&ItemBody> = items.iter().map(|item| &item.body).collect();
