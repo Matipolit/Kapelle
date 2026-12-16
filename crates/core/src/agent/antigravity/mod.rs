@@ -18,11 +18,12 @@ pub mod server;
 mod session;
 pub mod wire;
 
-use server::{FromServer, Server};
+use crate::agent::rpc::{FromServer, RpcError, Server};
 
 #[derive(Clone)]
 pub struct AntigravityAdapter {
     program: PathBuf,
+    env: Vec<(String, String)>,
     graces: Graces,
     /// How long the shared process lives with no session on it.
     idle: Duration,
@@ -42,6 +43,7 @@ impl AntigravityAdapter {
         let scratch = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("kapelle").join("empty");
         AntigravityAdapter {
             program,
+            env: Vec::new(),
             graces: Graces::default(),
             idle: Duration::from_secs(10 * 60),
             start_wait: Duration::from_secs(30),
@@ -49,6 +51,12 @@ impl AntigravityAdapter {
             version: env!("CARGO_PKG_VERSION").into(),
             server: Arc::default(),
         }
+    }
+
+    /// More environment for the process.
+    pub fn env(mut self, key: &str, value: &str) -> AntigravityAdapter {
+        self.env.push((key.to_string(), value.to_string()));
+        self
     }
 
     pub fn graces(mut self, graces: Graces) -> AntigravityAdapter {
@@ -68,6 +76,12 @@ impl AntigravityAdapter {
         self
     }
 
+    /// How long the process is given to answer when it starts.
+    pub fn start_wait(mut self, wait: Duration) -> AntigravityAdapter {
+        self.start_wait = wait;
+        self
+    }
+
     /// The shared `agy acp` process: the running one, or a new one if there is none or it is ending.
     pub fn server(&self) -> Result<Server, AgentError> {
         let mut shared = self.server.lock().expect("not poisoned");
@@ -75,11 +89,11 @@ impl AntigravityAdapter {
             return Ok(server.clone());
         }
         let mut command = Command::new(&self.program);
-        command.arg("acp");
+        command.arg("acp").envs(self.env.iter().map(|(key, value)| (key, value)));
         if let Ok(folder) = self.scratch_folder() {
             command.current_dir(folder);
         }
-        let server = Server::spawn(command, self.client(), self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))?;
+        let server = Server::spawn(command, self.client(), server::Antigravity, self.idle, self.start_wait, self.graces).map_err(|err| self.start_error(err))?;
         *shared = Some(server.clone());
         Ok(server)
     }
@@ -93,19 +107,11 @@ impl AntigravityAdapter {
     }
 
     fn scratch_folder(&self) -> std::io::Result<&std::path::Path> {
-        std::fs::create_dir_all(&self.scratch)?;
-        Ok(&self.scratch)
+        super::made(&self.scratch)
     }
 
     fn start_error(&self, err: std::io::Error) -> AgentError {
-        let program = self.program.display();
-        AgentError(match err.kind() {
-            std::io::ErrorKind::NotFound if self.program.components().count() == 1 => {
-                format!("Kapelle looked for `{program}` on PATH and didn't find it.")
-            }
-            std::io::ErrorKind::NotFound => format!("Kapelle looked for `{program}` and didn't find it."),
-            _ => format!("`{program}` couldn't be started: {err}"),
-        })
+        super::start_error(&self.program, err)
     }
 }
 
@@ -127,12 +133,6 @@ impl Adapter for AntigravityAdapter {
 
     fn permission_modes(&self) -> Vec<PermissionMode> {
         vec![PermissionMode::FullAccess, PermissionMode::AcceptEdits, PermissionMode::Ask]
-    }
-
-    /// In the stand-in, with a hook that denies its own tools (`hook`) and the `kapelle` ones in
-    /// their place.
-    fn works_on_other_machines(&self) -> bool {
-        true
     }
 
     /// agy cuts a longer message's end off, the user's question after a handed history with it.
@@ -159,7 +159,7 @@ impl Adapter for AntigravityAdapter {
             let cwd = adapter.scratch_folder().map_err(|err| AgentError(format!("Kapelle couldn't make {}: {err}", adapter.scratch.display())))?.to_path_buf();
             let (opened, _events, token) = server.open("session/new", json!({ "cwd": cwd, "mcpServers": [] }), None).await.map_err(said)?;
             if let Some(session_id) = opened["sessionId"].as_str() {
-                server.drop_session(session_id, token);
+                server.close(session_id, token);
             }
             let (account, models) = wire::describe_session(&opened);
             if models.is_empty() {
@@ -189,7 +189,7 @@ impl Adapter for AntigravityAdapter {
             .await
             .unwrap_or_default();
             if !session_id.is_empty() {
-                server.drop_session(&session_id, token);
+                server.close(&session_id, token);
             }
             Ok(got)
         })
@@ -245,7 +245,7 @@ impl Adapter for AntigravityAdapter {
             };
             let answer = tokio::time::timeout(ONE_OFF, answer).await.unwrap_or_else(|_| Err(AgentError("Antigravity took too long".into())));
             if !session_id.is_empty() {
-                server.drop_session(&session_id, token);
+                server.close(&session_id, token);
             }
             let text = answer?.trim().to_string();
             if text.is_empty() {
@@ -262,31 +262,17 @@ const ONE_OFF: Duration = Duration::from_secs(120);
 /// `<truncated N bytes>` in place of the rest. Less, to leave room for its wrapping.
 const MESSAGE_BYTES: usize = 180_000;
 
-fn said(err: server::RpcError) -> AgentError {
+fn said(err: RpcError) -> AgentError {
     AgentError(err.message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::RemoteSession;
-    use crate::model::Id;
+    use crate::agent::MachineSession;
 
-    fn spec(cwd: &std::path::Path, remote: Option<RemoteSession>) -> SessionSpec {
-        SessionSpec {
-            cwd: cwd.to_path_buf(),
-            model: String::new(),
-            options: Default::default(),
-            permission_mode: PermissionMode::Ask,
-            resume: None,
-            fork: false,
-            new_session: Id::new(),
-            remote,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+    fn spec(cwd: &std::path::Path, remote: Option<MachineSession>) -> SessionSpec {
+        SessionSpec { permission_mode: PermissionMode::Ask, remote, ..SessionSpec::new(cwd, "") }
     }
 
     #[tokio::test]
@@ -295,7 +281,7 @@ mod tests {
         let adapter = AntigravityAdapter::new("/nonexistent/agy".into()).scratch(dir.path().join("scratch"));
         let stand_in = dir.path().join("stand-in");
         std::fs::create_dir(&stand_in).unwrap();
-        let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let remote = MachineSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         // Written before agy is looked for: here it isn't there.
         let Err(err) = adapter.start(spec(&stand_in, Some(remote)), events.clone()) else { panic!("agy started") };
@@ -316,7 +302,7 @@ mod tests {
         let adapter = AntigravityAdapter::new("/nonexistent/agy".into()).scratch(dir.path().join("scratch"));
         // `.agents` is a file: no hooks can be written under it.
         std::fs::write(dir.path().join(".agents"), "").unwrap();
-        let remote = RemoteSession { tools: String::new(), prompt: String::new(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let remote = MachineSession { tools: String::new(), prompt: String::new(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let Err(err) = adapter.start(spec(dir.path(), Some(remote)), events) else { panic!("agy started") };
         assert!(err.0.starts_with(&format!("Kapelle couldn't write {}:", dir.path().join(".agents/hooks.json").display())), "{err}");

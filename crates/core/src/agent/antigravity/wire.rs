@@ -5,11 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use super::server::RpcError;
-use crate::agent::claude::KAPELLE_PROMPT;
-use crate::agent::claude::wire::{approval_summary, cut};
-use crate::agent::remote::{self, Change, TOOL_PREFIX};
-use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, SessionSpec, TASKS_PROMPT, TurnOutcome};
+use crate::agent::rpc::RpcError;
+use crate::agent::{approval_summary, cut, prompt};
+use crate::agent::machine::{self, Change, TOOL_PREFIX};
+use crate::agent::{AgentEvent, AgentTask, Answer, MAX_OUTPUT_BYTES, SessionSpec, TurnOutcome};
 use crate::mcp::is_pc_tool;
 use crate::model::{ApprovalState, ItemBody, ModelInfo, ModelOption, PastedImage, PermissionMode, SlashCommand, ToolKind, ToolStatus};
 
@@ -38,16 +37,6 @@ pub fn open_method(spec: &SessionSpec) -> &'static str {
 
 /// Params for `session/new` or `session/resume`.
 pub fn open_params(spec: &SessionSpec) -> Value {
-    // The remote prompt says where it works; the usage file is on this computer, not there.
-    let mut prompt = vec![KAPELLE_PROMPT.to_owned()];
-    match (&spec.remote, &spec.usage) {
-        (Some(remote), _) => prompt.push(remote.prompt.clone()),
-        (None, Some(usage)) => prompt.push(crate::agent::usage_line(&usage.file, false)),
-        (None, None) => {}
-    }
-    if spec.tasks {
-        prompt.push(TASKS_PROMPT.into());
-    }
     // The `kapelle` server, started for this session alone: on a resume too, as each session start
     // has a token of its own. Its tools eager: since agy 1.5.26 an MCP server's tools are otherwise
     // lazy, called through agy's own `call_mcp_tool` after `read_file` of their schemas, which the
@@ -62,7 +51,7 @@ pub fn open_params(spec: &SessionSpec) -> Value {
     let mut params = json!({
         "cwd": spec.cwd,
         "mcpServers": servers,
-        "_meta": { "antigravity": { "systemPrompt": { "append": prompt.join("\n\n") } } },
+        "_meta": { "antigravity": { "systemPrompt": { "append": prompt::appended(spec, false) } } },
     });
     if let Some(session) = &spec.resume {
         params["sessionId"] = json!(session);
@@ -391,7 +380,7 @@ impl Translator {
     /// Translates a `session/request_permission` request into an `ApprovalAsked` event. A call of
     /// one of the tools of another machine is named as Claude Code names it
     /// (`mcp__kapelle__Read`), with its input as the `kapelle` server takes it, so that Kapelle
-    /// answers it as it answers Claude's (`remote::allowed_unasked`).
+    /// answers it as it answers Claude's (`machine::allowed_unasked`).
     pub fn permission_request(&mut self, id: &Value, params: &Value) -> Vec<AgentEvent> {
         let mut out = Vec::new();
         self.finish_reasoning(&mut out);
@@ -574,7 +563,7 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
             (ToolKind::Subagent, named.map_or(title, String::from), None, pretty(raw_input))
         }
         Some(pc) if is_pc_tool(pc) => {
-            let (tool, title) = remote::finished_row(pc, raw_input, &output);
+            let (tool, title) = machine::finished_row(pc, raw_input, &output);
             (tool, title, Change::of(pc, raw_input), pretty(&without_summary(raw_input)))
         }
         Some(task) => (ToolKind::Other, task.to_string(), None, pretty(raw_input)),
@@ -654,26 +643,13 @@ fn tool_title(tool: &str, parameters: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::prompt::{KAPELLE_PROMPT, TASKS_PROMPT};
     use std::path::Path;
-    use crate::agent::claude::wire::approval_summary;
-    use crate::agent::{Bridge, RemoteSession};
-    use crate::model::Id;
+    use crate::agent::approval_summary;
+    use crate::agent::{Bridge, MachineSession};
 
     fn spec(resume: Option<&str>) -> SessionSpec {
-        SessionSpec {
-            cwd: "/work".into(),
-            model: String::new(),
-            options: Default::default(),
-            permission_mode: PermissionMode::Ask,
-            resume: resume.map(String::from),
-            fork: false,
-            new_session: Id::new(),
-            remote: None,
-            usage: None,
-            bridge: None,
-            tasks: false,
-            read_dirs: Vec::new(),
-        }
+        SessionSpec { permission_mode: PermissionMode::Ask, resume: resume.map(String::from), ..SessionSpec::new(std::path::Path::new("/work"), "") }
     }
 
     fn appended(params: &Value) -> &str {
@@ -698,7 +674,7 @@ mod tests {
         let file = std::path::PathBuf::from("/run/usage.json");
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: file.clone() };
         let params = open_params(&SessionSpec { usage: Some(usage), ..with(None) });
-        assert_eq!(appended(&params), format!("{KAPELLE_PROMPT}\n\n{}\n\n{TASKS_PROMPT}", crate::agent::usage_line(&file, false)));
+        assert_eq!(appended(&params), format!("{KAPELLE_PROMPT}\n\n{}\n\n{TASKS_PROMPT}", crate::agent::prompt::usage_line(&file, false)));
         // A session with the server but not the task tools isn't told of them.
         let params = open_params(&SessionSpec { tasks: false, ..with(None) });
         assert_eq!(appended(&params), KAPELLE_PROMPT);
@@ -893,7 +869,7 @@ mod tests {
     #[test]
     fn open_params_on_another_machine_work_in_the_stand_in() {
         let bridge = Bridge::new(Path::new("/usr/bin/kapelle"), Path::new("/run/mcp.sock"), "tok-1");
-        let remote = RemoteSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
+        let remote = MachineSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let usage = crate::agent::UsageForAgents { hook: "unused".into(), file: "/run/usage.json".into() };
         let pc = SessionSpec { cwd: "/data/remote/p1".into(), remote: Some(remote), usage: Some(usage), bridge: Some(bridge), tasks: true, ..spec(None) };
         let params = open_params(&pc);

@@ -310,18 +310,18 @@ class SessionTest {
         waitFor(session, "settings") { it.takeIf { s -> s.synced && s.settings != null && s.link is Link.Online } }
         session.openThread("t1")
         fake.nextCommand()
-        assertEquals(null, session.attach("t1", org.kapelle.android.model.Attachment("a.png", 3, image = org.kapelle.android.protocol.PastedImage("image/png", "AAAA"))))
-        assertEquals(null, session.attach("t1", org.kapelle.android.model.Attachment("b.txt", 3, file = org.kapelle.android.protocol.AttachedFile("b.txt", "YWJj"))))
+        assertEquals(null, session.attachments.add("t1", org.kapelle.android.model.Attachment("a.png", 3, image = org.kapelle.android.protocol.PastedImage("image/png", "AAAA"))))
+        assertEquals(null, session.attachments.add("t1", org.kapelle.android.model.Attachment("b.txt", 3, file = org.kapelle.android.protocol.AttachedFile("b.txt", "YWJj"))))
         // One message's attachments can't go past what the host takes.
         val big = org.kapelle.android.model.Attachment("big.bin", 0, file = org.kapelle.android.protocol.AttachedFile("big.bin", "A".repeat(org.kapelle.android.model.MAX_ATTACHED_DATA)))
-        assertTrue(session.attach("t1", big) != null)
+        assertTrue(session.attachments.add("t1", big) != null)
         assertTrue(session.send(""))
         val send = fake.nextCommand()
         assertEquals("image/png", send["images"]!!.jsonArray.single().jsonObject["mediaType"]!!.jsonPrimitive.content)
         assertEquals("b.txt", send["files"]!!.jsonArray.single().jsonObject["name"]!!.jsonPrimitive.content)
-        assertTrue(session.attachments.value["t1"].isNullOrEmpty())
+        assertTrue(session.attachments.byThread.value["t1"].isNullOrEmpty())
         fake.send("""{"event":{"type":"sendFailed","thread":"t1","text":"","message":"no","images":[{"mediaType":"image/png","data":"AAAA"}],"files":[{"name":"b.txt","data":"YWJj"}]}}""")
-        val back = waitFor(session, "the attachments back") { session.attachments.value["t1"]?.takeIf { it.size == 2 } }
+        val back = waitFor(session, "the attachments back") { session.attachments.byThread.value["t1"]?.takeIf { it.size == 2 } }
         assertEquals(listOf("Image", "b.txt"), back.map { it.name })
         session.stop()
     }

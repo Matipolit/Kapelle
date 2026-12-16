@@ -50,13 +50,6 @@ Kirigami.Page {
     title: "Settings"
     padding: 0
 
-    // Only while this page is the top layer and its category asks nothing.
-    Shortcut {
-        sequences: [StandardKey.Cancel]
-        enabled: applicationWindow()?.pageStack.layers.currentItem === page && !page.asking
-        onActivated: applicationWindow().pageStack.layers.pop()
-    }
-
     RowLayout {
         anchors.fill: parent
         spacing: 0

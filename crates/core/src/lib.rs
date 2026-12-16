@@ -3,24 +3,24 @@
 
 pub mod access;
 pub mod agent;
-pub mod attached;
-pub mod change;
+pub mod attachments;
+pub mod clock;
 pub mod composer_style;
 pub mod config;
 pub mod demo;
 pub mod files;
+pub mod machine;
 pub mod markdown;
 pub mod mcp;
 pub mod model;
-pub mod pasted;
 pub mod profiles;
 pub mod protocol;
-pub mod remote;
 pub mod scratch;
 pub mod secrets;
 pub mod service;
+pub mod shell;
 pub mod store;
 pub mod t3;
-pub mod tools;
 pub mod usage;
-pub mod view;
+pub mod window;
+

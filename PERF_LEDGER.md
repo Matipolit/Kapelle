@@ -28,7 +28,7 @@ machine: i7-1365U (12 threads), 31 GB, Ubuntu, kernel 7.0.0-44, governor
 
 Opening the 500-item thread, from asking to its rows being in the list:
 86 ms, 61 ms and 108 ms in three starts (the Markdown is parsed on the
-service's thread; see `ui.rs`).
+service's thread; see `ui/bridge.rs`).
 
 ### Against the targets
 
@@ -102,7 +102,7 @@ machine: laptop i7-1365U, Ubuntu, kernel 7.0.0-44, Wi-Fi to the same LAN;
 
 ## A tool call on a PC project, 2026-11-26
 
-command: `KAPELLE_LIVE=1 cargo test -p kapelle --test remote_live
+command: `KAPELLE_LIVE=1 cargo test -p kapelle --test integration machine_live::
   what_a_tool_call_adds_to_the_link -- --ignored --nocapture`, once
   locally and once with `KAPELLE_LIVE_SSH=rtx` and the wrapper in NOTES.md
   ("The tools against the real PC"). It starts the laptop's service with a
@@ -159,7 +159,7 @@ by the clock so that all spinners step in the same frame.
 ## The invisible screen, 2026-12-15
 
 command: `KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration
-  remote_screen::live -- --ignored --nocapture` (debug build): a service in
+  machine_screen::live -- --ignored --nocapture` (debug build): a service in
   a temporary folder on this computer, its project's first Bash call
   starting `glxgears` in the background, then Screenshot every 2 s until a
   picture comes; memory from `VmRSS` in `/proc/<pid>/status` of every

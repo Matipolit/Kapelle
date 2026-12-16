@@ -175,7 +175,7 @@ pub enum Message {
 
 /// What a message read off a connection turned out to be.
 #[derive(Debug)]
-pub enum Read {
+pub enum Incoming {
     Message(Message),
     /// A command this build can't read (from a newer client): what serde said.
     BadCommand(String),
@@ -189,17 +189,17 @@ impl Message {
     }
 
     /// `bytes` read as a message. `Err` when it isn't a JSON object of one key.
-    pub fn from_json(bytes: &[u8]) -> Result<Read, String> {
+    pub fn from_json(bytes: &[u8]) -> Result<Incoming, String> {
         let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|err| format!("not JSON: {err}"))?;
         let Some((key, _)) = value.as_object().filter(|object| object.len() == 1).and_then(|object| object.iter().next()) else {
             return Err("not an object of one key".into());
         };
         let key = key.clone();
         match serde_json::from_value::<Message>(value) {
-            Ok(message) => Ok(Read::Message(message)),
-            Err(err) if key == "command" => Ok(Read::BadCommand(err.to_string())),
+            Ok(message) => Ok(Incoming::Message(message)),
+            Err(err) if key == "command" => Ok(Incoming::BadCommand(err.to_string())),
             Err(err) if matches!(key.as_str(), "hello" | "welcome" | "refused" | "event" | "ping" | "pong") => Err(format!("a `{key}` this build can't read: {err}")),
-            Err(_) => Ok(Read::Unknown),
+            Err(_) => Ok(Incoming::Unknown),
         }
     }
 }
@@ -245,12 +245,12 @@ mod tests {
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);
-        assert!(matches!(Message::from_json(br#"{"ping":3}"#), Ok(Read::Message(Message::Ping(3)))));
-        assert!(matches!(Message::from_json(br#"{"later":{}}"#), Ok(Read::Unknown)));
-        assert!(matches!(Message::from_json(br#"{"command":{"type":"flyToTheMoon"}}"#), Ok(Read::BadCommand(_))));
+        assert!(matches!(Message::from_json(br#"{"ping":3}"#), Ok(Incoming::Message(Message::Ping(3)))));
+        assert!(matches!(Message::from_json(br#"{"later":{}}"#), Ok(Incoming::Unknown)));
+        assert!(matches!(Message::from_json(br#"{"command":{"type":"flyToTheMoon"}}"#), Ok(Incoming::BadCommand(_))));
         assert!(Message::from_json(br#"{"ping":1,"pong":2}"#).is_err());
         let command = Message::Command(Box::new(Command::Stop { thread: crate::model::Id::new() }));
-        assert!(matches!(Message::from_json(&command.to_json()), Ok(Read::Message(Message::Command(_)))));
+        assert!(matches!(Message::from_json(&command.to_json()), Ok(Incoming::Message(Message::Command(_)))));
     }
 
     #[test]

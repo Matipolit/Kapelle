@@ -1,0 +1,138 @@
+//! Where each command and each internal message goes: the service's two tables.
+
+use super::*;
+
+impl Service {
+    pub(super) fn command(&mut self, command: Command) {
+        match command {
+            Command::AddProject { path, profile, machine: Some(machine) } => self.add_project_on(path, profile, machine),
+            Command::AddProject { path, profile, machine: None } => self.add_project(path, profile),
+            Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
+                if self.projects.iter().any(|known| known.id == project && known.scratch) =>
+            {
+                self.emit(Event::Problem { message: "Scratch can't be renamed, recoloured or removed.".into() })
+            }
+            Command::RenameProject { project, title } => self.rename_project(project, title),
+            Command::SetProjectColor { project, color } => self.set_project_color(project, color),
+            Command::RemoveProject { project } => self.remove_project(project),
+            Command::MoveProject { project, profile } => self.move_project(project, profile),
+            Command::MoveThread { thread, profile } => self.move_thread(thread, profile),
+            Command::AddProfile { name } => self.add_profile(name),
+            Command::RenameProfile { profile, name } => self.rename_profile(profile, name),
+            Command::RemoveProfile { profile } => self.remove_profile(profile),
+            Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
+            // `command_from` handles them, knowing who sent them.
+            Command::OpenThread { .. } | Command::CloseThread => {}
+            Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
+                self.send(thread, project, text, images, files, model, permission_mode, profile)
+            }
+            Command::Stop { thread } => self.stop(thread),
+            Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
+            Command::AnswerApproval { thread, item, allow } => self.answer_approval(thread, item, allow),
+            Command::GiveSecret { thread, ask, value } => self.give_secret(thread, ask, value),
+            Command::RefuseSecret { thread, ask } => self.refuse_secret(thread, ask),
+            Command::SetThreadOptions { thread, model, permission_mode } => {
+                self.set_thread_options(thread, model, permission_mode);
+            }
+            Command::RenameThread { thread, title } => self.rename_thread(thread, title),
+            Command::RegenerateTitle { thread } => self.regenerate_title(thread),
+            Command::SetTitleModel { model } => self.set_title_model(model),
+            Command::Settle { thread } => self.settle(thread),
+            Command::Unsettle { thread } => self.unsettle(thread),
+            Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
+            Command::RemoveQueued { thread, queued } => self.remove_queued(thread, queued),
+            Command::DeleteThread { thread } => self.delete_thread(thread),
+            Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
+            Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
+            Command::ListCommands { project } => self.list_commands(project),
+            Command::SetTextSize { size } => self.set_text_size(size),
+            Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
+            Command::ListT3Chats => self.list_t3_chats(),
+            Command::ImportT3Chats { chats, profile } => self.import_t3_chats(chats, profile),
+            Command::ReconnectMachine { name } => self.reconnect_machine(name),
+            Command::AddMachine { name, ssh, data } => self.add_machine(name, ssh, data),
+            Command::EditMachine { name, new_name, ssh, data } => self.edit_machine(&name, new_name, ssh, data),
+            Command::RemoveMachine { name } => self.remove_machine(&name),
+            Command::AcceptMachine { name } => self.accept_machine(&name),
+            Command::TestMachine { name } => self.test_machine(name),
+            Command::ListFolders { request, machine, path } => self.list_folders(request, machine, path),
+            Command::StopJob { thread, job } => self.stop_job(thread, job),
+            Command::ShowJob { thread, job } => self.show_job(thread, job),
+            Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
+            Command::SetRemoteAccess { enabled, listen, relay } => self.set_remote_access(enabled, listen, relay),
+            Command::SetRelayPassword { password } => self.set_relay_password(password.map(|password| password.expose().to_string())),
+            Command::PairDevice => self.pair_device(),
+            Command::CancelPairing => self.cancel_pairing(),
+            Command::RemoveDevice { key } => self.remove_device(&key),
+            Command::PairWithHost { link } => self.pair_with_host(link),
+            Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
+            // The loop itself handles it.
+            Command::Shutdown => {}
+        }
+    }
+
+    /// A command from the window or a remote client: which thread each has open is theirs.
+    pub(super) fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
+        match command {
+            Command::OpenThread { thread } => self.open_thread(client, thread),
+            Command::CloseThread => self.close_thread_for(client),
+            // A client can't quit the host.
+            Command::Shutdown => {}
+            command => self.command(command),
+        }
+    }
+
+    pub(super) fn internal(&mut self, event: Internal) {
+        match event {
+            Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
+            Internal::Described { provider, result } => self.described(provider, result),
+            Internal::Commands { project, result } => {
+                self.listing.remove(&project);
+                match result {
+                    Ok(commands) => self.commands_listed(project, commands),
+                    Err(err) => log::warn!("couldn't list the commands: {err}"),
+                }
+            }
+            Internal::Titled { thread, replace, result } => match result {
+                Ok(raw) => self.titled(thread, replace, raw),
+                Err(err) => log::warn!("no title was written: {err}"),
+            },
+            Internal::T3Listed { result } => self.t3_listed(result),
+            Internal::T3Read { id, result } => self.t3_read(id, result),
+            Internal::Link { link, event } => self.link_event(link, event),
+            Internal::Answered { call, outcome } => self.answered(call, outcome),
+            Internal::ShowMeEnded { key, ok } => self.show_me_ended(key, ok),
+            Internal::McpHello { token, reply } => {
+                let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
+            }
+            Internal::McpRoute { token, reply } => {
+                let _ = reply.send(self.tools_route(&token));
+            }
+            Internal::McpToken { thread, reply } => {
+                let _ = reply.send(self.mcp_token_for(thread));
+            }
+            Internal::McpAway { token, reply } => {
+                let _ = reply.send(self.machine_away(&token));
+            }
+            Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
+            Internal::McpLetGo => {
+                self.let_go_of_held();
+                self.let_go_of_secrets();
+            }
+            // A hook that went away (its time was up) leaves the notes in the queue.
+            Internal::McpNotes { token, reply } if !reply.is_closed() => {
+                if let Err(Some(_)) = reply.send(self.take_notes(&token)) {
+                    log::warn!("mcp: a hook went as its notes were taken; the agent wasn't told them");
+                }
+            }
+            Internal::McpNotes { .. } => {}
+            Internal::TaskTool { token, name, input, reply } => self.task_tool(&token, &name, input, reply),
+            Internal::ToolCallStarted { thread, call, name } => self.tool_call_started(thread, call, name),
+            Internal::ToolCallEnded { thread, call, outcome, delivered } => self.tool_call_ended(thread, call, outcome, delivered),
+            Internal::Usage(file) => self.usage_read(file),
+            Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
+            Internal::Access(message) => self.access_message(message),
+            Internal::PairedWithHost(result) => self.paired_with_host(result),
+        }
+    }
+}

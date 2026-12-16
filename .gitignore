@@ -1,3 +1,4 @@
 /target
 # Editor and language-server caches
 /.cache
+/tools/__pycache__

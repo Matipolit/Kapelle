@@ -113,7 +113,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val snackbar = remember { SnackbarHostState() }
     var draft by rememberSaveable(thread) { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val attachments by session.attachments.collectAsState()
+    val attachments by session.attachments.byThread.collectAsState()
     val attached = attachments[thread] ?: emptyList()
     val watched by app.finishWatched.collectAsState()
     val tellsFinish = thread in (watched[state.host.key] ?: emptySet())
@@ -123,7 +123,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         scope.launch {
             for (uri in uris) {
                 withContext(Dispatchers.IO) { readAttachment(context, uri) }.fold(
-                    onSuccess = { attachment -> session.attach(thread, attachment)?.let { snackbar.showSnackbar(it) } },
+                    onSuccess = { attachment -> session.attachments.add(thread, attachment)?.let { snackbar.showSnackbar(it) } },
                     onFailure = { snackbar.showSnackbar(it.message ?: "The file couldn't be read.") },
                 )
             }
@@ -216,7 +216,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             Column(Modifier.navigationBarsPadding().imePadding()) {
                 state.secrets[thread]?.let { asks -> asks.forEach { ask -> SecretCard(ask, session, thread) } }
                 chat?.queue?.forEach { queued -> QueuedLine(queued, session, thread) }
-                if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.detach(thread, it) })
+                if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.attachments.remove(thread, it) })
                 Pickers(state, thread, session)
                 Composer(
                     text = draft,

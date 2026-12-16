@@ -23,7 +23,7 @@ use super::Service;
 use super::machines::Asked;
 use crate::model::{Id, ThreadState, thread_state};
 use crate::protocol::{Event, SecretAsk};
-use crate::remote::wire::{Outcome, Reply, Request};
+use crate::machine::wire::{Outcome, Reply, Request};
 use crate::secrets::{self, Secret};
 
 /// What a call that waited too long is answered.

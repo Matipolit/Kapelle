@@ -31,7 +31,7 @@ pub fn read_input(from: impl std::io::Read) -> String {
 
 /// The hook's shell command: `program --usage-hook`, the program's path quoted for the shell.
 pub fn command(program: &Path) -> String {
-    format!("'{}' --usage-hook", program.to_string_lossy().replace('\'', "'\\''"))
+    format!("{} --usage-hook", crate::shell::quoted(&program.to_string_lossy()))
 }
 
 /// What the hook prints for the hook's JSON `input`: Claude Code's hook output with the notes

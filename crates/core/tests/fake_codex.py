@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """A stand-in for `codex app-server` that follows a script, for Kapelle's tests.
 
-$FAKE_CODEX_SCENARIO names a JSON file `{"on": [rule, ...]}`. Each request
-Kapelle sends is answered by the first rule whose "method" is the request's
-and whose "match" (if any) is contained in its params:
+$FAKE_CODEX_SCENARIO names a JSON file `{"on": [rule, ...]}`. A rule given as
+a name ("initialize") is the one in `shared/<name>.json` beside the scenario:
+the rules many scenarios have. Each request Kapelle sends is answered by the
+first rule whose "method" is the request's and whose "match" (if any) is
+contained in its params:
 
   {"method": "...", "match": {...},
    "result": {...} | "error": {"code": N, "message": "..."},   (neither: no answer)
-   "then": [step, ...],       run after the answer, on a thread of their own
+   "first": [step, ...],      run before the answer, on a thread of their own
+   "then": [step, ...],       run after the answer, on that thread
    "times": N,                the rule is used up after N requests
    "cancels": true}           the thread's running steps stop (an interrupt)
 
@@ -25,8 +28,11 @@ Steps:
   {"orphan_s": N}             start a `sleep N` that keeps our stderr open after we end
   {"exit": N, "stderr": "why"}
 
+It stands in for `agy acp` too, whose sessions are its threads here: named by
+"sessionId", and begun by session/new.
+
 In everything sent, "$THREAD" is the thread the request named (a new
-"thr-<n>" for thread/start and thread/fork) and "$TURN" the turn (the one the
+"thr-<n>" for thread/start, thread/fork and session/new) and "$TURN" the turn (the one the
 request named, or a new "turn-<n>" for each turn/start). Replayed lines get them in place of the
 recording's thread and turn ids. Unknown methods are answered -32601.
 
@@ -154,8 +160,8 @@ def answer(rules, message):
         return
     if "times" in rule:
         rule["times"] -= 1
-    thread, turn = params.get("threadId"), params.get("turnId") or params.get("expectedTurnId")
-    if method in ("thread/start", "thread/fork"):
+    thread, turn = params.get("threadId") or params.get("sessionId"), params.get("turnId") or params.get("expectedTurnId")
+    if method in ("thread/start", "thread/fork", "session/new"):
         counters["thread"] += 1
         thread = f"thr-{counters['thread']}"
     if method == "turn/start":
@@ -163,10 +169,21 @@ def answer(rules, message):
         turn = f"turn-{counters['turn']}"
     if rule.get("cancels"):
         generations[thread] = generations.get(thread, 0) + 1
-    if "result" in rule:
-        emit({"id": message["id"], "result": place(rule["result"], thread, turn)})
-    elif "error" in rule:
-        emit({"id": message["id"], "error": place(rule["error"], thread, turn)})
+    def reply():
+        if "result" in rule:
+            emit({"id": message["id"], "result": place(rule["result"], thread, turn)})
+        elif "error" in rule:
+            emit({"id": message["id"], "error": place(rule["error"], thread, turn)})
+
+    def later():
+        run(rule["first"], thread, turn)
+        reply()
+        run(rule.get("then", []), thread, turn)
+
+    if rule.get("first"):
+        threading.Thread(target=later, daemon=True).start()
+        return
+    reply()
     if rule.get("then"):
         threading.Thread(target=run, args=(rule["then"], thread, turn), daemon=True).start()
 
@@ -178,9 +195,19 @@ CATALOG = {"models": [
 ]}
 
 
-def main():
-    with open(os.environ["FAKE_CODEX_SCENARIO"]) as scenario:
+def load(path):
+    """The scenario at `path`, with the rule each name in its "on" stands for."""
+    with open(path) as scenario:
         loaded = json.load(scenario)
+    for i, rule in enumerate(loaded["on"]):
+        if isinstance(rule, str):
+            with open(os.path.join(os.path.dirname(os.path.abspath(path)), "shared", f"{rule}.json")) as shared:
+                loaded["on"][i] = json.load(shared)
+    return loaded
+
+
+def main():
+    loaded = load(os.environ["FAKE_CODEX_SCENARIO"])
     if sys.argv[1:3] == ["debug", "models"]:
         log({"debug": sys.argv[1:]})
         if os.environ.get("FAKE_CODEX_MODELS"):

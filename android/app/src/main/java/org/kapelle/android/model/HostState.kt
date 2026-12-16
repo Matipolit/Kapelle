@@ -1,6 +1,5 @@
 package org.kapelle.android.model
 
-import org.kapelle.android.protocol.BackgroundTask
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
@@ -31,7 +30,6 @@ data class ChatState(
     val loaded: Boolean = false,
     val items: List<Item> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(),
-    val background: List<BackgroundTask> = emptyList(),
     /**
      * What the pickers chose: for a new thread, what its first message goes with; for one that
      * is there, what was asked of the host until its sidebar shows it.
@@ -83,15 +81,8 @@ fun HostState.apply(event: Event): HostState = when (event) {
     is Event.ThreadOpened ->
         if (chat?.thread != event.thread) this
         else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue))
-    is Event.ItemAdded -> withChat(event.item.thread) { chat ->
-        // An item that is already there (sent again after a reconnect) is replaced.
-        val at = chat.items.indexOfFirst { it.id == event.item.id }
-        if (at >= 0) chat.copy(items = chat.items.replaced(at, event.item)) else chat.copy(items = chat.items + event.item)
-    }
-    is Event.ItemChanged -> withChat(event.item.thread) { chat ->
-        val at = chat.items.indexOfFirst { it.id == event.item.id }
-        if (at >= 0) chat.copy(items = chat.items.replaced(at, event.item)) else chat.copy(items = chat.items + event.item)
-    }
+    is Event.ItemAdded -> withItem(event.item)
+    is Event.ItemChanged -> withItem(event.item)
     is Event.TextAppended -> withChat(event.thread) { chat ->
         val at = chat.items.indexOfFirst { it.id == event.item }
         if (at < 0) chat
@@ -106,7 +97,6 @@ fun HostState.apply(event: Event): HostState = when (event) {
         }
     }
     is Event.QueueChanged -> withChat(event.thread) { it.copy(queue = event.queue) }
-    is Event.Background -> withChat(event.thread) { it.copy(background = event.tasks) }
     is Event.Secrets -> copy(secrets = if (event.asks.isEmpty()) secrets - event.thread else secrets + (event.thread to event.asks))
     is Event.SendFailed, is Event.Problem, is Event.Notify, is Event.Other -> this
 }
@@ -115,6 +105,15 @@ private inline fun HostState.withChat(thread: String, change: (ChatState) -> Cha
     val chat = chat ?: return this
     if (chat.thread != thread) return this
     return copy(chat = change(chat))
+}
+
+/**
+ * `item` in its place in the thread shown, or at its end: one that is added may be there already
+ * (sent again after a reconnect), and one that changed may not have come yet.
+ */
+private fun HostState.withItem(item: Item): HostState = withChat(item.thread) { chat ->
+    val at = chat.items.indexOfFirst { it.id == item.id }
+    chat.copy(items = if (at >= 0) chat.items.replaced(at, item) else chat.items + item)
 }
 
 private fun <T> List<T>.replaced(at: Int, value: T): List<T> = toMutableList().also { it[at] = value }

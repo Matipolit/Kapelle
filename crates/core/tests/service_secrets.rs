@@ -3,7 +3,7 @@
 //! there.
 
 use crate::common;
-use crate::remote_common;
+use crate::machine_common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use common::{Harness, eventually};
 use kapelle_core::model::{Id, ThreadState};
 use kapelle_core::protocol::{Command, Event, NotifyKind, SecretAsk};
 use kapelle_core::secrets::Secret;
-use remote_common::{BeforeSecrets, Gate, MACHINE, Pc};
+use machine_common::{BeforeSecrets, Gate, MACHINE, Pc};
 use serde_json::{Value, json};
 
 /// Calls `request_secret` as request `id`, without waiting for its answer.

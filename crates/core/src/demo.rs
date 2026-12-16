@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(items.len(), 500);
         let has = |wanted: fn(&ItemBody) -> bool| items.iter().any(|item| wanted(&item.body));
         assert!(has(|b| matches!(b, ItemBody::UserMessage { .. })));
-        assert!(has(|b| matches!(b, ItemBody::UserMessage { text } if !crate::attached::split(text).1.is_empty())));
+        assert!(has(|b| matches!(b, ItemBody::UserMessage { text } if !crate::attachments::attached::split(text).1.is_empty())));
         assert!(has(|b| matches!(b, ItemBody::AssistantMessage { .. })));
         assert!(has(|b| matches!(b, ItemBody::Reasoning { .. })));
         assert!(has(|b| matches!(b, ItemBody::ToolCall { tool: ToolKind::Command, .. })));

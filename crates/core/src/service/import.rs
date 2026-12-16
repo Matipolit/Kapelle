@@ -190,8 +190,7 @@ impl Service {
         }
         if let Err(err) = self.store.import_thread(&thread, items) {
             if new {
-                let undone = self.store.delete_project(project.id);
-                self.check(undone);
+                self.sink.check(self.store.delete_project(project.id));
             }
             return Err(unsaved(err));
         }

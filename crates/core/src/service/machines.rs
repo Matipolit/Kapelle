@@ -22,9 +22,11 @@ use tokio::time::Instant;
 use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
 use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
-use crate::remote::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
-use crate::remote::wire::{CallId, JobId, MachineStatus, Outcome, Reply, Request};
-use crate::view::UNKNOWN_MACHINE_PROBLEM;
+use crate::machine::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
+use crate::machine::wire::{CallId, Outcome, Reply, Request};
+use crate::machine::job::JobId;
+use crate::machine::status::MachineStatus;
+use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 use super::{Internal, Service, secrets};
 
@@ -519,7 +521,7 @@ impl Service {
     }
 
     /// Whether Kapelle keeps a link to the machine named `machine` that lost it or failed to reach
-    /// it, and says why: the window shows it disconnected (`view::machine_away`). A link still on
+    /// it, and says why: the window shows it disconnected (`protocol::machine_away`). A link still on
     /// its first dial isn't.
     pub(super) fn machine_lost(&self, machine: &str) -> bool {
         let reason = |state: &MachineState| state.reason.as_deref().is_some_and(|reason| !reason.is_empty());
@@ -694,7 +696,7 @@ impl Service {
                 *machine = to.to_owned();
             }
         }
-        self.remote_jobs.machine_renamed(from, to);
+        self.machine_jobs.machine_renamed(from, to);
     }
 
     /// Refused while projects are on it: they would be left with no way to their folders.
@@ -782,8 +784,7 @@ impl Service {
             let moved: Vec<usize> = (0..self.projects.len()).filter(|at| self.projects[*at].machine == before).collect();
             for at in moved {
                 self.projects[at].machine = answered;
-                let stored = self.store.put_project(&self.projects[at]);
-                self.check(stored);
+                self.sink.check(self.store.put_project(&self.projects[at]));
             }
             self.sidebar_dirty = true;
         }
