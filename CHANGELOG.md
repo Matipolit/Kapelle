@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.8 — 2026-12-16
+
+- A question's notification in the Android app has a button for each of
+  its options (two on the phone beside Answer, all of them on a watch),
+  so a Galaxy Watch, which leaves out a reply's suggested answers, can
+  answer it with a tap.
+
 ## 0.8.7 — 2026-12-16
 
 - The Android app does what was missing of the desktop: it adds projects
