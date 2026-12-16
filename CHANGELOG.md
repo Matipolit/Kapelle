@@ -3,6 +3,22 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.7 — 2026-12-16
+
+- The Android app does what was missing of the desktop: it adds projects
+  (browsing the host's folders, or a machine's), renames, colours, moves
+  and removes them, shows one profile at a time, renames, retitles, moves
+  and deletes threads, shows the usage meter, opens files and images a
+  reply links to in a reader, follows or stops a thread's jobs, suggests
+  the agent's commands, and answers from its notifications (Allow, Deny,
+  Stop, a question's answer, a reply), which a paired watch shows too.
+- `ListFolders` lists the host's own folders for machine `""`, for a
+  client that has no folder dialog.
+- The code is split by concern and each thing is written once: the
+  service's handlers, the window binding, the machine's service and the
+  MCP server are folders of files; Codex and Antigravity share one
+  JSON-RPC server; the tests share their helpers.
+
 ## 0.8.6 — 2026-12-15
 
 - The relay can have a password (`kapelle-relay --password-file`): only
