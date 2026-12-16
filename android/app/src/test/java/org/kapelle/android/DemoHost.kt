@@ -44,7 +44,17 @@ class DemoHost {
     private val scratch = "6f1c0f3e-0000-4000-8000-0000000000a3"
     private val now = System.currentTimeMillis()
 
-    private data class T(val id: String, val project: String, var title: String, var state: String, var needsUser: Boolean = false, var turnRunning: Boolean = false, var at: Long, var settled: Long? = null)
+    private data class T(val id: String, val project: String, var title: String, var state: String, var needsUser: Boolean = false, var turnRunning: Boolean = false, var at: Long, var settled: Long? = null, var profile: String? = null)
+
+    private data class P(val id: String, var title: String, val path: String, var color: Int?, val at: Long, val scratch: Boolean = false, var profile: String? = null, val machine: String = "m")
+
+    private val projects = mutableListOf(
+        P(kapelle, "kapelle", "/home/u/kapelle", 5, now - 1000),
+        P(garden, "garden", "/home/u/garden", 3, now - 5000, profile = "personal"),
+        P(scratch, "Chats", "/d/scratch", null, 1, scratch = true),
+    )
+    /** By thread: its jobs on the machine, `id` to label and command. */
+    private val jobs = mutableMapOf<String, MutableList<Triple<String, String, String>>>()
 
     private val threads = mutableListOf(
         T("6f1c0f3e-0000-4000-8000-0000000000b1", kapelle, "Android client: the thread view", "working", needsUser = true, at = now - 60_000),
@@ -54,6 +64,7 @@ class DemoHost {
         T("6f1c0f3e-0000-4000-8000-0000000000b5", garden, "Watering schedule", "active", at = now - 86_400_000),
         T("6f1c0f3e-0000-4000-8000-0000000000b6", kapelle, "Version 0.7.12", "settled", at = now - 5 * 86_400_000, settled = now - 4 * 86_400_000),
         T("6f1c0f3e-0000-4000-8000-0000000000b7", scratch, "What's a good name for a cat?", "active", at = now - 600_000),
+        T("6f1c0f3e-0000-4000-8000-0000000000b8", scratch, "Recipes for the weekend", "active", at = now - 900_000, profile = "personal"),
     )
     /** Items by thread. */
     private val items = mutableMapOf<String, MutableList<JsonObject>>()
@@ -82,6 +93,7 @@ class DemoHost {
             item(a, """{"kind":"toolCall","tool":"command","title":"cargo test -p kapelle-core view::","input":"cargo test -p kapelle-core view::","output":"running 41 tests\ntest result: ok. 41 passed","status":"done","added":null,"removed":null}"""),
             item(a, """{"kind":"toolCall","tool":"fileChange","title":"Edit android/app/src/main/java/org/kapelle/android/ui/Rows.kt","input":"","output":"","status":"done","added":42,"removed":7}"""),
             item(a, """{"kind":"toolCall","tool":"command","title":"./gradlew assembleDebug","input":"./gradlew assembleDebug","output":"","status":"failed","added":null,"removed":null}"""),
+            item(a, """{"kind":"assistantMessage","text":${str(FILES)},"streaming":false}"""),
             item(a, """{"kind":"assistantMessage","text":${str(MARKDOWN)},"streaming":false}"""),
             item(a, """{"kind":"approval","request":"r1","tool":"Bash","summary":"rm -rf android/app/build","state":"pending"}"""),
             item(a, """{"kind":"question","request":"r2","questions":[{"question":"Which theme should the app follow?","header":"Theme","options":[{"label":"The system's","description":"Light or dark as the phone is"},{"label":"Always dark","description":""}],"multiSelect":false}],"state":"pending","answers":{}}"""),
@@ -92,18 +104,19 @@ class DemoHost {
             item(b, """{"kind":"toolCall","tool":"web","title":"Search: raised bed spacing","input":"raised bed spacing","output":"","status":"running","added":null,"removed":null}"""),
             item(b, """{"kind":"assistantMessage","text":"Three beds of **1.2 × 3 m**, with paths of","streaming":true}"""),
         )
+        jobs[b] = mutableListOf(Triple("6f1c0f3e-0000-4000-8000-0000000000c1", "Train the yield model", "python train.py --epochs 40"))
     }
 
     private fun sidebar(): String {
-        val projects = """[
-            {"id":"$kapelle","machine":"m","title":"kapelle","path":"/home/u/kapelle","createdAt":1,"lastUsedAt":${now - 1000},"color":5,"scratch":false},
-            {"id":"$garden","machine":"m","title":"garden","path":"/home/u/garden","createdAt":1,"lastUsedAt":${now - 5000},"color":3,"scratch":false},
-            {"id":"$scratch","machine":"m","title":"Chats","path":"/d/scratch","createdAt":1,"lastUsedAt":1,"color":null,"scratch":true}]"""
+        val projects = projects.joinToString(",", "[", "]") { p ->
+            """{"id":"${p.id}","machine":"${p.machine}","title":${str(p.title)},"path":${str(p.path)},"createdAt":1,"lastUsedAt":${p.at},"color":${p.color ?: "null"},"scratch":${p.scratch},"profile":${p.profile?.let { "\"$it\"" } ?: "null"}}"""
+        }
         val views = threads.joinToString(",") { t ->
+            val pcJobs = jobs[t.id].orEmpty().joinToString(",", "[", "]") { (id, label, command) -> """{"id":"$id","label":${str(label)},"command":${str(command)},"startedAt":$now,"ended":false}""" }
             """{"id":"${t.id}","project":"${t.project}","title":${str(t.title)},"titleSource":"firstLine","provider":"claude","session":null,
               "model":{"provider":"claude","model":"opus","options":{"effort":"high"}},"permissionMode":"acceptEdits","createdAt":${t.at},
               "lastActivityAt":${t.at},"settledAt":${t.settled ?: "null"},"unsettledAt":null,"state":"${t.state}","needsUser":${t.needsUser},
-              "failed":false,"turnRunning":${t.turnRunning},"jobsRunning":0}"""
+              "failed":false,"turnRunning":${t.turnRunning},"jobsRunning":${jobs[t.id].orEmpty().size},"profile":${t.profile?.let { "\"$it\"" } ?: "null"},"pcJobs":$pcJobs}"""
         }
         return """{"type":"sidebar","projects":$projects,"threads":[$views],"scratch":"$scratch","here":"m"}"""
     }
@@ -134,8 +147,13 @@ class DemoHost {
         val client = Client(stream)
         client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.8.0-demo","key":"${static.public.toHex()}"}}""")
         client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"]}]}""")
-        client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits"}}""")
-        client.event("""{"type":"machines","machines":[]}""")
+        client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
+            "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
+        client.event("""{"type":"machines","machines":[{"name":"Lab","id":"m2","connected":true,"since":1,"reason":null,"jobsRunning":1}]}""")
+        val inSeconds = System.currentTimeMillis() / 1000
+        client.event("""{"type":"usage","usage":{"limits":[{"kind":"session","label":"Session","percent":42,"resetsAt":${inSeconds + 2 * 3600 + 600}},
+            {"kind":"weekly_all","label":"Weekly","percent":91,"resetsAt":${inSeconds + 3 * 86400}}],
+            "codex":[{"kind":"codex","label":"Codex · 5-hour","percent":12,"resetsAt":${inSeconds + 4000}}],"antigravity":[],"fetchedAt":$inSeconds,"error":null}}""")
         client.event(sidebar())
         synchronized(clients) { clients += client }
         try {
@@ -163,6 +181,9 @@ class DemoHost {
                 if (thread == threads[0].id) {
                     client.event("""{"type":"secrets","thread":"$thread","asks":[{"id":"ask1","label":"the sudo password","reason":"To install adb's udev rules.","placeholder":"password"}]}""")
                 }
+                if (thread == threads[1].id) {
+                    client.event("""{"type":"background","thread":"$thread","tasks":[{"id":"t1","kind":"subagent","agent":"Explore","description":"Find the frost dates","item":null,"lastTool":"WebSearch","startedAt":$now,"state":"running"}]}""")
+                }
             }
             "closeThread" -> client.open = null
             "send" -> thread(isDaemon = true) { reply(thread!!, c["project"]!!.jsonPrimitive.content, c["text"]!!.jsonPrimitive.content) }
@@ -176,6 +197,44 @@ class DemoHost {
             "stop" -> {
                 threads.firstOrNull { it.id == thread }?.let { it.state = "active"; it.turnRunning = false; it.needsUser = false }
                 add(thread!!, """{"kind":"notice","text":"Stopped."}""")
+                everyone(sidebar())
+            }
+            "listCommands" -> client.event("""{"type":"commands","project":${str(c.s("project"))},"commands":[{"name":"compact","description":"Sum up the conversation so far to make room","argumentHint":"[instructions]"},
+                {"name":"clear","description":"Start afresh","argumentHint":""},{"name":"review","description":"Review the changes on this branch","argumentHint":"<branch>"}]}""")
+            "listFolders" -> client.event(folders(c.s("request"), c.s("machine"), c.s("path")))
+            "addProject" -> {
+                val path = c.s("path")
+                projects += P(UUID.randomUUID().toString(), path.trimEnd('/').substringAfterLast('/'), path, projects.size % 8, System.currentTimeMillis(), profile = c.opt("profile"), machine = if (c.opt("machine") == null) "m" else "m2")
+                everyone(sidebar())
+            }
+            "renameProject" -> projects.firstOrNull { it.id == c.s("project") }?.let { it.title = c.s("title"); everyone(sidebar()) }
+            "setProjectColor" -> projects.firstOrNull { it.id == c.s("project") }?.let { it.color = c.s("color").toInt(); everyone(sidebar()) }
+            "moveProject" -> projects.firstOrNull { it.id == c.s("project") }?.let { it.profile = c.s("profile"); everyone(sidebar()) }
+            "removeProject" -> {
+                projects.removeAll { it.id == c.s("project") }
+                threads.removeAll { it.project == c.s("project") }
+                everyone(sidebar())
+            }
+            "renameThread" -> threads.firstOrNull { it.id == thread }?.let { it.title = c.s("title"); everyone(sidebar()) }
+            "regenerateTitle" -> threads.firstOrNull { it.id == thread }?.let { it.title = "A title the agent wrote"; everyone(sidebar()) }
+            "moveThread" -> threads.firstOrNull { it.id == thread }?.let { it.profile = c.s("profile"); everyone(sidebar()) }
+            "deleteThread" -> {
+                threads.removeAll { it.id == thread }
+                everyone(sidebar())
+            }
+            "readFile" -> client.event(file(c.s("request"), c.s("target")))
+            "readImage" -> client.event("""{"type":"imageRead","project":${str(c.s("project"))},"thread":${str(thread!!)},"target":${str(c.s("target"))},"body":${imageBody(c.s("target"))}}""")
+            "watchJob" -> if (c.s("watch") == "true") thread(isDaemon = true) {
+                val job = c.s("job")
+                for (epoch in 1..40) {
+                    if (client.open != thread || jobs[thread!!].orEmpty().none { it.first == job }) break
+                    client.event("""{"type":"jobOutput","thread":"$thread","job":"$job","text":"epoch $epoch/40  loss ${"%.3f".format(1.0 / epoch)}\n"}""")
+                    Thread.sleep(700)
+                }
+            }
+            "stopJob" -> {
+                jobs[thread!!]?.removeAll { it.first == c.s("job") }
+                add(thread, """{"kind":"jobNote","title":"A job was stopped","text":"Train the yield model was stopped from the phone.","inTurn":false}""")
                 everyone(sidebar())
             }
             "settle", "unsettle" -> {
@@ -230,10 +289,61 @@ class DemoHost {
             viewers(thread, """{"type":"textAppended","thread":"$thread","item":"$id","delta":${str(piece)}}""")
         }
         change(thread, id) { buildJsonObject { put("kind", "assistantMessage"); put("text", answer); put("streaming", false) } }
+        if ("approve" in text || "question" in text) {
+            if ("approve" in text) add(thread, """{"kind":"approval","request":"r9","tool":"Bash","summary":"git push --force","state":"pending"}""")
+            else add(thread, """{"kind":"question","request":"r8","questions":[{"question":"Tea or coffee?","header":"Drink","options":[{"label":"Tea","description":""},{"label":"Coffee","description":""}],"multiSelect":false}],"state":"pending","answers":{}}""")
+            t.needsUser = true
+            t.turnRunning = false
+            everyone(sidebar())
+            everyone("""{"type":"notify","thread":"$thread","kind":"waiting","title":${str(t.title)},"body":${str(if ("approve" in text) "Asks to run Bash" else "Tea or coffee?")}}""")
+            return
+        }
         t.state = "active"
         t.turnRunning = false
         everyone(sidebar())
         everyone("""{"type":"notify","thread":"$thread","kind":"finished","title":${str(t.title)},"body":"Its turn ended."}""")
+    }
+
+    private fun JsonObject.s(key: String) = this[key]!!.jsonPrimitive.content
+    private fun JsonObject.opt(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    /** This computer's folders for the host itself, made-up ones for Lab. */
+    private fun folders(request: String, machine: String, path: String): String {
+        if (machine == "Lab") {
+            val at = path.ifEmpty { "/home/lab" }
+            return """{"type":"folders","request":"$request","machine":"Lab","path":${str(at)},"folders":["experiments","datasets",".cache"],"problem":null}"""
+        }
+        val home = System.getProperty("user.home")
+        val folder = File(if (path.isEmpty() || path == "~") home else path.replaceFirst(Regex("^~/"), "$home/")).canonicalFile
+        if (!folder.isDirectory) return """{"type":"folders","request":"$request","machine":"","path":"","folders":[],"problem":${str("$path isn't a folder on the demo host.")}}"""
+        val names = folder.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }
+            .sortedWith(compareBy<String> { it.startsWith(".") }.thenBy { it.lowercase() })
+        return """{"type":"folders","request":"$request","machine":"","path":${str(folder.path)},"folders":${names.joinToString(",", "[", "]") { str(it) }},"problem":null}"""
+    }
+
+    private fun file(request: String, target: String): String {
+        val path = target.substringBefore(':')
+        val line = target.substringAfter(':', "").substringBefore(':').toIntOrNull()
+        val body = when {
+            path.endsWith(".png") -> imageBody(path)
+            path.contains("missing") -> """{"kind":"missing"}"""
+            path.endsWith(".md") -> """{"kind":"text","text":${str("# The plan\n\nThree **raised beds**, then a path.\n\n- Bed one: tomatoes\n- Bed two: beans\n")}}"""
+            else -> """{"kind":"text","text":${str((1..120).joinToString("\n") { "    let line_$it = $it; // ${path.substringAfterLast('/')}" })}}"""
+        }
+        return """{"type":"fileOpened","request":"$request","path":${str("/home/u/kapelle/$path")},"display":${str(path)},"line":${line ?: "null"},"markdown":${path.endsWith(".md")},"body":$body}"""
+    }
+
+    /** A small picture, made here: a gradient with a circle. */
+    private fun imageBody(target: String): String {
+        val image = java.awt.image.BufferedImage(320, 200, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g = image.createGraphics()
+        g.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(40, 90, 160), 320f, 200f, java.awt.Color(230, 140, 60))
+        g.fillRect(0, 0, 320, 200)
+        g.color = java.awt.Color.WHITE
+        g.fillOval(120, 60, 80, 80)
+        g.dispose()
+        val bytes = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+        return """{"kind":"image","url":"data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(bytes)}"}"""
     }
 
     @Test
@@ -256,6 +366,13 @@ class DemoHost {
     }
 
     companion object {
+        val FILES = """
+            The rows are drawn in `android/app/src/main/java/org/kapelle/android/ui/Rows.kt:75`, and the
+            plan is in [the plan](docs/plan.md). A file that's gone: `docs/missing.md`.
+
+            ![the plot of the beds](out/plot.png)
+        """.trimIndent()
+
         val MARKDOWN = """
             ## The rows
             Each item gets a row, as the desktop has them:

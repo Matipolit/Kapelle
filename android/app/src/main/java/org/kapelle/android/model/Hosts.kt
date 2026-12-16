@@ -84,6 +84,23 @@ class HostStore(private val dir: File) {
         temp.renameTo(finishFile)
     }
 
+    private val profilesFile = File(dir, "profiles.json")
+    private val profilesSerializer = MapSerializer(String.serializer(), String.serializer())
+
+    /** By host key: the profile the user last picked to see there. */
+    @Synchronized
+    fun profiles(): Map<String, String> =
+        if (!profilesFile.exists()) emptyMap()
+        else runCatching { wireJson.decodeFromString(profilesSerializer, profilesFile.readText()) }.getOrDefault(emptyMap())
+
+    @Synchronized
+    fun saveProfile(host: String, profile: String) {
+        dir.mkdirs()
+        val temp = File(dir, "profiles.json.new")
+        temp.writeText(wireJson.encodeToString(profilesSerializer, profiles() + (host to profile)))
+        temp.renameTo(profilesFile)
+    }
+
     /** The app's static key pair, made on first use. */
     @Synchronized
     fun keyPair(): KeyPair {
@@ -122,5 +139,6 @@ class HostStore(private val dir: File) {
     fun remove(key: String) {
         save(hosts().filter { it.key != key })
         saveFinishWatched(finishWatched() - key)
+        if (profilesFile.exists()) profilesFile.writeText(wireJson.encodeToString(profilesSerializer, profiles() - key))
     }
 }

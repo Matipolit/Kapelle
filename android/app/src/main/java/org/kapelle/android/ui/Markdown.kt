@@ -46,6 +46,63 @@ sealed interface MdBlock {
     data class Quote(val text: String) : MdBlock
     data class Table(val rows: List<List<String>>) : MdBlock
     data object Rule : MdBlock
+    /** An image on its own line whose address is a file on the host: shown as the host reads it. */
+    data class Image(val alt: String, val target: String) : MdBlock
+}
+
+/** What a chat's links reach: the host's files, through its reader. */
+interface ChatLinks {
+    /** Opens `target` (as the chat wrote it: `src/ui.rs:42`) in the reader. */
+    fun openFile(target: String)
+    /** The image `target` as the host read it, once it has. */
+    fun image(target: String): org.kapelle.android.protocol.FileBody?
+    /** Asks the host for the image `target` (once). */
+    fun loadImage(target: String)
+}
+
+val LocalChatLinks = androidx.compose.runtime.compositionLocalOf<ChatLinks?> { null }
+
+private val IMAGE_LINE = Regex("^\\s*!\\[([^\\]\\n]*)]\\(\\s*<?([^)>]+?)>?\\s*\\)\\s*$")
+
+/** A bare file name in inline code is a link only with one of these extensions (one with a `/` always is), as on the desktop. */
+private val TEXT_EXTENSIONS = setOf(
+    "md", "markdown", "txt", "rs", "toml", "json", "yaml", "yml", "qml", "py", "js", "ts", "tsx", "jsx", "c", "h", "cpp",
+    "hpp", "go", "java", "kt", "sh", "css", "html", "xml", "sql", "lock", "cfg", "ini", "conf", "log", "diff", "patch",
+)
+
+/** `https` of `https://…`; a name with a dot before the colon is a file with a line (`Cargo.toml:5`), not a scheme. */
+private fun scheme(target: String): String? {
+    val name = target.substringBefore(':', "")
+    if (name.isEmpty() || !name[0].isLetter() || !name.all { it.isLetterOrDigit() || it == '+' || it == '-' } || !name.all { it.code < 128 }) return null
+    return name
+}
+
+/** Whether a link's or an image's address is a file on the host: a path, or `file:`. */
+fun isFileTarget(target: String): Boolean {
+    val t = target.trim()
+    if (t.isEmpty() || t.startsWith("#")) return false
+    return when (scheme(t)?.lowercase()) {
+        null, "file" -> true
+        else -> false
+    }
+}
+
+/** Whether inline code is a file's path, perhaps with `:line` or `:line:column`: `src/ui.rs:42`, `Cargo.toml`. */
+fun looksLikeAFile(code: String): Boolean {
+    var path = code
+    repeat(2) {
+        val colon = path.lastIndexOf(':')
+        val digits = if (colon >= 0) path.substring(colon + 1) else ""
+        if (colon >= 0 && digits.isNotEmpty() && digits.all { it in '0'..'9' }) path = path.substring(0, colon)
+    }
+    if (path.isEmpty() || !path.all { it.isLetterOrDigit() || it in "_./~+-" }) return false
+    val dot = path.lastIndexOf('.')
+    if (dot < 0) return false
+    val stem = path.substring(0, dot)
+    val extension = path.substring(dot + 1)
+    if (stem.isEmpty() || stem.endsWith('/') || extension.isEmpty() || extension.length > 8) return false
+    if (!extension.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }) return false
+    return '/' in path || extension.lowercase() in TEXT_EXTENSIONS
 }
 
 private val HEADING = Regex("^(#{1,6})\\s+(.*?)\\s*#*\\s*$")
@@ -99,6 +156,13 @@ fun parseMarkdown(source: String): List<MdBlock> {
         if (RULE.matches(line)) {
             flush()
             blocks += MdBlock.Rule
+            i++
+            continue
+        }
+        val image = IMAGE_LINE.matchEntire(line)
+        if (image != null && isFileTarget(image.groupValues[2])) {
+            flush()
+            blocks += MdBlock.Image(image.groupValues[1], image.groupValues[2].trim())
             i++
             continue
         }
@@ -159,8 +223,18 @@ private fun joinLines(lines: List<String>): String = buildString {
 private fun cells(line: String): List<String> =
     line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
 
-/** Inline Markdown: code, bold, italics, strikethrough, links. */
-fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): AnnotatedString = buildAnnotatedString {
+/**
+ * Inline Markdown: code, bold, italics, strikethrough, links. With `onFile`, a link to a file on
+ * the host, an image's, and inline code naming a file open it.
+ */
+fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
+    fun fileLink(target: String, style: SpanStyle, label: String) {
+        if (onFile == null) {
+            withStyle(style) { append(label) }
+            return
+        }
+        withLink(LinkAnnotation.Clickable("file:$target", TextLinkStyles(style)) { onFile(target) }) { append(label) }
+    }
     var i = 0
     val plain = StringBuilder()
     fun flushPlain() {
@@ -184,8 +258,11 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): Annot
                     i += ticks
                 } else {
                     flushPlain()
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) {
-                        append(text.substring(i + ticks, end).trim().let { " $it " })
+                    val code = text.substring(i + ticks, end).trim()
+                    if (looksLikeAFile(code)) {
+                        fileLink(code, SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground, color = linkColor), " $code ")
+                    } else {
+                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) { append(" $code ") }
                     }
                     i = end + ticks
                 }
@@ -194,7 +271,7 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): Annot
                 val end = text.indexOf("$c$c", i + 2)
                 if (end > i + 2) {
                     flushPlain()
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor)) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor, onFile)) }
                     i = end + 2
                 } else {
                     plain.append(c).append(c)
@@ -205,7 +282,7 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): Annot
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     flushPlain()
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor)) }
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor, onFile)) }
                     i = end + 2
                 } else {
                     plain.append("~~")
@@ -219,7 +296,7 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): Annot
                 while (c == '_' && end > 0 && end + 1 < text.length && text[end + 1].isLetterOrDigit()) end = text.indexOf(c, end + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     flushPlain()
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(inlineMarkdown(text.substring(i + 1, end), codeBackground, linkColor)) }
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(inlineMarkdown(text.substring(i + 1, end), codeBackground, linkColor, onFile)) }
                     i = end + 1
                 } else {
                     plain.append(c)
@@ -234,13 +311,16 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color): Annot
                     flushPlain()
                     val label = text.substring(start + 1, close)
                     val url = text.substring(close + 2, end).trim().removePrefix("<").removeSuffix(">")
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) {
-                            append(label.ifEmpty { url })
-                        }
-                    } else {
-                        // A file in the project: shown as its name, there is no reader here.
-                        withStyle(SpanStyle(color = linkColor)) { append(if (c == '!') "[image: ${label.ifEmpty { url }}]" else label.ifEmpty { url }) }
+                    val shown = if (c == '!') "[image: ${label.ifEmpty { url }}]" else label.ifEmpty { url }
+                    val lower = url.lowercase()
+                    when {
+                        lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") ->
+                            withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) {
+                                append(shown)
+                            }
+                        // A file on the host: the reader opens it.
+                        isFileTarget(url) -> fileLink(url, SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline), shown)
+                        else -> withStyle(SpanStyle(color = linkColor)) { append(shown) }
                     }
                     i = end + 1
                 } else {
@@ -262,7 +342,9 @@ fun Markdown(source: String, modifier: Modifier = Modifier, style: TextStyle = M
     val blocks = remember(source) { parseMarkdown(source) }
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant
     val link = MaterialTheme.colorScheme.primary
-    fun inline(text: String) = inlineMarkdown(text, codeBackground, link)
+    val links = LocalChatLinks.current
+    val onFile: ((String) -> Unit)? = links?.let { l -> { target: String -> l.openFile(target) } }
+    fun inline(text: String) = inlineMarkdown(text, codeBackground, link, onFile)
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (block in blocks) {
@@ -291,6 +373,7 @@ fun Markdown(source: String, modifier: Modifier = Modifier, style: TextStyle = M
                     }
                     is MdBlock.Table -> CodeBlock(tableText(block.rows))
                     MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    is MdBlock.Image -> HostImage(block.alt, block.target, links)
                 }
             }
         }
