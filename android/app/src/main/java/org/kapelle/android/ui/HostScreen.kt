@@ -60,7 +60,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.kapelle.android.model.inProfile
+import org.kapelle.android.model.profileOf
+import org.kapelle.android.model.waitingByProfile
 import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.Dot
 import org.kapelle.android.model.HostSession
@@ -79,10 +88,14 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
     val state by session.state.collectAsState()
     var closedProjects by rememberSaveable { mutableStateOf(setOf<String>()) }
     var openSettled by rememberSaveable { mutableStateOf(setOf<String>()) }
-    val rows = remember(state.projects, state.threads, closedProjects, openSettled) {
-        sidebarRows(state.projects, state.threads, closedProjects, openSettled)
+    var adding by rememberSaveable { mutableStateOf(false) }
+    val shown = state.shownProfile
+    val rows = remember(state.projects, state.threads, state.settings, shown, closedProjects, openSettled) {
+        val (projects, threads) = inProfile(state.projects, state.threads, state.profiles, shown)
+        sidebarRows(projects, threads, closedProjects, openSettled)
     }
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(session) {
         session.notices.collect { if (it is Notice.Problem) snackbar.showSnackbar(it.message) }
     }
@@ -98,6 +111,9 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                 },
                 actions = {
                     if (state.link !is Link.Online) IconButton(onClick = { session.reconnectNow() }) { Icon(Icons.Default.Refresh, "Connect now") }
+                    if (state.link is Link.Online && state.synced) {
+                        IconButton(onClick = { adding = true }) { Icon(Icons.Default.CreateNewFolder, "Add a project") }
+                    }
                 },
             )
         },
@@ -117,13 +133,14 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                 }
                 return@Column
             }
+            if (state.profiles.size > 1) ProfileChips(state, onShow = { app.showProfile(it) })
+            UsageMeter(state.usage, state.settings)
             if (rows.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("No projects yet: add one on the computer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No projects yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.link is Link.Online) TextButton(onClick = { adding = true }) { Text("Add a project") }
                 }
-                return@Column
-            }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+            } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
                 items(rows, key = { it.key }) { row ->
                     when (row) {
                         is SideRow.WorkingHeader -> SectionHeader("Working")
@@ -131,6 +148,8 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                         is SideRow.ProjectRow -> ProjectLine(
                             row.project,
                             row.open,
+                            state,
+                            session,
                             onToggle = { closedProjects = if (row.open) closedProjects + row.project.id else closedProjects - row.project.id },
                             onNew = { app.newThread(row.project.id) },
                         )
@@ -142,6 +161,39 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                     }
                 }
             }
+        }
+    }
+    if (adding) {
+        AddProjectDialog(
+            session,
+            onDone = { folder ->
+                adding = false
+                scope.launch { snackbar.showSnackbar("Added ${folder.trimEnd('/').substringAfterLast('/')}.") }
+            },
+            onDismiss = { adding = false },
+        )
+    }
+}
+
+/** The profiles, the one shown picked: a tap shows another. Each says how many of its threads wait for the user. */
+@Composable
+private fun ProfileChips(state: HostState, onShow: (String) -> Unit) {
+    val waiting = remember(state.projects, state.threads, state.settings) { waitingByProfile(state.projects, state.threads, state.profiles) }
+    val shown = state.shownProfile
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (profile in state.profiles) {
+            val count = waiting[profile.id] ?: 0
+            FilterChip(
+                selected = profile.id == shown,
+                onClick = { onShow(profile.id) },
+                label = {
+                    Text(profile.name, maxLines = 1)
+                    if (count > 0) Text(" · $count waiting", color = waitingColor(), maxLines = 1)
+                },
+            )
         }
     }
 }
@@ -211,8 +263,34 @@ fun LetterTile(title: String, color: Int?, size: Int = 28) {
 }
 
 @Composable
-fun ProjectLine(project: Project, open: Boolean, onToggle: () -> Unit, onNew: () -> Unit) {
+fun ProjectLine(project: Project, open: Boolean, state: HostState, session: HostSession, onToggle: () -> Unit, onNew: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    // The dialog open from its menu: rename, colour, move or remove.
+    var asking by remember { mutableStateOf<String?>(null) }
+    when (asking) {
+        "rename" -> RenameDialog("Rename project", project.title, onRename = {
+            session.renameProject(project.id, it)
+            asking = null
+        }, onDismiss = { asking = null })
+        "colour" -> ColourDialog(project.color, onPick = {
+            session.setProjectColor(project.id, it)
+            asking = null
+        }, onDismiss = { asking = null })
+        "move" -> ProfileDialog("Move to profile", state.profiles, profileOf(state.profiles, project), onPick = {
+            session.moveProject(project.id, it)
+            asking = null
+        }, onDismiss = { asking = null })
+        "remove" -> ConfirmDialog(
+            "Remove ${project.title}?",
+            "Its threads are deleted from Kapelle. The folder and its files stay as they are.",
+            "Remove",
+            onConfirm = {
+                session.removeProject(project.id)
+                asking = null
+            },
+            onDismiss = { asking = null },
+        )
+    }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -233,6 +311,16 @@ fun ProjectLine(project: Project, open: Boolean, onToggle: () -> Unit, onNew: ()
                     menu = false
                     onNew()
                 })
+                // Scratch is Kapelle's own: it can't be renamed or removed.
+                if (!project.scratch) {
+                    val online = state.link is Link.Online
+                    for ((key, label) in listOfNotNull("rename" to "Rename", "colour" to "Colour", ("move" to "Move to profile").takeIf { state.profiles.size > 1 }, "remove" to "Remove")) {
+                        DropdownMenuItem(text = { Text(label) }, enabled = online, onClick = {
+                            menu = false
+                            asking = key
+                        })
+                    }
+                }
             }
         }
     }

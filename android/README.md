@@ -14,7 +14,31 @@ composer, questions, approvals and secret asks, Stop and settle.
 - **Notifications:** a thread waiting for you (a question, an approval, a
   secret) always says so; one whose turn ended only if its bell, in its
   top bar, is on. The app must be connected: while a thread works and the
-  app is away, a foreground service keeps it so. The protocol is the one in
+  app is away, a foreground service keeps it so. Their buttons answer
+  without opening the app: **Allow**, **Deny** or **Stop** on an approval,
+  **Answer** (one of its options, or words of your own) on a question that
+  asks one thing, **Reply** on a turn that ended. For a thread that isn't
+  the one open, the app opens it for a moment to learn what it waits on,
+  then opens again the one that was. A button connects to the host first
+  if need be. A watch paired with the phone shows the same buttons.
+- **Projects:** the folder button adds one, browsed on the host (or one of
+  its machines) from its home folder, or typed. Each project's menu
+  renames, colours, moves it to another profile or removes it.
+- **Profiles:** with more than one, chips under the top bar show one at a
+  time, each saying how many of its threads wait for you; the app
+  remembers the one picked, by host.
+- **Threads:** the thread's menu renames it, has the agent write a new
+  title, moves a scratch chat to another profile, or deletes it.
+- **The usage meter**, as the desktop's: Claude's 5-hour and weekly
+  limits, Codex's and Antigravity's; a tap unfolds or folds it.
+- **Links to files** in a reply (`src/ui.rs:42`, a Markdown link to a
+  path) open in a reader at that line, an image on its own line shows in
+  the reply, and a tap on it opens it whole.
+- **Above the composer**, too: the thread's jobs on its machine (their
+  output followed, or stopped) and what its agent runs in the background,
+  and the agent's commands while the message is `/` and a word.
+
+The protocol is the one in
 `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`:
 Noise XX (`Noise_XX_25519_ChaChaPoly_SHA256`, prologue `kapelle-remote-1`)
 on the platform's own crypto, then Kapelle's `Command`s and `Event`s as

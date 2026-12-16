@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,8 +66,10 @@ class HostSession(
     private val onNotify: (HostSession, Event.Notify) -> Unit = { _, _ -> },
     private val dialer: Dialer = TcpDialer,
     private val backoff: Backoff = Backoff(),
+    /** The profile the user last picked to see on this host. */
+    profile: String? = null,
 ) {
-    private val _state = MutableStateFlow(HostState(host, pairing = pairSecret != null))
+    private val _state = MutableStateFlow(HostState(host, pairing = pairSecret != null, profile = profile))
     val state: StateFlow<HostState> = _state.asStateFlow()
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices.asSharedFlow()
@@ -83,6 +87,20 @@ class HostSession(
     /** By thread: what waits in its composer to go with the next message. */
     val attachments: StateFlow<Map<String, List<Attachment>>> = _attachments.asStateFlow()
     private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
+    /** How many commands went into the outbox, and how many of them it has handled. */
+    private val queued = java.util.concurrent.atomic.AtomicLong()
+    private val handled = java.util.concurrent.atomic.AtomicLong()
+
+    private fun queue(json: JsonObject) {
+        queued.incrementAndGet()
+        if (outbox.trySend(json).isFailure) handled.incrementAndGet()
+    }
+
+    /** Waits (at most `timeout`) until what was queued so far has been written. */
+    suspend fun flush(timeout: Long = 3_000) {
+        val until = queued.get()
+        withTimeoutOrNull(timeout) { while (handled.get() < until) kotlinx.coroutines.delay(20) }
+    }
 
     val running get() = job?.isActive == true
 
@@ -99,11 +117,12 @@ class HostSession(
         scope.launch(Dispatchers.IO) {
             for (command in outbox) {
                 val conn = connection
-                if (conn == null || !conn.isOpen) continue
                 try {
-                    conn.send(command)
+                    if (conn != null && conn.isOpen) conn.send(command)
                 } catch (e: Exception) {
-                    conn.close()
+                    conn?.close()
+                } finally {
+                    handled.incrementAndGet()
                 }
             }
         }
@@ -199,7 +218,7 @@ class HostSession(
             conn.start(onMessage = ::received, onClosed = { closed.complete(it) })
             // The thread shown is opened again: its rows come anew and
             // replace the ones shown meanwhile.
-            _state.value.chat?.let { chat -> outbox.trySend(Commands.openThread(chat.thread)) }
+            _state.value.chat?.let { chat -> queue(Commands.openThread(chat.thread)) }
             val why = try {
                 closed.await()
             } finally {
@@ -225,6 +244,12 @@ class HostSession(
         val event = (message as? Message.EventMessage)?.event ?: return
         _state.update { it.apply(event) }
         when (event) {
+            is Event.ThreadOpened -> {
+                peeking[event.thread]?.complete(event.items)
+                // Opening a thread ends the watches of the one before: the shown thread's go on.
+                val chat = _state.value.chat
+                if (chat?.thread == event.thread) chat.jobOutputs.keys.forEach { queue(Commands.watchJob(chat.thread, it, true)) }
+            }
             is Event.Problem -> _notices.tryEmit(Notice.Problem(event.message))
             is Event.SendFailed -> {
                 // What went with it comes back to the composer too.
@@ -242,11 +267,12 @@ class HostSession(
 
     private fun command(json: JsonObject): Boolean {
         if (!online) return false
-        outbox.trySend(json)
+        queue(json)
         return true
     }
 
     fun openThread(thread: String) {
+        imagesAsked.clear()
         _state.update { it.copy(chat = ChatState(thread)) }
         command(Commands.openThread(thread))
     }
@@ -283,7 +309,9 @@ class HostSession(
         val attached = _attachments.value[chat.thread] ?: emptyList()
         val images = attached.mapNotNull { it.image }
         val files = attached.mapNotNull { it.file }
-        if (!command(Commands.send(chat.thread, project, text, choice.model, choice.mode, images, files))) {
+        // A new scratch chat is in the profile shown.
+        val profile = if (view == null && s.project(project)?.scratch == true) s.shownProfile else null
+        if (!command(Commands.send(chat.thread, project, text, choice.model, choice.mode, images, files, profile))) {
             _notices.tryEmit(Notice.Problem("Not connected to ${s.host.name}."))
             return false
         }
@@ -325,6 +353,103 @@ class HostSession(
     fun unsettle(thread: String) = act(Commands.unsettle(thread))
     fun sendQueuedNow(thread: String, queued: String) = act(Commands.sendQueuedNow(thread, queued))
     fun removeQueued(thread: String, queued: String) = act(Commands.removeQueued(thread, queued))
+
+    fun renameThread(thread: String, title: String) = act(Commands.renameThread(thread, title))
+    fun regenerateTitle(thread: String) = act(Commands.regenerateTitle(thread))
+    fun deleteThread(thread: String) = act(Commands.deleteThread(thread))
+    fun moveThread(thread: String, profile: String) = act(Commands.moveThread(thread, profile))
+    fun renameProject(project: String, title: String) = act(Commands.renameProject(project, title))
+    fun setProjectColor(project: String, color: Int) = act(Commands.setProjectColor(project, color))
+    fun removeProject(project: String) = act(Commands.removeProject(project))
+    fun moveProject(project: String, profile: String) = act(Commands.moveProject(project, profile))
+    fun stopJob(thread: String, job: String) = act(Commands.stopJob(thread, job))
+
+    /** Shows `profile`'s projects and threads (kept by the app, not the host). */
+    fun showProfile(profile: String) = _state.update { it.copy(profile = profile) }
+
+    /** Adds the folder `path` on `machine` (`null`: the host itself) as a project, in the profile shown. */
+    fun addProject(path: String, machine: String?) = act(Commands.addProject(path, _state.value.shownProfile, machine))
+
+    /** Lists the folders in `path` (`""`: home) on `machine` (`""`: the host itself), for [HostState.browsing]. */
+    fun browse(machine: String, path: String) {
+        val request = UUID.randomUUID().toString()
+        _state.update { it.copy(browsing = Browsing(request, machine)) }
+        act(Commands.listFolders(request, machine, path))
+    }
+
+    fun stopBrowsing() = _state.update { it.copy(browsing = null) }
+
+    /** Asks for the file `target` (as the chat wrote it) of `thread`'s, for [HostState.reading]. */
+    fun openFile(project: String, thread: String?, target: String) {
+        val request = UUID.randomUUID().toString()
+        _state.update { it.copy(reading = Reading(request, target)) }
+        act(Commands.readFile(request, project, thread, target))
+    }
+
+    fun closeFile() = _state.update { it.copy(reading = null) }
+
+    /** Asks once for the image `target` of the open thread's replies, for [ChatState.images]. */
+    fun readImage(target: String) {
+        val s = _state.value
+        val chat = s.chat ?: return
+        val project = s.thread(chat.thread)?.project ?: chat.newIn ?: return
+        if (target in chat.images || target in imagesAsked) return
+        imagesAsked += target
+        if (!command(Commands.readImage(project, chat.thread, target))) imagesAsked -= target
+    }
+
+    private val imagesAsked = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Asks for the commands `project`'s agent takes, unless they came already. */
+    fun listCommands(project: String) {
+        if (project in _state.value.commands) return
+        command(Commands.listCommands(project))
+    }
+
+    /** Streams the output of the open thread's job `job` into [ChatState.jobOutputs], or stops. */
+    fun watchJob(thread: String, job: String, watch: Boolean) {
+        _state.update { s ->
+            val chat = s.chat?.takeIf { it.thread == thread } ?: return@update s
+            s.copy(chat = chat.copy(jobOutputs = if (watch) chat.jobOutputs + (job to "") else chat.jobOutputs - job))
+        }
+        act(Commands.watchJob(thread, job, watch))
+    }
+
+    /** By thread: a look at its items under way ([peek]). */
+    private val peeking = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<List<org.kapelle.android.protocol.Item>>>()
+    private val peekLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * `thread`'s items, for a notification's buttons: the open thread's as they are, another's by
+     * opening it for a moment and then opening again the one that was (or none). `null` when they
+     * didn't come in `timeout`.
+     */
+    suspend fun peek(thread: String, timeout: Long = 10_000): List<org.kapelle.android.protocol.Item>? = peekLock.withLock {
+        _state.value.chat?.takeIf { it.thread == thread && it.loaded }?.let { return@withLock it.items }
+        if (!online) return@withLock null
+        val got = CompletableDeferred<List<org.kapelle.android.protocol.Item>>()
+        peeking[thread] = got
+        try {
+            queue(Commands.openThread(thread))
+            withTimeoutOrNull(timeout) { got.await() }
+        } finally {
+            peeking.remove(thread)
+            val shown = _state.value.chat?.thread
+            if (shown != thread) queue(if (shown != null) Commands.openThread(shown) else Commands.closeThread())
+        }
+    }
+
+    /** Waits until the host is connected and its sidebar has come; false after `timeout`. */
+    suspend fun ready(timeout: Long = 20_000): Boolean {
+        reconnectNow()
+        return withTimeoutOrNull(timeout) { state.first { it.link is Link.Online && it.synced } } != null
+    }
+
+    /** Sends `text` in `thread`, which is there, with its own model and mode: a notification's reply. */
+    fun sendTo(thread: String, text: String): Boolean {
+        val view = _state.value.thread(thread) ?: return false
+        return command(Commands.send(thread, view.project, text, view.model, view.permissionMode))
+    }
 }
 
 /** 1 s, doubling, to 30 s. */
