@@ -3,6 +3,15 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.10 — 2026-12-16
+
+- The Android app gets a long thread a part at a time: its last 150
+  rows, then earlier ones as it is scrolled up. A thread of 13,760 items
+  (28.6 MiB) took about 3 s to open over Wi-Fi, all of it on the way. A
+  notification's look at another thread no longer sends the open one
+  again. Remote clients ask with `OpenThreadEnd` and `ReadItems`; older
+  apps and hosts open threads whole as before.
+
 ## 0.8.9 — 2026-12-16
 
 - The Android app stays connected in the background as long as a
