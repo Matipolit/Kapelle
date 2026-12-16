@@ -48,6 +48,19 @@ pub enum Command {
     SetProfileActivity { profile: Id, activity: Option<String> },
     /// Item events are sent for this thread until another is opened.
     OpenThread { thread: Id },
+    /// `OpenThread`, but `ThreadOpened` brings only the thread's last `rows` rows, and says
+    /// whether there are earlier ones: a row is an item with no parent in the thread, and comes
+    /// with the items under it (a subagent's, under its tool call). A remote client's, so that a
+    /// long thread doesn't travel whole.
+    OpenThreadEnd { thread: Id, rows: u32 },
+    /// Up to `rows` of `thread`'s rows before the row of the item `before` (`None`: its last),
+    /// as `ItemsRead`; the thread needn't be open, and what is open stays so.
+    ReadItems {
+        thread: Id,
+        #[serde(default)]
+        before: Option<Id>,
+        rows: u32,
+    },
     CloseThread,
     /// A `thread` nobody has seen yet is made in `project`: whoever sends
     /// the first message picks the thread's id. `images` and `files` go
@@ -281,7 +294,16 @@ pub enum Event {
         #[serde(default)]
         here: Option<Id>,
     },
-    ThreadOpened { thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage> },
+    /// `earlier`: rows before these were left out (`OpenThreadEnd`).
+    ThreadOpened {
+        thread: Id,
+        items: Vec<Item>,
+        queue: Vec<QueuedMessage>,
+        #[serde(default)]
+        earlier: bool,
+    },
+    /// What `ReadItems` asked for, in order; `earlier`: there are rows before these.
+    ItemsRead { thread: Id, items: Vec<Item>, earlier: bool },
     ItemAdded { item: Item },
     ItemChanged { item: Item },
     /// Text that arrived for a streaming item since the last of these.
@@ -638,6 +660,9 @@ mod tests {
             Command::RemoveProfile { profile: id() },
             Command::SetProfileActivity { profile: id(), activity: Some("a-1".into()) },
             Command::OpenThread { thread: id() },
+            Command::OpenThreadEnd { thread: id(), rows: 150 },
+            Command::ReadItems { thread: id(), before: Some(id()), rows: 150 },
+            Command::ReadItems { thread: id(), before: None, rows: 40 },
             Command::CloseThread,
             Command::Send {
                 thread: id(),
@@ -697,10 +722,10 @@ mod tests {
             Command::RemoveRemoteHost { name: "Desk".into() },
             Command::Shutdown,
         ];
-        // One of each of the 52 variants (four of them twice).
+        // One of each of the 54 variants (five of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 52);
+        assert_eq!(names.len(), 54);
         commands.iter().for_each(round_trip);
     }
 
@@ -769,7 +794,8 @@ mod tests {
                 scratch: Some(id()),
                 here: Some(id()),
             },
-            Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()] },
+            Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()], earlier: true },
+            Event::ItemsRead { thread: thread.id, items: vec![item.clone()], earlier: false },
             Event::ItemAdded { item: item.clone() },
             Event::ItemChanged { item },
             Event::TextAppended { thread: thread.id, item: id(), delta: "more".into() },
@@ -933,10 +959,10 @@ mod tests {
             Event::RemoteAccess { view: RemoteAccessView::default() },
             Event::RemoteHost { name: "Desk".into(), connected: false, reason: Some("no route".into()) },
         ];
-        // One of each of the 27 variants.
+        // One of each of the 28 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 28);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

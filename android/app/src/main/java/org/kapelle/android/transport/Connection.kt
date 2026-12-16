@@ -23,6 +23,8 @@ private const val CONNECT_TIMEOUT_MS = 5_000
 /** The relay waits up to 10 s for the host to accept; give it a little more. */
 private const val RELAY_ANSWER_MS = 15_000
 private const val HANDSHAKE_TIMEOUT_MS = 15_000
+/** A message at least this long is logged with how long reading it took. */
+private const val BIG_MESSAGE = 256 * 1024
 
 /** The host said no: retrying won't help until something changes. */
 class RefusedException(val reason: String) : IOException(reason)
@@ -168,8 +170,12 @@ class Connection private constructor(
                 while (!closed.get()) {
                     val bytes = stream.receive()
                     lastReceived.set(System.currentTimeMillis())
+                    val parseStart = System.nanoTime()
                     val message = try {
-                        Message.parse(String(bytes, Charsets.UTF_8))
+                        Message.parse(String(bytes, Charsets.UTF_8)).also {
+                            // A big message's cost, to see where a slow thread's time goes.
+                            if (bytes.size >= BIG_MESSAGE) android.util.Log.i("Kapelle", "connection: ${bytes.size / 1024} KiB read in ${(System.nanoTime() - parseStart) / 1_000_000} ms")
+                        }
                     } catch (e: Exception) {
                         // One message this app can't read doesn't end the connection.
                         android.util.Log.w("Kapelle", "A message that couldn't be read: ${e.message}")

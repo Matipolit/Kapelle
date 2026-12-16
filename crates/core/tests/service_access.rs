@@ -110,6 +110,39 @@ fn a_paired_client_drives_the_host_and_gets_only_its_threads_items() {
 }
 
 #[test]
+fn a_client_gets_a_thread_a_part_at_a_time() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    c.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == h.project())));
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    c.send(send(t, h.project(), "from afar"));
+    c.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { streaming: false, .. })));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let ids = |items: &[kapelle_core::model::Item]| items.iter().map(|item| item.id).collect::<Vec<_>>();
+    c.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { items: all, earlier: false, .. } = c.wait(|e| matches!(e, Event::ThreadOpened { .. })) else { panic!("all of it, with nothing earlier") };
+    assert!(all.len() >= 2 && all.iter().all(|item| item.parent.is_none()), "{all:#?}");
+
+    // Its last row, then the ones before it.
+    c.send(Command::OpenThreadEnd { thread: t, rows: 1 });
+    let Event::ThreadOpened { items: end, earlier: true, .. } = c.wait(|e| matches!(e, Event::ThreadOpened { .. })) else { panic!("the end, with earlier rows") };
+    assert_eq!(ids(&end), ids(&all[all.len() - 1..]));
+    c.send(Command::ReadItems { thread: t, before: Some(end[0].id), rows: 100 });
+    let Event::ItemsRead { items: before, earlier: false, .. } = c.wait(|e| matches!(e, Event::ItemsRead { .. })) else { panic!("the rest") };
+    assert_eq!(ids(&before), ids(&all[..all.len() - 1]));
+
+    // A thread it hasn't open is read as well, and its open thread stays open.
+    c.send(Command::CloseThread);
+    c.send(Command::ReadItems { thread: t, before: None, rows: 100 });
+    let Event::ItemsRead { thread, items, .. } = c.wait(|e| matches!(e, Event::ItemsRead { .. })) else { unreachable!() };
+    assert_eq!((thread, ids(&items)), (t, ids(&all)));
+}
+
+#[test]
 fn a_client_cant_quit_the_host() {
     let me = Identity::generate();
     let port = free_port();

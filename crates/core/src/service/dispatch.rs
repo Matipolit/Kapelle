@@ -22,7 +22,7 @@ impl Service {
             Command::RemoveProfile { profile } => self.remove_profile(profile),
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             // `command_from` handles them, knowing who sent them.
-            Command::OpenThread { .. } | Command::CloseThread => {}
+            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
             }
@@ -74,7 +74,9 @@ impl Service {
     /// A command from the window or a remote client: which thread each has open is theirs.
     pub(super) fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
         match command {
-            Command::OpenThread { thread } => self.open_thread(client, thread),
+            Command::OpenThread { thread } => self.open_thread(client, thread, None),
+            Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
+            Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
             Command::CloseThread => self.close_thread_for(client),
             // A client can't quit the host.
             Command::Shutdown => {}
