@@ -32,6 +32,10 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".NotificationActions"
+            android:exported="false" />
+
         <service
             android:name=".service.ConnectionService"
             android:exported="false"

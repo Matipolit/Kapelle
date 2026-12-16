@@ -109,8 +109,8 @@ class ProtocolTest {
         assertTrue(opened.queue.single().held)
         val failed = event("""{"event":{"type":"sendFailed","thread":"$t","text":"hi","message":"no","images":[]}}""") as Event.SendFailed
         assertEquals("hi", failed.text)
-        assertTrue(event("""{"event":{"type":"usage","usage":{"limits":[],"fetchedAt":null,"error":null}}}""") is Event.Other)
-        assertTrue(event("""{"event":{"type":"machines","machines":[]}}""") is Event.Other)
+        assertTrue(event("""{"event":{"type":"usage","usage":{"limits":[],"fetchedAt":null,"error":null}}}""") is Event.Usage)
+        assertTrue(event("""{"event":{"type":"t3ImportProgress","done":1,"total":2}}""") is Event.Other)
     }
 
     @Test

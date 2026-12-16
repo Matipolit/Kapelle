@@ -21,6 +21,9 @@ fun KapelleTheme(content: @Composable () -> Unit) {
 /** The hues of Kapelle's eight project colours (LetterTile.qml). */
 private val HUES = listOf(0f, 25f, 48f, 110f, 172f, 212f, 272f, 328f)
 
+/** How many project colours there are (`model::PROJECT_COLORS`). */
+val PROJECT_COLORS = HUES.size
+
 /** A project's tile colour, as the desktop draws it; grey for none. */
 @Composable
 @ReadOnlyComposable

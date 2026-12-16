@@ -203,6 +203,7 @@ class KapelleApp : Application() {
             scope,
             onPaired = { paired -> scope.launch { keep(paired) } },
             onNotify = { s, event -> scope.launch { notified(s, event) } },
+            profile = store.profiles()[host.key],
         )
         _session.value = session
         session.start()
@@ -286,6 +287,13 @@ class KapelleApp : Application() {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { store.saveFinishWatched(next) }
     }
 
+    /** Shows `profile`'s projects on the open host, and keeps it as that host's. */
+    fun showProfile(profile: String) {
+        val s = _session.value ?: return
+        s.showProfile(profile)
+        scope.launch(Dispatchers.IO) { store.saveProfile(s.host.key, profile) }
+    }
+
     private fun notified(session: HostSession, event: Event.Notify) {
         if (_session.value !== session) return
         // A thread waiting for the user always says so; one whose turn ended only if asked to.
@@ -294,10 +302,51 @@ class KapelleApp : Application() {
         val at = _screen.value
         if (_foreground.value && at is Screen.Thread && at.thread == event.thread) return
         notifications.thread(session.host, event)
+        // What it waits on gives the notification its buttons (Allow, Deny, an answer), once known.
+        if (event.kind == "waiting") {
+            scope.launch {
+                val ask = session.peek(event.thread)?.let(::pendingAsk) ?: return@launch
+                if (_session.value === session && notifications.shown(event.thread)) notifications.thread(session.host, event, ask)
+            }
+        }
+    }
+
+    /**
+     * A notification's button: `action` on `thread` of the host with key `key` (its request `item`,
+     * the words typed in `text`), connecting to the host first if need be. The notification goes
+     * once done, or says why it couldn't be.
+     */
+    suspend fun fromNotification(key: String, thread: String, action: String, item: String?, question: String?, options: List<String>, text: String?) {
+        val host = _hosts.value.firstOrNull { it.key == key } ?: return notifications.cancel(thread)
+        val session = _session.value?.takeIf { it.host.key == key } ?: newSession(host, null).also {
+            // What was shown belonged to the other host's session.
+            if (_screen.value != Screen.Hosts) _screen.value = Screen.Hosts
+        }
+        try {
+            if (!session.ready(NOTIFICATION_WAIT_MS)) return notifications.failed(host, thread, "${host.name} couldn't be reached. Open the thread to try again.")
+            val done = when (action) {
+                Notifications.ACTION_ALLOW, Notifications.ACTION_DENY -> item != null && true.also { session.answerApproval(thread, item, action == Notifications.ACTION_ALLOW) }
+                Notifications.ACTION_ANSWER -> item != null && question != null && !text.isNullOrEmpty() && true.also {
+                    // One of its options as it is named, else the user's own words.
+                    val chosen = options.firstOrNull { it.equals(text, ignoreCase = true) } ?: text
+                    session.answerQuestion(thread, item, mapOf(question to listOf(chosen)))
+                }
+                Notifications.ACTION_REPLY -> !text.isNullOrEmpty() && session.sendTo(thread, text)
+                Notifications.ACTION_STOP -> true.also { session.stopThread(thread) }
+                else -> false
+            }
+            session.flush()
+            if (done) notifications.cancel(thread) else notifications.failed(host, thread, "That can't be done from here. Open the thread to see it.")
+        } finally {
+            // Connected for the button alone: let go after a while, as when the app goes away.
+            if (!_foreground.value) wentBackground()
+        }
     }
 
     companion object {
         const val IDLE_MS = 5 * 60_000L
         const val KEEP_WHILE_DOWN_MS = 10 * 60_000L
+        /** How long a notification's button waits for the host: a broadcast may take about 10 s. */
+        const val NOTIFICATION_WAIT_MS = 8_000L
     }
 }

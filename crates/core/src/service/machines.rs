@@ -838,8 +838,16 @@ impl Service {
 
 impl Service {
     /// Asks the machine named `machine` for the folders in `path` (`""`: its home folder), for the
-    /// window to browse: `Event::Folders` answers `request`.
+    /// window to browse: `Event::Folders` answers `request`. Machine `""` is this computer, for a
+    /// client on a phone, which has no folder dialog of its own to pick them with.
     pub(super) fn list_folders(&mut self, request: Id, machine: String, path: String) {
+        if machine.is_empty() {
+            let event = match crate::tools::context::list_dir(&path, None) {
+                Ok((path, folders)) => Event::Folders { request, machine, path, folders, problem: None },
+                Err(problem) => Event::Folders { request, machine, path: String::new(), folders: Vec::new(), problem: Some(problem) },
+            };
+            return self.emit(event);
+        }
         // Refused, it would never be asked.
         if let Some(reason) = self.machine_refused(&machine) {
             let reason = reason.to_owned();
