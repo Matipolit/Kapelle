@@ -842,7 +842,7 @@ impl Service {
     /// client on a phone, which has no folder dialog of its own to pick them with.
     pub(super) fn list_folders(&mut self, request: Id, machine: String, path: String) {
         if machine.is_empty() {
-            let event = match crate::tools::context::list_dir(&path, None) {
+            let event = match crate::machine::tools::context::list_dir(&path, None) {
                 Ok((path, folders)) => Event::Folders { request, machine, path, folders, problem: None },
                 Err(problem) => Event::Folders { request, machine, path: String::new(), folders: Vec::new(), problem: Some(problem) },
             };
