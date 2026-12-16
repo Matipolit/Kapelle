@@ -186,6 +186,7 @@ class Connection private constructor(
             } finally {
                 val first = closed.compareAndSet(false, true)
                 runCatching { socket.close() }
+                if (first) android.util.Log.i("Kapelle", "connection: ended: ${why?.toString() ?: "the host closed it"}")
                 if (first) onClosed(why) else onClosed(null)
             }
         }
@@ -199,6 +200,7 @@ class Connection private constructor(
                 val now = System.currentTimeMillis()
                 val quiet = now - lastReceived.get()
                 if (quiet >= CLOSE_AFTER_MS) {
+                    android.util.Log.i("Kapelle", "connection: the host was quiet for ${quiet / 1000} s")
                     android.util.Log.w("Kapelle", "Nothing from the host for ${quiet / 1000} s; closing.")
                     runCatching { socket.close() }
                     break
@@ -212,6 +214,8 @@ class Connection private constructor(
     }
 
     fun close() {
+        // Who let it go, with the stack: a connection dropped in the background is otherwise a mystery.
+        if (!closed.get()) android.util.Log.i("Kapelle", "connection: closed by the app", Throwable("closed here"))
         closed.set(true)
         runCatching { socket.close() }
     }

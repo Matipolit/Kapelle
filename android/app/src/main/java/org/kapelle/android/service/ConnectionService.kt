@@ -18,18 +18,21 @@ class ConnectionService : Service() {
         val app = application as KapelleApp
         val state = app.session.value?.state?.value
         val working = state?.threads?.count { it.state == "working" } ?: 0
-        val notification = app.notifications.keeping(state?.host?.name ?: "", maxOf(1, working))
+        val notification = app.notifications.keeping(state?.host?.name ?: "", working)
         // Always first, whatever is asked: a start that is waiting for it would crash the app.
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(Notifications.KEEPING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         } else {
             startForeground(Notifications.KEEPING_ID, notification)
         }
-        if (intent?.action == ACTION_STOP || !app.keeping) {
+        if (intent?.action == ACTION_STOP || !app.wantsKeeping()) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        // Staying connected, Android brings the service back if it ended the process: the app,
+        // made anew, connects again to the computer last open.
+        return if (app.settings.value.stayConnected) START_STICKY else START_NOT_STICKY
     }
 
     companion object {

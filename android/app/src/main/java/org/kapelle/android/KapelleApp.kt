@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.kapelle.android.model.AppSettings
 import org.kapelle.android.model.Host
+import org.kapelle.android.model.HostState
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostStore
 import org.kapelle.android.model.Link
@@ -67,6 +69,8 @@ class KapelleApp : Application() {
     private val _finishWatched = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     /** By host key: the threads whose turns ending are told of (each thread opts in). */
     val finishWatched: StateFlow<Map<String, Set<String>>> = _finishWatched.asStateFlow()
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
@@ -77,11 +81,20 @@ class KapelleApp : Application() {
         notifications = Notifications(this)
         _hosts.value = store.hosts()
         _finishWatched.value = store.finishWatched()
+        _settings.value = store.settings()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = wentForeground()
             override fun onStop(owner: LifecycleOwner) = wentBackground()
         })
         watchWork()
+        // Started anew (an update, Android making room, the keeping service brought back): the
+        // computer last open is connected again, as if the app had never stopped.
+        val last = _settings.value.lastHost?.let { key -> _hosts.value.firstOrNull { it.key == key } }
+        if (last != null && _settings.value.stayConnected) {
+            Log.i("Kapelle", "app: connecting again to ${last.name}")
+            newSession(last, null)
+            _screen.value = Screen.Host(last.key)
+        }
         // A connection belongs to the network it was made on: when the phone's default network
         // changes (Wi-Fi off, mobile data on) it is dead without knowing it, so the host is
         // dialled again on the new one at once.
@@ -92,6 +105,7 @@ class KapelleApp : Application() {
             override fun onAvailable(network: Network) {
                 val before = current
                 current = network
+                Log.i("Kapelle", "network: $network available (it was $before)")
                 // The first call names the network there already is.
                 if (first) {
                     first = false
@@ -102,6 +116,7 @@ class KapelleApp : Application() {
             }
 
             override fun onLost(network: Network) {
+                Log.i("Kapelle", "network: $network lost (the current one is $current)")
                 if (network != current) return
                 current = null
                 scope.launch { _session.value?.networkChanged() }
@@ -112,35 +127,49 @@ class KapelleApp : Application() {
     private fun deviceName(): String =
         Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
 
-    /** The keeping service runs while a thread works and the session is up. */
+    /**
+     * Whether the keeping service is wanted with the session in `state`: the connection kept while
+     * the app is away, since Android cuts a background app's network within seconds. With
+     * [AppSettings.stayConnected], as long as the session tries (a host gone for long is tried
+     * slowly); without it, only while a thread works, and not for a host gone for long.
+     */
+    private fun wanted(state: HostState, stay: Boolean): Boolean {
+        val alive = when (val link = state.link) {
+            is Link.Online, is Link.Connecting -> true
+            is Link.Retrying -> stay || System.currentTimeMillis() - link.since < KEEP_WHILE_DOWN_MS
+            else -> false
+        }
+        return alive && (stay || state.anyWorking)
+    }
+
+    /** Whether the keeping service is wanted now: it asks as it starts. */
+    fun wantsKeeping(): Boolean = _session.value?.state?.value?.let { wanted(it, _settings.value.stayConnected) } ?: false
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun watchWork() {
         scope.launch {
-            _session.flatMapLatest { s ->
-                s?.state?.map { st ->
-                    // A host gone for long isn't waited for in the foreground.
-                    val link = st.link
-                    st.anyWorking && when (link) {
-                        is Link.Online, is Link.Connecting -> true
-                        is Link.Retrying -> System.currentTimeMillis() - link.since < KEEP_WHILE_DOWN_MS
-                        else -> false
-                    }
-                } ?: flowOf(false)
-            }.distinctUntilChanged().collect { working ->
-                keeping = working
-                if (working) startKeeping() else stopKeeping()
-            }
+            combine(_session.flatMapLatest { s -> s?.state ?: flowOf(null) }, _settings) { st, settings -> st != null && wanted(st, settings.stayConnected) }
+                .distinctUntilChanged()
+                .collect { keep -> if (keep) startKeeping() else stopKeeping() }
         }
         scope.launch {
-            combine(_session.flatMapLatest { s -> s?.state?.map { st -> st.threads.count { it.state == "working" } to st.host.name } ?: flowOf(0 to "") }, _foreground) { a, _ -> a }
+            _session.flatMapLatest { s -> s?.state?.map { st -> st.threads.count { it.state == "working" } to st.host.name } ?: flowOf(0 to "") }
                 .distinctUntilChanged()
-                .collect { (count, name) -> if (count > 0) notifications.updateKeeping(name, count) }
+                .collect { (count, name) -> notifications.updateKeeping(name, count) }
         }
     }
 
-    /** Whether the keeping service is wanted now: it reads this as it starts. */
-    @Volatile var keeping = false
-        private set
+    /** Whether the connection is kept while the app is away, even with nothing working. */
+    fun setStayConnected(stay: Boolean) = changeSettings { it.copy(stayConnected = stay) }
+
+    /** The user was asked to let the app off battery optimization: not asked again. */
+    fun askedBattery() = changeSettings { it.copy(askedBattery = true) }
+
+    private fun changeSettings(change: (AppSettings) -> AppSettings) {
+        val next = change(_settings.value)
+        _settings.value = next
+        scope.launch(Dispatchers.IO) { store.saveSettings(next) }
+    }
 
     /**
      * Asks the service to stop itself. Never `stopService`: a service started with
@@ -149,6 +178,7 @@ class KapelleApp : Application() {
      * foreground first, then stops.
      */
     private fun stopKeeping() {
+        Log.i("Kapelle", "keeping: stop")
         try {
             startService(Intent(this, ConnectionService::class.java).setAction(ConnectionService.ACTION_STOP))
         } catch (e: Exception) {
@@ -157,6 +187,7 @@ class KapelleApp : Application() {
     }
 
     private fun startKeeping() {
+        Log.i("Kapelle", "keeping: start")
         try {
             startForegroundService(Intent(this, ConnectionService::class.java))
         } catch (e: Exception) {
@@ -167,6 +198,7 @@ class KapelleApp : Application() {
     }
 
     private fun wentForeground() {
+        Log.i("Kapelle", "app: foreground")
         _foreground.value = true
         idleJob?.cancel()
         val s = _session.value ?: return
@@ -181,8 +213,11 @@ class KapelleApp : Application() {
      * more (its last sidebar's "working" is stale), so the app stops retrying it in the background.
      */
     private fun wentBackground() {
+        Log.i("Kapelle", "app: background")
         _foreground.value = false
         idleJob?.cancel()
+        // Staying connected, the app keeps its link while away; it is let go only when asked.
+        if (_settings.value.stayConnected) return
         idleJob = scope.launch {
             delay(IDLE_MS)
             val s = _session.value ?: return@launch
@@ -204,6 +239,7 @@ class KapelleApp : Application() {
             onPaired = { paired -> scope.launch { keep(paired) } },
             onNotify = { s, event -> scope.launch { notified(s, event) } },
             profile = store.profiles()[host.key],
+            away = { !_foreground.value },
         )
         _session.value = session
         session.start()
@@ -213,6 +249,7 @@ class KapelleApp : Application() {
     private fun keep(host: Host) {
         store.put(host)
         _hosts.value = store.hosts()
+        changeSettings { it.copy(lastHost = host.key) }
     }
 
     fun openHost(host: Host) {
@@ -221,6 +258,7 @@ class KapelleApp : Application() {
         else if (current.state.value.link is Link.Idle || current.state.value.link is Link.Refused) current.reconnectNow()
         current?.takeIf { it.host.key == host.key }?.closeThread()
         _screen.value = Screen.Host(host.key)
+        changeSettings { it.copy(lastHost = host.key) }
     }
 
     /** Takes a pairing link: connects with its secret, and keeps the host once welcomed. */
@@ -236,6 +274,7 @@ class KapelleApp : Application() {
         }
         store.remove(key)
         _hosts.value = store.hosts()
+        if (_settings.value.lastHost == key) changeSettings { it.copy(lastHost = null) }
         if (_screen.value != Screen.Hosts) _screen.value = Screen.Hosts
     }
 
