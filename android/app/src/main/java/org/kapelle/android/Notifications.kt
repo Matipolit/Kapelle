@@ -74,11 +74,21 @@ class Notifications(private val context: Context) {
     }
 
     /** A button's intent: `what` done to `thread` (and its request `item`) of the host `host`. */
-    private fun actionIntent(host: String, thread: String, what: String, item: String?, typed: Boolean, question: Ask.Question? = null): PendingIntent {
+    private fun actionIntent(
+        host: String,
+        thread: String,
+        what: String,
+        item: String?,
+        typed: Boolean,
+        question: Ask.Question? = null,
+        /** For an option's own button: the option it answers with. */
+        chosen: String? = null,
+    ): PendingIntent {
+        // Each thread and button (each option's too) its own intent, so one doesn't stand in for another.
+        val which = what + (chosen?.let { "/" + android.net.Uri.encode(it) } ?: "")
         val intent = Intent(context, NotificationActions::class.java).apply {
             action = what
-            // Each thread and button its own intent, so one doesn't stand in for another.
-            data = android.net.Uri.parse("kapelle-notification://$host/$thread/$what")
+            data = android.net.Uri.parse("kapelle-notification://$host/$thread/$which")
             putExtra(EXTRA_HOST, host)
             putExtra(EXTRA_THREAD, thread)
             putExtra(EXTRA_ITEM, item)
@@ -86,10 +96,11 @@ class Notifications(private val context: Context) {
                 putExtra(EXTRA_QUESTION, question.question)
                 putExtra(EXTRA_OPTIONS, question.options.toTypedArray())
             }
+            putExtra(EXTRA_CHOSEN, chosen)
         }
         // A reply's words are filled in by the system: the intent must be mutable for them.
         val mutability = if (typed) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getBroadcast(context, (thread + what).hashCode(), intent, mutability or PendingIntent.FLAG_UPDATE_CURRENT)
+        return PendingIntent.getBroadcast(context, (thread + which).hashCode(), intent, mutability or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     private fun button(title: String, intent: PendingIntent) =
@@ -132,8 +143,23 @@ class Notifications(private val context: Context) {
                 builder.addAction(button("Stop", actionIntent(host.key, event.thread, ACTION_STOP, null, false)))
             }
             is Ask.Question -> {
-                builder.addAction(typed("Answer", ask.question, ask.options, actionIntent(host.key, event.thread, ACTION_ANSWER, ask.item, true, ask)))
-                builder.addAction(button("Stop", actionIntent(host.key, event.thread, ACTION_STOP, null, false)))
+                // Each option a button of its own: a watch shows buttons, but may leave out a reply's
+                // suggestions (a Galaxy Watch offers its own canned replies instead). The phone has
+                // room for three: two options and Answer, whose suggestions are all of them.
+                fun option(label: String) = button(label, actionIntent(host.key, event.thread, ACTION_ANSWER, ask.item, false, ask, chosen = label))
+                val answer = typed("Answer", ask.question, ask.options, actionIntent(host.key, event.thread, ACTION_ANSWER, ask.item, true, ask))
+                val stop = button("Stop", actionIntent(host.key, event.thread, ACTION_STOP, null, false))
+                ask.options.take(PHONE_OPTIONS).forEach { builder.addAction(option(it)) }
+                builder.addAction(answer)
+                if (ask.options.isEmpty()) builder.addAction(stop)
+                // A watch lists its own: every option, then Answer and Stop.
+                builder.extend(
+                    Notification.WearableExtender().apply {
+                        ask.options.take(WATCH_OPTIONS).forEach { addAction(option(it)) }
+                        addAction(answer)
+                        addAction(stop)
+                    },
+                )
             }
             null -> if (event.kind != "waiting") {
                 builder.addAction(typed("Reply", "Reply", emptyList(), actionIntent(host.key, event.thread, ACTION_REPLY, null, true)))
@@ -193,6 +219,10 @@ class Notifications(private val context: Context) {
         const val EXTRA_ITEM = "item"
         const val EXTRA_QUESTION = "question"
         const val EXTRA_OPTIONS = "options"
+        const val EXTRA_CHOSEN = "chosen"
+        /** How many of a question's options get buttons on the phone, beside Answer, and on a watch. */
+        const val PHONE_OPTIONS = 2
+        const val WATCH_OPTIONS = 6
         const val KEY_TEXT = "text"
     }
 }
@@ -206,7 +236,9 @@ class NotificationActions : BroadcastReceiver() {
         val item = intent.getStringExtra(Notifications.EXTRA_ITEM)
         val question = intent.getStringExtra(Notifications.EXTRA_QUESTION)
         val options = intent.getStringArrayExtra(Notifications.EXTRA_OPTIONS)?.toList() ?: emptyList()
+        // Words typed (or said) for Answer, or the option whose own button it was.
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.KEY_TEXT)?.toString()?.trim()
+            ?: intent.getStringExtra(Notifications.EXTRA_CHOSEN)
         val action = intent.action ?: return
         val pending = goAsync()
         app.scope.launch {
