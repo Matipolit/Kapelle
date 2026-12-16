@@ -48,6 +48,8 @@ class HostSession(
     private val backoff: Backoff = Backoff(),
     /** The profile the user last picked to see on this host. */
     profile: String? = null,
+    /** Whether the app is away: a host gone for long is then tried only every [GONE_RETRY_MS]. */
+    private val away: () -> Boolean = { false },
 ) {
     private val _state = MutableStateFlow(HostState(host, pairing = pairSecret != null, profile = profile))
     val state: StateFlow<HostState> = _state.asStateFlow()
@@ -114,6 +116,7 @@ class HostSession(
 
     /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
     fun pause() {
+        android.util.Log.i("Kapelle", "session: paused")
         generation.incrementAndGet()
         job?.cancel()
         job = null
@@ -140,6 +143,7 @@ class HostSession(
     fun networkChanged() {
         val link = _state.value.link
         if (link is Link.Refused || (link is Link.Idle && !running)) return
+        android.util.Log.i("Kapelle", "session: the network changed, dialling again")
         connection?.close()
         backoff.reset()
         startLoop()
@@ -172,7 +176,7 @@ class HostSession(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (!current()) return
-                val wait = backoff.next()
+                val wait = retryWait()
                 _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(it))) }
                 withTimeoutOrNull(wait) { wake.receive() }
                 continue
@@ -204,13 +208,23 @@ class HostSession(
                 _state.update { it.copy(link = Link.Refused(why.reason)) }
                 return
             }
-            val wait = backoff.next()
+            val wait = retryWait()
             _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.", downSince(it))) }
             withTimeoutOrNull(wait) { wake.receive() }
         }
     }
 
     /** When the link went down: kept across tries. */
+    /**
+     * How long until the next try: the backoff's, but with the app away and the host gone for
+     * [GONE_AFTER_MS] (a laptop asleep for the night) only every [GONE_RETRY_MS], not every 30 s.
+     */
+    private fun retryWait(): Long {
+        val wait = backoff.next()
+        val gone = System.currentTimeMillis() - downSince(_state.value) >= GONE_AFTER_MS
+        return if (gone && away()) maxOf(wait, GONE_RETRY_MS) else wait
+    }
+
     private fun downSince(state: HostState): Long = (state.link as? Link.Retrying)?.since ?: System.currentTimeMillis()
 
     private fun received(message: Message) {

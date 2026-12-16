@@ -163,6 +163,7 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
             }
         }
     }
+    BatteryAsk(app)
     if (adding) {
         AddProjectDialog(
             session,
@@ -392,4 +393,39 @@ fun ThreadLine(thread: ThreadView, project: Project?, indent: Boolean, onClick: 
             }
         }
     }
+}
+
+/**
+ * Asks once, while staying connected, to let the app off battery optimization: Android's own way
+ * for a messaging app that has no Google push (as Signal does without it). Samsung's sleeping apps
+ * are a list of its own, which only its settings change.
+ */
+@Composable
+private fun BatteryAsk(app: KapelleApp) {
+    val settings by app.settings.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val power = remember { context.getSystemService(android.os.PowerManager::class.java) }
+    if (!settings.stayConnected || settings.askedBattery || power.isIgnoringBatteryOptimizations(context.packageName)) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { app.askedBattery() },
+        title = { Text("Stay connected in the background") },
+        text = {
+            Text(
+                "To tell you when a thread wants you, the app keeps its connection while it's away. " +
+                    "Let it run without battery restrictions, or Android may still cut it off.\n\n" +
+                    "On a Samsung phone, also keep Kapelle out of Settings → Battery → Background usage limits → Sleeping and Deep sleeping apps.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                app.askedBattery()
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${context.packageName}")),
+                    )
+                }
+            }) { Text("Allow") }
+        },
+        dismissButton = { TextButton(onClick = { app.askedBattery() }) { Text("Not now") } },
+    )
 }

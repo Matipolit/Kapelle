@@ -25,6 +25,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -123,6 +124,21 @@ fun HostsScreen(app: KapelleApp) {
                                 }
                             }
                         },
+                    )
+                }
+                item {
+                    val settings by app.settings.collectAsState()
+                    ListItem(
+                        modifier = Modifier.clickable { app.setStayConnected(!settings.stayConnected) },
+                        headlineContent = { Text("Stay connected in the background") },
+                        supportingContent = {
+                            Text(
+                                if (settings.stayConnected) "The computer open stays connected while the app is away, so you hear at once when a thread wants you."
+                                else "Connected while a thread works; afterwards Android cuts the app off within seconds, and what happens then waits until you open it.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        trailingContent = { Switch(checked = settings.stayConnected, onCheckedChange = { app.setStayConnected(it) }) },
                     )
                 }
                 item {
