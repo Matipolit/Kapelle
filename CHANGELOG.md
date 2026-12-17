@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.13 — 2026-12-17
+
+- The Android release builds are shrunk and optimized by R8: the phone
+  app is 3.3 MB instead of 50, the watch app 2.6 MB instead of 27.
+
 ## 0.8.12 — 2026-12-17
 
 - The watch follows a working thread while it is on screen: what the
