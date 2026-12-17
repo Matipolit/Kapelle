@@ -570,3 +570,49 @@ fn pairing_is_told_to_the_window_alone() {
     c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
     assert!(!c.seen.iter().any(|e| matches!(e, Event::RemoteAccess { .. })), "{:#?}", c.seen);
 }
+
+#[test]
+fn a_computer_that_pairs_is_known_both_ways() {
+    use kapelle_core::access::Reach;
+    let port = free_port();
+    let h = host(port, &[]);
+    h.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = Identity::generate();
+    let reach = Reach { direct: vec!["192.168.1.20:47100".into()], relay: Some("relay.example.org:47101".into()) };
+    let paired = runtime().block_on(client::pair(&link, &laptop, "laptop", Some(reach.clone()))).unwrap();
+    // The welcome said who the host is and what the laptop may do there.
+    assert!(paired.id.is_some());
+    assert_eq!(paired.allows, Some(Allows { steer: true, files: true, projects: false }));
+    // The host keeps it as a computer it may open too, with the switches the link was made with.
+    let config = Config::load(&h.config_file());
+    let device = &config.remote_access.devices[0];
+    assert_eq!((device.computer, device.may), (true, Allows { steer: true, files: true, projects: false }));
+    let back = config.remote_hosts.iter().find(|host| host.key == laptop.key()).expect("the laptop as a host");
+    assert_eq!((&back.name[..], &back.direct, &back.relay), ("laptop", &reach.direct, &reach.relay));
+    let row = view(&h, |view| !view.paired.is_empty()).paired;
+    assert_eq!(row.len(), 1, "one row for the laptop: {row:#?}");
+    assert!(row[0].host && row[0].computer);
+}
+
+#[test]
+fn taking_a_link_lets_the_other_do_nothing_yet() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    pc.send(Command::PairDevice { may: None });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let pc_key = host_key(&pc);
+    let row = view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string())).paired;
+    let row = row.iter().find(|p| p.key == pc_key.to_string()).unwrap();
+    assert_eq!(row.may, Allows::default());
+    assert_eq!(row.allows, Some(Allows::PHONE));
+    assert!(row.host && row.computer);
+    let config = Config::load(&laptop.config_file());
+    assert!(config.remote_access.devices.iter().any(|device| device.key == pc_key && !device.may.any() && device.computer));
+}

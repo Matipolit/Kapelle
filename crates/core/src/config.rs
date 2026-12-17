@@ -268,6 +268,17 @@ pub struct RemoteHost {
 }
 
 impl Config {
+    /// Keeps `host`, just paired with, in place of one with its key or its name. Its key is
+    /// kept as a device too, a computer that may do nothing here until switched on (`now`:
+    /// unix seconds).
+    pub fn keep_paired_host(&mut self, host: RemoteHost, now: i64) {
+        self.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
+        if !self.remote_access.devices.iter().any(|device| device.key == host.key) {
+            self.remote_access.devices.push(Device { name: host.name.clone(), key: host.key, paired: now, may: Allows::default(), computer: true });
+        }
+        self.remote_hosts.push(host);
+    }
+
     /// A missing file, or one that can't be read as a config, gives the
     /// defaults; the file is left as it is.
     pub fn load(path: &Path) -> Config {

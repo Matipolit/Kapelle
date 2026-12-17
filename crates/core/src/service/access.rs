@@ -262,6 +262,24 @@ impl Service {
         }
     }
 
+    /// A paired computer said how to reach it: it is kept as a host this one can open, under its
+    /// device's name, with what is known of it.
+    fn keep_reach(&mut self, key: Key, said: &str, reach: &crate::access::Reach) {
+        let name = self.config.remote_access.devices.iter().find(|device| device.key == key).map_or_else(|| said.to_string(), |device| device.name.clone());
+        match self.config.remote_hosts.iter_mut().find(|host| host.key == key) {
+            Some(host) if host.direct == reach.direct && host.relay == reach.relay => return,
+            Some(host) => {
+                host.direct = reach.direct.clone();
+                host.relay = reach.relay.clone();
+            }
+            None => {
+                self.config.remote_hosts.retain(|host| host.name != name);
+                self.config.remote_hosts.push(RemoteHost { name, key, direct: reach.direct.clone(), relay: reach.relay.clone(), id: None, allows: None });
+            }
+        }
+        self.save_config();
+    }
+
     /// What the client's key may do here, as the switches say now; `None`: it isn't paired.
     pub(super) fn may(&self, client: ClientId) -> Option<Allows> {
         let key = self.access.clients.get(&client)?;
@@ -297,6 +315,9 @@ impl Service {
             let may = if by_link { self.access.pairing_may } else { Allows::PHONE };
             self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may, computer: hello.reach.is_some() });
             self.save_config();
+        }
+        if let Some(reach) = &hello.reach {
+            self.keep_reach(key, &hello.name, reach);
         }
         self.access.next_client += 1;
         let client = self.access.next_client;
@@ -435,8 +456,7 @@ impl Service {
         match result {
             Ok(host) => {
                 self.access.paired_with_host = Some(format!("Paired with {}.", host.name));
-                self.config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
-                self.config.remote_hosts.push(host);
+                self.config.keep_paired_host(host, self.clock.now() / 1000);
                 self.save_config();
             }
             Err(err) => self.access.paired_with_host = Some(err),

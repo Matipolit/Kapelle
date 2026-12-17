@@ -201,8 +201,8 @@ pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), St
     let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name, config.remote_access.reach()))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
     // Loaded again: the pairing took a while.
     let mut config = Config::load(&paths.config_file);
-    config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
-    config.remote_hosts.push(host.clone());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    config.keep_paired_host(host.clone(), now);
     config.save(&paths.config_file).map_err(|err| format!("paired, but couldn't write {}: {err}", paths.config_file.display()))?;
     println!("Paired with {}. Open it with: kapelle --remote '{}'", host.name, host.name);
     Ok(())
