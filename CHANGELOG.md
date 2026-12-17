@@ -3,6 +3,20 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.16 — 2026-12-17
+
+- A paired computer that lets this one use its files holds projects'
+  folders without ssh: the machine link runs over a connection to its
+  Kapelle, direct or through the relay, and over ssh when that fails.
+- Keep running without a window (Settings → Computers): a systemd user
+  unit runs `kapelle --headless` from the session's start (with lingering,
+  the computer's), taking its environment from the login shell.
+- Starting Kapelle with its service running opens a window onto it;
+  closing the window leaves the service working. Quit asks whether to stop
+  Kapelle on this computer. A newer window finding an older service offers
+  to restart it, now or once nothing works; an older window reopens as the
+  new one.
+
 ## 0.8.15 — 2026-12-17
 
 - Settings → Computers replaces Machines and Remote access: this computer
