@@ -23,7 +23,7 @@ import org.kapelle.android.transport.Identity
 
 /**
  * Against a real Kapelle host, only when given a fresh pairing link:
- * `./gradlew testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?...'`
+ * `./gradlew :app:testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?...'`
  * With `-PkapelleSay=<text>` it also starts a thread in the first project
  * and waits for the agent's answer (an agent turn runs on the host).
  */

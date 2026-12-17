@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
  * that streams a reply, questions, approvals, a secret ask, notifications.
  * Speaks the real protocol with this app's own Noise responder.
  *
- * `./gradlew testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=<minutes> [-PkapelleDemoAddress=10.0.2.2]`
+ * `./gradlew :app:testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=<minutes> [-PkapelleDemoAddress=10.0.2.2]`
  * prints the pairing link (also in app/build/demo-link.txt); an emulator
  * reaches this computer at 10.0.2.2.
  */

@@ -177,13 +177,13 @@ the phone on the host too to shut it out.
 - `DemoHost`: not a test but a pretend host for trying the app by hand
   without a Kapelle (projects, every kind of row, a streamed reply,
   questions, approvals, a secret ask, notifications):
-  `./gradlew testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=20`
+  `./gradlew :app:testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=20`
   serves for 20 minutes and prints a pairing link (also in
   `app/build/demo-link.txt`) with the address `10.0.2.2`, which is this
   computer as an emulator sees it; give `-PkapelleDemoAddress=<LAN address>`
   for a phone. Open the link on the device with
   `adb shell "am start -a android.intent.action.VIEW -d '<link>'"`.
 - `LiveHostTest`: against a real host, only when given a fresh link:
-  `./gradlew testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?…'`
+  `./gradlew :app:testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?…'`
   (add `-PkapelleSay='Reply with one word'` to also run an agent turn in
   the first project).

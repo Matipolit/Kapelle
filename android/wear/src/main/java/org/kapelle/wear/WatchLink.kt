@@ -10,6 +10,7 @@ import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.Wearable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +86,9 @@ class WatchLink(context: Context) {
             val phone = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull() ?: return@withTimeoutOrNull null
             messages.sendRequest(phone.id, path, bytes).await()
         }
+    } catch (e: CancellationException) {
+        // The screen asking went away, or asks anew: not the phone's failing.
+        throw e
     } catch (e: Exception) {
         Log.w("Kapelle", "watch: $path failed", e)
         null
