@@ -121,8 +121,8 @@ adb -s <watch>:<port> install -r target/android/kapelle-wear-<version>.apk
 
 ## Pairing
 
-1. On the host, turn remote access on and make a pairing link (Settings →
-   Remote access → Pair a device; a headless host prints one). The link is
+1. On the host, let paired devices in and make a pairing link (Settings →
+   Computers → Pair a phone or computer; a headless host prints one). The link is
    good once, for 10 minutes:
    `kapelle://pair?v=1&k=<host key>&s=<secret>&n=<name>&d=<addr>,…&r=<relay>`
 2. On the phone, either open the link (the app takes `kapelle://pair`

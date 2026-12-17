@@ -51,7 +51,7 @@ missing:
 
 ## Setting up
 
-1. **Name the PC in Settings → Machines** ("Other machines…"). The last
+1. **Name the PC in Settings → Computers** ("Add a computer over ssh…"). The last
    card adds one:
    - **Name** is what Kapelle calls the PC: `PC`, say. It can't have a
      `:` in it.
@@ -320,7 +320,7 @@ Close the lid, lose the network or quit Kapelle: the PC carries on.
   shows why it was refused instead.
 - Job rows stop counting (`2 h 3 min when PC disconnected`), and Show
   output and Stop job are off until the PC is back.
-- Settings → Machines shows the machine's state: connected since when,
+- Settings → Computers shows the machine's state: connected since when,
   connecting, or disconnected since when and why.
 
 Kapelle says this only while it keeps a connection to the PC. Before it
@@ -361,7 +361,7 @@ the connection go; the next thing that needs the PC connects again.
   Build and install the same version there.
 - **The PC is refused.** Another computer answered under that name, or
   the PC's Kapelle data was made anew. If it is the same PC set up again,
-  choose **Use this computer** on its card in Settings → Machines: Kapelle
+  choose **Use this computer** on its card in Settings → Computers: Kapelle
   takes the computer that answers now to be the PC, and its projects are
   run there. The jobs Kapelle followed on the computer before are no longer
   followed. If another computer answers by mistake, correct the ssh
