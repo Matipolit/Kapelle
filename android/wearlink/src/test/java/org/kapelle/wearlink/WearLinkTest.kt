@@ -1,0 +1,33 @@
+package org.kapelle.wearlink
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class WearLinkTest {
+    @Test
+    fun what_goes_between_them_round_trips() {
+        val state = WatchState(
+            host = "laptop",
+            hostKey = "ab",
+            connected = true,
+            at = 5,
+            threads = listOf(
+                WatchThread("t1", "Fix it", "kapelle", ThreadState.Waiting, 4, WatchAsk.Question("q", "Which?", listOf("A", "B"))),
+                WatchThread("t2", "Plan", "garden", ThreadState.Working, 3, WatchAsk.Approval("a", "Bash", "rm -rf build")),
+                WatchThread("t3", "Chat", "Chats", ThreadState.Idle),
+            ),
+        )
+        assertEquals(state, state.toBytes().read<WatchState>())
+        val lines = ThreadLines("t1", listOf(Line(LineKind.User, "hi"), Line(LineKind.Agent, "hello")), problem = null)
+        assertEquals(lines, lines.toBytes().read<ThreadLines>())
+        val action = WatchAction("ab", "t1", ActionKind.Answer, item = "q", question = "Which?", options = listOf("A", "B"), text = "A")
+        assertEquals(action, action.toBytes().read<WatchAction>())
+        assertEquals(Done(false, "no"), Done(false, "no").toBytes().read<Done>())
+    }
+
+    @Test
+    fun a_newer_phone_is_still_read() {
+        val read = """{"host":"laptop","connected":true,"at":1,"later":1,"threads":[{"id":"t","title":"T","project":"p","state":"idle","more":2}]}""".toByteArray().read<WatchState>()
+        assertEquals("T", read.threads.single().title)
+    }
+}

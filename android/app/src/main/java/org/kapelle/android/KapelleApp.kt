@@ -36,6 +36,12 @@ import org.kapelle.android.model.PairingLink
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.service.ConnectionService
 import org.kapelle.android.transport.Identity
+import org.kapelle.android.wear.WatchBridge
+import org.kapelle.android.wear.threadLines
+import org.kapelle.wearlink.ActionKind
+import org.kapelle.wearlink.Done
+import org.kapelle.wearlink.ThreadLines
+import org.kapelle.wearlink.WatchAction
 
 /** Where the user is. */
 sealed interface Screen {
@@ -87,6 +93,8 @@ class KapelleApp : Application() {
             override fun onStop(owner: LifecycleOwner) = wentBackground()
         })
         watchWork()
+        // The watch app's list, kept up to date while the app runs.
+        WatchBridge(this, scope).start()
         // Started anew (an update, Android making room, the keeping service brought back): the
         // computer last open is connected again, as if the app had never stopped.
         val last = _settings.value.lastHost?.let { key -> _hosts.value.firstOrNull { it.key == key } }
@@ -357,12 +365,51 @@ class KapelleApp : Application() {
      */
     suspend fun fromNotification(key: String, thread: String, action: String, item: String?, question: String?, options: List<String>, text: String?) {
         val host = _hosts.value.firstOrNull { it.key == key } ?: return notifications.cancel(thread)
+        when (val problem = act(host, thread, action, item, question, options, text)) {
+            null -> notifications.cancel(thread)
+            else -> notifications.failed(host, thread, problem)
+        }
+    }
+
+    /** What was tapped on the watch, done as a notification's button is. */
+    suspend fun fromWatch(action: WatchAction): Done {
+        val host = _hosts.value.firstOrNull { it.key == action.host } ?: return Done(false, "That computer isn't in the phone app any more.")
+        val kind = when (action.kind) {
+            ActionKind.Allow -> Notifications.ACTION_ALLOW
+            ActionKind.Deny -> Notifications.ACTION_DENY
+            ActionKind.Answer -> Notifications.ACTION_ANSWER
+            ActionKind.Reply -> Notifications.ACTION_REPLY
+            ActionKind.Stop -> Notifications.ACTION_STOP
+        }
+        val problem = act(host, action.thread, kind, action.item, action.question, action.options, action.text)
+        // Answered on the watch: the phone's notification has nothing more to say.
+        if (problem == null) notifications.cancel(action.thread)
+        return Done(problem == null, problem)
+    }
+
+    /** A thread's last lines, for the watch: through the open computer's session. */
+    suspend fun watchLines(thread: String): ThreadLines {
+        val session = _session.value ?: return ThreadLines(thread, problem = "No computer is open in the phone app.")
+        if (!session.ready(NOTIFICATION_WAIT_MS)) return ThreadLines(thread, problem = "${session.host.name} couldn't be reached.")
+        return try {
+            threadLines(session, thread)
+        } finally {
+            if (!_foreground.value) wentBackground()
+        }
+    }
+
+    /**
+     * `action` on `thread` of `host` (its request `item`, the words in `text`), connecting to the
+     * host first if need be; null once done, else why it couldn't be.
+     */
+    private suspend fun act(host: Host, thread: String, action: String, item: String?, question: String?, options: List<String>, text: String?): String? {
+        val key = host.key
         val session = _session.value?.takeIf { it.host.key == key } ?: newSession(host, null).also {
             // What was shown belonged to the other host's session.
             if (_screen.value != Screen.Hosts) _screen.value = Screen.Hosts
         }
         try {
-            if (!session.ready(NOTIFICATION_WAIT_MS)) return notifications.failed(host, thread, "${host.name} couldn't be reached. Open the thread to try again.")
+            if (!session.ready(NOTIFICATION_WAIT_MS)) return "${host.name} couldn't be reached. Open the thread to try again."
             val done = when (action) {
                 Notifications.ACTION_ALLOW, Notifications.ACTION_DENY -> item != null && true.also { session.answerApproval(thread, item, action == Notifications.ACTION_ALLOW) }
                 Notifications.ACTION_ANSWER -> item != null && question != null && !text.isNullOrEmpty() && true.also {
@@ -375,7 +422,7 @@ class KapelleApp : Application() {
                 else -> false
             }
             session.flush()
-            if (done) notifications.cancel(thread) else notifications.failed(host, thread, "That can't be done from here. Open the thread to see it.")
+            return if (done) null else "That can't be done from here. Open the thread to see it."
         } finally {
             // Connected for the button alone: let go after a while, as when the app goes away.
             if (!_foreground.value) wentBackground()
