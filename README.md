@@ -26,8 +26,36 @@ cargo run -p kapelle -- --help        # all options
 - `--claude <path>` runs that Claude Code for this start; `--codex <path>`
   that Codex.
 - `--headless` runs only the part that runs the agents, with no window,
-  until Ctrl+C. Of what a second Kapelle on the same data asks, it takes
-  only a project to add (`--add-project`, under "Another machine").
+  until Ctrl+C. Starting Kapelle again on the same data opens a window
+  onto it (see "Without a window"); it also takes a project to add
+  (`--add-project`, under "Another machine").
+
+### Without a window
+
+**Keep running without a window** (Settings → Computers, first card)
+installs and enables a systemd user unit, `kapelle.service`
+(`kapelle-<data>.service` for other data), that runs `kapelle --headless`
+from the start of your session. It takes effect from the next start of
+Kapelle; **Restart now** switches over at once when nothing is working.
+
+- With lingering off, the unit stops when you log out; **Turn on** under the
+  switch runs `loginctl enable-linger`, after which it runs from the
+  computer's start.
+- Kapelle's icon then opens a window onto the running service. Closing the
+  window leaves the service, its turns and its paired computers running.
+  Starting Kapelle again while a window is open shows that window.
+- **Quit** (Ctrl+Q) asks whether to only close the window or to stop
+  Kapelle on this computer, and says what is working and which paired
+  computers use it. Stopped, it stays stopped until the icon is clicked or
+  the session starts again.
+- After an update, a newer window doesn't open onto the older service. It
+  offers to restart it now, when nothing is working, or not now. Packages
+  restart nothing by themselves.
+- The unit's service takes `PATH` and the rest of its environment from your
+  login shell, so it finds `claude`, `codex` and `agy` as a terminal does.
+  Each window that opens onto it hands over its session's display, D-Bus
+  and ssh-agent variables, for what is started from then on.
+- `kapelle --headless` started by hand is met the same way.
 
 ### Debian package
 
@@ -378,7 +406,8 @@ bytes it can't read.
   one under Relay password. Phones and other clients need none; they
   reach only hosts that are registered. The password itself never
   travels: the host sends a keyed hash of its handshake with the relay.
-- **Headless:** `kapelle --headless` serves devices too.
+- **Headless:** `kapelle --headless` serves devices too (see "Without a
+  window").
 - Several devices at once, beside the host's own window, each with its own
   thread open.
 
