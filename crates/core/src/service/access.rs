@@ -240,7 +240,7 @@ impl Service {
             let name = if name.is_empty() { format!("Device {}", key.short()) } else { name };
             log::info!("remote access: paired with {name} ({})", key.short());
             self.access.pairing = None;
-            self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000 });
+            self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may: crate::config::Allows::PHONE, computer: false });
             self.save_config();
         }
         self.access.next_client += 1;

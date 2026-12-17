@@ -57,7 +57,7 @@ impl Client {
 }
 
 fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
-    RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None }
+    RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None, id: None, allows: None }
 }
 
 /// A host taking clients on `port`, with `devices` paired.
@@ -310,7 +310,7 @@ fn a_client_reaches_its_host_through_the_relay() {
     let config = json!({ "remoteAccess": { "enabled": true, "listen": null, "relay": format!("127.0.0.1:{relay_port}"), "devices": devices } });
     let h = Harness::with_config("turn", config, service::ssh_dialer());
     view(&h, |view| view.relay_up == Some(true));
-    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
     c.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == h.project())));
@@ -376,7 +376,7 @@ fn an_address_that_never_answers_doesnt_keep_the_relay_waiting() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
     let _filler: Vec<_> = (0..64).filter_map(|_| std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(50)).ok()).collect();
-    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: vec![format!("127.0.0.1:{port}"), "10.255.255.1:47100".into()], relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: vec![format!("127.0.0.1:{port}"), "10.255.255.1:47100".into()], relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let started = Instant::now();
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
@@ -414,7 +414,7 @@ fn a_relay_with_a_password_registers_only_hosts_that_know_it() {
     let up = view(&wrong, |view| view.relay_up == Some(true));
     assert!(up.relay_password_set);
     assert_eq!(Config::load(&wrong.config_file()).remote_access.relay_password.as_deref(), Some("open sesame"));
-    let host = RemoteHost { name: "host".into(), key: host_key(&wrong), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&wrong), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
 }

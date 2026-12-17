@@ -123,7 +123,7 @@ pub async fn pair(link: &PairingLink, me: &Identity, name: &str) -> Result<Remot
     let (mut receiver, mut sender) = dial(link.host, &link.direct, link.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
     let welcome = greet(&mut receiver, &mut sender, hello(name, Some(link.secret.clone()))).await?;
     sender.shutdown().await;
-    Ok(RemoteHost { name: if welcome.name.is_empty() { link.name.clone() } else { welcome.name }, key: link.host, direct: link.direct.clone(), relay: link.relay.clone() })
+    Ok(RemoteHost { name: if welcome.name.is_empty() { link.name.clone() } else { welcome.name }, key: link.host, direct: link.direct.clone(), relay: link.relay.clone(), id: None, allows: None })
 }
 
 /// Connects to `host` as `name` and keeps connected until the handle is dropped, as a service
