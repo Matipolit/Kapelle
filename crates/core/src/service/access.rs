@@ -12,9 +12,9 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use super::{EventSink, Internal, Service};
-use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW};
+use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW, WorkPlace};
 use crate::access::pairing::{self, PairingLink, host_name, qr_png};
-use crate::access::{Hello, Identity, Key, PROTOCOL, Welcome};
+use crate::access::{Hello, Identity, Key, PROTOCOL, Purpose, Welcome};
 use crate::config::{Allows, Device, RemoteHost};
 use crate::model::Id;
 use crate::protocol::{Command, DeviceView, Event, PairedView, PairingView, RemoteAccessView, RemoteHostView};
@@ -167,6 +167,8 @@ pub(super) struct Access {
     paired_with_host: Option<String>,
     /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
     said: HashMap<Key, String>,
+    /// The `work` connections, each with what closes it when dropped.
+    work: HashMap<ClientId, UnboundedSender<Event>>,
 }
 
 impl Service {
@@ -233,6 +235,7 @@ impl Service {
         match message {
             ToService::Hello { key, hello, reply } => {
                 let asking = hello.asking;
+                let working = hello.purpose != Purpose::Steer;
                 let admitted = self.admit(key, hello);
                 let client = admitted.as_ref().ok().map(|admitted| admitted.client);
                 if reply.send(admitted).is_err()
@@ -244,6 +247,7 @@ impl Service {
                 match client {
                     // Only asking, or paired by a link that lets it see nothing: welcomed, so that
                     // it knows who this is and what it may do, and let go.
+                    Some(_) if working => self.emit_remote_access(),
                     Some(client) if asking || !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
                     Some(client) => self.greet(client),
                     None => {}
@@ -308,10 +312,13 @@ impl Service {
         if !self.config.remote_access.enabled {
             return Err("That computer doesn't let paired devices and computers in.".into());
         }
-        if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key)
-            && !device.may.steer
-        {
-            return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
+        if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key) {
+            if hello.purpose == Purpose::Steer && !device.may.steer {
+                return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
+            }
+            if hello.purpose != Purpose::Steer && !device.may.files {
+                return Err(format!("{} doesn't let this computer use its files and commands; turn that on in Settings → Computers there.", host_name()));
+            }
         }
         let known = self.config.remote_access.devices.iter().any(|device| device.key == key);
         if !known {
@@ -341,7 +348,17 @@ impl Service {
         self.access.next_client += 1;
         let client = self.access.next_client;
         let (events, receiver) = unbounded_channel();
-        self.sink.clients.insert(client, events);
+        let work = match hello.purpose {
+            Purpose::Steer => {
+                self.sink.clients.insert(client, events);
+                None
+            }
+            // Nothing is sent to it; dropping `events` ends it.
+            Purpose::Work | Purpose::Stream => {
+                self.access.work.insert(client, events);
+                Some(WorkPlace { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() })
+            }
+        };
         self.access.clients.insert(client, key);
         log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
         let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
@@ -354,7 +371,7 @@ impl Service {
             id: Some(self.store.machine()),
             allows: may,
         };
-        Ok(Admitted { client, events: receiver, welcome })
+        Ok(Admitted { client, events: receiver, welcome, work })
     }
 
     /// What a client just let in is told first: what the window is told at the start.
@@ -374,6 +391,7 @@ impl Service {
             return;
         }
         self.sink.clients.remove(&client);
+        self.access.work.remove(&client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }
@@ -430,8 +448,16 @@ impl Service {
             }
         }
         self.save_config();
-        if !may.steer {
-            self.let_clients_go(|connected| *connected == key);
+        // What needs a switch turned off ends now: steering, or work.
+        let gone: Vec<ClientId> = self
+            .access
+            .clients
+            .iter()
+            .filter(|(client, connected)| **connected == key && if self.access.work.contains_key(client) { !may.files } else { !may.steer })
+            .map(|(client, _)| *client)
+            .collect();
+        for client in gone {
+            self.client_gone(client);
         }
         self.emit_remote_access();
     }

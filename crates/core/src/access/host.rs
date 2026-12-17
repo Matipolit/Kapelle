@@ -40,8 +40,19 @@ pub enum ToService {
 /// A client let in: its number, where its events come from, and what it is told.
 pub struct Admitted {
     pub client: ClientId,
+    /// The service's events for it; closed when the service lets it go.
     pub events: mpsc::UnboundedReceiver<Event>,
     pub welcome: Welcome,
+    /// For a `work` connection: where its bytes go.
+    pub work: Option<WorkPlace>,
+}
+
+/// The machine service a `work` connection is piped to: `kapelle --serve` without ssh.
+#[derive(Clone)]
+pub struct WorkPlace {
+    pub socket: std::path::PathBuf,
+    /// Starts the service when it isn't running; none: it must be.
+    pub starter: Option<Arc<dyn crate::machine::serve::Starter>>,
 }
 
 pub type Tell = Arc<dyn Fn(ToService) + Send + Sync>;
@@ -241,7 +252,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         let _ = sender.send(&Message::Refused { reason: reason.into() }).await;
         return;
     }
-    let kwire = hello.codecs.iter().any(|codec| codec == super::kwire::NAME);
+    let kwire = hello.purpose == super::Purpose::Steer && hello.codecs.iter().any(|codec| codec == super::kwire::NAME);
     let (reply, answer) = oneshot::channel();
     tell(ToService::Hello { key: peer, hello, reply });
     let mut admitted = match answer.await {
@@ -255,6 +266,20 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         Err(_) => return,
     };
     let client = admitted.client;
+    // A work connection reaches the machine service before it is welcomed: if it can't, the
+    // client is told why, not just let go.
+    let service = match &admitted.work {
+        Some(place) => match crate::machine::serve::connect_to(&place.socket, place.starter.as_deref()).await {
+            Ok(stream) => Some(stream),
+            Err(err) => {
+                log::info!("remote access: work connection {client} ({}) refused: {err}", peer.short());
+                let _ = sender.send(&Message::Refused { reason: err.to_string() }).await;
+                sender.shutdown().await;
+                return tell(ToService::Gone { client });
+            }
+        },
+        None => None,
+    };
     // The client speaks kwire: the welcome says so, in JSON, and all after it is kwire.
     let welcome = Welcome { codec: kwire.then(|| super::kwire::NAME.to_string()), ..admitted.welcome.clone() };
     let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
@@ -262,7 +287,11 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         sender.speak_kwire();
         receiver.speak_kwire();
     }
-    if welcomed {
+    if welcomed && let Some(service) = service {
+        let ended = pipe(&mut receiver, &mut sender, &mut admitted.events, service).await;
+        let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
+        log::info!("remote access: work connection {client} ({}) left: {why}", peer.short());
+    } else if welcomed {
         let ended = serve(&mut receiver, &mut sender, &mut admitted.events, client, &tell).await;
         let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
         let saved = if sender.sent_as_json > 0 { format!(", {}% of their JSON", sender.sent * 100 / sender.sent_as_json) } else { String::new() };
@@ -270,6 +299,33 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
     }
     sender.shutdown().await;
     tell(ToService::Gone { client });
+}
+
+/// Copies a `work` connection's bytes to the machine service and back, until either ends or the
+/// service lets the client go.
+async fn pipe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    receiver: &mut Receiver<R>,
+    sender: &mut Sender<W>,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    service: tokio::net::UnixStream,
+) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut from_service, mut to_service) = service.into_split();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        tokio::select! {
+            // Nothing is sent on it but its end.
+            event = events.recv() => if event.is_none() { return Ok(()) },
+            read = receiver.recv_bytes() => match read? {
+                Some(bytes) => to_service.write_all(&bytes).await?,
+                None => return Ok(()),
+            },
+            read = from_service.read(&mut buffer) => match read? {
+                0 => return Ok(()),
+                n => sender.send_bytes(&buffer[..n]).await?,
+            },
+        }
+    }
 }
 
 async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(

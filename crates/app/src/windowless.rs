@@ -32,9 +32,25 @@ fn block_on<T>(future: impl Future<Output = T>) -> Result<T, String> {
 
 /// `--serve`: what ssh starts on the PC. Its stdout is the protocol stream, so only errors are printed, to stderr.
 pub fn serve_mode(paths: &Paths, profile: &str) -> Result<(), String> {
+    let starter = machine_starter(profile)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("couldn't start: {err}"))?;
+    let done = LocalSet::new().block_on(&runtime, async {
+        let mut stdout = tokio::io::stdout();
+        let done = relay(paths, starter.as_ref(), tokio::io::stdin(), &mut stdout).await;
+        let _ = stdout.flush().await;
+        done.map_err(|err| err.to_string())
+    });
+    // Reading stdin is a blocking read nothing can cancel, and dropping the runtime would wait for it:
+    // the relay would stay, ssh with it, and the laptop would think it was still connected.
+    runtime.shutdown_background();
+    done
+}
+
+/// What starts this computer's machine service for the data `profile`: a systemd user unit, or
+/// (tests only, `KAPELLE_REMOTE_START=direct`) a process of its own.
+pub fn machine_starter(profile: &str) -> Result<Box<dyn Starter>, String> {
     let exe = std::env::current_exe().map_err(|err| format!("couldn't tell which program this is: {err}"))?;
-    // Tests only: no systemd, a process of its own.
-    let starter: Box<dyn Starter> = if std::env::var("KAPELLE_REMOTE_START").is_ok_and(|how| how == "direct") {
+    Ok(if std::env::var("KAPELLE_REMOTE_START").is_ok_and(|how| how == "direct") {
         let profile = profile.to_owned();
         Box::new(DirectStarter(Box::new(move || {
             let status = std::process::Command::new("setsid")
@@ -49,18 +65,7 @@ pub fn serve_mode(paths: &Paths, profile: &str) -> Result<(), String> {
         })))
     } else {
         Box::new(SystemdStarter { exe, profile: profile.to_owned() })
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("couldn't start: {err}"))?;
-    let done = LocalSet::new().block_on(&runtime, async {
-        let mut stdout = tokio::io::stdout();
-        let done = relay(paths, starter.as_ref(), tokio::io::stdin(), &mut stdout).await;
-        let _ = stdout.flush().await;
-        done.map_err(|err| err.to_string())
-    });
-    // Reading stdin is a blocking read nothing can cancel, and dropping the runtime would wait for it:
-    // the relay would stay, ssh with it, and the laptop would think it was still connected.
-    runtime.shutdown_background();
-    done
+    })
 }
 
 /// `--mcp-bridge <socket> <token>`: the `kapelle` MCP server as Claude Code starts it, carrying its

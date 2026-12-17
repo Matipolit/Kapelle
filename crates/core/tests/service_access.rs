@@ -710,3 +710,109 @@ fn what_a_computer_lets_this_one_do_is_asked_again() {
     laptop.send(Command::CheckComputers);
     view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.said.as_deref().is_some_and(|said| said.contains("see its threads"))));
 }
+
+/// Something that answers every byte with itself at `socket`, in place of the machine service.
+fn echo_at(socket: &std::path::Path) {
+    use std::io::{Read, Write};
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buffer) {
+                    if n == 0 || stream.write_all(&buffer[..n]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+}
+
+type Raw = (kapelle_core::access::noise::Receiver<tokio::io::ReadHalf<tokio::net::TcpStream>>, kapelle_core::access::noise::Sender<tokio::io::WriteHalf<tokio::net::TcpStream>>);
+
+/// A connection for `purpose` as `me` to the host on `port`: welcomed, or refused with why.
+async fn raw_hello(port: u16, me: &Identity, purpose: kapelle_core::access::Purpose) -> Result<Raw, String> {
+    use kapelle_core::access::{Hello, Incoming, Message, noise};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
+    let (r, w) = tokio::io::split(stream);
+    let (mut receiver, mut sender) = noise::split(transport, r, w);
+    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose };
+    sender.send(&Message::Hello(hello)).await.unwrap();
+    match receiver.recv().await.unwrap() {
+        Some(Incoming::Message(Message::Welcome(_))) => Ok((receiver, sender)),
+        Some(Incoming::Message(Message::Refused { reason })) => Err(reason),
+        other => panic!("neither a welcome nor a refusal: {other:?}"),
+    }
+}
+
+/// Sends `bytes` on a work connection and reads what comes back, at most a few seconds.
+async fn round_trip(raw: &mut Raw, bytes: &[u8]) -> Option<Vec<u8>> {
+    raw.1.send_bytes(bytes).await.ok()?;
+    tokio::time::timeout(Duration::from_secs(5), raw.0.recv_bytes()).await.ok()?.ok()?
+}
+
+#[test]
+fn a_work_connection_is_piped_to_the_machine_service() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: false });
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    runtime().block_on(async {
+        let mut raw = raw_hello(port, &me, Purpose::Work).await.expect("welcomed for work");
+        assert_eq!(round_trip(&mut raw, b"hello there").await.as_deref(), Some(&b"hello there"[..]));
+        // Events of the host's aren't for it: what comes next is what it sent, nothing else.
+        h.send(Command::RenameProject { project: h.project(), title: "renamed".into() });
+        h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects[0].title == "renamed"));
+        assert_eq!(round_trip(&mut raw, b"x").await.as_deref(), Some(&b"x"[..]));
+    });
+    view(&h, |view| view.paired.iter().any(|p| p.connected == 1));
+}
+
+#[test]
+fn work_needs_files() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Work)).err().expect("refused");
+    assert!(refused.contains("use its files and commands"), "{refused}");
+}
+
+#[test]
+fn turning_files_off_ends_work_connections() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let key = me.key().to_string();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    runtime().block_on(async {
+        let mut work = raw_hello(port, &me, Purpose::Work).await.unwrap();
+        assert!(round_trip(&mut work, b"one").await.is_some());
+        h.send(Command::SetAllows { key, may: Allows { steer: true, files: false, projects: false } });
+        let ended = tokio::time::timeout(Duration::from_secs(5), work.0.recv_bytes()).await.expect("it ends");
+        assert!(matches!(ended, Ok(None) | Err(_)), "{ended:?}");
+    });
+}
+
+#[test]
+fn work_with_no_service_to_reach_is_refused_with_why() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: false });
+    host_key(&h);
+    // Nothing listens where the machine service would, and nothing may start one.
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Work)).err().expect("refused");
+    assert!(refused.contains("isn't running"), "{refused}");
+    view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
+}
