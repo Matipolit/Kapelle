@@ -21,7 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
@@ -134,10 +137,20 @@ fun ThreadScreen(link: WatchLink, id: String) {
     var busy by remember { mutableStateOf(false) }
     var asked by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    // Read again when the thread moves on (a reply came, a request was answered).
-    LaunchedEffect(id, asked, thread?.state, thread?.lastActivity) {
-        if (lines != null) delay(300)
-        lines = link.lines(id)
+    // Read again when the thread moves on (a request answered, a turn ended), and every little
+    // while as it works, while it is on screen: the host tells the phone only of the thread the
+    // phone has open, so what the agent writes meanwhile is asked for.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val working = thread?.state == ThreadState.Working
+    LaunchedEffect(id, asked, thread?.state) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (lines != null) delay(300)
+            while (true) {
+                lines = link.lines(id)
+                if (!working) break
+                delay(FOLLOW_MS)
+            }
+        }
     }
 
     fun act(kind: ActionKind, item: String? = null, question: String? = null, options: List<String> = emptyList(), text: String? = null) {
@@ -203,6 +216,9 @@ fun ThreadScreen(link: WatchLink, id: String) {
 }
 
 const val KEY_TEXT = "text"
+
+/** How often a working thread on screen is read again. */
+const val FOLLOW_MS = 2_000L
 
 /** How far text keeps from the screen's sides: a round screen cuts what is wider than its middle. */
 val TEXT_INSET = 18.dp
