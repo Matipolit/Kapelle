@@ -150,6 +150,22 @@ pub struct Hello {
     /// The codecs it can speak after the welcome, best first (`kwire1`); none: JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codecs: Vec<String>,
+    /// How to reach it back: a Kapelle that takes clients itself says so, and is kept as a
+    /// computer, not a phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+}
+
+/// Where a Kapelle can be reached, as a pairing link says it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Reach {
+    /// Addresses to connect to directly, `host:port`.
+    #[serde(default)]
+    pub direct: Vec<String>,
+    /// Its relay, `host:port`.
+    #[serde(default)]
+    pub relay: Option<String>,
 }
 
 /// The host's answer to a hello it takes.
@@ -165,6 +181,12 @@ pub struct Welcome {
     /// The codec of the hello's that both sides speak from after this message on; none: JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,
+    /// The host's service id (`Store::machine`): the one its ssh link's hello gives too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::model::Id>,
+    /// What the client's key may do there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allows: Option<crate::config::Allows>,
 }
 
 /// One message on a connection between a client and a host: a JSON object with one key.
@@ -252,7 +274,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new() });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);
@@ -262,6 +284,22 @@ mod tests {
         assert!(Message::from_json(br#"{"ping":1,"pong":2}"#).is_err());
         let command = Message::Command(Box::new(Command::Stop { thread: crate::model::Id::new() }));
         assert!(matches!(Message::from_json(&command.to_json()), Ok(Incoming::Message(Message::Command(_)))));
+    }
+
+    #[test]
+    fn a_computer_says_how_to_reach_it_and_a_host_who_it_is() {
+        // What a build before the switches says and answers still reads.
+        let hello: Hello = serde_json::from_str(r#"{"protocol":1,"name":"laptop"}"#).unwrap();
+        assert_eq!(hello.reach, None);
+        let key = Identity::generate().key();
+        let welcome: Welcome = serde_json::from_str(&format!(r#"{{"protocol":1,"name":"PC","kapelle":"0.8.14","key":"{key}"}}"#)).unwrap();
+        assert_eq!((welcome.id, welcome.allows), (None, None));
+        // And what this one says comes back.
+        let reach = Reach { direct: vec!["192.168.1.20:47100".into()], relay: Some("relay.example.org:47101".into()) };
+        let hello = Hello { reach: Some(reach.clone()), ..hello };
+        assert_eq!(serde_json::from_value::<Hello>(serde_json::to_value(&hello).unwrap()).unwrap(), hello);
+        let welcome = Welcome { id: Some(crate::model::Id::new()), allows: Some(crate::config::Allows::PHONE), ..welcome };
+        assert_eq!(serde_json::from_value::<Welcome>(serde_json::to_value(&welcome).unwrap()).unwrap(), welcome);
     }
 
     #[test]

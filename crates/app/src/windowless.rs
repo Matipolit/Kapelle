@@ -197,7 +197,9 @@ pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), St
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
     let name = name.map_or_else(kapelle_core::access::pairing::host_name, str::to_string);
-    let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
+    let config = Config::load(&paths.config_file);
+    let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name, config.remote_access.reach()))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
+    // Loaded again: the pairing took a while.
     let mut config = Config::load(&paths.config_file);
     config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
     config.remote_hosts.push(host.clone());

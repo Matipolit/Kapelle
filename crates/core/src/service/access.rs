@@ -14,9 +14,9 @@ use super::{EventSink, Internal, Service};
 use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW};
 use crate::access::pairing::{self, PairingLink, host_name, qr_png};
 use crate::access::{Hello, Identity, Key, PROTOCOL, Welcome};
-use crate::config::{Device, RemoteHost};
+use crate::config::{Allows, Device, RemoteHost};
 use crate::model::Id;
-use crate::protocol::{DeviceView, Event, PairingView, RemoteAccessView, RemoteHostView};
+use crate::protocol::{DeviceView, Event, PairedView, PairingView, RemoteAccessView, RemoteHostView};
 
 /// The window's number among the clients.
 pub(super) const WINDOW_CLIENT: ClientId = WINDOW;
@@ -249,7 +249,16 @@ impl Service {
         self.sink.clients.insert(client, events);
         self.access.clients.insert(client, key);
         log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
-        let welcome = Welcome { protocol: PROTOCOL, name: host_name(), kapelle: env!("CARGO_PKG_VERSION").into(), key: self.identity()?.key(), codec: None };
+        let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
+        let welcome = Welcome {
+            protocol: PROTOCOL,
+            name: host_name(),
+            kapelle: env!("CARGO_PKG_VERSION").into(),
+            key: self.identity()?.key(),
+            codec: None,
+            id: Some(self.store.machine()),
+            allows: may,
+        };
         Ok(Admitted { client, events: receiver, welcome })
     }
 
@@ -339,8 +348,9 @@ impl Service {
         self.access.paired_with_host = None;
         self.emit_remote_access();
         let internal = self.internal.clone();
+        let reach = self.config.remote_access.reach();
         tokio::spawn(async move {
-            let result = crate::access::client::pair(&link, &identity, &host_name()).await.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name));
+            let result = crate::access::client::pair(&link, &identity, &host_name(), reach).await.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name));
             let _ = internal.send(Internal::PairedWithHost(result));
         });
     }
@@ -363,6 +373,46 @@ impl Service {
         self.config.remote_hosts.retain(|host| host.name != name);
         self.save_config();
         self.emit_remote_access();
+    }
+
+    /// Every paired key once: the devices, then the hosts that aren't devices too.
+    fn paired_view(&self) -> Vec<PairedView> {
+        let connected = |key: &Key| self.access.clients.values().filter(|known| *known == key).count() as u32;
+        let machine = |host: Option<&RemoteHost>| {
+            let id = host?.id?;
+            self.config.machines.iter().find(|machine| machine.id == Some(id)).map(|machine| machine.name.clone())
+        };
+        let host_of = |key: &Key| self.config.remote_hosts.iter().find(|host| host.key == *key);
+        let devices = self.config.remote_access.devices.iter().map(|device| {
+            let host = host_of(&device.key);
+            PairedView {
+                name: device.name.clone(),
+                key: device.key.to_string(),
+                computer: device.computer || host.is_some(),
+                connected: connected(&device.key),
+                paired: device.paired,
+                may: device.may,
+                allows: host.and_then(|host| host.allows),
+                direct: host.map(|host| host.direct.clone()).unwrap_or_default(),
+                relay: host.and_then(|host| host.relay.clone()),
+                host: host.is_some(),
+                machine: machine(host),
+            }
+        });
+        let hosts = self.config.remote_hosts.iter().filter(|host| !self.config.remote_access.devices.iter().any(|device| device.key == host.key)).map(|host| PairedView {
+            name: host.name.clone(),
+            key: host.key.to_string(),
+            computer: true,
+            connected: 0,
+            paired: 0,
+            may: Allows::default(),
+            allows: host.allows,
+            direct: host.direct.clone(),
+            relay: host.relay.clone(),
+            host: true,
+            machine: machine(Some(host)),
+        });
+        devices.chain(hosts).collect()
     }
 
     pub(super) fn emit_remote_access(&self) {
@@ -397,6 +447,7 @@ impl Service {
             hosts: self.config.remote_hosts.iter().map(|host| RemoteHostView { name: host.name.clone(), key: host.key.to_string(), direct: host.direct.clone(), relay: host.relay.clone() }).collect(),
             pairing_with_host: self.access.pairing_with_host,
             paired_with_host: self.access.paired_with_host.clone(),
+            paired: self.paired_view(),
         };
         self.emit(Event::RemoteAccess { view });
     }

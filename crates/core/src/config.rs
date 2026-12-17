@@ -182,6 +182,18 @@ pub struct RemoteAccessConfig {
     pub devices: Vec<Device>,
 }
 
+impl RemoteAccessConfig {
+    /// How another Kapelle can reach this one, as its pairing link would say: `None` when it
+    /// takes no clients.
+    pub fn reach(&self) -> Option<crate::access::Reach> {
+        if !self.enabled {
+            return None;
+        }
+        let link = crate::access::pairing::host_link(crate::access::Key([0; 32]), "", self, "");
+        (!link.direct.is_empty() || link.relay.is_some()).then_some(crate::access::Reach { direct: link.direct, relay: link.relay })
+    }
+}
+
 impl Default for RemoteAccessConfig {
     fn default() -> RemoteAccessConfig {
         RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, relay_password: None, devices: Vec::new() }

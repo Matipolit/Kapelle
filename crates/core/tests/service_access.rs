@@ -151,7 +151,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -216,7 +216,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn a_pairing_link_pairs_one_device_once() {
     let port = free_port();
     let h = host(port, &[]);
-    h.send(Command::PairDevice);
+    h.send(Command::PairDevice { may: None });
     let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
     assert!(shown.qr.starts_with("data:image/png;base64,"));
     let mut link = PairingLink::parse(&shown.link).unwrap();
@@ -224,7 +224,7 @@ fn a_pairing_link_pairs_one_device_once() {
     link.direct = vec![format!("127.0.0.1:{port}")];
 
     let phone = Identity::generate();
-    let paired = runtime().block_on(client::pair(&link, &phone, "Pixel")).unwrap();
+    let paired = runtime().block_on(client::pair(&link, &phone, "Pixel", None)).unwrap();
     assert_eq!(paired.key, host_key(&h));
     let after = view(&h, |view| !view.devices.is_empty());
     assert_eq!(after.devices[0].name, "Pixel");
@@ -233,7 +233,7 @@ fn a_pairing_link_pairs_one_device_once() {
     assert_eq!(Config::load(&h.config_file()).remote_access.devices[0].key, phone.key());
 
     // The same link again, from another device: used.
-    let again = runtime().block_on(client::pair(&link, &Identity::generate(), "thief"));
+    let again = runtime().block_on(client::pair(&link, &Identity::generate(), "thief", None));
     assert!(matches!(again, Err(client::Refusal::Refused(ref reason)) if reason.contains("pairing link")), "{again:?}");
 
     // The paired one connects without a secret now.

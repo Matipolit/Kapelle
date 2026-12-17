@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout};
 use super::noise::{self, Receiver, Sender};
 use super::pairing::PairingLink;
 use super::relay::{self, Keepalive};
-use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Welcome};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Reach, Welcome};
 use crate::config::RemoteHost;
 use crate::model::Id;
 use crate::protocol::{Command, Event};
@@ -114,16 +114,24 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-fn hello(name: &str, pair: Option<String>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()] }
+fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach }
 }
 
-/// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`.
-pub async fn pair(link: &PairingLink, me: &Identity, name: &str) -> Result<RemoteHost, Refusal> {
+/// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
+/// the host can reach this Kapelle back, if it takes clients.
+pub async fn pair(link: &PairingLink, me: &Identity, name: &str, reach: Option<Reach>) -> Result<RemoteHost, Refusal> {
     let (mut receiver, mut sender) = dial(link.host, &link.direct, link.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
-    let welcome = greet(&mut receiver, &mut sender, hello(name, Some(link.secret.clone()))).await?;
+    let welcome = greet(&mut receiver, &mut sender, hello(name, Some(link.secret.clone()), reach)).await?;
     sender.shutdown().await;
-    Ok(RemoteHost { name: if welcome.name.is_empty() { link.name.clone() } else { welcome.name }, key: link.host, direct: link.direct.clone(), relay: link.relay.clone(), id: None, allows: None })
+    Ok(RemoteHost {
+        name: if welcome.name.is_empty() { link.name.clone() } else { welcome.name },
+        key: link.host,
+        direct: link.direct.clone(),
+        relay: link.relay.clone(),
+        id: welcome.id,
+        allows: welcome.allows,
+    })
 }
 
 /// Connects to `host` as `name` and keeps connected until the handle is dropped, as a service
@@ -163,7 +171,7 @@ async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: Even
     let say = |connected: bool, reason: Option<String>| sink(Event::RemoteHost { name: host.name.clone(), connected, reason });
     loop {
         let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
-            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None)).await {
+            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None, None)).await {
                 Ok(_) => {
                     say(true, None);
                     let since = Instant::now();
