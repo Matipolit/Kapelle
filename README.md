@@ -287,6 +287,15 @@ offers "On {name}…", which lists that machine's folders to pick from;
 a terminal. The window says when a machine is disconnected, in the sidebar
 and the thread, and the reader opens files from there.
 
+**Without ssh:** a paired computer (Settings → Computers) that turns on
+"Use files and run commands" for this one holds projects' folders the same
+way, with no ssh: it appears as a computer to add projects on, reached
+over the paired connection, directly or through the relay. That connection
+says hello `for: work`, and the other Kapelle pipes it to its own service
+(`kapelle --serve` without ssh), starting it if need be. A computer that
+is also reached over ssh tries the paired way first and ssh after. Show me
+still needs ssh for now.
+
 What the other machine needs:
 
 - **Kapelle installed**, from the same version: `tools/build-arch.py` or
