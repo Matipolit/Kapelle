@@ -16,6 +16,7 @@ FormCard.FormCardPage {
     readonly property bool asking: overSsh.asking || removePaired.visible
 
     readonly property var access: session.remoteAccess ?? ({})
+    readonly property var keep: access.keepRunning ?? ({})
     readonly property var paired: access.paired ?? []
     readonly property var pairing: access.pairing ?? null
     // The ssh computers that are a paired computer too: shown on its row.
@@ -73,6 +74,52 @@ FormCard.FormCardPage {
 
     FormCard.FormHeader {
         title: "This computer"
+    }
+
+    // Kapelle's service as a user unit: windows open onto it, and it goes on without them.
+    FormCard.FormCard {
+        visible: page.keep.offered ?? false
+
+        FormCard.FormSwitchDelegate {
+            text: "Keep running without a window"
+            description: "Kapelle goes on working, and paired computers reach it, with no window open."
+            checked: page.keep.on ?? false
+            // The service says when it is so; until then the switch shows what is.
+            onToggled: {
+                Backend.setKeepRunning(checked)
+                checked = Qt.binding(() => page.keep.on ?? false)
+            }
+        }
+
+        FormCard.FormTextDelegate {
+            visible: (page.keep.on ?? false) && !(page.keep.lingering ?? false)
+            text: "Lingering is off: it stops when you log out of this computer."
+            trailing: QQC2.Button {
+                text: "Turn on"
+                onClicked: Backend.enableLinger()
+            }
+        }
+
+        // This window still runs its own service: the switch holds from the next start.
+        FormCard.FormTextDelegate {
+            visible: (page.keep.on ?? false) && !page.session.ontoService
+            text: "From the next start of Kapelle"
+            trailing: QQC2.Button {
+                text: "Restart now"
+                visible: page.session.workingCount === 0
+                onClicked: {
+                    Backend.restartOntoService()
+                    applicationWindow().quit()
+                }
+            }
+        }
+
+        FormCard.FormTextDelegate {
+            visible: text !== ""
+            text: page.keep.problem ?? ""
+            textItem.color: Kirigami.Theme.negativeTextColor
+            textItem.wrapMode: Text.Wrap
+        }
     }
 
     FormCard.FormCard {

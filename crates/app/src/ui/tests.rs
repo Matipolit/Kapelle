@@ -1586,3 +1586,70 @@ fn the_computers_page_says_computer() {
     let wrong: Vec<&String> = shown.iter().filter(|words| ["machine", "remote"].iter().any(|word| words.to_lowercase().contains(word))).collect();
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+#[test]
+fn a_window_onto_an_older_service_asks_to_restart_it() {
+    let ui = bare_ui();
+    ui.service_event(Event::Service { connected: true, reason: None });
+    ui.service_event(Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 });
+    assert_eq!(ui.session.borrow().service_outdated, "0.8.15");
+    assert_eq!(ui.session.borrow().service_working, 2);
+    ui.service_event(Event::Service { connected: false, reason: Some("Connection refused".into()) });
+    assert_eq!(ui.session.borrow().service_state, "Kapelle stopped running on this computer: Connection refused. Trying again…");
+    // The new one, of this version: nothing more to ask.
+    ui.service_event(Event::Service { connected: true, reason: None });
+    assert_eq!(ui.session.borrow().service_state, "");
+    assert_eq!(ui.session.borrow().service_outdated, "");
+}
+
+#[test]
+fn a_restarting_service_says_so_until_it_is_back() {
+    let ui = bare_ui();
+    ui.service_event(Event::Stopping { restart: true });
+    assert_eq!(ui.session.borrow().service_state, "Kapelle is restarting…");
+    ui.service_event(Event::Service { connected: false, reason: Some("Connection refused".into()) });
+    assert_eq!(ui.session.borrow().service_state, "Kapelle is restarting…");
+    ui.service_event(Event::Service { connected: true, reason: None });
+    assert_eq!(ui.session.borrow().service_state, "");
+}
+
+#[test]
+fn the_service_note_shows_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ui.json");
+    let ui = Ui::new(Rc::default(), Rc::default(), Rc::default(), Rc::default(), file.clone());
+    assert!(!ui.session.borrow().service_note, "a window with a service of its own has no such note");
+    ui.onto_service();
+    assert!(ui.session.borrow().onto_service);
+    assert!(ui.session.borrow().service_note);
+    ui.service_note_seen();
+    assert!(!ui.session.borrow().service_note);
+    let again = Ui::new(Rc::default(), Rc::default(), Rc::default(), Rc::default(), file);
+    again.onto_service();
+    assert!(!again.session.borrow().service_note);
+}
+
+#[test]
+fn the_stop_question_follows_the_threads_and_who_is_connected() {
+    let ui = bare_ui();
+    let here = project("here", None);
+    let turn = ThreadView { state: ThreadState::Working, turn_running: true, ..profile_thread(&here, "fix", false) };
+    ui.service_event(sidebar_with(&[&here], &[&turn]));
+    assert_eq!(ui.session.borrow().stop_question, "1 thread is working.");
+    let pc = kapelle_core::protocol::PairedView {
+        name: "PC".into(),
+        key: "k".into(),
+        computer: true,
+        connected: 1,
+        paired: 0,
+        may: kapelle_core::config::Allows::default(),
+        allows: None,
+        direct: Vec::new(),
+        relay: None,
+        host: false,
+        machine: None,
+        said: None,
+    };
+    ui.service_event(Event::RemoteAccess { view: kapelle_core::protocol::RemoteAccessView { paired: vec![pc], ..Default::default() } });
+    assert_eq!(ui.session.borrow().stop_question, "1 thread is working and PC uses this computer.");
+}

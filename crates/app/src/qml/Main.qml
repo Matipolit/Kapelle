@@ -55,6 +55,11 @@ Kirigami.ApplicationWindow {
     Connections {
         target: window.session
 
+        // Stop Kapelle, from this window or another onto the same service.
+        function onServiceStopped() {
+            window.quit()
+        }
+
         function onFileOpened() {
             if (!(window.pageStack.layers.currentItem instanceof Reader))
                 window.pageStack.layers.push(reader)
@@ -195,8 +200,9 @@ Kirigami.ApplicationWindow {
         pageStack.layers.push(Qt.resolvedUrl("RemoteFolderPage.qml"), { session: window.session, machine: machine })
     }
 
+    // A window onto the service running without one closes alone: the service goes on.
     onClosing: close => {
-        if (window.session.quitQuestion !== "") {
+        if (window.session.quitQuestion !== "" && !window.session.ontoService) {
             close.accepted = false
             quitPrompt.open()
         }
@@ -215,7 +221,7 @@ Kirigami.ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Quit]
         context: Qt.ApplicationShortcut
-        onActivated: window.close()
+        onActivated: window.session.ontoService ? stopPrompt.open() : window.close()
     }
 
     Shortcut {
@@ -223,6 +229,65 @@ Kirigami.ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: window.session.threadProject !== ""
         onActivated: Backend.newThread(window.session.threadProject)
+    }
+
+    // Quit, in a window onto the service running without one: only the window, or Kapelle.
+    Kirigami.PromptDialog {
+        id: stopPrompt
+
+        title: "Stop Kapelle on this computer?"
+        subtitle: window.session.stopQuestion
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Stop Kapelle"
+                icon.name: "application-exit"
+                onTriggered: {
+                    Backend.stopService()
+                    window.quit()
+                }
+            },
+            Kirigami.Action {
+                text: "Close the window"
+                icon.name: "window-close"
+                onTriggered: window.quit()
+            }
+        ]
+    }
+
+    // A newer window found an older service: it doesn't open onto it.
+    Kirigami.PromptDialog {
+        id: updatePrompt
+
+        readonly property int working: window.session.serviceWorking
+
+        visible: window.session.serviceOutdated !== ""
+        title: "Kapelle was updated"
+        subtitle: "Restart it to use the new version?" + (working === 1 ? " 1 thread is working and will be stopped." : working > 1 ? " " + working + " threads are working and will be stopped." : "")
+        closePolicy: QQC2.Popup.NoAutoClose
+        showCloseButton: false
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Restart now"
+                icon.name: "view-refresh"
+                onTriggered: Backend.restartService(false)
+            },
+            Kirigami.Action {
+                text: "When nothing is working"
+                icon.name: "chronometer"
+                visible: updatePrompt.working > 0
+                onTriggered: {
+                    Backend.restartService(true)
+                    window.quit()
+                }
+            },
+            Kirigami.Action {
+                text: "Not now"
+                icon.name: "dialog-cancel"
+                onTriggered: window.quit()
+            }
+        ]
     }
 
     ConfirmDialog {
@@ -387,6 +452,26 @@ Kirigami.ApplicationWindow {
                         Layout.margins: Kirigami.Units.smallSpacing
                         type: Kirigami.MessageType.Error
                         text: window.session.problem
+                        visible: text !== ""
+                    }
+
+                    // Once, in a window onto the service running without one.
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        Layout.margins: Kirigami.Units.smallSpacing
+                        type: Kirigami.MessageType.Information
+                        text: "Kapelle keeps running here without its window."
+                        visible: window.session.serviceNote
+                        showCloseButton: true
+                        onVisibleChanged: if (!visible && window.session.serviceNote) Backend.serviceNoteSeen()
+                    }
+
+                    // A window onto the service that lost it, or that it restarts.
+                    Kirigami.InlineMessage {
+                        Layout.fillWidth: true
+                        Layout.margins: Kirigami.Units.smallSpacing
+                        type: Kirigami.MessageType.Warning
+                        text: window.session.serviceState
                         visible: text !== ""
                     }
 

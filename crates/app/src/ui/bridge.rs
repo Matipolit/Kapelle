@@ -125,7 +125,7 @@ impl Default for Backend {
                 kapelle_core::access::client::spawn(host, identity, name, sink)
             }
             Backing::Service { socket } => {
-                show!(ui, onto_service = true, service_changed);
+                ui.onto_service();
                 kapelle_core::local::client::spawn(socket, sink)
             }
         };
