@@ -3,6 +3,23 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.15 — 2026-12-17
+
+- Settings → Computers replaces Machines and Remote access: this computer
+  and how it is reached, every paired phone and computer once, pairing,
+  and the computers over ssh (one that is also paired shows under it).
+- Every paired key has three switches, enforced by the service: see and
+  steer threads, use files and run commands (for now: the reader opens
+  files anywhere, not only in a project's folders), add projects. Settings,
+  pairing, the switches, computers and quitting are never a paired
+  key's. Devices paired before keep steer and add projects; they can no
+  longer change settings. A Kapelle older than 0.8.15 that saves the
+  config drops the switches, and the devices come back with those two.
+- Pairing works both ways: the computer that takes a link lists the other,
+  which may do nothing until switched on; each row says what the other
+  computer lets this one do, asked at start and when the page opens.
+- Files, images and folder lists read go only to whoever asked.
+
 ## 0.8.14 — 2026-12-17
 
 - kwire: remote clients and their host speak a compact codec after the
