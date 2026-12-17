@@ -679,7 +679,7 @@ impl Link {
 
 /// What is said of the machine named `name` when another computer than before answers there.
 pub fn another_computer(name: &str) -> String {
-    format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.")
+    format!("{name} answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.")
 }
 
 /// `say_hello` within `wait`: a PC that hangs (asleep, no route, ssh waiting on a connect) is

@@ -288,7 +288,7 @@ impl Service {
 
     fn admit(&mut self, key: Key, hello: Hello) -> Result<Admitted, String> {
         if !self.config.remote_access.enabled {
-            return Err("Remote access is off on that Kapelle.".into());
+            return Err("That computer doesn't let paired devices and computers in.".into());
         }
         if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key)
             && !device.may.steer
@@ -386,7 +386,7 @@ impl Service {
 
     pub(super) fn pair_device(&mut self, may: Allows) {
         if !self.config.remote_access.enabled {
-            return self.emit(Event::Problem { message: "Turn remote access on first.".into() });
+            return self.emit(Event::Problem { message: "Let paired devices and computers in first.".into() });
         }
         self.access.pairing_may = may;
         self.access.pairing = Some(pairing::PairingSecret::new(Instant::now()));

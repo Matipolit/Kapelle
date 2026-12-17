@@ -213,7 +213,7 @@ pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), St
 pub fn pair_device_mode(paths: &Paths) -> Result<(), String> {
     let config = Config::load(&paths.config_file);
     if !config.remote_access.enabled {
-        return Err(format!("Remote access is off: turn it on in Settings → Remote access, or put \"remoteAccess\": {{\"enabled\": true}} in {}.", paths.config_file.display()));
+        return Err(format!("Remote access is off: turn it on in Settings → Computers, or put \"remoteAccess\": {{\"enabled\": true}} in {}.", paths.config_file.display()));
     }
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;

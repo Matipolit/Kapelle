@@ -176,7 +176,7 @@ async fn host(mut stream: TcpStream, key: Key, state: Arc<Mutex<State>>, me: &Id
         let refusal = match first.as_deref().map(serde_json::from_slice::<Control>) {
             Some(Ok(Control::Proof(given))) if proved(password, &handshake, &given) => None,
             Some(Ok(Control::Proof(given))) if !given.is_empty() => Some("The relay's password is wrong."),
-            _ => Some("This relay wants a password: give it in Settings → Remote access."),
+            _ => Some("This relay wants a password: give it in Settings → Computers."),
         };
         if let Some(reason) = refusal {
             log::info!("relay: host {} refused: {reason}", key.short());
