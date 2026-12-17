@@ -79,6 +79,8 @@ pub(super) struct Ui {
     pub(super) paired: RefCell<Vec<kapelle_core::protocol::PairedView>>,
     /// The service said it restarts: until it is back, that is why it can't be reached.
     pub(super) restarting: Cell<bool>,
+    /// Whether this window's program was replaced on disk (`exe_replaced`); tests set their own.
+    pub(super) exe_replaced: Cell<fn() -> bool>,
     /// Each machine's last Test, by its name: `None` while it runs.
     pub(super) tests: RefCell<HashMap<String, Option<Tested>>>,
     /// The folders last asked for, by request: an answer to an earlier
@@ -442,6 +444,7 @@ impl Ui {
             machines: RefCell::default(),
             paired: RefCell::default(),
             restarting: Cell::new(false),
+            exe_replaced: Cell::new(exe_replaced),
             tests: RefCell::default(),
             folders_asked: Cell::new(None),
             job_outputs: RefCell::default(),
@@ -826,6 +829,8 @@ impl Ui {
                     show!(self, service_state = format!("Kapelle stopped running on this computer: {}. Trying again…", reason.trim_end_matches('.')), service_changed);
                 }
             }
+            // This window is the old one: it opens again as the program now on disk.
+            Event::ServiceOutdated { .. } if (self.exe_replaced.get())() => show!(self, window_outdated = true, service_changed),
             Event::ServiceOutdated { kapelle, working } => {
                 let mut session = self.session.borrow_mut();
                 session.service_outdated = kapelle;
@@ -1206,6 +1211,34 @@ impl Ui {
         if let Err(err) = saved {
             log::warn!("couldn't save {}: {err}", self.ui_file.display());
         }
+    }
+}
+
+/// Whether this process's program was replaced on disk, by an update or a build.
+fn exe_replaced() -> bool {
+    std::fs::read_link("/proc/self/exe").is_ok_and(|exe| exe_replaced_at(&exe))
+}
+
+/// Whether `exe`, as `/proc/self/exe` links to it, is a program since replaced.
+pub(super) fn exe_replaced_at(exe: &Path) -> bool {
+    exe.to_string_lossy().ends_with(" (deleted)")
+}
+
+/// What to run to start Kapelle again: as it was started (`argv0`, found on `PATH` if bare), so
+/// that an update's program is the one started; else the program this process runs.
+pub(super) fn program_to_start(argv0: Option<std::ffi::OsString>, exe: PathBuf) -> PathBuf {
+    match argv0 {
+        Some(argv0) if !argv0.is_empty() => argv0.into(),
+        _ => exe.to_string_lossy().strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe),
+    }
+}
+
+/// Starts Kapelle again on this data once this process has ended (`--after`).
+pub(super) fn start_again() {
+    let program = program_to_start(std::env::args_os().next(), std::env::current_exe().unwrap_or_else(|_| "kapelle".into()));
+    let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
+    if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).spawn() {
+        log::error!("couldn't start Kapelle again as {}: {err}", program.display());
     }
 }
 

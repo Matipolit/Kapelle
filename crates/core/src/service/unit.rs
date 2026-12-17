@@ -100,6 +100,7 @@ impl Service {
             offered: self.unit.is_some(),
             lingering: self.unit.as_ref().is_some_and(|unit| unit.linger_file.exists()),
             problem: self.unit_problem.clone(),
+            windowless: self.window_socket.is_some(),
         }
     }
 

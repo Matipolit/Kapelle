@@ -250,6 +250,9 @@ session! {
         /// The version of the service this window found, when it is another: it asks to restart
         /// it, and shows nothing else of it. Empty otherwise.
         service_outdated "serviceOutdated": String,
+        /// This window's program was replaced by an update, and the service already runs the new
+        /// one: the window opens again as the new version.
+        window_outdated "windowOutdated": bool,
         /// How many threads restarting it would stop.
         service_working "serviceWorking": i32,
         /// What stopping Kapelle on this computer stops (`sidebar::stop_question`).

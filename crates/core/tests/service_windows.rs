@@ -142,6 +142,7 @@ fn a_window_stops_the_service() {
         tokio::time::timeout(WAIT, end).await.expect("the connection ends");
     });
     h.seen_or_wait(|e| matches!(e, Event::Stopping { restart: false }));
+    assert!(!h.paths().window_socket().exists(), "a clean stop takes its socket away");
     // A program another test starts may hold the socket for the moment between its fork and exec.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while std::os::unix::net::UnixStream::connect(h.paths().window_socket()).is_ok() {
@@ -257,12 +258,10 @@ fn look_says_absent_running_or_raised() {
     // Left by a service that was killed: nothing answers, and it goes.
     let stale = dir.path().join("stale.sock");
     drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-    // A program another test starts may hold it for the moment between its fork and exec.
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while stale.exists() {
-        assert_eq!(look(&stale, None), Look::Absent);
-        assert!(std::time::Instant::now() < deadline, "the stale socket stays");
-    }
+    assert_eq!(look(&stale, None), Look::Absent);
+    // Left for the service that binds there next: taking it away here could take a restarting
+    // service's new socket.
+    assert!(stale.exists());
     let h = Harness::new("turn");
     assert_eq!(look(&h.paths().window_socket(), None), Look::There);
     let (_window, events) = window_side(&h);
@@ -363,6 +362,8 @@ fn lingering_is_read_and_turned_on() {
     let started = h.seen_or_wait(|e| matches!(e, Event::RemoteAccess { .. }));
     let Event::RemoteAccess { view } = started else { unreachable!() };
     assert!(view.keep_running.offered && !view.keep_running.lingering && !view.keep_running.on, "{:?}", view.keep_running);
+    // It takes windows: turning the switch off leaves it running until it is stopped.
+    assert!(view.keep_running.windowless, "{:?}", view.keep_running);
     h.send(Command::EnableLinger);
     // The fake did nothing; the next view says what is so.
     keep_running(&h, |_| std::fs::read_to_string(&log).is_ok_and(|log| log.contains("loginctl enable-linger")));

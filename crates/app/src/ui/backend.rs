@@ -684,12 +684,14 @@ backend! {
     #[qslot]
     fn restart_onto_service(&self) {
         drop(self.ui.commands.borrow_mut().take());
-        let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
-        let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
-        let started = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).spawn();
-        if let Err(err) = started {
-            log::error!("couldn't start Kapelle again: {err}");
-        }
+        start_again();
+    }
+
+    /// This window is older than the service it is onto: Kapelle's window starts again, as the
+    /// program now on disk. QML quits after; the service runs on.
+    #[qslot]
+    fn restart_window(&self) {
+        start_again();
     }
 }
 

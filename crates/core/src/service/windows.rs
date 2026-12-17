@@ -94,6 +94,10 @@ impl Service {
         let Some((listener, mut done)) = self.window_listener.take() else { return };
         listener.abort();
         let _ = listener.await;
+        // Nothing takes windows there now; a restart binds afresh.
+        if let Some(path) = &self.window_socket {
+            let _ = std::fs::remove_file(path);
+        }
         self.sink.remove_windows();
         let _ = tokio::time::timeout(Duration::from_secs(2), done.recv()).await;
     }
@@ -121,13 +125,14 @@ impl Service {
         if let Some(restart) = self.stop_now.take() {
             return Some(restart);
         }
-        let idle = !self.live.values().any(|live| live.turn_running);
-        self.stop_when_idle.filter(|_| idle)
+        self.stop_when_idle.filter(|_| self.turns_working() == 0)
     }
 
-    /// The threads whose turn is running, tasks aside: what stopping would stop.
+    /// The threads whose turn is running, a task through its parent: what stopping would stop,
+    /// and what stopping once idle waits for.
     pub(super) fn turns_working(&self) -> u32 {
-        self.live.iter().filter(|(thread, live)| live.turn_running && self.threads.get(thread).is_none_or(|thread| thread.task.is_none())).count() as u32
+        let running: Vec<crate::model::Id> = self.live.iter().filter(|(_, live)| live.turn_running).map(|(thread, _)| *thread).collect();
+        working_count(&running, |thread| self.threads.get(&thread).and_then(|known| known.task.as_ref()).map(|link| link.parent))
     }
 
     /// What a window hands over of its session, for what is started from now on; only the
@@ -144,6 +149,30 @@ impl Service {
                 unsafe { std::env::set_var(name, value) };
             }
         }
+    }
+}
+
+/// The threads that stopping would stop, given those whose turn runs (`running`) and each one's
+/// parent if it is a task: a task and its parent count once, as the sidebar shows them.
+pub(super) fn working_count(running: &[crate::model::Id], parent_of: impl Fn(crate::model::Id) -> Option<crate::model::Id>) -> u32 {
+    let tops: std::collections::HashSet<crate::model::Id> = running.iter().map(|thread| parent_of(*thread).unwrap_or(*thread)).collect();
+    tops.len() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Id;
+
+    #[test]
+    fn a_task_counts_through_its_parent() {
+        let (parent, task, other) = (Id::new(), Id::new(), Id::new());
+        let parent_of = |thread: Id| (thread == task).then_some(parent);
+        assert_eq!(working_count(&[parent, task], parent_of), 1);
+        // Its parent's turn ended, the task's runs: stopping stops work all the same.
+        assert_eq!(working_count(&[task], parent_of), 1);
+        assert_eq!(working_count(&[task, other], parent_of), 2);
+        assert_eq!(working_count(&[], parent_of), 0);
     }
 }
 

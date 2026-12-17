@@ -1653,3 +1653,27 @@ fn the_stop_question_follows_the_threads_and_who_is_connected() {
     ui.service_event(Event::RemoteAccess { view: kapelle_core::protocol::RemoteAccessView { paired: vec![pc], ..Default::default() } });
     assert_eq!(ui.session.borrow().stop_question, "1 thread is working and PC uses this computer.");
 }
+
+#[test]
+fn an_older_window_opens_again_as_the_new_version() {
+    let ui = bare_ui();
+    // This window's program was replaced on disk: the update is the service's, not to be undone.
+    ui.exe_replaced.set(|| true);
+    ui.service_event(Event::Service { connected: true, reason: None });
+    ui.service_event(Event::ServiceOutdated { kapelle: "0.8.17".into(), working: 1 });
+    assert!(ui.session.borrow().window_outdated);
+    assert_eq!(ui.session.borrow().service_outdated, "", "it doesn't offer to restart a newer service");
+}
+
+#[test]
+fn a_replaced_program_is_known_by_its_link() {
+    assert!(exe_replaced_at(Path::new("/usr/bin/kapelle (deleted)")));
+    assert!(!exe_replaced_at(Path::new("/usr/bin/kapelle")));
+}
+
+#[test]
+fn kapelle_starts_again_as_it_was_started() {
+    assert_eq!(program_to_start(Some("kapelle".into()), PathBuf::from("/usr/bin/kapelle (deleted)")), PathBuf::from("kapelle"));
+    assert_eq!(program_to_start(Some("/opt/k/kapelle".into()), PathBuf::from("/x")), PathBuf::from("/opt/k/kapelle"));
+    assert_eq!(program_to_start(None, PathBuf::from("/usr/bin/kapelle (deleted)")), PathBuf::from("/usr/bin/kapelle"));
+}

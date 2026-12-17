@@ -60,6 +60,14 @@ Kirigami.ApplicationWindow {
             window.quit()
         }
 
+        // An update replaced this window's program, and the service runs the new one already.
+        function onServiceChanged() {
+            if (window.session.windowOutdated) {
+                Backend.restartWindow()
+                window.quit()
+            }
+        }
+
         function onFileOpened() {
             if (!(window.pageStack.layers.currentItem instanceof Reader))
                 window.pageStack.layers.push(reader)

@@ -114,6 +114,19 @@ FormCard.FormCardPage {
             }
         }
 
+        // Off, from a window onto the service running without one: it runs until stopped.
+        FormCard.FormTextDelegate {
+            visible: !(page.keep.on ?? false) && (page.keep.windowless ?? false)
+            text: "Kapelle keeps running until it is stopped."
+            trailing: QQC2.Button {
+                text: "Stop now"
+                onClicked: {
+                    Backend.stopService()
+                    applicationWindow().quit()
+                }
+            }
+        }
+
         FormCard.FormTextDelegate {
             visible: text !== ""
             text: page.keep.problem ?? ""

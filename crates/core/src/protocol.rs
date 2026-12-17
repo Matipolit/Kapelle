@@ -480,6 +480,9 @@ pub struct KeepRunningView {
     pub lingering: bool,
     /// Why the switch or lingering couldn't be changed.
     pub problem: Option<String>,
+    /// This service runs without a window, and windows open onto it: with the switch off, it
+    /// still runs until it is stopped.
+    pub windowless: bool,
 }
 
 /// A paired phone or computer, as Settings → Computers shows it.
@@ -1065,7 +1068,7 @@ mod tests {
                         machine: Some("Box".into()),
                         said: Some("It doesn't let this computer see its threads.".into()),
                     }],
-                    keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()) },
+                    keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()), windowless: true },
                 },
             },
             Event::RemoteAccess { view: RemoteAccessView::default() },

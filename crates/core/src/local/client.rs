@@ -22,8 +22,7 @@ const WELCOME_WAIT: Duration = Duration::from_secs(10);
 /// What `look` found at the window socket.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
-    /// No service: nothing there, a socket nothing listens on (taken away), or one that doesn't
-    /// answer.
+    /// No service: nothing there, a socket nothing listens on, or one that doesn't answer.
     Absent,
     /// A window onto it was open, and was raised.
     Raised,
@@ -36,11 +35,9 @@ pub enum Look {
 pub fn look(socket: &Path, activation_token: Option<String>) -> Look {
     let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
         Ok(stream) => stream,
-        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
-            log::info!("{} was left by a Kapelle that ended; taking it away", socket.display());
-            let _ = std::fs::remove_file(socket);
-            return Look::Absent;
-        }
+        // Left by a Kapelle that ended. The next service to bind there takes it away; doing so
+        // here could take away a restarting service's new socket.
+        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => return Look::Absent,
         Err(err) => {
             if err.kind() != std::io::ErrorKind::NotFound {
                 log::info!("no Kapelle to open a window onto at {}: {err}", socket.display());
