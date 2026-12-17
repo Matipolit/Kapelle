@@ -613,6 +613,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         secrets: waits.secrets.then(|| dir.join("secrets")),
         waypipe: dir.join("waypipe").to_string_lossy().into_owned(),
         machine_starter: None,
+        window_socket: Some(dir.join("run/window.sock")),
         // Only where a test put a reading: see `with_codex_and_usage`.
         usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
             shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },

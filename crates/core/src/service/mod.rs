@@ -58,6 +58,7 @@ pub mod titles;
 mod tools_socket;
 mod turns;
 mod usage;
+mod windows;
 
 pub use machines::{Dialer, ssh_dialer};
 pub use machine_jobs::agent_note;
@@ -128,6 +129,9 @@ pub struct ServiceConfig {
     /// Starts this computer's machine service for a paired computer's `work` connection when it
     /// isn't running; `None`: it must be running.
     pub machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
+    /// Where windows on this computer open onto the service (`Paths::window_socket`): only a
+    /// service without a window of its own listens there. `None`: nowhere.
+    pub window_socket: Option<PathBuf>,
 }
 
 /// Where events go. Called on the service's thread.
@@ -230,6 +234,8 @@ pub(crate) enum Internal {
     /// A Kapelle this one opens was asked who it is and what it lets this one do: its
     /// welcome, or what it said instead.
     ComputerChecked { key: crate::access::Key, result: Result<crate::access::Welcome, String> },
+    /// From the window socket's tasks.
+    Window(windows::WindowMessage),
     /// From a thread's agent. `epoch` tells its processes apart.
     Agent { thread: Id, epoch: u64, event: AgentEvent },
     /// The title model answered, or couldn't.
@@ -318,6 +324,7 @@ pub(crate) struct Service {
     importing: Option<import::Importing>,
     dialer: Dialer,
     machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
+    window_socket: Option<PathBuf>,
     /// The links to other machines, and what is known of them.
     machines: machines::Machines,
     /// The token each session's bridge shows, and the session's thread.
@@ -422,6 +429,7 @@ impl Service {
             importing: None,
             dialer: config.dialer,
             machine_starter: config.machine_starter,
+            window_socket: config.window_socket,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
             machine_jobs: Default::default(),
@@ -453,6 +461,7 @@ impl Service {
         self.emit_machines();
         self.emit_sidebar();
         self.start_access();
+        self.listen_for_windows();
         self.check_computers();
         self.describe_providers();
         self.listen_for_tools();

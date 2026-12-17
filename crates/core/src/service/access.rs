@@ -29,6 +29,9 @@ pub(crate) struct Hub {
     views: HashMap<ClientId, Id>,
     /// The clients other than the window.
     clients: HashMap<ClientId, UnboundedSender<Event>>,
+    /// Of `clients`, the windows onto this service on this computer (`service::windows`): told
+    /// what the window is told.
+    windows: HashSet<ClientId>,
     /// While set, events go to this client alone.
     only: Option<ClientId>,
     /// Who asked for each file and each list of folders (by request) and each image being
@@ -51,7 +54,7 @@ fn scope(event: &Event) -> Option<Id> {
 
 impl Hub {
     pub(crate) fn new(window: EventSink) -> Hub {
-        Hub { window, views: HashMap::new(), clients: HashMap::new(), only: None, asked_files: RefCell::default(), asked_images: RefCell::default() }
+        Hub { window, views: HashMap::new(), clients: HashMap::new(), windows: HashSet::new(), only: None, asked_files: RefCell::default(), asked_images: RefCell::default() }
     }
 
     fn wants(&self, client: ClientId, scope: Option<Id>) -> bool {
@@ -117,13 +120,37 @@ impl Hub {
         }
     }
 
-    /// Hands `event` to `client` alone.
+    /// Hands `event` to `client` alone; what is for the window, to every window.
     pub(crate) fn emit_to(&self, client: ClientId, event: Event) {
         if client == WINDOW {
+            for window in &self.windows {
+                if let Some(events) = self.clients.get(window) {
+                    let _ = events.send(event.clone());
+                }
+            }
             (self.window)(event);
         } else if let Some(events) = self.clients.get(&client) {
             let _ = events.send(event);
         }
+    }
+
+    pub(crate) fn add_window(&mut self, client: ClientId, events: UnboundedSender<Event>) {
+        self.clients.insert(client, events);
+        self.windows.insert(client);
+    }
+
+    pub(crate) fn remove_window(&mut self, client: ClientId) {
+        self.clients.remove(&client);
+        self.windows.remove(&client);
+    }
+
+    pub(crate) fn is_window(&self, client: ClientId) -> bool {
+        self.windows.contains(&client)
+    }
+
+    /// How many windows are open onto this service.
+    pub(crate) fn windows(&self) -> u32 {
+        self.windows.len() as u32
     }
 
     /// Whether anyone has `thread` open.
@@ -169,6 +196,14 @@ pub(super) struct Access {
     said: HashMap<Key, String>,
     /// The `work` connections, each with what closes it when dropped.
     work: HashMap<ClientId, UnboundedSender<Event>>,
+}
+
+impl Access {
+    /// A number for a new client, remote or a window: never one given before.
+    pub(super) fn new_client(&mut self) -> ClientId {
+        self.next_client += 1;
+        self.next_client
+    }
 }
 
 impl Service {
@@ -358,8 +393,7 @@ impl Service {
         if let Some(reach) = &hello.reach {
             self.keep_reach(key, &hello.name, reach);
         }
-        self.access.next_client += 1;
-        let client = self.access.next_client;
+        let client = self.access.new_client();
         let (events, receiver) = unbounded_channel();
         let work = match hello.purpose {
             // One that only asks is welcomed and let go, for whatever it is.
@@ -393,7 +427,7 @@ impl Service {
     }
 
     /// What a client just let in is told first: what the window is told at the start.
-    fn greet(&mut self, client: ClientId) {
+    pub(super) fn greet(&mut self, client: ClientId) {
         self.sink.only = Some(client);
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();

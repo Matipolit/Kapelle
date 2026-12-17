@@ -79,6 +79,12 @@ impl Paths {
         self.runtime_dir.join("remote.sock")
     }
 
+    /// The socket a service without a window listens on for windows on this computer
+    /// (`crate::local`).
+    pub fn window_socket(&self) -> PathBuf {
+        self.runtime_dir.join("window.sock")
+    }
+
     /// The socket the service listens on for `kapelle --mcp-bridge`, Claude Code's way to the
     /// `kapelle` tools.
     pub fn mcp_socket(&self) -> PathBuf {

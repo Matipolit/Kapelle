@@ -74,9 +74,10 @@ impl Service {
     }
 
     /// A command from the window or a remote client: which thread each has open is theirs. A
-    /// remote client's is done only if its key's switches allow it (`needs`).
+    /// remote client's is done only if its key's switches allow it (`needs`); a window onto this
+    /// service, on this computer, may do what the window may.
     pub(super) fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
-        if client != access::WINDOW_CLIENT {
+        if client != access::WINDOW_CLIENT && !self.sink.is_window(client) {
             let Some(may) = self.may(client) else { return };
             let host = crate::access::pairing::host_name();
             let refusal = match needs(&command) {
@@ -184,6 +185,7 @@ impl Service {
             Internal::Access(message) => self.access_message(message),
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
+            Internal::Window(message) => self.window_message(message),
         }
     }
 }

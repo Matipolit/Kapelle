@@ -43,6 +43,8 @@ LOG = os.environ.get("FAKE_CLAUDE_LOG")
 log_lock = threading.Lock()
 # The environment Kapelle sets for some sessions.
 NOTED_ENV = ("MCP_TOOL_TIMEOUT", "MAX_MCP_OUTPUT_TOKENS")
+# What a window onto the service may hand over, and what it may not: noted apart, as `handed`.
+HANDED_ENV = ("XDG_KAPELLE_TEST", "KAPELLE_NOT_HANDED")
 
 
 def log(entry):
@@ -86,7 +88,12 @@ def named(line, session):
 
 def main():
     argv = sys.argv[1:]
-    log({"argv": argv, "cwd": os.getcwd(), "env": {key: os.environ[key] for key in NOTED_ENV if key in os.environ}})
+    log({
+        "argv": argv,
+        "cwd": os.getcwd(),
+        "env": {key: os.environ[key] for key in NOTED_ENV if key in os.environ},
+        "handed": {key: os.environ[key] for key in HANDED_ENV if key in os.environ},
+    })
     with open(os.environ["FAKE_CLAUDE_SCENARIO"]) as source:
         scenario = json.load(source)
     if "--output-format" in argv and argv[argv.index("--output-format") + 1] == "json" and "oneoff" in scenario:

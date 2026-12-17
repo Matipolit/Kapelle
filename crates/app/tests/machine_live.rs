@@ -168,6 +168,7 @@ impl Live {
             secrets: None,
             waypipe: "waypipe".into(),
             machine_starter: None,
+            window_socket: None,
         };
         let (sender, events) = channel();
         let handle = service::spawn(config, Arc::new(move |event| {
