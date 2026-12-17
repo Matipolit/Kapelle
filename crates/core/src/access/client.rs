@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout};
 use super::noise::{self, Receiver, Sender};
 use super::pairing::PairingLink;
 use super::relay::{self, Keepalive};
-use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Reach, Welcome};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
 use crate::config::RemoteHost;
 use crate::model::Id;
 use crate::protocol::{Command, Event};
@@ -115,7 +115,7 @@ impl std::fmt::Display for Refusal {
 }
 
 fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false }
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how

@@ -157,6 +157,29 @@ pub struct Hello {
     /// It only asks who the host is and what it may do there: the welcome, and nothing after.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asking: bool,
+    /// What the connection is for; none: steering, as before there were others.
+    #[serde(rename = "for", default, skip_serializing_if = "Purpose::is_steer")]
+    pub purpose: Purpose,
+}
+
+/// What a connection is for, as its hello says.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// Commands and events: seeing and steering threads. Needs "See and steer threads".
+    #[default]
+    Steer,
+    /// The machine link's bytes, to the host's machine service: its files and commands.
+    /// Needs "Use files and run commands".
+    Work,
+    /// The bytes of one program's window (Show me).
+    Stream,
+}
+
+impl Purpose {
+    fn is_steer(&self) -> bool {
+        *self == Purpose::Steer
+    }
 }
 
 /// Where a Kapelle can be reached, as a pairing link says it.
@@ -277,7 +300,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);
@@ -303,6 +326,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<Hello>(serde_json::to_value(&hello).unwrap()).unwrap(), hello);
         let welcome = Welcome { id: Some(crate::model::Id::new()), allows: Some(crate::config::Allows::PHONE), ..welcome };
         assert_eq!(serde_json::from_value::<Welcome>(serde_json::to_value(&welcome).unwrap()).unwrap(), welcome);
+    }
+
+    #[test]
+    fn a_hello_says_what_it_is_for() {
+        let hello: Hello = serde_json::from_str(r#"{"protocol":1,"name":"x"}"#).unwrap();
+        assert_eq!(hello.purpose, Purpose::Steer);
+        let work: Hello = serde_json::from_str(r#"{"protocol":1,"name":"x","for":"work"}"#).unwrap();
+        assert_eq!(work.purpose, Purpose::Work);
+        assert!(!serde_json::to_string(&hello).unwrap().contains("\"for\""));
+        assert!(serde_json::to_string(&work).unwrap().contains(r#""for":"work""#));
     }
 
     #[test]
