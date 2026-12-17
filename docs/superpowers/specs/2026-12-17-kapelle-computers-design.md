@@ -1,8 +1,9 @@
 # Kapelle: computers
 
-Date: 2026-12-17 · Status: draft, for the user's approval. What the user
-decided is said as decided; the calls marked *(my call)* were made while
-writing and are theirs to change. Nothing here is built yet.
+Date: 2026-12-17 · Status: approved by the user, with changing a
+project's arrangement added to the first version. What the user decided is
+said as decided; the calls marked *(my call)* were made while writing and
+are theirs to change.
 
 ## Intent
 
@@ -53,6 +54,10 @@ the least setup and never to think about which mechanism is in use.
 
   A thread lives where its agent runs *(the user's decision)*. A folder
   here with its agent elsewhere isn't offered.
+- **A project's arrangement can be changed after it is added** *(the
+  user's decision)*: its folder moved to another computer's copy, or its
+  agent moved to the folder's computer and back. When the agent moves, the
+  project's threads move with it.
 - **A project "on PC" is equal from the start** *(the user's decision)*:
   it has what a "files on PC" project has today: long jobs with their own
   row that outlive Kapelle, the invisible screen for programs with a
@@ -77,8 +82,11 @@ the least setup and never to think about which mechanism is in use.
 
 ## Non-goals
 
-- Moving a project from one arrangement to another after it is added
-  (its threads would have to move between computers). Later.
+- Copying a project's files between computers. Changing where a folder
+  is points the project at a copy that is already there (a clone, a
+  synced folder); Kapelle copies no files.
+- Carrying an agent's own session between computers. A thread that moves
+  goes on with its history handed to the agent, as when a session is lost.
 - A computer passing another's projects along to a phone paired only with
   it. Each screen pairs with each computer it wants to see. Later, a
   computer may show another's pairing link to make that one step.
@@ -292,6 +300,54 @@ PAIRED
   the other computer has *(my call; the user didn't object)*. The list is
   kept on the viewing side, with the profile each is shown in.
 
+### Changing where a project runs
+
+The project's menu has **Where it runs…**: the Add project dialog with
+both questions answered as they are now, and the folder's path.
+
+```
+┌ Where simulator runs ────────────────────────────────────┐
+│ WHERE IS THE FOLDER?                                      │
+│  ( ) This computer                                        │
+│  (•) PC · connected directly                              │
+│  [ ~/code/simulator                              Browse ] │
+│ WHERE DOES THE AGENT RUN?                                 │
+│  ( ) This computer                                        │
+│  (•) PC                                                   │
+│      Its accounts and usage. Keeps working while this     │
+│      computer is off; its threads live there.             │
+│ 14 threads move to PC. They go on with their history      │
+│ handed to PC's agent.                                     │
+│                                       [Cancel]  [ Move ]  │
+└───────────────────────────────────────────────────────────┘
+```
+
+- **Moving the folder** (this computer ↔ PC, or another folder on the same
+  computer) points the project at a folder that is already there; Browse
+  picks it on that computer. Nothing moves but the project's path; its
+  threads stay where its agent runs, and their agents start their next
+  turn in the new folder with the history handed over *(my call)*.
+- **Moving the agent** moves the threads: every thread of the project, its
+  items and options, goes to the computer that will run its agent, and the
+  project moves to that computer's section. The line under the questions
+  says how many and what happens to their agents.
+- What can't move yet says so and **Move** waits *(my call)*: "2 threads
+  are working: Stop them, or wait until they finish." and "3 jobs of this
+  project are running on PC: Stop them, or wait." With **Stop them** beside
+  each.
+- The move is shown while it runs ("Moving 14 threads to PC… 6 done") and
+  can't be cancelled halfway: each thread is on one computer or the other,
+  never both, never neither. If the other computer goes away halfway, the
+  threads moved so far stay moved, the rest stay, and the project shows in
+  both sections, each with its own threads, until **Where it runs…** is
+  used again to finish *(my call)*.
+- A folder here with its agent elsewhere isn't offered, as in Add project.
+- A move needs "Add projects" on the computer the agent moves to, and on
+  the one it leaves when that isn't this computer; missing, it is asked
+  for as when adding.
+- A thread that moved has a line where it moved: "Moved to PC: its agent
+  goes on with the history Kapelle gave it."
+
 ### The sidebar
 
 ```
@@ -427,6 +483,34 @@ again with waypipe's server end on that connection; the window's side
 runs waypipe's client. For a "files on PC" project the same replaces
 today's `waypipe ssh`; over ssh it stays as it is.
 
+### Moving a project
+
+The window that asks does the move, holding a connection to each computer:
+
+1. It checks that nothing of the project is working or running a job, on
+   both sides (`ProjectBusy`), and asks to stop what is.
+2. For a moved folder only: `SetProjectPlace { project, machine, path }` on
+   the computer the agent runs on. The project keeps its id; its stand-in
+   folder (for a folder elsewhere) is made or removed as when adding and
+   removing one. Threads stay; each thread's next turn starts a new session
+   with the history handed over (`handover.rs`), as for a lost session.
+3. For a moved agent: `ExportThread { thread }` to the computer it leaves
+   gives the thread whole: its row, its items, its attachments and its
+   queue, in the store's own shapes. `ImportThread { project, thread }` on
+   the computer it goes to keeps it under the same ids, with its session
+   forgotten, and says so in a line in the thread. Only when the import is
+   answered is `DeleteThread` sent to the one it left. One thread at a
+   time: at most a thread is on both computers for a moment, never on
+   neither.
+4. The project is made on the new computer (`AddProject` with the folder
+   as that computer sees it: "files on PC" on the laptop becomes a local
+   folder on the PC, and the reverse), and removed on the old one once its
+   last thread has gone.
+
+`ExportThread` and `ImportThread` need "Add projects" on the computer that
+answers them. Both are steer commands; the moving is the window's, so
+nothing new is needed between the two Kapelles.
+
 ### kwire for the work connection
 
 The machine link speaks CBOR, with raw bytes in it (file contents,
@@ -491,7 +575,7 @@ where it can.
 This is one change of the protocol an older Kapelle can't follow only in
 its new parts: hellos without `for` and keys without switches mean what
 they mean today. It is a milestone: 0.9.0 when the sidebar's sections
-land.
+and changing where a project runs land.
 
 ## Build order
 
@@ -510,8 +594,11 @@ Each stage is useful alone and leaves everything working.
    through their own computer's machine service; Show me over `stream`
    from the window that asks; Show projects…; out of reach. The largest
    stage.
-5. **The phone and the watch**: several computers at once.
-6. **kwire2**, measured first.
+5. **Changing where a project runs.** Where it runs…; moving a folder;
+   moving the agent and its threads; a move that stopped halfway. With
+   stage 4, this is 0.9.0.
+6. **The phone and the watch**: several computers at once.
+7. **kwire2**, measured first.
 
 ## Testing
 
@@ -532,6 +619,10 @@ Each stage is useful alone and leaves everything working.
 - An update: a newer window meets an older service and restarts it only
   as chosen.
 - The QML's words: no "machine" or "remote" in what the user reads.
+- Moving: a project's agent moved to another service and back keeps
+  every thread and item with their ids; a move cut halfway leaves each
+  thread on exactly one side; a busy project isn't moved; a moved folder
+  starts its next turn with the history handed over.
 - The phone: the demo host twice, as two computers.
 - Upgrading: a config of today's shape loads to the rows and switches
   said above, and no key gains anything.
