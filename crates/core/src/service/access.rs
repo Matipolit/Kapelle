@@ -31,7 +31,8 @@ pub(crate) struct Hub {
     clients: HashMap<ClientId, UnboundedSender<Event>>,
     /// While set, events go to this client alone.
     only: Option<ClientId>,
-    /// Who asked for each file (by request) and each image being read: told it alone.
+    /// Who asked for each file and each list of folders (by request) and each image being
+    /// read: told it alone.
     asked_files: RefCell<HashMap<Id, ClientId>>,
     asked_images: RefCell<Vec<(ImageAsk, ClientId)>>,
 }
@@ -73,7 +74,7 @@ impl Hub {
     /// Notes who asked for a file or an image, to be the one told it.
     pub(crate) fn asked(&self, client: ClientId, command: &Command) {
         match command {
-            Command::ReadFile { request, .. } => {
+            Command::ReadFile { request, .. } | Command::ListFolders { request, .. } => {
                 self.asked_files.borrow_mut().insert(*request, client);
             }
             Command::ReadImage { project, thread, target } => self.asked_images.borrow_mut().push(((*project, *thread, target.clone()), client)),
@@ -84,7 +85,7 @@ impl Hub {
     pub(crate) fn emit(&self, event: Event) {
         // A file or an image read goes to whoever asked; to the window if nobody is known to.
         match &event {
-            Event::FileOpened { request, .. } => {
+            Event::FileOpened { request, .. } | Event::Folders { request, .. } => {
                 let client = self.asked_files.borrow_mut().remove(request).unwrap_or(WINDOW);
                 return self.emit_to(client, event);
             }
@@ -164,6 +165,8 @@ pub(super) struct Access {
     pairing_may: Allows,
     pairing_with_host: bool,
     paired_with_host: Option<String>,
+    /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
+    said: HashMap<Key, String>,
 }
 
 impl Service {
@@ -229,6 +232,7 @@ impl Service {
     pub(super) fn access_message(&mut self, message: ToService) {
         match message {
             ToService::Hello { key, hello, reply } => {
+                let asking = hello.asking;
                 let admitted = self.admit(key, hello);
                 let client = admitted.as_ref().ok().map(|admitted| admitted.client);
                 if reply.send(admitted).is_err()
@@ -237,8 +241,12 @@ impl Service {
                     self.client_gone(client);
                     return;
                 }
-                if let Some(client) = client {
-                    self.greet(client);
+                match client {
+                    // Only asking, or paired by a link that lets it see nothing: welcomed, so that
+                    // it knows who this is and what it may do, and let go.
+                    Some(client) if asking || !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
+                    Some(client) => self.greet(client),
+                    None => {}
                 }
             }
             ToService::Command { client, command } => {
@@ -266,6 +274,7 @@ impl Service {
     /// device's name, with what is known of it.
     fn keep_reach(&mut self, key: Key, said: &str, reach: &crate::access::Reach) {
         let name = self.config.remote_access.devices.iter().find(|device| device.key == key).map_or_else(|| said.to_string(), |device| device.name.clone());
+        let name = self.unique_name(&name, key);
         match self.config.remote_hosts.iter_mut().find(|host| host.key == key) {
             Some(host) if host.direct == reach.direct && host.relay == reach.relay => return,
             Some(host) => {
@@ -273,11 +282,20 @@ impl Service {
                 host.relay = reach.relay.clone();
             }
             None => {
-                self.config.remote_hosts.retain(|host| host.name != name);
                 self.config.remote_hosts.push(RemoteHost { name, key, direct: reach.direct.clone(), relay: reach.relay.clone(), id: None, allows: None });
             }
         }
         self.save_config();
+    }
+
+    /// `wanted`, or `wanted (2)` and on, so that no device or host of another key has it: a
+    /// row is found by its name too (Open, Remove).
+    fn unique_name(&self, wanted: &str, key: Key) -> String {
+        let taken = |name: &str| {
+            self.config.remote_access.devices.iter().any(|device| device.key != key && device.name == name)
+                || self.config.remote_hosts.iter().any(|host| host.key != key && host.name == name)
+        };
+        (1..).map(|n| if n == 1 { wanted.to_string() } else { format!("{wanted} ({n})") }).find(|name| !taken(name)).expect("a free name")
     }
 
     /// What the client's key may do here, as the switches say now; `None`: it isn't paired.
@@ -309,6 +327,7 @@ impl Service {
             }
             let name: String = hello.name.trim().chars().take(60).collect();
             let name = if name.is_empty() { format!("Device {}", key.short()) } else { name };
+            let name = self.unique_name(&name, key);
             log::info!("remote access: paired with {name} ({})", key.short());
             self.access.pairing = None;
             // A link from `--pair-device` lets in what a phone needs.
@@ -464,6 +483,50 @@ impl Service {
         self.emit_remote_access();
     }
 
+    /// Asks each Kapelle this one opens who it is and what it lets this one do, each on its own.
+    pub(super) fn check_computers(&mut self) {
+        if self.config.remote_hosts.is_empty() {
+            return;
+        }
+        let identity = match self.identity() {
+            Ok(identity) => identity,
+            Err(err) => return log::warn!("couldn't ask the paired computers: {err}"),
+        };
+        let reach = self.config.remote_access.reach();
+        for host in self.config.remote_hosts.clone() {
+            let (internal, identity, reach) = (self.internal.clone(), identity.clone(), reach.clone());
+            tokio::spawn(async move {
+                let result = crate::access::client::check(&host, &identity, &host_name(), reach).await.map_err(|refusal| match refusal {
+                    crate::access::client::Refusal::Refused(reason) => reason,
+                    crate::access::client::Refusal::Failed(reason) => format!("Not reachable: {reason}"),
+                });
+                let _ = internal.send(Internal::ComputerChecked { key: host.key, result });
+            });
+        }
+    }
+
+    pub(super) fn computer_checked(&mut self, key: Key, result: Result<Welcome, String>) {
+        let Some(host) = self.config.remote_hosts.iter_mut().find(|host| host.key == key) else { return };
+        match result {
+            Ok(welcome) => {
+                if welcome.allows.is_none() {
+                    self.access.said.insert(key, format!("It runs Kapelle {}, which doesn't say what it lets this computer do.", welcome.kapelle));
+                } else {
+                    self.access.said.remove(&key);
+                }
+                let (id, allows) = (welcome.id.or(host.id), welcome.allows);
+                if (host.id, host.allows) != (id, allows) {
+                    (host.id, host.allows) = (id, allows);
+                    self.save_config();
+                }
+            }
+            Err(said) => {
+                self.access.said.insert(key, said);
+            }
+        }
+        self.emit_remote_access();
+    }
+
     pub(super) fn remove_remote_host(&mut self, name: &str) {
         self.config.remote_hosts.retain(|host| host.name != name);
         self.save_config();
@@ -492,6 +555,7 @@ impl Service {
                 relay: host.and_then(|host| host.relay.clone()),
                 host: host.is_some(),
                 machine: machine(host),
+                said: self.access.said.get(&device.key).cloned(),
             }
         });
         let hosts = self.config.remote_hosts.iter().filter(|host| !self.config.remote_access.devices.iter().any(|device| device.key == host.key)).map(|host| PairedView {
@@ -506,6 +570,7 @@ impl Service {
             relay: host.relay.clone(),
             host: true,
             machine: machine(Some(host)),
+            said: self.access.said.get(&host.key).cloned(),
         });
         devices.chain(hosts).collect()
     }

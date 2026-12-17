@@ -339,6 +339,8 @@ bytes it can't read.
   Pairing works both ways at once: the computer that took the link lists
   the other too, which may do nothing there until switched on, and a
   Kapelle that takes connections itself tells the host how to reach it.
+  Each row says what that computer lets this one do there, asked again at
+  start and whenever the page opens.
 - **What a paired device may do** is three switches on its row: **See and
   steer threads** (a phone's; without it a device isn't let in), **Use
   files and run commands** (for now: the reader opens files anywhere, not

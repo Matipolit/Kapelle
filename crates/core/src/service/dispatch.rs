@@ -67,6 +67,7 @@ impl Service {
             Command::RemoveDevice { key } => self.remove_device(&key),
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
+            Command::CheckComputers => self.check_computers(),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -182,6 +183,7 @@ impl Service {
             Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
             Internal::Access(message) => self.access_message(message),
             Internal::PairedWithHost(result) => self.paired_with_host(result),
+            Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
         }
     }
 }
@@ -228,6 +230,7 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveDevice { .. }
         | Command::PairWithHost { .. }
         | Command::RemoveRemoteHost { .. }
+        | Command::CheckComputers
         | Command::SetAllows { .. }
         | Command::Shutdown => Needs::Here,
         _ => Needs::Steer,

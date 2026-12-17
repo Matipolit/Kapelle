@@ -224,6 +224,9 @@ pub(crate) enum Internal {
     Access(crate::access::host::ToService),
     /// A pairing with another Kapelle ended: the host to keep, or why not.
     PairedWithHost(Result<crate::config::RemoteHost, String>),
+    /// A Kapelle this one opens was asked who it is and what it lets this one do: its
+    /// welcome, or what it said instead.
+    ComputerChecked { key: crate::access::Key, result: Result<crate::access::Welcome, String> },
     /// From a thread's agent. `epoch` tells its processes apart.
     Agent { thread: Id, epoch: u64, event: AgentEvent },
     /// The title model answered, or couldn't.
@@ -445,6 +448,7 @@ impl Service {
         self.emit_machines();
         self.emit_sidebar();
         self.start_access();
+        self.check_computers();
         self.describe_providers();
         self.listen_for_tools();
         self.watch_usage();

@@ -53,6 +53,9 @@ FormCard.FormCardPage {
 
     title: "Computers"
 
+    // What each computer lets this one do may have changed there.
+    Component.onCompleted: Backend.checkComputers()
+
     Timer {
         running: page.pairing !== null
         repeat: true
@@ -228,7 +231,8 @@ FormCard.FormCardPage {
                                 visible: row.modelData.host
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
-                                text: row.modelData.allows === null ? "What it lets this computer do is learned when this computer next connects to it."
+                                text: row.modelData.said ? row.modelData.said
+                                    : row.modelData.allows === null ? "Asking what it lets this computer do…"
                                     : row.letsHere !== "" ? "It lets this computer: " + row.letsHere
                                     : "It lets this computer do nothing yet; turn that on there."
                             }

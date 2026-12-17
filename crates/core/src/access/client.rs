@@ -115,7 +115,7 @@ impl std::fmt::Display for Refusal {
 }
 
 fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach }
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
@@ -132,6 +132,15 @@ pub async fn pair(link: &PairingLink, me: &Identity, name: &str, reach: Option<R
         id: welcome.id,
         allows: welcome.allows,
     })
+}
+
+/// Asks `host` who it is and what this Kapelle may do there: its welcome; then hangs up.
+/// `reach`: how the host can reach this Kapelle back, if it takes clients.
+pub async fn check(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>) -> Result<Welcome, Refusal> {
+    let (mut receiver, mut sender) = dial(host.key, &host.direct, host.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
+    let welcome = greet(&mut receiver, &mut sender, Hello { asking: true, ..hello(name, None, reach) }).await;
+    sender.shutdown().await;
+    welcome
 }
 
 /// Connects to `host` as `name` and keeps connected until the handle is dropped, as a service

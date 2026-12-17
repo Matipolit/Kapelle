@@ -208,6 +208,9 @@ pub enum Command {
     PairWithHost { link: String },
     /// Forgets the other Kapelle named `name`.
     RemoveRemoteHost { name: String },
+    /// Asks each Kapelle this one opens what it lets this computer do now (and who it is),
+    /// for Settings → Computers.
+    CheckComputers,
     Shutdown,
 }
 
@@ -460,6 +463,10 @@ pub struct PairedView {
     pub host: bool,
     /// The ssh machine that is the same computer (the same service id), by name.
     pub machine: Option<String>,
+    /// What it said when last asked, when that wasn't a welcome: why it refused, or why it
+    /// couldn't be reached.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -758,12 +765,13 @@ mod tests {
             Command::RemoveDevice { key: "k1".into() },
             Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
             Command::RemoveRemoteHost { name: "Desk".into() },
+            Command::CheckComputers,
             Command::Shutdown,
         ];
-        // One of each of the 55 variants (six of them twice).
+        // One of each of the 56 variants (six of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 55);
+        assert_eq!(names.len(), 56);
         commands.iter().for_each(round_trip);
     }
 
@@ -1010,6 +1018,7 @@ mod tests {
                         relay: None,
                         host: true,
                         machine: Some("Box".into()),
+                        said: Some("It doesn't let this computer see its threads.".into()),
                     }],
                 },
             },

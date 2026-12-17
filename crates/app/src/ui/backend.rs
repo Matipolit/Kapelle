@@ -85,6 +85,8 @@ backend! {
         fn remove_device(ui, key: String) => RemoveDevice { key };
         fn pair_with_host(ui, link: String) => PairWithHost { link };
         fn remove_remote_host(ui, name: String) => RemoveRemoteHost { name };
+        /// Asks each paired computer what it lets this one do now.
+        fn check_computers(ui) => CheckComputers;
         /// The machine named `name`, refused because another computer answered
         /// there, is that computer from now on, with its projects.
         fn accept_machine(ui, name: String) => AcceptMachine { name };
