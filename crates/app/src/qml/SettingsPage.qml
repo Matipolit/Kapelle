@@ -22,8 +22,7 @@ Kirigami.Page {
         { id: "general", name: "General", icon: "configure", page: "GeneralSettings.qml" },
         { id: "chats", name: "Chats", icon: "view-conversation-balloon", page: "ChatSettings.qml" },
         { id: "profiles", name: "Profiles", icon: "system-users", page: "ProfileSettings.qml" },
-        { id: "machines", name: "Machines", icon: "computer", page: "MachinesPage.qml" },
-        { id: "remote", name: "Remote access", icon: "network-connect", page: "RemoteAccessPage.qml" }
+        { id: "computers", name: "Computers", icon: "computer", page: "ComputersPage.qml" }
     ]
     // The category shown asks something: Esc, or a notification's click,
     // leaves the page alone.

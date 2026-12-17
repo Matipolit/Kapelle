@@ -61,18 +61,38 @@ impl Service {
             Command::WatchJob { thread, job, watch } => self.watch_job(thread, job, watch),
             Command::SetRemoteAccess { enabled, listen, relay } => self.set_remote_access(enabled, listen, relay),
             Command::SetRelayPassword { password } => self.set_relay_password(password.map(|password| password.expose().to_string())),
-            Command::PairDevice => self.pair_device(),
+            Command::PairDevice { may } => self.pair_device(may.unwrap_or(crate::config::Allows::PHONE)),
+            Command::SetAllows { key, may } => self.set_allows(&key, may),
             Command::CancelPairing => self.cancel_pairing(),
             Command::RemoveDevice { key } => self.remove_device(&key),
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
+            Command::CheckComputers => self.check_computers(),
             // The loop itself handles it.
             Command::Shutdown => {}
         }
     }
 
-    /// A command from the window or a remote client: which thread each has open is theirs.
+    /// A command from the window or a remote client: which thread each has open is theirs. A
+    /// remote client's is done only if its key's switches allow it (`needs`).
     pub(super) fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
+        if client != access::WINDOW_CLIENT {
+            let Some(may) = self.may(client) else { return };
+            let host = crate::access::pairing::host_name();
+            let refusal = match needs(&command) {
+                Needs::Here => Some(format!("{host} doesn't let this device change its settings, pairing or computers; that is done at {host} itself.")),
+                Needs::Projects if !may.projects => Some(format!("{host} doesn't let this device add projects or change them; turn that on for it in Settings → Computers there.")),
+                Needs::Steer | Needs::Projects if !may.steer => Some(format!("{host} doesn't let this device see its threads.")),
+                _ => None,
+            };
+            if let Some(message) = refusal {
+                return self.sink.emit_to(client, Event::Problem { message });
+            }
+            if !may.files && !self.may_read(&command) {
+                return self.refuse_reading(client, command, &host);
+            }
+        }
+        self.sink.asked(client, &command);
         match command {
             Command::OpenThread { thread } => self.open_thread(client, thread, None),
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
@@ -82,6 +102,34 @@ impl Service {
             Command::Shutdown => {}
             command => self.command(command),
         }
+    }
+
+    /// Whether a steer-only key may read what `command` asks: a file or an image inside the
+    /// folder of the project (or thread) it is asked in. Anything else isn't a reading.
+    fn may_read(&self, command: &Command) -> bool {
+        let (project, thread, target, image) = match command {
+            Command::ReadFile { project, thread, target, .. } => (*project, *thread, target, false),
+            Command::ReadImage { project, thread, target } => (*project, *thread, target, true),
+            _ => return true,
+        };
+        let Some(folder) = self.folder(project, thread) else { return true };
+        let here = self.remote_machine_of(project).is_none();
+        let home = if here { dirs::home_dir().unwrap_or_default() } else { PathBuf::from("/~") };
+        let path = if image { files::resolve_image(&folder, &home, target) } else { files::resolve_target(&folder, &home, target).path };
+        files::is_within(&folder, &path, here)
+    }
+
+    /// Answers a reading a key may not do with why, to it alone.
+    fn refuse_reading(&self, client: crate::access::host::ClientId, command: Command, host: &str) {
+        let message = format!("This needs “Use files and run commands” on {host}.");
+        let event = match command {
+            Command::ReadFile { request, target, .. } => {
+                Event::FileOpened { request, path: target.clone().into(), display: target, line: None, markdown: false, body: FileBody::Unreadable { message } }
+            }
+            Command::ReadImage { project, thread, target } => Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } },
+            _ => return,
+        };
+        self.sink.emit_to(client, event);
     }
 
     pub(super) fn internal(&mut self, event: Internal) {
@@ -135,6 +183,56 @@ impl Service {
             Internal::AgentLimits { provider, limits } => self.agent_limits(provider, limits),
             Internal::Access(message) => self.access_message(message),
             Internal::PairedWithHost(result) => self.paired_with_host(result),
+            Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
         }
+    }
+}
+
+/// What a command from a paired key needs of its switches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Needs {
+    /// See and steer threads.
+    Steer,
+    /// Add projects (this computer's usage).
+    Projects,
+    /// Nothing a paired key may do: only at the computer itself.
+    Here,
+}
+
+/// What `command` needs, as Settings → Computers says: reading a file anywhere needs "Use files
+/// and run commands" on top of steering (`Service::may_read`).
+pub(super) fn needs(command: &Command) -> Needs {
+    match command {
+        Command::AddProject { .. }
+        | Command::RenameProject { .. }
+        | Command::SetProjectColor { .. }
+        | Command::RemoveProject { .. }
+        | Command::MoveProject { .. }
+        | Command::ListFolders { .. }
+        | Command::AddProfile { .. }
+        | Command::RenameProfile { .. }
+        | Command::RemoveProfile { .. }
+        | Command::SetProfileActivity { .. } => Needs::Projects,
+        Command::SetTitleModel { .. }
+        | Command::SetTextSize { .. }
+        | Command::SetUsageShown { .. }
+        | Command::ListT3Chats
+        | Command::ImportT3Chats { .. }
+        | Command::AddMachine { .. }
+        | Command::EditMachine { .. }
+        | Command::RemoveMachine { .. }
+        | Command::AcceptMachine { .. }
+        | Command::TestMachine { .. }
+        | Command::SetRemoteAccess { .. }
+        | Command::SetRelayPassword { .. }
+        | Command::PairDevice { .. }
+        | Command::CancelPairing
+        | Command::RemoveDevice { .. }
+        | Command::PairWithHost { .. }
+        | Command::RemoveRemoteHost { .. }
+        | Command::CheckComputers
+        | Command::SetAllows { .. }
+        | Command::Shutdown => Needs::Here,
+        _ => Needs::Steer,
     }
 }

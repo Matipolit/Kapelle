@@ -92,7 +92,7 @@ fun HostsScreen(app: KapelleApp) {
                 Text("No Kapelle paired yet", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "On the computer, open Settings → Remote access → Pair a device, then paste its link here or open it on this phone.",
+                    "On the computer, open Settings → Computers → Pair a phone or computer, then paste its link here or open it on this phone.",
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -186,7 +186,7 @@ fun AddHostDialog(initial: String, onDismiss: () -> Unit, onPair: (PairingLink) 
         title = { Text("Add a Kapelle") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Paste the pairing link the computer shows (Settings → Remote access → Pair a device). It works once, for 10 minutes.")
+                Text("Paste the pairing link the computer shows (Settings → Computers → Pair a phone or computer). It works once, for 10 minutes.")
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },

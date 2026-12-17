@@ -435,7 +435,7 @@ fn the_reader_asks_to_update_a_pc_that_doesnt_know_it() {
 }
 
 /// What Kapelle says of a PC that answers as another computer.
-const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+const ANOTHER: &str = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.";
 
 /// A thread's agent, calling the `kapelle` tools through the MCP socket.
 struct Agent {

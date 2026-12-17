@@ -197,10 +197,12 @@ pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), St
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;
     let name = name.map_or_else(kapelle_core::access::pairing::host_name, str::to_string);
-    let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
+    let config = Config::load(&paths.config_file);
+    let host = block_on(kapelle_core::access::client::pair(&link, &identity, &name, config.remote_access.reach()))?.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name))?;
+    // Loaded again: the pairing took a while.
     let mut config = Config::load(&paths.config_file);
-    config.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
-    config.remote_hosts.push(host.clone());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    config.keep_paired_host(host.clone(), now);
     config.save(&paths.config_file).map_err(|err| format!("paired, but couldn't write {}: {err}", paths.config_file.display()))?;
     println!("Paired with {}. Open it with: kapelle --remote '{}'", host.name, host.name);
     Ok(())
@@ -211,7 +213,7 @@ pub fn pair_mode(paths: &Paths, link: &str, name: Option<&str>) -> Result<(), St
 pub fn pair_device_mode(paths: &Paths) -> Result<(), String> {
     let config = Config::load(&paths.config_file);
     if !config.remote_access.enabled {
-        return Err(format!("Remote access is off: turn it on in Settings → Remote access, or put \"remoteAccess\": {{\"enabled\": true}} in {}.", paths.config_file.display()));
+        return Err(format!("Remote access is off: turn it on in Settings → Computers, or put \"remoteAccess\": {{\"enabled\": true}} in {}.", paths.config_file.display()));
     }
     let key_file = paths.data_dir.join("remote-access/key");
     let identity = kapelle_core::access::Identity::load_or_make(&key_file).map_err(|err| format!("couldn't read or make this Kapelle's key at {}: {err}", key_file.display()))?;

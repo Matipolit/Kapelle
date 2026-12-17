@@ -352,7 +352,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     let folder = pc.folder("work");
     let project = project_on_pc(&h, &folder);
     swap.to(&other);
-    let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+    let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.";
     h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(another)));
     let thread = Id::new();
     h.send(send(thread, project, "Build it."));
@@ -377,5 +377,5 @@ fn pc_session_waiting_when_its_machine_is_refused_starts_at_once() {
     eventually("the session starts", || session_argvs(&h.log()).len() == 1);
     let prompt = appended(&session_argvs(&h.log())[0]).to_owned();
     assert!(prompt.ends_with("couldn't be read from `PC`: PC answered as a different computer than before, so Kapelle won't send it anything. \
-If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines. Read them with the `kapelle` Read tool before starting."), "{prompt}");
+If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers. Read them with the `kapelle` Read tool before starting."), "{prompt}");
 }

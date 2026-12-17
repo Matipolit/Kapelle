@@ -191,8 +191,15 @@ pub enum Command {
         #[serde(default)]
         password: Option<Secret>,
     },
-    /// A pairing link good for one device, for 10 minutes, shown in `Event::RemoteAccess`.
-    PairDevice,
+    /// A pairing link good for one device, for 10 minutes, shown in `Event::RemoteAccess`; the
+    /// device it pairs may do `may` (`None`: what a phone needs, `Allows::PHONE`).
+    PairDevice {
+        #[serde(default)]
+        may: Option<crate::config::Allows>,
+    },
+    /// What the paired key `key` may do here from now on. A key known only as a computer this
+    /// one uses is kept as a device too.
+    SetAllows { key: String, may: crate::config::Allows },
     /// The pairing link shown is good no more.
     CancelPairing,
     /// The device with `key` is let in no more; one connected is cut off.
@@ -201,6 +208,9 @@ pub enum Command {
     PairWithHost { link: String },
     /// Forgets the other Kapelle named `name`.
     RemoveRemoteHost { name: String },
+    /// Asks each Kapelle this one opens what it lets this computer do now (and who it is),
+    /// for Settings → Computers.
+    CheckComputers,
     Shutdown,
 }
 
@@ -424,6 +434,39 @@ pub struct RemoteAccessView {
     /// How the last pairing with another Kapelle went: `None` while none was tried.
     #[serde(default)]
     pub paired_with_host: Option<String>,
+    /// Every paired key, once: the devices let in and the Kapelles this one opens, one row
+    /// for a key that is both.
+    #[serde(default)]
+    pub paired: Vec<PairedView>,
+}
+
+/// A paired phone or computer, as Settings → Computers shows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedView {
+    pub name: String,
+    pub key: String,
+    /// Another computer's Kapelle, not a phone.
+    pub computer: bool,
+    /// How many connections it has open here now.
+    pub connected: u32,
+    /// When it paired, unix seconds; 0: not known.
+    pub paired: i64,
+    /// What it may do here.
+    pub may: crate::config::Allows,
+    /// What it lets this computer do there, as it last said; `None`: not known.
+    pub allows: Option<crate::config::Allows>,
+    /// Where this computer reaches it, if it does.
+    pub direct: Vec<String>,
+    pub relay: Option<String>,
+    /// This computer can open it.
+    pub host: bool,
+    /// The ssh machine that is the same computer (the same service id), by name.
+    pub machine: Option<String>,
+    /// What it said when last asked, when that wasn't a welcome: why it refused, or why it
+    /// couldn't be reached.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -715,18 +758,27 @@ mod tests {
             Command::SetRemoteAccess { enabled: false, listen: None, relay: None },
             Command::SetRelayPassword { password: Some(Secret("hunter2".into())) },
             Command::SetRelayPassword { password: None },
-            Command::PairDevice,
+            Command::PairDevice { may: Some(crate::config::Allows { steer: true, files: true, projects: false }) },
+            Command::PairDevice { may: None },
+            Command::SetAllows { key: "k1".into(), may: crate::config::Allows::PHONE },
             Command::CancelPairing,
             Command::RemoveDevice { key: "k1".into() },
             Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
             Command::RemoveRemoteHost { name: "Desk".into() },
+            Command::CheckComputers,
             Command::Shutdown,
         ];
-        // One of each of the 54 variants (five of them twice).
+        // One of each of the 56 variants (six of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 54);
+        assert_eq!(names.len(), 56);
         commands.iter().for_each(round_trip);
+    }
+
+    #[test]
+    fn an_older_pair_device_still_reads() {
+        let command: Command = serde_json::from_str(r#"{"type":"pairDevice"}"#).unwrap();
+        assert_eq!(command, Command::PairDevice { may: None });
     }
 
     #[test]
@@ -954,6 +1006,20 @@ mod tests {
                     hosts: vec![RemoteHostView { name: "Desk".into(), key: "k2".into(), direct: vec!["desk.lan:7373".into()], relay: None }],
                     pairing_with_host: true,
                     paired_with_host: Some("Paired with Desk.".into()),
+                    paired: vec![PairedView {
+                        name: "Desk".into(),
+                        key: "k2".into(),
+                        computer: true,
+                        connected: 1,
+                        paired: 1_700_000_000,
+                        may: crate::config::Allows::default(),
+                        allows: Some(crate::config::Allows { steer: true, files: true, projects: false }),
+                        direct: vec!["desk.lan:7373".into()],
+                        relay: None,
+                        host: true,
+                        machine: Some("Box".into()),
+                        said: Some("It doesn't let this computer see its threads.".into()),
+                    }],
                 },
             },
             Event::RemoteAccess { view: RemoteAccessView::default() },

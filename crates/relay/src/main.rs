@@ -19,7 +19,7 @@ Options:
   --password-file <file>
                       Register only the hosts that know the password in
                       <file> (its first line): give the same one in each
-                      host's Settings → Remote access. Without it, any host
+                      host's Settings → Computers. Without it, any host
                       may register
   -h, --help          Show this help
 

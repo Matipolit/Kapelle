@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use kapelle_core::access::pairing::PairingLink;
 use kapelle_core::access::{Identity, client, relay};
-use kapelle_core::config::{Config, RemoteHost};
+use kapelle_core::config::{Allows, Config, RemoteHost};
 use kapelle_core::model::{Id, ItemBody, ThreadState};
 use kapelle_core::protocol::{Command, Event, RemoteAccessView};
 use kapelle_core::service::{self, Handle};
@@ -57,7 +57,7 @@ impl Client {
 }
 
 fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
-    RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None }
+    RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None, id: None, allows: None }
 }
 
 /// A host taking clients on `port`, with `devices` paired.
@@ -151,7 +151,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -216,7 +216,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn a_pairing_link_pairs_one_device_once() {
     let port = free_port();
     let h = host(port, &[]);
-    h.send(Command::PairDevice);
+    h.send(Command::PairDevice { may: None });
     let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
     assert!(shown.qr.starts_with("data:image/png;base64,"));
     let mut link = PairingLink::parse(&shown.link).unwrap();
@@ -224,7 +224,7 @@ fn a_pairing_link_pairs_one_device_once() {
     link.direct = vec![format!("127.0.0.1:{port}")];
 
     let phone = Identity::generate();
-    let paired = runtime().block_on(client::pair(&link, &phone, "Pixel")).unwrap();
+    let paired = runtime().block_on(client::pair(&link, &phone, "Pixel", None)).unwrap();
     assert_eq!(paired.key, host_key(&h));
     let after = view(&h, |view| !view.devices.is_empty());
     assert_eq!(after.devices[0].name, "Pixel");
@@ -233,7 +233,7 @@ fn a_pairing_link_pairs_one_device_once() {
     assert_eq!(Config::load(&h.config_file()).remote_access.devices[0].key, phone.key());
 
     // The same link again, from another device: used.
-    let again = runtime().block_on(client::pair(&link, &Identity::generate(), "thief"));
+    let again = runtime().block_on(client::pair(&link, &Identity::generate(), "thief", None));
     assert!(matches!(again, Err(client::Refusal::Refused(ref reason)) if reason.contains("pairing link")), "{again:?}");
 
     // The paired one connects without a secret now.
@@ -310,7 +310,7 @@ fn a_client_reaches_its_host_through_the_relay() {
     let config = json!({ "remoteAccess": { "enabled": true, "listen": null, "relay": format!("127.0.0.1:{relay_port}"), "devices": devices } });
     let h = Harness::with_config("turn", config, service::ssh_dialer());
     view(&h, |view| view.relay_up == Some(true));
-    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
     c.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == h.project())));
@@ -376,7 +376,7 @@ fn an_address_that_never_answers_doesnt_keep_the_relay_waiting() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
     let _filler: Vec<_> = (0..64).filter_map(|_| std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(50)).ok()).collect();
-    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: vec![format!("127.0.0.1:{port}"), "10.255.255.1:47100".into()], relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&h), direct: vec![format!("127.0.0.1:{port}"), "10.255.255.1:47100".into()], relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let started = Instant::now();
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
@@ -414,7 +414,7 @@ fn a_relay_with_a_password_registers_only_hosts_that_know_it() {
     let up = view(&wrong, |view| view.relay_up == Some(true));
     assert!(up.relay_password_set);
     assert_eq!(Config::load(&wrong.config_file()).remote_access.relay_password.as_deref(), Some("open sesame"));
-    let host = RemoteHost { name: "host".into(), key: host_key(&wrong), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")) };
+    let host = RemoteHost { name: "host".into(), key: host_key(&wrong), direct: Vec::new(), relay: Some(format!("127.0.0.1:{relay_port}")), id: None, allows: None };
     let mut c = Client::connect(host, me);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
 }
@@ -435,4 +435,278 @@ fn a_proof_is_good_for_one_connection_only() {
     assert_ne!(first, relay::proof("open barley", b"one handshake's hash"));
     assert_eq!(first, relay::proof("open sesame", b"one handshake's hash"));
     assert!(!first.windows(4).any(|w| w == b"open"));
+}
+
+/// A host taking clients on `port`, with `me` paired and let do `may`.
+fn host_allowing(port: u16, me: &Identity, may: Allows) -> Harness {
+    let device = json!({ "name": "phone", "key": me.key().to_string(), "paired": 0, "may": may });
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": [device] } });
+    Harness::with_config("turn", config, service::ssh_dialer())
+}
+
+/// A client of `h` that has been told the sidebar.
+fn connected(h: &Harness, port: u16, me: Identity) -> Client {
+    let mut c = Client::connect(host_of(host_key(h), port), me);
+    c.wait(|e| matches!(e, Event::Sidebar { .. }));
+    c
+}
+
+fn refused(c: &mut Client) -> String {
+    match c.wait(|e| matches!(e, Event::Problem { message } if message.contains("doesn't let this"))) {
+        Event::Problem { message } => message,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_paired_key_may_only_what_it_is_allowed() {
+    let folder = tempfile::tempdir().unwrap();
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: false, projects: false });
+    let mut c = connected(&h, port, me);
+    // Adding a project needs its switch; settings and pairing are never a paired key's.
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    assert!(refused(&mut c).contains("add projects"));
+    c.send(Command::SetTextSize { size: Some(23) });
+    refused(&mut c);
+    c.send(Command::PairDevice { may: None });
+    refused(&mut c);
+    c.send(Command::RenameProject { project: h.project(), title: "renamed".into() });
+    refused(&mut c);
+    // Steering is let through.
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Settings { settings } if settings.text_size == Some(23))));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder.path() || p.title == "renamed"))));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.pairing.is_some())));
+
+    // With every switch on, projects come in; settings still don't.
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: true });
+    let mut c = connected(&h, port, me);
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder.path())));
+    c.send(Command::SetAllows { key: Identity::generate().key().to_string(), may: Allows::PHONE });
+    refused(&mut c);
+}
+
+#[test]
+fn a_key_that_may_not_steer_is_not_let_in() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: true });
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(_), .. }));
+    assert!(matches!(&refused, Event::RemoteHost { reason: Some(reason), .. } if reason.contains("doesn't let this computer see its threads")), "{refused:?}");
+}
+
+#[test]
+fn turning_steer_off_cuts_the_key_at_once() {
+    let me = Identity::generate();
+    let key = me.key();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let mut c = connected(&h, port, me);
+    h.send(Command::SetAllows { key: key.to_string(), may: Allows { steer: false, files: false, projects: true } });
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(reason), .. } if reason.contains("see its threads")));
+    let _ = refused;
+    let kept = Config::load(&h.config_file()).remote_access.devices[0].may;
+    assert_eq!(kept, Allows { steer: false, files: false, projects: true });
+    view(&h, |view| view.paired.iter().any(|p| p.key == key.to_string() && !p.may.steer && p.connected == 0));
+}
+
+#[test]
+fn a_steer_only_key_reads_only_inside_its_projects() {
+    use kapelle_core::protocol::FileBody;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let inside = h.project_dir();
+    std::fs::write(inside.join("notes.txt"), "inside").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), inside.join("link.txt")).unwrap();
+    let mut c = connected(&h, port, me);
+    let read = |c: &mut Client, target: &str| {
+        let request = Id::new();
+        c.send(Command::ReadFile { request, project: h.project(), thread: None, target: target.into() });
+        match c.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request)) {
+            Event::FileOpened { body, .. } => body,
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(read(&mut c, "notes.txt"), FileBody::Text { text: "inside".into() });
+    let far = outside.path().join("secret.txt").display().to_string();
+    for target in [far.as_str(), "link.txt", "../../../../../../etc/hostname", "~/.bashrc"] {
+        let body = read(&mut c, target);
+        assert!(matches!(&body, FileBody::Unreadable { message } if message.contains("Use files and run commands")), "{target}: {body:?}");
+    }
+
+    // With files and commands on, anywhere.
+    let me = Identity::generate();
+    let port = free_port();
+    let h2 = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    let mut c = connected(&h2, port, me);
+    let request = Id::new();
+    c.send(Command::ReadFile { request, project: h2.project(), thread: None, target: far.clone() });
+    let opened = c.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
+    assert!(matches!(opened, Event::FileOpened { body: FileBody::Text { ref text }, .. } if text == "outside"), "{opened:?}");
+}
+
+#[test]
+fn pairing_is_told_to_the_window_alone() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let mut c = connected(&h, port, me);
+    h.send(Command::PairDevice { may: None });
+    view(&h, |view| view.pairing.is_some());
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    assert!(!c.seen.iter().any(|e| matches!(e, Event::RemoteAccess { .. })), "{:#?}", c.seen);
+}
+
+#[test]
+fn a_computer_that_pairs_is_known_both_ways() {
+    use kapelle_core::access::Reach;
+    let port = free_port();
+    let h = host(port, &[]);
+    h.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = Identity::generate();
+    let reach = Reach { direct: vec!["192.168.1.20:47100".into()], relay: Some("relay.example.org:47101".into()) };
+    let paired = runtime().block_on(client::pair(&link, &laptop, "laptop", Some(reach.clone()))).unwrap();
+    // The welcome said who the host is and what the laptop may do there.
+    assert!(paired.id.is_some());
+    assert_eq!(paired.allows, Some(Allows { steer: true, files: true, projects: false }));
+    // The host keeps it as a computer it may open too, with the switches the link was made with.
+    let config = Config::load(&h.config_file());
+    let device = &config.remote_access.devices[0];
+    assert_eq!((device.computer, device.may), (true, Allows { steer: true, files: true, projects: false }));
+    let back = config.remote_hosts.iter().find(|host| host.key == laptop.key()).expect("the laptop as a host");
+    assert_eq!((&back.name[..], &back.direct, &back.relay), ("laptop", &reach.direct, &reach.relay));
+    let row = view(&h, |view| !view.paired.is_empty()).paired;
+    assert_eq!(row.len(), 1, "one row for the laptop: {row:#?}");
+    assert!(row[0].host && row[0].computer);
+}
+
+#[test]
+fn taking_a_link_lets_the_other_do_nothing_yet() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    pc.send(Command::PairDevice { may: None });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let pc_key = host_key(&pc);
+    let row = view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string())).paired;
+    let row = row.iter().find(|p| p.key == pc_key.to_string()).unwrap();
+    assert_eq!(row.may, Allows::default());
+    assert_eq!(row.allows, Some(Allows::PHONE));
+    assert!(row.host && row.computer);
+    let config = Config::load(&laptop.config_file());
+    assert!(config.remote_access.devices.iter().any(|device| device.key == pc_key && !device.may.any() && device.computer));
+}
+
+#[test]
+fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
+    use kapelle_core::access::{Hello, Incoming, Message, noise};
+    let port = free_port();
+    let h = host(port, &[]);
+    h.send(Command::PairDevice { may: Some(Allows { steer: false, files: true, projects: false }) });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let secret = PairingLink::parse(&shown.link).unwrap().secret;
+    let me = Identity::generate();
+    // Welcomed, with what it may do, and then the connection ends: no sidebar, no settings.
+    let (welcome, after) = runtime().block_on(async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
+        let (r, w) = tokio::io::split(stream);
+        let (mut receiver, mut sender) = noise::split(transport, r, w);
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false };
+        sender.send(&Message::Hello(hello)).await.unwrap();
+        let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
+        (welcome, receiver.recv().await)
+    });
+    assert_eq!(welcome.allows, Some(Allows { steer: false, files: true, projects: false }));
+    assert!(matches!(after, Ok(None) | Err(_)), "{after:?}");
+    assert_eq!(Config::load(&h.config_file()).remote_access.devices[0].key, me.key());
+}
+
+#[test]
+fn a_computer_pairing_in_under_a_known_name_drops_no_other() {
+    use kapelle_core::access::Reach;
+    let port = free_port();
+    let other = Identity::generate().key();
+    let config = json!({
+        "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}") },
+        "remoteHosts": [{ "name": "laptop", "key": other.to_string(), "direct": ["10.0.0.9:47100"] }],
+    });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    h.send(Command::PairDevice { may: None });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = Identity::generate();
+    let reach = Reach { direct: vec!["192.168.1.20:47100".into()], relay: None };
+    runtime().block_on(client::pair(&link, &laptop, "laptop", Some(reach))).unwrap();
+    let hosts = Config::load(&h.config_file()).remote_hosts;
+    let names: Vec<(&str, kapelle_core::access::Key)> = hosts.iter().map(|host| (host.name.as_str(), host.key)).collect();
+    assert_eq!(names, [("laptop", other), ("laptop (2)", laptop.key())]);
+    // The device and its host are one row, under one name.
+    let devices = Config::load(&h.config_file()).remote_access.devices;
+    assert_eq!(devices[0].name, "laptop (2)");
+}
+
+#[test]
+fn folders_listed_go_to_whoever_asked() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: false, projects: true });
+    let mut c = connected(&h, port, me);
+    let (window, phone) = (Id::new(), Id::new());
+    let path = h.project_dir().display().to_string();
+    h.send(Command::ListFolders { request: window, machine: String::new(), path: path.clone() });
+    h.wait(|e| matches!(e, Event::Folders { request, .. } if *request == window));
+    c.send(Command::ListFolders { request: phone, machine: String::new(), path });
+    c.wait(|e| matches!(e, Event::Folders { request, .. } if *request == phone));
+    assert!(!c.seen.iter().any(|e| matches!(e, Event::Folders { request, .. } if *request == window)), "{:#?}", c.seen);
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Folders { request, .. } if *request == phone)));
+}
+
+#[test]
+fn what_a_computer_lets_this_one_do_is_asked_again() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    pc.send(Command::PairDevice { may: None });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let pc_key = host_key(&pc).to_string();
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.allows == Some(Allows::PHONE)));
+    let laptop_key = view(&pc, |view| !view.paired.is_empty()).paired[0].key.clone();
+
+    // The PC lets the laptop use its files as well: asked again, the laptop knows.
+    pc.send(Command::SetAllows { key: laptop_key.clone(), may: Allows { steer: true, files: true, projects: true } });
+    laptop.send(Command::CheckComputers);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.allows == Some(Allows { steer: true, files: true, projects: true }) && p.said.is_none()));
+    let kept = Config::load(&laptop.config_file()).remote_hosts.into_iter().find(|host| host.key.to_string() == pc_key).unwrap();
+    assert_eq!(kept.allows, Some(Allows { steer: true, files: true, projects: true }));
+    assert!(kept.id.is_some());
+
+    // And when it lets it see nothing, what it said is shown.
+    pc.send(Command::SetAllows { key: laptop_key, may: Allows::default() });
+    laptop.send(Command::CheckComputers);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.said.as_deref().is_some_and(|said| said.contains("see its threads"))));
 }

@@ -64,10 +64,10 @@ Options:
   --in <profile>     With --add-project: put the project in the profile named
                      <profile> (in config.json) instead of the one shown
   --remote <name>    A window on the other Kapelle named <name> (paired with
-                     --pair or in Settings → Remote access): its threads,
+                     --pair or in Settings → Computers): its threads,
                      run there
   --pair <link>      Pair with another Kapelle by the pairing link it shows
-                     (Settings → Remote access → Pair a device), to open it
+                     (Settings → Computers → Pair a phone or computer), to open it
                      with --remote
   --name <name>      With --pair: what that Kapelle lists this one as
                      (default: this computer's name)

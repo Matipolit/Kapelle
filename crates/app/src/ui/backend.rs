@@ -77,11 +77,16 @@ backend! {
         fn set_remote_access(ui, enabled: bool, listen: String, relay: String) => SetRemoteAccess { enabled, listen: given(listen), relay: given(relay) };
         /// The password shown the relay; empty: none.
         fn set_relay_password(ui, password: String) => SetRelayPassword { password: Some(Secret(password)).filter(|password| !password.expose().is_empty()) };
-        fn pair_device(ui) => PairDevice;
+        /// A pairing link; the device it pairs may do what the three switches say.
+        fn pair_device(ui, steer: bool, files: bool, projects: bool) => PairDevice { may: Some(kapelle_core::config::Allows { steer, files, projects }) };
+        /// What the paired key `key` may do on this computer.
+        fn set_allows(ui, key: String, steer: bool, files: bool, projects: bool) => SetAllows { key, may: kapelle_core::config::Allows { steer, files, projects } };
         fn cancel_pairing(ui) => CancelPairing;
         fn remove_device(ui, key: String) => RemoveDevice { key };
         fn pair_with_host(ui, link: String) => PairWithHost { link };
         fn remove_remote_host(ui, name: String) => RemoveRemoteHost { name };
+        /// Asks each paired computer what it lets this one do now.
+        fn check_computers(ui) => CheckComputers;
         /// The machine named `name`, refused because another computer answered
         /// there, is that computer from now on, with its projects.
         fn accept_machine(ui, name: String) => AcceptMachine { name };

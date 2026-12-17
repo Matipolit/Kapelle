@@ -182,10 +182,51 @@ pub struct RemoteAccessConfig {
     pub devices: Vec<Device>,
 }
 
+impl RemoteAccessConfig {
+    /// How another Kapelle can reach this one, as its pairing link would say: `None` when it
+    /// takes no clients.
+    pub fn reach(&self) -> Option<crate::access::Reach> {
+        if !self.enabled {
+            return None;
+        }
+        let link = crate::access::pairing::host_link(crate::access::Key([0; 32]), "", self, "");
+        (!link.direct.is_empty() || link.relay.is_some()).then_some(crate::access::Reach { direct: link.direct, relay: link.relay })
+    }
+}
+
 impl Default for RemoteAccessConfig {
     fn default() -> RemoteAccessConfig {
         RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, relay_password: None, devices: Vec::new() }
     }
+}
+
+/// What a paired key may do on the computer that keeps it: the three switches of Settings →
+/// Computers. Off by default.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Allows {
+    /// See and steer threads: a phone's, and a project "on PC"'s.
+    pub steer: bool,
+    /// Use files and run commands, anywhere this user can.
+    pub files: bool,
+    /// Add projects (this computer's usage): add, rename, colour and remove them.
+    pub projects: bool,
+}
+
+impl Allows {
+    /// What a phone needs, and what a new key is given unless the pairing said otherwise.
+    pub const PHONE: Allows = Allows { steer: true, files: false, projects: true };
+
+    /// Whether it may do anything at all.
+    pub fn any(&self) -> bool {
+        self.steer || self.files || self.projects
+    }
+}
+
+/// What a device paired before the switches may do: what a phone needs. It could change
+/// settings too; that alone it loses.
+fn legacy_allows() -> Allows {
+    Allows::PHONE
 }
 
 /// A client paired with this Kapelle.
@@ -197,6 +238,12 @@ pub struct Device {
     /// When it paired, in unix seconds.
     #[serde(default)]
     pub paired: i64,
+    /// What it may do here.
+    #[serde(default = "legacy_allows")]
+    pub may: Allows,
+    /// Another computer's Kapelle, not a phone.
+    #[serde(default)]
+    pub computer: bool,
 }
 
 /// Another Kapelle this one can drive.
@@ -211,9 +258,27 @@ pub struct RemoteHost {
     /// Its relay, `host:port`.
     #[serde(default)]
     pub relay: Option<String>,
+    /// Its service's id (`Store::machine`), as its welcome said: the same as an ssh machine's
+    /// when both are one computer.
+    #[serde(default)]
+    pub id: Option<Id>,
+    /// What it lets this computer do there, as it last said.
+    #[serde(default)]
+    pub allows: Option<Allows>,
 }
 
 impl Config {
+    /// Keeps `host`, just paired with, in place of one with its key or its name. Its key is
+    /// kept as a device too, a computer that may do nothing here until switched on (`now`:
+    /// unix seconds).
+    pub fn keep_paired_host(&mut self, host: RemoteHost, now: i64) {
+        self.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
+        if !self.remote_access.devices.iter().any(|device| device.key == host.key) {
+            self.remote_access.devices.push(Device { name: host.name.clone(), key: host.key, paired: now, may: Allows::default(), computer: true });
+        }
+        self.remote_hosts.push(host);
+    }
+
     /// A missing file, or one that can't be read as a config, gives the
     /// defaults; the file is left as it is.
     pub fn load(path: &Path) -> Config {
@@ -386,9 +451,16 @@ mod tests {
                 listen: None,
                 relay: Some("relay.example.org:47101".into()),
                 relay_password: Some("hunter2".into()),
-                devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800 }],
+                devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800, may: Allows { steer: true, files: true, projects: false }, computer: true }],
             },
-            remote_hosts: vec![RemoteHost { name: "laptop".into(), key: crate::access::Identity::generate().key(), direct: vec!["192.168.1.20:47100".into()], relay: None }],
+            remote_hosts: vec![RemoteHost {
+                name: "laptop".into(),
+                key: crate::access::Identity::generate().key(),
+                direct: vec!["192.168.1.20:47100".into()],
+                relay: None,
+                id: Some(Id::new()),
+                allows: Some(Allows { steer: true, files: false, projects: false }),
+            }],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
@@ -396,6 +468,24 @@ mod tests {
         assert!(text.contains("\"idleCloseMinutes\""));
         // What an older Kapelle reads a machine's data by.
         assert!(text.contains("\"profile\": \"dev\""), "{text}");
+    }
+
+    #[test]
+    fn a_device_of_today_keeps_what_it_could_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let key = crate::access::Identity::generate().key();
+        std::fs::write(&path, format!(r#"{{"remoteAccess":{{"devices":[{{"name":"Pixel","key":"{key}"}}]}},"remoteHosts":[{{"name":"PC","key":"{key}"}}]}}"#)).unwrap();
+        let config = Config::load(&path);
+        let device = &config.remote_access.devices[0];
+        assert_eq!(device.may, Allows { steer: true, files: false, projects: true });
+        assert!(!device.computer);
+        assert_eq!((config.remote_hosts[0].id, config.remote_hosts[0].allows), (None, None));
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path), config);
+        // What a new key is given unless told otherwise, and what nothing is.
+        assert_eq!(Allows::PHONE, Allows { steer: true, files: false, projects: true });
+        assert!(!Allows::default().any());
     }
 
     #[test]

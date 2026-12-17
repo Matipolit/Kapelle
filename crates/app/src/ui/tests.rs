@@ -1564,3 +1564,25 @@ fn what_qml_uses_exists() {
     let missing: Vec<&String> = used.iter().filter(|name| !properties.contains(*name)).collect();
     assert!(missing.is_empty(), "session properties QML reads that Session hasn't: {missing:?}");
 }
+
+/// What Settings → Computers shows says "computer" and "device", never how one is reached
+/// underneath ("machine", "remote"): the words of every `text`, `title`, `description` and the
+/// like in its QML.
+#[test]
+fn the_computers_page_says_computer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut shown = Vec::new();
+    for file in ["src/qml/ComputersPage.qml", "src/qml/MachineList.qml"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        for line in text.lines().map(str::trim) {
+            let Some((name, value)) = line.split_once(':') else { continue };
+            if ["text", "title", "subtitle", "description", "label", "placeholderText", "actionText"].contains(&name) {
+                // The quoted parts only: what is computed around them is code.
+                shown.extend(value.split('"').skip(1).step_by(2).map(str::to_string));
+            }
+        }
+    }
+    assert!(shown.len() > 30, "{shown:?}");
+    let wrong: Vec<&String> = shown.iter().filter(|words| ["machine", "remote"].iter().any(|word| words.to_lowercase().contains(word))).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

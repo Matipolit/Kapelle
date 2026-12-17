@@ -364,7 +364,7 @@ async fn another_machine_is_refused_and_told_nothing() {
         let (sender, mut events) = unbounded_channel();
         let link = spawn_link(LinkConfig::new("PC", Id::new(), Some(Id::new())), cut.clone(), sender);
         let (call, _result) = link.call(Request::Ping);
-        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+        let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.";
         // With the id of the computer that answered.
         assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(MACHINE) });
         sleep(Duration::from_millis(200)).await;
@@ -390,7 +390,7 @@ async fn a_link_refuses_another_computer_than_the_one_it_first_reached() {
     link.reconnect_now();
     let other = Hello { machine: Id::new(), ..pc_hello() };
     let (mut r, _w) = answer(&mut ends, other.clone()).await;
-    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Machines.";
+    let message = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.";
     assert_eq!(event(&mut events).await, LinkEvent::Refused { message: message.into(), answered: Some(other.machine) });
     assert_eq!(r.laptop_says().await, None, "nothing sent; the connection is closed");
 }

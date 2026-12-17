@@ -277,7 +277,7 @@ it the screen or its active window. Show me, on a job's row, starts the
 job's command again through waypipe with its window here, for you to
 watch.
 
-Settings → Machines adds the machine: a name, its ssh destination (a host
+Settings → Computers → Add a computer over ssh adds the machine: a name, its ssh destination (a host
 from `~/.ssh/config`, or `user@host`), and which data to use there. Test
 connects and says what answered: Kapelle's version, the machine's system
 and id, whether lingering is on, whether waypipe is on both computers,
@@ -321,7 +321,8 @@ it.
 
 ## Remote access
 
-Off until Settings → Remote access turns it on. Then this Kapelle (the
+Settings → Computers holds it, with the computers over ssh, on one page.
+Off until "Let paired devices and computers in" turns it on. Then this Kapelle (the
 **host**) takes connections from paired devices: directly, on the address
 given (`0.0.0.0:47100` by default; on a LAN or Tailscale), and through a
 **relay** if one is given. Everything between a device and the host is
@@ -329,13 +330,28 @@ end-to-end encrypted (Noise XX, X25519 and ChaCha20-Poly1305) with keys
 pinned at pairing; the relay only joins the two connections and copies
 bytes it can't read.
 
-- **Pairing:** Pair a device shows a link, `kapelle://pair?…`, and its QR
-  code, good for one device for 10 minutes. On the phone, open the link
-  or paste it into the app; on another Kapelle, paste it under Other
-  Kapelles (or `kapelle --pair '<link>'`). A host with no window prints
-  one with `kapelle --pair-device`. Devices are listed there, with Remove,
-  which also cuts a connected one off.
-- **A window on another Kapelle:** Open under Other Kapelles, or
+- **Pairing:** Pair a phone or computer shows a link, `kapelle://pair?…`,
+  and its QR code, good for one device for 10 minutes. On the phone, open
+  the link or paste it into the app; on another Kapelle, paste it under
+  Add a computer by link (or `kapelle --pair '<link>'`). A host with no
+  window prints one with `kapelle --pair-device`. Every paired phone and
+  computer is one row, with Remove, which also cuts a connected one off.
+  Pairing works both ways at once: the computer that took the link lists
+  the other too, which may do nothing there until switched on, and a
+  Kapelle that takes connections itself tells the host how to reach it.
+  Each row says what that computer lets this one do there, asked again at
+  start and whenever the page opens.
+- **What a paired device may do** is three switches on its row: **See and
+  steer threads** (a phone's; without it a device isn't let in), **Use
+  files and run commands** (for now: the reader opens files anywhere, not
+  only in a project's folders) and **Add projects (this computer's usage)**
+  (add, rename, colour and remove projects and profiles). A new device
+  gets steer and add projects unless the pairing card said otherwise; a
+  device paired before 0.8.15 keeps those two. Settings, pairing, the
+  switches, computers and quitting are never a paired device's, whatever
+  its switches. Steering is not a wall: a device that may steer a thread
+  in Full access mode can have its agent run any command.
+- **A window on another Kapelle:** Open on its row, or
   `kapelle --remote <name>`: the host's projects and threads in a window
   of their own, everything done there done on the host. It says when it
   isn't connected and reconnects by itself; a message sent meanwhile comes
@@ -361,7 +377,8 @@ In `config.json`:
 
 ```json
 {
-  "remoteAccess": { "enabled": true, "listen": "0.0.0.0:47100", "relay": null, "relayPassword": null, "devices": [] },
+  "remoteAccess": { "enabled": true, "listen": "0.0.0.0:47100", "relay": null, "relayPassword": null,
+    "devices": [{ "name": "Pixel", "key": "<64 hex digits>", "may": { "steer": true, "files": false, "projects": true } }] },
   "remoteHosts": []
 }
 ```

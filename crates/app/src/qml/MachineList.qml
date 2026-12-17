@@ -5,18 +5,26 @@ import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import kapelle
 
-// The other machines, from the settings: a card each with its name, how it
-// is reached and how its connection is, a Test and what it found, and its
-// fields behind Edit; and a card to add one. Every change is the service's
-// to save; one it refuses is said above the cards, and the fields show what
-// is kept.
-FormCard.FormCardPage {
+// The computers reached over ssh, in Settings → Computers: a card each with
+// its name, how it is reached and how its connection is, a Test and what it
+// found, and its fields behind Edit; and a card to add one. Every change is
+// the service's to save; one it refuses is in `problem`, for the page to
+// say, and the fields show what is kept.
+//
+// `only`: the names of those to show (a paired computer's row shows its own);
+// otherwise all but `hidden`.
+ColumnLayout {
     id: page
 
     required property var session
+    property var only: null
+    property var hidden: []
+    // The card to add one is offered.
+    property bool offersAdding: true
     readonly property bool asking: removeMachine.visible || acceptMachine.visible
 
     readonly property var machines: session.machines ?? []
+    readonly property var shown: machines.filter(machine => page.only !== null ? page.only.includes(machine.name) : !page.hidden.includes(machine.name))
     // A machine with nothing known, for a card while the list shrinks.
     readonly property var nobody: ({ name: "", ssh: "", data: "", connected: false, linked: false, refused: false, since: 0, reason: "", lingering: null, jobsRunning: 0, projects: [], testing: false, test: null, otherIdAnswered: false })
     // What went wrong since the page last changed something (the window's
@@ -41,7 +49,7 @@ FormCard.FormCardPage {
         newData.value = ""
     }
 
-    title: "Machines"
+    spacing: 0
 
     Connections {
         target: page.session
@@ -58,20 +66,13 @@ FormCard.FormCardPage {
         }
     }
 
-    header: Kirigami.InlineMessage {
-        position: Kirigami.InlineMessage.Position.Header
-        type: Kirigami.MessageType.Error
-        text: page.problem
-        visible: text !== ""
-    }
-
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing
-        visible: page.machines.length === 0 && !page.addOpen
+        visible: page.offersAdding && page.shown.length === 0 && !page.addOpen
 
         FormCard.FormTextDelegate {
-            text: "No other machines yet"
-            description: "A computer you reach over ssh can hold projects of yours."
+            text: "None"
+            description: "A computer you reach over ssh can hold projects of yours: their files and commands are there, their agents here."
         }
     }
 
@@ -152,6 +153,7 @@ FormCard.FormCardPage {
             }
 
             Layout.topMargin: Kirigami.Units.largeSpacing
+            visible: page.only !== null ? page.only.includes(card.name) : !page.hidden.includes(card.name)
 
             // Its name, how it is reached and how its connection is.
             FormCard.AbstractFormDelegate {
@@ -353,11 +355,11 @@ FormCard.FormCardPage {
 
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.largeSpacing
-        visible: !page.addOpen
+        visible: page.offersAdding && !page.addOpen
 
         FormCard.FormButtonDelegate {
             icon.name: "list-add"
-            text: "Add machine…"
+            text: "Add a computer over ssh…"
             trailingLogo.visible: false
             onClicked: {
                 page.addOpen = true
@@ -449,7 +451,7 @@ FormCard.FormCardPage {
             open()
         }
 
-        title: "Remove the machine “" + name + "”?"
+        title: "Remove the computer “" + name + "” over ssh?"
         subtitle: "Kapelle stops reaching it. Nothing on it is deleted."
         actionText: "Remove"
         onConfirmed: {
