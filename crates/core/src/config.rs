@@ -79,6 +79,12 @@ impl Paths {
         self.runtime_dir.join("remote.sock")
     }
 
+    /// The socket a service without a window listens on for windows on this computer
+    /// (`crate::local`).
+    pub fn window_socket(&self) -> PathBuf {
+        self.runtime_dir.join("window.sock")
+    }
+
     /// The socket the service listens on for `kapelle --mcp-bridge`, Claude Code's way to the
     /// `kapelle` tools.
     pub fn mcp_socket(&self) -> PathBuf {
@@ -169,6 +175,9 @@ pub struct Config {
     pub remote_access: RemoteAccessConfig,
     /// Other Kapelles this one can open as a client.
     pub remote_hosts: Vec<RemoteHost>,
+    /// "Keep running without a window": its user unit is enabled (`service::unit`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_running: bool,
 }
 
 /// Whether, and where, this Kapelle takes clients, and which.
@@ -397,6 +406,7 @@ impl Default for Config {
             profiles: Vec::new(),
             remote_access: RemoteAccessConfig::default(),
             remote_hosts: Vec::new(),
+            keep_running: false,
         }
     }
 }
@@ -465,6 +475,7 @@ mod tests {
                 id: Some(Id::new()),
                 allows: Some(Allows { steer: true, files: false, projects: false }),
             }],
+            keep_running: true,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);

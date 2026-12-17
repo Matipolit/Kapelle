@@ -103,6 +103,27 @@ pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String
     sentences.join(" ")
 }
 
+/// What stopping Kapelle on this computer would stop, for a window onto its service: the threads
+/// working (counted as `quit_question` counts them) and the paired devices and computers connected
+/// to it.
+pub fn stop_question(threads: &[ThreadView], paired: &[crate::protocol::PairedView]) -> String {
+    let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
+    let working = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view) && !view.is_task()).count();
+    let users: Vec<&str> = paired.iter().filter(|view| view.connected > 0).map(|view| view.name.as_str()).collect();
+    let mut parts = Vec::new();
+    match working {
+        0 => {}
+        1 => parts.push("1 thread is working".to_string()),
+        n => parts.push(format!("{n} threads are working")),
+    }
+    match users.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("{one} uses this computer")),
+        [rest @ .., last] => parts.push(format!("{} and {last} use this computer", rest.join(", "))),
+    }
+    if parts.is_empty() { "Nothing is working here.".into() } else { format!("{}.", parts.join(" and ")) }
+}
+
 /// The sidebar's rows, top to bottom: what is working, whatever project it
 /// is in; then the projects, last used first, each with its active threads
 /// and its settled ones folded away. Scratch is left out while it has no
@@ -551,6 +572,33 @@ mod tests {
         // Nothing to lose: no question.
         assert_eq!(quit_question(&[resting], &[machine("PC", pc)]), "");
         assert_eq!(quit_question(&[], &[]), "");
+    }
+
+    #[test]
+    fn stop_question_says_what_works_and_who_uses_this_computer() {
+        let here = project("here", 2);
+        let turn = |title: &str| ThreadView { turn_running: true, ..thread(&here, title, 1, ThreadState::Working, false) };
+        let resting = thread(&here, "done", 1, ThreadState::Active, false);
+        let paired = |name: &str, connected: u32| crate::protocol::PairedView {
+            name: name.into(),
+            key: name.into(),
+            computer: true,
+            connected,
+            paired: 0,
+            may: crate::config::Allows::default(),
+            allows: None,
+            direct: Vec::new(),
+            relay: None,
+            host: false,
+            machine: None,
+            said: None,
+        };
+        let (pc, pixel, away) = (paired("PC", 1), paired("Pixel", 2), paired("Laptop", 0));
+        assert_eq!(stop_question(&[turn("a"), resting.clone()], &[pc.clone(), away.clone()]), "1 thread is working and PC uses this computer.");
+        assert_eq!(stop_question(&[turn("a"), turn("b")], &[pc.clone(), pixel.clone()]), "2 threads are working and PC and Pixel use this computer.");
+        assert_eq!(stop_question(std::slice::from_ref(&resting), &[pixel]), "Pixel uses this computer.");
+        assert_eq!(stop_question(&[turn("a")], std::slice::from_ref(&away)), "1 thread is working.");
+        assert_eq!(stop_question(&[resting], &[away]), "Nothing is working here.");
     }
 
     #[test]

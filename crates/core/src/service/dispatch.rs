@@ -68,15 +68,21 @@ impl Service {
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
             Command::CheckComputers => self.check_computers(),
+            Command::SetKeepRunning { on } => self.set_keep_running(on),
+            Command::EnableLinger => self.enable_linger(),
+            // Only a window onto this service may stop it (`command_from`); the window of a
+            // service of its own stops it by quitting.
+            Command::StopService { .. } => {}
             // The loop itself handles it.
             Command::Shutdown => {}
         }
     }
 
     /// A command from the window or a remote client: which thread each has open is theirs. A
-    /// remote client's is done only if its key's switches allow it (`needs`).
+    /// remote client's is done only if its key's switches allow it (`needs`); a window onto this
+    /// service, on this computer, may do what the window may.
     pub(super) fn command_from(&mut self, client: crate::access::host::ClientId, command: Command) {
-        if client != access::WINDOW_CLIENT {
+        if client != access::WINDOW_CLIENT && !self.sink.is_window(client) {
             let Some(may) = self.may(client) else { return };
             let host = crate::access::pairing::host_name();
             let refusal = match needs(&command) {
@@ -98,6 +104,7 @@ impl Service {
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
             Command::CloseThread => self.close_thread_for(client),
+            Command::StopService { restart, when_idle } if self.sink.is_window(client) => self.stop_service(restart, when_idle),
             // A client can't quit the host.
             Command::Shutdown => {}
             command => self.command(command),
@@ -184,6 +191,8 @@ impl Service {
             Internal::Access(message) => self.access_message(message),
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
+            Internal::Window(message) => self.window_message(message),
+            Internal::Unit(done) => self.unit_done(done),
         }
     }
 }
@@ -232,7 +241,22 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveRemoteHost { .. }
         | Command::CheckComputers
         | Command::SetAllows { .. }
+        | Command::StopService { .. }
+        | Command::SetKeepRunning { .. }
+        | Command::EnableLinger
         | Command::Shutdown => Needs::Here,
         _ => Needs::Steer,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_the_service_is_done_here_only() {
+        assert_eq!(needs(&Command::StopService { restart: false, when_idle: false }), Needs::Here);
+        assert_eq!(needs(&Command::SetKeepRunning { on: true }), Needs::Here);
+        assert_eq!(needs(&Command::EnableLinger), Needs::Here);
     }
 }

@@ -87,6 +87,12 @@ backend! {
         fn remove_remote_host(ui, name: String) => RemoveRemoteHost { name };
         /// Asks each paired computer what it lets this one do now.
         fn check_computers(ui) => CheckComputers;
+        // -- Kapelle without a window
+        fn set_keep_running(ui, on: bool) => SetKeepRunning { on };
+        fn enable_linger(ui) => EnableLinger;
+        /// Stops Kapelle on this computer: the service this window is onto.
+        fn stop_service(ui) => StopService { restart: false, when_idle: false };
+
         /// The machine named `name`, refused because another computer answered
         /// there, is that computer from now on, with its projects.
         fn accept_machine(ui, name: String) => AcceptMachine { name };
@@ -651,6 +657,41 @@ backend! {
     #[qslot]
     fn quit(&self) {
         drop(self.ui.commands.borrow_mut().take());
+    }
+
+    /// Restarts the service this window is onto as the program now on disk: at once (the window
+    /// says so until it is back), or once no thread works.
+    #[qslot]
+    fn restart_service(&self, when_idle: bool) {
+        if !when_idle {
+            self.ui.restarting.set(true);
+            let mut session = self.session.borrow_mut();
+            session.service_outdated.clear();
+            session.service_state = "Kapelle is restarting…".into();
+            session.service_changed();
+        }
+        self.ui.send(Command::StopService { restart: true, when_idle });
+    }
+
+    /// The line saying that Kapelle keeps running without its window was put away.
+    #[qslot]
+    fn service_note_seen(&self) {
+        self.ui.service_note_seen();
+    }
+
+    /// Stops this window's own service, and starts Kapelle again once this process has ended: it
+    /// starts the user unit and opens onto it. QML quits after.
+    #[qslot]
+    fn restart_onto_service(&self) {
+        drop(self.ui.commands.borrow_mut().take());
+        start_again();
+    }
+
+    /// This window is older than the service it is onto: Kapelle's window starts again, as the
+    /// program now on disk. QML quits after; the service runs on.
+    #[qslot]
+    fn restart_window(&self) {
+        start_again();
     }
 }
 

@@ -75,6 +75,12 @@ pub(super) struct Ui {
     pub(super) t3_chats: RefCell<Vec<ChatInfo>>,
     /// The other machines, as the service last said.
     pub(super) machines: RefCell<Vec<MachineView>>,
+    /// The paired devices and computers, as remote access last said.
+    pub(super) paired: RefCell<Vec<kapelle_core::protocol::PairedView>>,
+    /// The service said it restarts: until it is back, that is why it can't be reached.
+    pub(super) restarting: Cell<bool>,
+    /// Whether this window's program was replaced on disk (`exe_replaced`); tests set their own.
+    pub(super) exe_replaced: Cell<fn() -> bool>,
     /// Each machine's last Test, by its name: `None` while it runs.
     pub(super) tests: RefCell<HashMap<String, Option<Tested>>>,
     /// The folders last asked for, by request: an answer to an earlier
@@ -436,6 +442,9 @@ impl Ui {
             images: RefCell::default(),
             t3_chats: RefCell::default(),
             machines: RefCell::default(),
+            paired: RefCell::default(),
+            restarting: Cell::new(false),
+            exe_replaced: Cell::new(exe_replaced),
             tests: RefCell::default(),
             folders_asked: Cell::new(None),
             job_outputs: RefCell::default(),
@@ -791,9 +800,42 @@ impl Ui {
             Event::JobOutput { .. } => {}
             Event::Notify { thread, kind, title, body } => self.notify(thread, kind, title, body),
             Event::RemoteAccess { view } => {
+                *self.paired.borrow_mut() = view.paired.clone();
+                {
+                    let mut session = self.session.borrow_mut();
+                    session.remote_access = serde_json::to_value(view).unwrap_or_default();
+                    session.remote_access_changed();
+                }
+                self.refresh_stop_question();
+            }
+            Event::Stopping { restart: true } => {
+                self.restarting.set(true);
+                show!(self, service_state = "Kapelle is restarting…".to_string(), service_changed);
+            }
+            Event::Stopping { restart: false } => self.session.borrow_mut().service_stopped(),
+            Event::Raise { activation_token } => self.show_window(activation_token),
+            Event::Service { connected: true, .. } => {
+                self.restarting.set(false);
                 let mut session = self.session.borrow_mut();
-                session.remote_access = serde_json::to_value(view).unwrap_or_default();
-                session.remote_access_changed();
+                if !session.service_state.is_empty() || !session.service_outdated.is_empty() {
+                    session.service_state.clear();
+                    session.service_outdated.clear();
+                    session.service_changed();
+                }
+            }
+            Event::Service { connected: false, reason } => {
+                if !self.restarting.get() {
+                    let reason = reason.unwrap_or_default();
+                    show!(self, service_state = format!("Kapelle stopped running on this computer: {}. Trying again…", reason.trim_end_matches('.')), service_changed);
+                }
+            }
+            // This window is the old one: it opens again as the program now on disk.
+            Event::ServiceOutdated { .. } if (self.exe_replaced.get())() => show!(self, window_outdated = true, service_changed),
+            Event::ServiceOutdated { kapelle, working } => {
+                let mut session = self.session.borrow_mut();
+                session.service_outdated = kapelle;
+                session.service_working = working as i32;
+                session.service_changed();
             }
             Event::RemoteHost { name, connected, reason } => {
                 let mut session = self.session.borrow_mut();
@@ -934,13 +976,37 @@ impl Ui {
         let waiting = self.threads.borrow().iter().filter(|view| view.needs_user && !view.is_task()).count() as i32;
         let question = sidebar::quit_question(&self.threads.borrow(), &self.machines.borrow());
         sync_model(&mut *self.sidebar.borrow_mut(), rows.into_iter().map(SideItem::from).collect());
-        let mut session = self.session.borrow_mut();
-        if session.working_count != working || session.waiting_count != waiting || session.quit_question != question {
-            session.working_count = working;
-            session.waiting_count = waiting;
-            session.quit_question = question;
-            session.counts_changed();
+        {
+            let mut session = self.session.borrow_mut();
+            if session.working_count != working || session.waiting_count != waiting || session.quit_question != question {
+                session.working_count = working;
+                session.waiting_count = waiting;
+                session.quit_question = question;
+                session.counts_changed();
+            }
         }
+        self.refresh_stop_question();
+    }
+
+    fn refresh_stop_question(&self) {
+        let question = sidebar::stop_question(&self.threads.borrow(), &self.paired.borrow());
+        show!(self, stop_question = question, service_changed);
+    }
+
+    /// This window is onto this computer's service: it says so once.
+    pub(super) fn onto_service(&self) {
+        let note = !self.state.borrow().service_note_seen;
+        let mut session = self.session.borrow_mut();
+        session.onto_service = true;
+        session.service_note = note;
+        session.service_changed();
+    }
+
+    /// The line saying so was put away: for good.
+    pub(super) fn service_note_seen(&self) {
+        self.state.borrow_mut().service_note_seen = true;
+        self.save_state();
+        show!(self, service_note = false, service_changed);
     }
 
     /// What the session says of the open thread, from what is known of it.
@@ -1145,6 +1211,34 @@ impl Ui {
         if let Err(err) = saved {
             log::warn!("couldn't save {}: {err}", self.ui_file.display());
         }
+    }
+}
+
+/// Whether this process's program was replaced on disk, by an update or a build.
+fn exe_replaced() -> bool {
+    std::fs::read_link("/proc/self/exe").is_ok_and(|exe| exe_replaced_at(&exe))
+}
+
+/// Whether `exe`, as `/proc/self/exe` links to it, is a program since replaced.
+pub(super) fn exe_replaced_at(exe: &Path) -> bool {
+    exe.to_string_lossy().ends_with(" (deleted)")
+}
+
+/// What to run to start Kapelle again: as it was started (`argv0`, found on `PATH` if bare), so
+/// that an update's program is the one started; else the program this process runs.
+pub(super) fn program_to_start(argv0: Option<std::ffi::OsString>, exe: PathBuf) -> PathBuf {
+    match argv0 {
+        Some(argv0) if !argv0.is_empty() => argv0.into(),
+        _ => exe.to_string_lossy().strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe),
+    }
+}
+
+/// Starts Kapelle again on this data once this process has ended (`--after`).
+pub(super) fn start_again() {
+    let program = program_to_start(std::env::args_os().next(), std::env::current_exe().unwrap_or_else(|_| "kapelle".into()));
+    let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
+    if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).spawn() {
+        log::error!("couldn't start Kapelle again as {}: {err}", program.display());
     }
 }
 

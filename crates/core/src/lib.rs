@@ -9,6 +9,7 @@ pub mod composer_style;
 pub mod config;
 pub mod demo;
 pub mod files;
+pub mod local;
 pub mod machine;
 pub mod markdown;
 pub mod mcp;

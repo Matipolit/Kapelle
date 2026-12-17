@@ -38,6 +38,8 @@ session! {
         /// `images` pasted into it (`[{mediaType, data, url}]`) and the `files`
         /// attached to it (`[{name, size, data}]`).
         fn send_failed(text: String, message: String, images: Value, files: Value);
+        /// The service stopped, as a window asked: this one closes.
+        fn service_stopped();
         /// An image of the open thread's project was read: `url` to show it,
         /// or `problem` saying why it can't be.
         fn image_ready(target: String, url: String, problem: String);
@@ -238,6 +240,25 @@ session! {
     remote_access_changed {
         /// Remote access as the service last said it (`RemoteAccessView`), for the settings.
         remote_access "remoteAccess": Value,
+    }
+    service_changed {
+        /// This window is onto this computer's service, which runs without a window: closing it
+        /// leaves the service running.
+        onto_service "ontoService": bool,
+        /// Why this window isn't connected to the service, or that it restarts; empty while it is.
+        service_state "serviceState": String,
+        /// The version of the service this window found, when it is another: it asks to restart
+        /// it, and shows nothing else of it. Empty otherwise.
+        service_outdated "serviceOutdated": String,
+        /// This window's program was replaced by an update, and the service already runs the new
+        /// one: the window opens again as the new version.
+        window_outdated "windowOutdated": bool,
+        /// How many threads restarting it would stop.
+        service_working "serviceWorking": i32,
+        /// What stopping Kapelle on this computer stops (`sidebar::stop_question`).
+        stop_question "stopQuestion": String,
+        /// Show, once, that Kapelle keeps running here without its window.
+        service_note "serviceNote": bool,
     }
     remote_host_changed {
         /// The other Kapelle this window shows; empty: this computer's.

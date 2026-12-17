@@ -33,6 +33,8 @@ pub struct UiState {
     /// The providers whose limits are folded to one line in the usage
     /// meter: `claude`, `codex`, `antigravity`.
     pub folded_usage: BTreeSet<String>,
+    /// The line saying that Kapelle keeps running here without its window was put away.
+    pub service_note_seen: bool,
 }
 
 #[cfg(test)]

@@ -95,7 +95,7 @@ impl Listener {
 }
 
 /// The activation token this process was started with, if it is one that can be sent.
-fn activation_token() -> Option<String> {
+pub fn activation_token() -> Option<String> {
     std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|token| !token.is_empty() && !token.contains(char::is_whitespace))
 }
 
