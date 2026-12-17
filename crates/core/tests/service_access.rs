@@ -142,6 +142,39 @@ fn a_client_gets_a_thread_a_part_at_a_time() {
     assert_eq!((thread, ids(&items)), (t, ids(&all)));
 }
 
+/// Says hello to the host on `port` as `me`, asking for `codecs`: the welcome, and the first
+/// message after it, read in the codec the welcome names.
+fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::access::Welcome, kapelle_core::access::Message) {
+    use kapelle_core::access::{Hello, Incoming, Message, noise};
+    runtime().block_on(async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
+        let (r, w) = tokio::io::split(stream);
+        let (mut receiver, mut sender) = noise::split(transport, r, w);
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs })).await.unwrap();
+        let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
+        if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
+            receiver.speak_kwire();
+        }
+        let Some(Incoming::Message(next)) = receiver.recv().await.unwrap() else { panic!("nothing after the welcome") };
+        (welcome, next)
+    })
+}
+
+#[test]
+fn a_client_that_asks_for_kwire_gets_it_and_others_json() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    host_key(&h);
+    let (welcome, next) = hello_with(port, &me, vec!["later9".into(), "kwire1".into()]);
+    assert_eq!(welcome.codec.as_deref(), Some("kwire1"));
+    assert!(matches!(next, kapelle_core::access::Message::Event(_)), "{next:?}");
+    let (welcome, next) = hello_with(port, &me, Vec::new());
+    assert_eq!(welcome.codec, None);
+    assert!(matches!(next, kapelle_core::access::Message::Event(_)), "{next:?}");
+}
+
 #[test]
 fn a_client_cant_quit_the_host() {
     let me = Identity::generate();

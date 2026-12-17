@@ -7,6 +7,9 @@ import org.kapelle.android.noise.HandshakeState
 import org.kapelle.android.noise.KeyPair
 import org.kapelle.android.noise.NoiseException
 import org.kapelle.android.noise.toHex
+import org.kapelle.android.protocol.Kwire
+import org.kapelle.android.protocol.KwireDecoder
+import org.kapelle.android.protocol.KwireEncoder
 import org.kapelle.android.protocol.Message
 import java.io.IOException
 import java.io.InputStream
@@ -154,12 +157,19 @@ class Connection private constructor(
     private val lastReceived = AtomicLong(System.currentTimeMillis())
     private val lastPing = AtomicLong(0)
     private var pings = 0L
+    /** After the welcome, when the host speaks kwire: one encoder and one decoder for the connection. */
+    private val encoder = if (welcome.codec == Kwire.NAME) KwireEncoder() else null
+    private val decoder = if (welcome.codec == Kwire.NAME) KwireDecoder() else null
+    /** A frame is encoded and sent in one go: the other side reads them in the order encoded. */
+    private val sendLock = Any()
 
-    fun send(command: JsonObject) = sendRaw(Message.command(command))
+    fun send(command: JsonObject) = sendMessage(Message.command(command))
 
-    private fun sendRaw(text: String) {
+    private fun sendMessage(message: JsonObject) {
         if (closed.get()) throw IOException("The connection is closed.")
-        stream.send(text.toByteArray(Charsets.UTF_8))
+        synchronized(sendLock) {
+            stream.send(encoder?.encode(message) ?: message.toString().toByteArray(Charsets.UTF_8))
+        }
     }
 
     /** Starts reading; events and the end go to the callbacks. */
@@ -171,8 +181,10 @@ class Connection private constructor(
                     val bytes = stream.receive()
                     lastReceived.set(System.currentTimeMillis())
                     val parseStart = System.nanoTime()
+                    // A kwire frame that can't be read ends the connection: what follows can't be read either.
+                    val element = decoder?.decode(bytes)
                     val message = try {
-                        Message.parse(String(bytes, Charsets.UTF_8)).also {
+                        (if (element != null) Message.from(element) else Message.parse(String(bytes, Charsets.UTF_8))).also {
                             // A big message's cost, to see where a slow thread's time goes.
                             if (bytes.size >= BIG_MESSAGE) android.util.Log.i("Kapelle", "connection: ${bytes.size / 1024} KiB read in ${(System.nanoTime() - parseStart) / 1_000_000} ms")
                         }
@@ -182,7 +194,7 @@ class Connection private constructor(
                         continue
                     }
                     when (message) {
-                        is Message.Ping -> runCatching { sendRaw(Message.pong(message.n)) }
+                        is Message.Ping -> runCatching { sendMessage(Message.pong(message.n)) }
                         is Message.Refused -> throw RefusedException(message.reason)
                         else -> onMessage(message)
                     }
@@ -213,7 +225,7 @@ class Connection private constructor(
                 }
                 if (quiet >= PING_AFTER_MS && now - lastPing.get() >= PING_AFTER_MS) {
                     lastPing.set(now)
-                    runCatching { sendRaw(Message.ping(++pings)) }
+                    runCatching { sendMessage(Message.ping(++pings)) }
                 }
             }
         }
@@ -249,7 +261,7 @@ class Connection private constructor(
                 }
                 output.writeFrame(handshake.writeMessage(ByteArray(0)))
                 val stream = SecureStream(input, output, handshake.finish())
-                stream.send(Message.hello(identity.deviceName, identity.client, pairSecret).toByteArray(Charsets.UTF_8))
+                stream.send(Message.hello(identity.deviceName, identity.client, pairSecret).toString().toByteArray(Charsets.UTF_8))
                 while (true) {
                     when (val answer = Message.parse(String(stream.receive(), Charsets.UTF_8))) {
                         is Message.Welcome -> {
@@ -257,7 +269,7 @@ class Connection private constructor(
                             return Connection(socket, stream, answer)
                         }
                         is Message.Refused -> throw RefusedException(answer.reason)
-                        is Message.Ping -> stream.send(Message.pong(answer.n).toByteArray(Charsets.UTF_8))
+                        is Message.Ping -> stream.send(Message.pong(answer.n).toString().toByteArray(Charsets.UTF_8))
                         else -> {}
                     }
                 }

@@ -1158,6 +1158,7 @@ name = "kapelle-core"
 version = "0.8.13"
 dependencies = [
  "dirs",
+ "flate2",
  "futures-core",
  "globset",
  "grep-matcher",
