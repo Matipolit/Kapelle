@@ -390,11 +390,15 @@ class KapelleApp : Application() {
     /** A thread's last lines, for the watch: through the open computer's session. */
     suspend fun watchLines(thread: String): ThreadLines {
         val session = _session.value ?: return ThreadLines(thread, problem = "No computer is open in the phone app.")
+        val start = System.nanoTime()
         if (!session.ready(NOTIFICATION_WAIT_MS)) return ThreadLines(thread, problem = "${session.host.name} couldn't be reached.")
+        val ready = (System.nanoTime() - start) / 1_000_000
+        if (ready >= org.kapelle.android.wear.SLOW_MS) Log.i("Kapelle", "watch: the computer was ready after $ready ms")
         return try {
             threadLines(session, thread)
         } finally {
-            if (!_foreground.value) wentBackground()
+            // Connected for the watch alone: let go after a while, as when the app goes away.
+            if (!_foreground.value && !_settings.value.stayConnected) wentBackground()
         }
     }
 

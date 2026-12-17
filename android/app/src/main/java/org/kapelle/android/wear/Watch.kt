@@ -38,6 +38,9 @@ import org.kapelle.wearlink.WatchThread
 import org.kapelle.wearlink.read
 import org.kapelle.wearlink.toBytes
 
+/** A watch request that takes this long is logged, with where its time went. */
+const val SLOW_MS = 1_000L
+
 /** How many threads the watch is shown: the waiting and working ones first, then the latest. */
 const val WATCH_THREADS = 12
 
@@ -168,6 +171,7 @@ class WatchService : WearableListenerService() {
         val app = applicationContext as KapelleApp
         val answer = TaskCompletionSource<ByteArray>()
         app.scope.launch {
+            val start = System.nanoTime()
             val bytes = try {
                 when (path) {
                     Paths.THREAD -> app.watchLines(String(request, Charsets.UTF_8)).toBytes()
@@ -178,6 +182,8 @@ class WatchService : WearableListenerService() {
                 Log.w("Kapelle", "watch: $path failed", e)
                 Done(false, e.message ?: e.javaClass.simpleName).toBytes()
             }
+            val took = (System.nanoTime() - start) / 1_000_000
+            if (took >= SLOW_MS) Log.i("Kapelle", "watch: $path answered in $took ms, ${bytes.size} bytes")
             answer.setResult(bytes)
         }
         return answer.task
