@@ -705,10 +705,10 @@ fn what_a_computer_lets_this_one_do_is_asked_again() {
     assert_eq!(kept.allows, Some(Allows { steer: true, files: true, projects: true }));
     assert!(kept.id.is_some());
 
-    // And when it lets it see nothing, what it said is shown.
+    // And when it lets it do nothing, that is known too.
     pc.send(Command::SetAllows { key: laptop_key, may: Allows::default() });
     laptop.send(Command::CheckComputers);
-    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.said.as_deref().is_some_and(|said| said.contains("see its threads"))));
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.allows == Some(Allows::default()) && p.said.is_none()));
 }
 
 /// Something that answers every byte with itself at `socket`, in place of the machine service.
@@ -882,4 +882,92 @@ fn a_paired_computer_out_of_reach_is_reached_over_ssh() {
     laptop.send(Command::ListFolders { request, machine: "PC".into(), path: folder.display().to_string() });
     let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
     assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
+}
+
+#[test]
+fn a_phone_link_doesnt_open_files_to_a_work_hello() {
+    use kapelle_core::access::{Hello, Incoming, Message, Purpose, noise};
+    let port = free_port();
+    let h = host(port, &[]);
+    echo_at(&h.paths().remote_socket());
+    h.send(Command::PairDevice { may: None });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let secret = PairingLink::parse(&shown.link).unwrap().secret;
+    let me = Identity::generate();
+    let answer = runtime().block_on(async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
+        let (r, w) = tokio::io::split(stream);
+        let (mut receiver, mut sender) = noise::split(transport, r, w);
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work };
+        sender.send(&Message::Hello(hello)).await.unwrap();
+        receiver.recv().await.unwrap()
+    });
+    assert!(matches!(&answer, Some(Incoming::Message(Message::Refused { reason })) if reason.contains("use its files")), "{answer:?}");
+}
+
+#[test]
+fn a_computer_that_lets_only_files_is_learned_by_a_check() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    pc.send(Command::PairDevice { may: None });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let pc_key = host_key(&pc);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string() && p.allows.is_some()));
+    let laptop_key = view(&pc, |view| !view.paired.is_empty()).paired[0].key.clone();
+    // Folders there, agents here: files without steering.
+    pc.send(Command::SetAllows { key: laptop_key, may: Allows { steer: false, files: true, projects: false } });
+    laptop.send(Command::CheckComputers);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string() && p.allows == Some(Allows { steer: false, files: true, projects: false }) && p.said.is_none()));
+    laptop.seen_or_wait(|e| matches!(e, Event::Machines { machines } if !machines.is_empty()));
+    assert!(Config::load(&laptop.config_file()).machines.iter().any(|m| m.paired == Some(pc_key)));
+}
+
+#[test]
+fn editing_a_computer_keeps_its_paired_way() {
+    let key = Identity::generate().key();
+    let config = json!({ "machines": [{ "name": "PC", "ssh": "rtx", "paired": key.to_string() }] });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "Desk".into(), ssh: "rtx".into(), data: None });
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "Desk")));
+    let kept = Config::load(&h.config_file()).machines;
+    assert_eq!((kept[0].name.as_str(), kept[0].paired), ("Desk", Some(key)));
+}
+
+#[test]
+fn a_new_pairing_reaches_a_link_already_made() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    let pc_id = kapelle_core::store::Store::open(&pc.paths().database()).unwrap().machine();
+    let screens = tempfile::tempdir().unwrap();
+    let _service = machine_service_of(&pc, pc_id, screens.path());
+    let pc_key = host_key(&pc);
+    // The laptop knows the PC at an address where it no longer is.
+    let config = json!({
+        "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{}", free_port()) },
+        "machines": [{ "name": "PC", "ssh": "", "paired": pc_key.to_string(), "id": pc_id }],
+        "remoteHosts": [{ "name": "PC", "key": pc_key.to_string(), "direct": [format!("127.0.0.1:{}", free_port())] }],
+    });
+    let laptop = Harness::with_config("turn", config, service::ssh_dialer());
+    let list = |laptop: &Harness| {
+        let request = Id::new();
+        laptop.send(Command::ListFolders { request, machine: "PC".into(), path: pc.project_dir().display().to_string() });
+        laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request))
+    };
+    // Asked once, so that its link is made, dialing the old address.
+    laptop.send(Command::ListFolders { request: Id::new(), machine: "PC".into(), path: String::new() });
+    // Paired again, with where it is now: the link dials there.
+    pc.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    view(&laptop, |view| view.paired_with_host.as_deref().is_some_and(|said| said.starts_with("Paired")));
+    laptop.send(Command::ReconnectMachine { name: "PC".into() });
+    laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    assert!(matches!(list(&laptop), Event::Folders { problem: None, .. }));
 }

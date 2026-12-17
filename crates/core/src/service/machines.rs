@@ -668,6 +668,8 @@ impl Service {
         // Reached another way with nothing on it, it is what that way finds.
         let forget = moved && !used && current.id.is_some();
         machine.id = if forget { None } else { current.id };
+        // The paired way stays: the same computer, whatever its ssh destination is called.
+        machine.paired = current.paired;
         let before = std::mem::replace(&mut self.config.machines[at], machine.clone());
         self.save_config();
         let renamed = machine.name != before.name;

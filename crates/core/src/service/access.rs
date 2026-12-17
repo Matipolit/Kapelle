@@ -252,8 +252,9 @@ impl Service {
                 match client {
                     // Only asking, or paired by a link that lets it see nothing: welcomed, so that
                     // it knows who this is and what it may do, and let go.
+                    Some(client) if asking => self.client_gone(client),
                     Some(_) if working => self.emit_remote_access(),
-                    Some(client) if asking || !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
+                    Some(client) if !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
                     Some(client) => self.greet(client),
                     None => {}
                 }
@@ -295,6 +296,7 @@ impl Service {
             }
         }
         self.save_config();
+        self.redial_paired(key);
     }
 
     /// `wanted`, or `wanted (2)` and on, so that no device or host of another key has it: a
@@ -317,13 +319,13 @@ impl Service {
         if !self.config.remote_access.enabled {
             return Err("That computer doesn't let paired devices and computers in.".into());
         }
-        if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key) {
-            if hello.purpose == Purpose::Steer && !device.may.steer {
-                return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
-            }
-            if hello.purpose != Purpose::Steer && !device.may.files {
-                return Err(format!("{} doesn't let this computer use its files and commands; turn that on in Settings → Computers there.", host_name()));
-            }
+        // One that only asks is told what it may do, whatever that is.
+        if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key)
+            && hello.purpose == Purpose::Steer
+            && !hello.asking
+            && !device.may.steer
+        {
+            return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
         }
         let known = self.config.remote_access.devices.iter().any(|device| device.key == key);
         if !known {
@@ -347,6 +349,12 @@ impl Service {
             self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may, computer: hello.reach.is_some() });
             self.save_config();
         }
+        // Checked once the key is paired, also when it paired in this hello: a link's switches
+        // say what its device may do from the first connection on.
+        let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may).unwrap_or_default();
+        if hello.purpose != Purpose::Steer && !hello.asking && !may.files {
+            return Err(format!("{} doesn't let this computer use its files and commands; turn that on in Settings → Computers there.", host_name()));
+        }
         if let Some(reach) = &hello.reach {
             self.keep_reach(key, &hello.name, reach);
         }
@@ -354,6 +362,11 @@ impl Service {
         let client = self.access.next_client;
         let (events, receiver) = unbounded_channel();
         let work = match hello.purpose {
+            // One that only asks is welcomed and let go, for whatever it is.
+            _ if hello.asking => {
+                self.sink.clients.insert(client, events);
+                None
+            }
             Purpose::Steer => {
                 self.sink.clients.insert(client, events);
                 None
@@ -510,6 +523,7 @@ impl Service {
                 self.config.keep_paired_host(host, self.clock.now() / 1000);
                 self.save_config();
                 self.hold_folders_of(key);
+                self.redial_paired(key);
             }
             Err(err) => self.access.paired_with_host = Some(err),
         }
@@ -561,6 +575,19 @@ impl Service {
         self.emit_remote_access();
     }
 
+    /// The links to the machines that are the paired computer with `key` dial it as it is
+    /// known now: where it is, whether it is still paired, whether it is that machine.
+    fn redial_paired(&mut self, key: Key) {
+        let machines: Vec<crate::config::MachineConfig> = self.config.machines.iter().filter(|machine| machine.paired == Some(key)).cloned().collect();
+        for machine in machines {
+            let Some(link) = self.link_if_any(&machine.name) else { continue };
+            match self.dial_for(&machine) {
+                Ok(dial) => link.reconfigure(machine.name.clone(), Some(dial), false),
+                Err(message) => log::warn!("{}: {message}", machine.name),
+            }
+        }
+    }
+
     /// A paired computer that lets this one use its files can hold projects' folders: it is a
     /// machine, reached the paired way. The ssh machine that is the same computer (by id) is
     /// that machine; otherwise one is made. Kept when the switch goes off there: its projects
@@ -580,10 +607,15 @@ impl Service {
         }
         self.save_config();
         self.emit_machines();
+        self.redial_paired(key);
     }
 
     pub(super) fn remove_remote_host(&mut self, name: &str) {
+        let gone: Vec<Key> = self.config.remote_hosts.iter().filter(|host| host.name == name).map(|host| host.key).collect();
         self.config.remote_hosts.retain(|host| host.name != name);
+        for key in gone {
+            self.redial_paired(key);
+        }
         self.save_config();
         self.emit_remote_access();
     }
