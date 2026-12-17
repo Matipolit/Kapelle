@@ -17,6 +17,31 @@ pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 pub const IS_A_FOLDER: &str = "It is a folder.";
 pub const NOT_A_FILE: &str = "It isn't a regular file.";
 
+/// Whether `path` is in `folder`, `..` and `.` taken as they go. `on_disk`: both are on this
+/// computer, and where links lead counts (a link in the folder to a file elsewhere is
+/// elsewhere); a path that isn't there yet is taken by its name.
+pub fn is_within(folder: &Path, path: &Path, on_disk: bool) -> bool {
+    let tidy = |path: &Path| {
+        let mut tidy = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::ParentDir => {
+                    tidy.pop();
+                }
+                Component::CurDir => {}
+                other => tidy.push(other),
+            }
+        }
+        tidy
+    };
+    let (mut folder, mut path) = (tidy(folder), tidy(path));
+    if on_disk {
+        folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+        path = std::fs::canonicalize(&path).unwrap_or(path);
+    }
+    path.starts_with(&folder)
+}
+
 /// The file a link means, and the line it points at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -316,6 +341,28 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn within_a_folder_is_by_its_path_and_where_its_links_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src/a.rs"), "").unwrap();
+        std::fs::write(dir.path().join("out.txt"), "").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("out.txt"), project.join("link")).unwrap();
+        assert!(is_within(&project, &project.join("src/a.rs"), true));
+        assert!(is_within(&project, &project.join("src/../src/a.rs"), true));
+        // Not there yet: by its path alone.
+        assert!(is_within(&project, &project.join("new.rs"), true));
+        assert!(!is_within(&project, &project.join("../out.txt"), true));
+        assert!(!is_within(&project, &dir.path().join("out.txt"), true));
+        assert!(!is_within(&project, &project.join("link"), true));
+        assert!(!is_within(&project, Path::new("/etc/hostname"), true));
+        // On another computer, the path alone.
+        assert!(is_within(Path::new("/home/u/p"), Path::new("/home/u/p/./a/../b"), false));
+        assert!(!is_within(Path::new("/home/u/p"), Path::new("/home/u/p/../q"), false));
+        assert!(!is_within(Path::new("/home/u/p"), Path::new("/home/u/pq"), false));
+    }
 
     #[test]
     fn base64_is_standard() {

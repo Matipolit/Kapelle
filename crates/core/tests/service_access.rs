@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use kapelle_core::access::pairing::PairingLink;
 use kapelle_core::access::{Identity, client, relay};
-use kapelle_core::config::{Config, RemoteHost};
+use kapelle_core::config::{Allows, Config, RemoteHost};
 use kapelle_core::model::{Id, ItemBody, ThreadState};
 use kapelle_core::protocol::{Command, Event, RemoteAccessView};
 use kapelle_core::service::{self, Handle};
@@ -435,4 +435,138 @@ fn a_proof_is_good_for_one_connection_only() {
     assert_ne!(first, relay::proof("open barley", b"one handshake's hash"));
     assert_eq!(first, relay::proof("open sesame", b"one handshake's hash"));
     assert!(!first.windows(4).any(|w| w == b"open"));
+}
+
+/// A host taking clients on `port`, with `me` paired and let do `may`.
+fn host_allowing(port: u16, me: &Identity, may: Allows) -> Harness {
+    let device = json!({ "name": "phone", "key": me.key().to_string(), "paired": 0, "may": may });
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": [device] } });
+    Harness::with_config("turn", config, service::ssh_dialer())
+}
+
+/// A client of `h` that has been told the sidebar.
+fn connected(h: &Harness, port: u16, me: Identity) -> Client {
+    let mut c = Client::connect(host_of(host_key(h), port), me);
+    c.wait(|e| matches!(e, Event::Sidebar { .. }));
+    c
+}
+
+fn refused(c: &mut Client) -> String {
+    match c.wait(|e| matches!(e, Event::Problem { message } if message.contains("doesn't let this"))) {
+        Event::Problem { message } => message,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_paired_key_may_only_what_it_is_allowed() {
+    let folder = tempfile::tempdir().unwrap();
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: false, projects: false });
+    let mut c = connected(&h, port, me);
+    // Adding a project needs its switch; settings and pairing are never a paired key's.
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    assert!(refused(&mut c).contains("add projects"));
+    c.send(Command::SetTextSize { size: Some(23) });
+    refused(&mut c);
+    c.send(Command::PairDevice { may: None });
+    refused(&mut c);
+    c.send(Command::RenameProject { project: h.project(), title: "renamed".into() });
+    refused(&mut c);
+    // Steering is let through.
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Settings { settings } if settings.text_size == Some(23))));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder.path() || p.title == "renamed"))));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.pairing.is_some())));
+
+    // With every switch on, projects come in; settings still don't.
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: true });
+    let mut c = connected(&h, port, me);
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder.path())));
+    c.send(Command::SetAllows { key: Identity::generate().key().to_string(), may: Allows::PHONE });
+    refused(&mut c);
+}
+
+#[test]
+fn a_key_that_may_not_steer_is_not_let_in() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: true });
+    let mut c = Client::connect(host_of(host_key(&h), port), me);
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(_), .. }));
+    assert!(matches!(&refused, Event::RemoteHost { reason: Some(reason), .. } if reason.contains("doesn't let this computer see its threads")), "{refused:?}");
+}
+
+#[test]
+fn turning_steer_off_cuts_the_key_at_once() {
+    let me = Identity::generate();
+    let key = me.key();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let mut c = connected(&h, port, me);
+    h.send(Command::SetAllows { key: key.to_string(), may: Allows { steer: false, files: false, projects: true } });
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(reason), .. } if reason.contains("see its threads")));
+    let _ = refused;
+    let kept = Config::load(&h.config_file()).remote_access.devices[0].may;
+    assert_eq!(kept, Allows { steer: false, files: false, projects: true });
+    view(&h, |view| view.paired.iter().any(|p| p.key == key.to_string() && !p.may.steer && p.connected == 0));
+}
+
+#[test]
+fn a_steer_only_key_reads_only_inside_its_projects() {
+    use kapelle_core::protocol::FileBody;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let inside = h.project_dir();
+    std::fs::write(inside.join("notes.txt"), "inside").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), inside.join("link.txt")).unwrap();
+    let mut c = connected(&h, port, me);
+    let mut read = |c: &mut Client, target: &str| {
+        let request = Id::new();
+        c.send(Command::ReadFile { request, project: h.project(), thread: None, target: target.into() });
+        match c.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request)) {
+            Event::FileOpened { body, .. } => body,
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(read(&mut c, "notes.txt"), FileBody::Text { text: "inside".into() });
+    let far = outside.path().join("secret.txt").display().to_string();
+    for target in [far.as_str(), "link.txt", "../../../../../../etc/hostname", "~/.bashrc"] {
+        let body = read(&mut c, target);
+        assert!(matches!(&body, FileBody::Unreadable { message } if message.contains("Use files and run commands")), "{target}: {body:?}");
+    }
+
+    // With files and commands on, anywhere.
+    let me = Identity::generate();
+    let port = free_port();
+    let h2 = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    let mut c = connected(&h2, port, me);
+    let request = Id::new();
+    c.send(Command::ReadFile { request, project: h2.project(), thread: None, target: far.clone() });
+    let opened = c.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request));
+    assert!(matches!(opened, Event::FileOpened { body: FileBody::Text { ref text }, .. } if text == "outside"), "{opened:?}");
+}
+
+#[test]
+fn pairing_is_told_to_the_window_alone() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    let mut c = connected(&h, port, me);
+    h.send(Command::PairDevice { may: None });
+    view(&h, |view| view.pairing.is_some());
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
+    assert!(!c.seen.iter().any(|e| matches!(e, Event::RemoteAccess { .. })), "{:#?}", c.seen);
 }
