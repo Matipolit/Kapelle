@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.12 — 2026-12-17
+
+- The watch follows a working thread while it is on screen: what the
+  agent writes shows without opening the thread again.
+
 ## 0.8.11 — 2026-12-17
 
 - A Wear OS app: the threads of the computer open in the phone app, the
