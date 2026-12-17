@@ -172,12 +172,12 @@ fun ThreadScreen(link: WatchLink, id: String) {
             thread?.let { item { Note(subtitle(it)) } }
             when (val ask = lines?.ask ?: thread?.ask) {
                 is WatchAsk.Approval -> {
-                    item { Text("${ask.tool}: ${ask.summary}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp)) }
+                    item { Text("${ask.tool}: ${ask.summary}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = TEXT_INSET)) }
                     item { Wide("Allow", enabled = !busy) { act(ActionKind.Allow, item = ask.item) } }
                     item { Wide("Deny", enabled = !busy, tonal = true) { act(ActionKind.Deny, item = ask.item) } }
                 }
                 is WatchAsk.Question -> {
-                    item { Text(ask.question, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp)) }
+                    item { Text(ask.question, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = TEXT_INSET)) }
                     items(ask.options) { option ->
                         Wide(option, enabled = !busy) { act(ActionKind.Answer, item = ask.item, question = ask.question, options = ask.options, text = option) }
                     }
@@ -204,6 +204,9 @@ fun ThreadScreen(link: WatchLink, id: String) {
 
 const val KEY_TEXT = "text"
 
+/** How far text keeps from the screen's sides: a round screen cuts what is wider than its middle. */
+val TEXT_INSET = 18.dp
+
 @Composable
 fun Wide(label: String, enabled: Boolean = true, tonal: Boolean = false, onClick: () -> Unit) {
     Button(
@@ -223,7 +226,7 @@ fun Note(text: String) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = TEXT_INSET),
     )
 }
 
@@ -237,11 +240,15 @@ fun LineText(line: Line) {
         LineKind.Notice -> "Note"
     }
     val text = plain(line.text)
+    val aside = line.kind == LineKind.Tool || line.kind == LineKind.Notice
     Text(
         "$who: $text",
-        style = if (line.kind == LineKind.Tool || line.kind == LineKind.Notice) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-        color = if (line.kind == LineKind.Tool || line.kind == LineKind.Notice) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+        // A tool's line is a glance at what it did; a message is read whole.
+        maxLines = if (aside) 2 else Int.MAX_VALUE,
+        overflow = TextOverflow.Ellipsis,
+        style = if (aside) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+        color = if (aside) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = TEXT_INSET, vertical = 2.dp),
     )
 }
 
