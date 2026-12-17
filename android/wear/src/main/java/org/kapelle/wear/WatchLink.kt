@@ -27,6 +27,9 @@ import org.kapelle.wearlink.toBytes
 /** How long the phone has to answer a request: it may have to connect to its computer first. */
 const val REQUEST_MS = 20_000L
 
+/** A request that takes this long is logged. */
+const val SLOW_MS = 1_000L
+
 /** The watch's side of the Wearable Data Layer: the phone's [WatchState], and requests to it. */
 class WatchLink(context: Context) {
     private val data = Wearable.getDataClient(context)
@@ -82,9 +85,15 @@ class WatchLink(context: Context) {
     /** The phone's answer to `bytes` at `path`; null when there's no phone with the app, or no answer. */
     private suspend fun request(path: String, bytes: ByteArray): ByteArray? = try {
         withTimeoutOrNull(REQUEST_MS) {
+            val start = System.nanoTime()
             val nodes = capabilities.getCapability(Paths.PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE).await().nodes
+            val found = (System.nanoTime() - start) / 1_000_000
             val phone = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull() ?: return@withTimeoutOrNull null
-            messages.sendRequest(phone.id, path, bytes).await()
+            messages.sendRequest(phone.id, path, bytes).await().also {
+                // A slow one says where its time went: finding the phone, or the phone's answer.
+                val took = (System.nanoTime() - start) / 1_000_000
+                if (took >= SLOW_MS) Log.i("Kapelle", "watch: $path took $took ms (the phone found in $found ms), ${it.size} bytes")
+            }
         }
     } catch (e: CancellationException) {
         // The screen asking went away, or asks anew: not the phone's failing.
