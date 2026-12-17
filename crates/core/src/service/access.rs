@@ -172,6 +172,11 @@ pub(super) struct Access {
 }
 
 impl Service {
+    /// This Kapelle's key pair, for dialing a paired computer.
+    pub(super) fn paired_identity(&mut self) -> Result<Identity, String> {
+        self.identity()
+    }
+
     fn identity(&mut self) -> Result<Identity, String> {
         if let Some(identity) = &self.access.identity {
             return Ok(identity.clone());
@@ -501,8 +506,10 @@ impl Service {
         match result {
             Ok(host) => {
                 self.access.paired_with_host = Some(format!("Paired with {}.", host.name));
+                let key = host.key;
                 self.config.keep_paired_host(host, self.clock.now() / 1000);
                 self.save_config();
+                self.hold_folders_of(key);
             }
             Err(err) => self.access.paired_with_host = Some(err),
         }
@@ -545,12 +552,34 @@ impl Service {
                     (host.id, host.allows) = (id, allows);
                     self.save_config();
                 }
+                self.hold_folders_of(key);
             }
             Err(said) => {
                 self.access.said.insert(key, said);
             }
         }
         self.emit_remote_access();
+    }
+
+    /// A paired computer that lets this one use its files can hold projects' folders: it is a
+    /// machine, reached the paired way. The ssh machine that is the same computer (by id) is
+    /// that machine; otherwise one is made. Kept when the switch goes off there: its projects
+    /// stay, and dialing it says why it can't be used.
+    fn hold_folders_of(&mut self, key: Key) {
+        let Some(host) = self.config.remote_hosts.iter().find(|host| host.key == key).cloned() else { return };
+        if !host.allows.is_some_and(|allows| allows.files) || self.config.machines.iter().any(|machine| machine.paired == Some(key)) {
+            return;
+        }
+        match host.id.and_then(|id| self.config.machines.iter_mut().find(|machine| machine.id == Some(id))) {
+            Some(twin) => twin.paired = Some(key),
+            None => {
+                let taken = |name: &str| self.config.machines.iter().any(|machine| machine.name == name);
+                let name = (1..).map(|n| if n == 1 { host.name.clone() } else { format!("{} ({n})", host.name) }).find(|name| !taken(name)).expect("a free name");
+                self.config.machines.push(crate::config::MachineConfig { name, ssh: String::new(), profile: None, id: host.id, paired: Some(key) });
+            }
+        }
+        self.save_config();
+        self.emit_machines();
     }
 
     pub(super) fn remove_remote_host(&mut self, name: &str) {
@@ -563,8 +592,9 @@ impl Service {
     fn paired_view(&self) -> Vec<PairedView> {
         let connected = |key: &Key| self.access.clients.values().filter(|known| *known == key).count() as u32;
         let machine = |host: Option<&RemoteHost>| {
-            let id = host?.id?;
-            self.config.machines.iter().find(|machine| machine.id == Some(id)).map(|machine| machine.name.clone())
+            let host = host?;
+            let paired = self.config.machines.iter().find(|machine| machine.paired == Some(host.key));
+            paired.or_else(|| self.config.machines.iter().find(|machine| host.id.is_some() && machine.id == host.id)).map(|machine| machine.name.clone())
         };
         let host_of = |key: &Key| self.config.remote_hosts.iter().find(|host| host.key == *key);
         let devices = self.config.remote_access.devices.iter().map(|device| {

@@ -551,7 +551,7 @@ fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
     let machine = kapelle_core::model::Id::new();
     let config = Config {
         ssh_command: ssh_command.into(),
-        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) }],
+        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine), paired: None }],
         ..Config::default()
     };
     let seeded = config

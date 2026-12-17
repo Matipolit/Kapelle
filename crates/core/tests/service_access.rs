@@ -816,3 +816,70 @@ fn work_with_no_service_to_reach_is_refused_with_why() {
     assert!(refused.contains("isn't running"), "{refused}");
     view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
 }
+
+/// This computer's machine service for `h`'s data, as `id`, on a thread of its own until the
+/// sender is dropped.
+fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
+    let mut config = kapelle_core::machine::server::ServerConfig::new(h.paths(), id);
+    crate::machine_common::stand_in_screens(&mut config, screens);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async move {
+            let service = tokio::task::spawn_local(kapelle_core::machine::server::serve(config));
+            let _ = stopped.await;
+            service.abort();
+        });
+    });
+    stop
+}
+
+#[test]
+fn a_project_folder_on_a_paired_computer() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    let pc_id = kapelle_core::store::Store::open(&pc.paths().database()).unwrap().machine();
+    let screens = tempfile::tempdir().unwrap();
+    let _service = machine_service_of(&pc, pc_id, screens.path());
+    let folder = pc.project_dir().join("sub");
+    std::fs::create_dir(&folder).unwrap();
+    pc.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    // It lets this computer use its files: it is a computer that holds folders here.
+    let machines = laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.id == Some(pc_id))));
+    let Event::Machines { machines } = machines else { unreachable!() };
+    let name = machines.iter().find(|m| m.id == Some(pc_id)).unwrap().name.clone();
+    let config = Config::load(&laptop.config_file());
+    let machine = config.machines.iter().find(|m| m.name == name).unwrap();
+    assert_eq!((machine.ssh.as_str(), machine.paired), ("", Some(host_key(&pc))));
+
+    let request = Id::new();
+    laptop.send(Command::ListFolders { request, machine: name.clone(), path: pc.project_dir().display().to_string() });
+    let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
+    assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
+    laptop.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some(name) });
+    laptop.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder && p.machine == pc_id)));
+}
+
+#[test]
+fn a_paired_computer_out_of_reach_is_reached_over_ssh() {
+    let pc = crate::machine_common::Pc::start(Id::new());
+    let folder = pc.folder("code");
+    std::fs::create_dir(folder.join("sub")).unwrap();
+    // Paired, at an address where nothing listens; reached over ssh as `pc` too.
+    let key = Identity::generate().key();
+    let config = json!({
+        "machines": [{ "name": "PC", "ssh": "pc", "paired": key.to_string() }],
+        "remoteHosts": [{ "name": "PC", "key": key.to_string(), "direct": [format!("127.0.0.1:{}", free_port())] }],
+    });
+    let laptop = Harness::with_config("turn", config, pc.dialer());
+    let request = Id::new();
+    laptop.send(Command::ListFolders { request, machine: "PC".into(), path: folder.display().to_string() });
+    let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
+    assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
+}
