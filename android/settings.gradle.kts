@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "kapelle-android"
-include(":app")
+include(":app", ":wear", ":wearlink")

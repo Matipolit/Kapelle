@@ -1,0 +1,191 @@
+package org.kapelle.android.wear
+
+import android.util.Log
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.TaskCompletionSource
+import com.google.android.gms.wearable.PutDataMapRequest
+import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableListenerService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import org.kapelle.android.Ask
+import org.kapelle.android.KapelleApp
+import org.kapelle.android.model.HostSession
+import org.kapelle.android.model.HostState
+import org.kapelle.android.model.Link
+import org.kapelle.android.pendingAsk
+import org.kapelle.android.protocol.Item
+import org.kapelle.android.protocol.ItemBody
+import org.kapelle.wearlink.Done
+import org.kapelle.wearlink.Line
+import org.kapelle.wearlink.LineKind
+import org.kapelle.wearlink.Paths
+import org.kapelle.wearlink.ThreadLines
+import org.kapelle.wearlink.ThreadState
+import org.kapelle.wearlink.WatchAction
+import org.kapelle.wearlink.WatchAsk
+import org.kapelle.wearlink.WatchState
+import org.kapelle.wearlink.WatchThread
+import org.kapelle.wearlink.read
+import org.kapelle.wearlink.toBytes
+
+/** How many threads the watch is shown: the waiting and working ones first, then the latest. */
+const val WATCH_THREADS = 12
+
+/** How many of a thread's last lines the watch is sent, and how long each may be. */
+const val WATCH_LINES = 12
+const val WATCH_LINE_CHARS = 600
+
+/** What the watch shows of `state`: its threads that matter now, with what the waiting ones ask. */
+fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long): WatchState {
+    if (state == null) return WatchState(at = now)
+    val projects = state.projects.associateBy { it.id }
+    fun stateOf(view: org.kapelle.android.protocol.ThreadView) = when {
+        view.needsUser -> ThreadState.Waiting
+        view.state == "working" -> ThreadState.Working
+        view.failed -> ThreadState.Failed
+        else -> ThreadState.Idle
+    }
+    val threads = state.threads
+        .filter { it.state != "settled" }
+        .map { it to stateOf(it) }
+        .sortedWith(compareBy<Pair<org.kapelle.android.protocol.ThreadView, ThreadState>> { it.second.ordinal }.thenByDescending { it.first.lastActivityAt })
+        .take(WATCH_THREADS)
+        .map { (view, threadState) ->
+            val project = projects[view.project]
+            WatchThread(
+                id = view.id,
+                title = view.title,
+                project = if (project?.scratch == true) "Chats" else project?.title ?: "",
+                state = threadState,
+                lastActivity = view.lastActivityAt,
+                ask = if (threadState == ThreadState.Waiting) asks[view.id]?.let(::watchAsk) else null,
+            )
+        }
+    return WatchState(host = state.host.name, hostKey = state.host.key, connected = state.link is Link.Online, at = now, threads = threads)
+}
+
+fun watchAsk(ask: Ask): WatchAsk = when (ask) {
+    is Ask.Approval -> WatchAsk.Approval(ask.item, ask.tool, ask.summary)
+    is Ask.Question -> WatchAsk.Question(ask.item, ask.question, ask.options)
+}
+
+/** The last lines of `items` a watch shows: messages, and one line for each tool; a subagent's own items left out. */
+fun watchLines(items: List<Item>): List<Line> {
+    val ids = items.mapTo(HashSet()) { it.id }
+    return items.asSequence()
+        .filter { it.parent == null || it.parent !in ids }
+        .mapNotNull { item ->
+            when (val body = item.body) {
+                is ItemBody.UserMessage -> Line(LineKind.User, body.text)
+                is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { Line(LineKind.Agent, it) }
+                is ItemBody.ToolCall -> Line(LineKind.Tool, body.title.ifBlank { body.tool })
+                is ItemBody.Error -> Line(LineKind.Notice, body.message)
+                is ItemBody.Notice -> Line(LineKind.Notice, body.text)
+                else -> null
+            }
+        }
+        .toList()
+        .takeLast(WATCH_LINES)
+        .map { it.copy(text = if (it.text.length > WATCH_LINE_CHARS) it.text.take(WATCH_LINE_CHARS) + "…" else it.text) }
+}
+
+/**
+ * Keeps the watch's data item up to date with the open computer's threads. A waiting thread's
+ * request is learnt by reading its last rows, once each time it starts waiting.
+ */
+class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope) {
+    private val asks = MutableStateFlow<Map<String, Ask>>(emptyMap())
+    private val looking = HashSet<String>()
+
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+    fun start() {
+        scope.launch {
+            app.session.flatMapLatest { s -> s?.state ?: flowOf(null) }
+                .combine(asks) { state, known -> state to known }
+                .debounce(PUBLISH_AFTER_MS)
+                .collect { (state, known) ->
+                    learnAsks(state)
+                    publish(watchState(state, known, 0))
+                }
+        }
+    }
+
+    /** Reads what newly waiting threads wait on; forgets it for those that don't wait any more. */
+    private fun learnAsks(state: HostState?) {
+        val session = app.session.value ?: return
+        val waiting = state?.threads?.filter { it.needsUser }?.map { it.id }?.toSet() ?: emptySet()
+        if (asks.value.keys.any { it !in waiting }) asks.value = asks.value.filterKeys { it in waiting }
+        if (state?.link !is Link.Online) return
+        for (thread in waiting) {
+            if (thread in asks.value || !looking.add(thread)) continue
+            scope.launch {
+                try {
+                    val ask = session.peek(thread)?.let(::pendingAsk)
+                    if (ask != null && app.session.value === session) asks.value = asks.value + (thread to ask)
+                } finally {
+                    looking.remove(thread)
+                }
+            }
+        }
+    }
+
+    private var published: WatchState? = null
+
+    private suspend fun publish(state: WatchState) {
+        // Only what changed goes out: the time it was written is no change.
+        if (state == published) return
+        published = state
+        val request = PutDataMapRequest.create(Paths.STATE).apply {
+            dataMap.putByteArray(Paths.KEY_STATE, state.copy(at = System.currentTimeMillis()).toBytes())
+        }.asPutDataRequest().setUrgent()
+        try {
+            Wearable.getDataClient(app).putDataItem(request).await()
+        } catch (e: Exception) {
+            // No Google Play services, or no watch: nothing to tell.
+            Log.i("Kapelle", "watch: not told: ${e.message}")
+        }
+    }
+
+    companion object {
+        /** Changes that come together go to the watch as one. */
+        const val PUBLISH_AFTER_MS = 400L
+    }
+}
+
+/** The watch's requests: a thread's last lines, and what was tapped. */
+class WatchService : WearableListenerService() {
+    override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
+        val app = applicationContext as KapelleApp
+        val answer = TaskCompletionSource<ByteArray>()
+        app.scope.launch {
+            val bytes = try {
+                when (path) {
+                    Paths.THREAD -> app.watchLines(String(request, Charsets.UTF_8)).toBytes()
+                    Paths.ACT -> app.fromWatch(request.read<WatchAction>()).toBytes()
+                    else -> Done(false, "This phone app doesn't know \"$path\"; update it.").toBytes()
+                }
+            } catch (e: Exception) {
+                Log.w("Kapelle", "watch: $path failed", e)
+                Done(false, e.message ?: e.javaClass.simpleName).toBytes()
+            }
+            answer.setResult(bytes)
+        }
+        return answer.task
+    }
+}
+
+/** A thread's last lines and what it waits on, read through `session`. */
+suspend fun threadLines(session: HostSession, thread: String): ThreadLines {
+    val items = session.peek(thread) ?: return ThreadLines(thread, problem = "${session.host.name} didn't answer.")
+    return ThreadLines(thread, watchLines(items), pendingAsk(items)?.let(::watchAsk))
+}

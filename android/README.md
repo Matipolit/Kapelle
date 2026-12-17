@@ -51,6 +51,23 @@ composer, questions, approvals and secret asks, Stop and settle.
   output followed, or stopped) and what its agent runs in the background,
   and the agent's commands while the message is `/` and a word.
 
+## On a watch
+
+The Wear OS app (`wear/`) shows the computer open in the phone app: its
+threads, waiting ones first, then working ones, then the latest. A thread
+shows what it asks (Allow or Deny, a question's options, Answer… by voice
+or keyboard), Reply, Stop while it works, and its last lines, newest first.
+
+It has no connection of its own: the phone app tells it over the Wearable
+Data Layer (Google Play services, on both), what the two say is in
+`wearlink/`. The phone keeps a data item with the threads up to date while
+it runs, answers the watch's requests for a thread's lines through its own
+session, and does what is tapped as a notification's button does,
+connecting to the computer first if need be. The two must have one name and
+one signing key, so install the watch app from `tools/build-apk.py`
+(`kapelle-wear-….apk`) beside the phone's from the same run, or both debug
+builds of one computer.
+
 The protocol is the one in
 `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`:
 Noise XX (`Noise_XX_25519_ChaChaPoly_SHA256`, prologue `kapelle-remote-1`)
@@ -77,7 +94,8 @@ time and commit), comes from the repository's root:
 tools/build-apk.py          # --test runs the JVM tests first
 ```
 
-It prints the APK's path, in `target/android/`. The first run makes the
+It prints the APKs' paths, in `target/android/`: the phone's, and the
+watch's (`kapelle-wear-…`). The first run makes the
 release key, `~/.local/share/kapelle/android-release.jks`, with its
 password in `android-release.json` beside it: keep a copy of both, since an
 update signed with another key won't install over the app.
@@ -88,6 +106,17 @@ With USB debugging on and the phone plugged in:
 
 ```sh
 ~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+On a watch, turn on Developer options (Settings → About watch → Software →
+tap the software version five times), then ADB debugging and Wireless
+debugging. Pair with the code it shows, connect to the address on the
+Wireless debugging screen (not the pairing one), and install:
+
+```sh
+adb pair <watch>:<pairing port> <code>
+adb connect <watch>:<port>
+adb -s <watch>:<port> install -r target/android/kapelle-wear-<version>.apk
 ```
 
 ## Pairing

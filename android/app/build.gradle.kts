@@ -86,6 +86,12 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // The watch app: what the two say to each other, over the Wearable Data Layer.
+    implementation(project(":wearlink"))
+    implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    // Google Play services brings an old Fragment, which the activity result APIs refuse.
+    implementation("androidx.fragment:fragment:1.9.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

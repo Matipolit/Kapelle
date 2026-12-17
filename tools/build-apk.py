@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Build a signed release APK of the Android app (`android/`).
+"""Build signed release APKs of the Android app (`android/`): the phone's, and the watch's.
 
 The APK is signed with Kapelle's release key, which lives outside the
 repository: `~/.local/share/kapelle/android-release.jks`, its password beside
 it in `android-release.json` (both readable by you alone). The first run
 makes them. Keep a copy: an APK signed with another key won't install over
 one signed with this one (the app has to be uninstalled first, losing its
-key and its paired hosts).
+key and its paired hosts). The watch app is signed with it too: the Wearable
+Data Layer joins only the apps of one name signed with one key.
 
 The version is Kapelle's, with the build's time and commit, as the desktop
 packages have it; the version code is the build's time in minutes, so each
 build installs over the one before.
 
-    tools/build-apk.py            # the APK, in target/android/
+    tools/build-apk.py            # the APKs, in target/android/ (kapelle-wear-… for the watch)
     tools/build-apk.py --test     # and the JVM tests first
 """
 
@@ -114,14 +115,15 @@ def main():
     tasks = (["testReleaseUnitTest"] if args.test else []) + ["assembleRelease"]
     subprocess.run(["./gradlew", "--quiet", *tasks], cwd=ANDROID, env=environment, check=True)
 
-    built = ANDROID / "app/build/outputs/apk/release/app-release.apk"
-    # The flag quiets the JDK's warning about the native library apksigner loads.
-    subprocess.run([str(apksigner(sdk)), "-J-enable-native-access=ALL-UNNAMED", "verify", str(built)], check=True)
     target = Path(metadata["target_directory"]) / "android"
     target.mkdir(parents=True, exist_ok=True)
-    destination = target / f"kapelle-{version}.apk"
-    shutil.copyfile(built, destination)
-    print(destination)
+    for module, name in (("app", "kapelle"), ("wear", "kapelle-wear")):
+        built = ANDROID / f"{module}/build/outputs/apk/release/{module}-release.apk"
+        # The flag quiets the JDK's warning about the native library apksigner loads.
+        subprocess.run([str(apksigner(sdk)), "-J-enable-native-access=ALL-UNNAMED", "verify", str(built)], check=True)
+        destination = target / f"{name}-{version}.apk"
+        shutil.copyfile(built, destination)
+        print(destination)
 
 
 if __name__ == "__main__":

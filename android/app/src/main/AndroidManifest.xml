@@ -42,5 +42,18 @@
             android:name=".service.ConnectionService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+
+        <!-- The watch app's requests: a thread's last lines, and what was tapped. -->
+        <service
+            android:name=".wear.WatchService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.REQUEST_RECEIVED" />
+                <data
+                    android:host="*"
+                    android:pathPrefix="/kapelle"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
