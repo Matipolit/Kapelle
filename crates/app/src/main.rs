@@ -3,6 +3,7 @@ mod add_project;
 mod clipboard;
 mod composer_style;
 mod instance;
+mod login_env;
 mod qml_cache;
 mod windowless;
 mod ui;
@@ -133,6 +134,10 @@ struct Args {
     pair: Option<String>,
     pair_name: Option<String>,
     pair_device: bool,
+    /// `--after <pid>`: wait for that process to end first (a window restarting onto the service).
+    after: Option<i32>,
+    /// `--from-unit`: started by the user unit; the login shell's environment is taken first.
+    from_unit: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -205,6 +210,10 @@ fn parse_args() -> Result<Args, String> {
             "--pair" => args.pair = Some(value(&arg)?),
             "--name" => args.pair_name = Some(value(&arg)?),
             "--pair-device" => args.pair_device = true,
+            // Internal: what a window restarting onto the service starts, to wait for it to end.
+            "--after" => args.after = Some(value(&arg)?.parse().map_err(|_| "--after takes a process id".to_string())?),
+            // Internal: what the user unit runs `--headless` with.
+            "--from-unit" => args.from_unit = true,
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             "--attach" => args.attach.push(value("--attach")?),
@@ -249,6 +258,12 @@ fn main() {
     // `--add-project` prints its outcome; the service's news would only bury it.
     let filter = if args.add_project.is_some() { "warn,kapelle::add_project=info" } else { "info" };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
+    if args.from_unit {
+        login_env::take();
+    }
+    if let Some(pid) = args.after {
+        wait_for_exit(pid, std::time::Duration::from_secs(30));
+    }
     let paths = Paths::for_data(&args.data);
     // These load no Qt and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
@@ -318,8 +333,34 @@ fn main() {
             open_file: args.open_file.clone(),
             send: args.send.clone(),
             attach: args.attach.clone(),
+            problem: None,
         });
         run_window();
+    }
+    // A window: onto the service running without one, if there is one or the switch says to
+    // start it; else with a service of its own, as before.
+    let mut problem = None;
+    if args.add_project.is_none() && !args.headless {
+        match onto_service(&paths, &args.data) {
+            Ok(Some(socket)) => {
+                *ui::START.lock().unwrap() = Some(ui::Start {
+                    ui_file: paths.config_file.with_file_name("ui.json"),
+                    service: ui::Backing::Service { socket },
+                    instance: None,
+                    open_newest: args.shot || args.open_newest,
+                    open_file: args.open_file.clone(),
+                    send: args.send.clone(),
+                    attach: args.attach.clone(),
+                    problem: None,
+                });
+                run_window();
+            }
+            Ok(None) => {}
+            Err(message) => {
+                log::warn!("{message}");
+                problem = Some(message);
+            }
+        }
     }
     let mut profile = None;
     let request = match &args.add_project {
@@ -387,9 +428,9 @@ fn main() {
         usage,
         secrets,
         waypipe: "waypipe".into(),
+        unit: kapelle_core::service::unit::Unit::for_user(std::env::current_exe().unwrap_or_else(|_| "kapelle".into()), &args.data),
         machine_starter: windowless::machine_starter(&args.data).map(Arc::from).map_err(|err| log::warn!("paired computers can't start this computer's service: {err}")).ok(),
         window_socket: None,
-        unit: None,
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
@@ -406,8 +447,9 @@ fn main() {
         }
     }
     if args.headless {
-        // Nothing of Qt is touched from here on.
-        headless(service, listener);
+        // Nothing of Qt is touched from here on; windows open onto it.
+        let window_socket = Some(service.paths.window_socket());
+        headless(ServiceConfig { window_socket, ..service }, listener);
     }
     *ui::START.lock().unwrap() = Some(ui::Start {
         ui_file,
@@ -417,8 +459,62 @@ fn main() {
         open_file: args.open_file,
         send: args.send,
         attach: args.attach,
+        problem,
     });
     run_window();
+}
+
+/// The socket of the service this start is to be a window onto: one running, or the user unit's
+/// once started, when "Keep running without a window" is on. `Ok(None)`: none, the window runs
+/// its own; `Err`: the unit didn't start, and why. A window open onto it already is raised
+/// instead, and this start ends.
+fn onto_service(paths: &Paths, data: &str) -> Result<Option<PathBuf>, String> {
+    use kapelle_core::local::client::{Look, look};
+    let socket = paths.window_socket();
+    let token = instance::activation_token();
+    let mut looked = look(&socket, token.clone());
+    if looked == Look::Absent {
+        let config = Config::load(&paths.config_file);
+        let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
+        let Some(unit) = config.keep_running.then(|| kapelle_core::service::unit::Unit::for_user(program, data)).flatten().filter(|unit| unit.file().exists()) else {
+            return Ok(None);
+        };
+        let name = kapelle_core::service::unit::name(data);
+        log::info!("starting {name}, for Kapelle to run without its window");
+        let started = std::process::Command::new(&unit.systemctl).args(["--user", "start", &name]).output();
+        match started {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => return Err(format!("Kapelle couldn't start {name}, so it runs in this window: {}", String::from_utf8_lossy(&output.stderr).trim())),
+            Err(err) => return Err(format!("Kapelle couldn't run systemctl to start {name}, so it runs in this window: {err}")),
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while looked == Look::Absent && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            looked = look(&socket, token.clone());
+        }
+    }
+    match looked {
+        Look::Raised => {
+            log::info!("Kapelle runs on this data with a window open; showing it");
+            std::process::exit(0);
+        }
+        Look::There => Ok(Some(socket)),
+        Look::Absent => Err("Kapelle's service started but didn't take windows in time, so Kapelle runs in this window.".into()),
+    }
+}
+
+/// Returns once the process `pid` has ended (an ended one not yet reaped counts), or after `limit`.
+fn wait_for_exit(pid: i32, limit: std::time::Duration) {
+    let until = std::time::Instant::now() + limit;
+    let running = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            // The state follows the command's closing parenthesis.
+            stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
+        })
+    };
+    while running() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
@@ -445,17 +541,24 @@ fn run_window() -> ! {
     std::process::exit(code);
 }
 
-/// `--headless`: the service alone, until a signal says to stop. Another
-/// Kapelle started on the data can ask it to add a project (`--add-project`).
+/// `--headless`: the service alone, until a signal says to stop, or a window onto it does.
+/// Another Kapelle started on the data can ask it to add a project (`--add-project`); windows
+/// open onto it at its window socket.
 fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
     // The adds asked for, followed in the service's events: with no window, the log says how they went.
     let wait = add_project::wait(config.timings.ask_wait);
     let watch = Arc::new(Mutex::new(add_project::Watch::new(wait)));
+    let wake = prepare_wake();
     let sink = {
         let watch = watch.clone();
         Arc::new(move |event: Event| {
             log::debug!("{event:?}");
             watch.lock().unwrap().event(&event).into_iter().for_each(add_project::log);
+            // A window asked it to stop: the service ends by itself after this.
+            if let Event::Stopping { restart } = event {
+                RESTART.store(restart, std::sync::atomic::Ordering::Relaxed);
+                on_signal(0);
+            }
         })
     };
     let service = match kapelle_core::service::spawn(config, sink) {
@@ -484,11 +587,30 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
         }
     });
     log::info!("running without a window; Ctrl+C stops it");
-    wait_for_signal();
+    wait_for_wake(wake);
     // Stops the agents and waits for them; the listener can't send it more meanwhile.
     let service = service.lock().unwrap().take();
     drop(service);
+    if RESTART.load(std::sync::atomic::Ordering::Relaxed) {
+        restart();
+    }
     std::process::exit(0);
+}
+
+/// Set when a window asked the service to restart.
+static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs this program again in this process, as it was started: the program now on disk (an
+/// update's), with this one's arguments. File descriptors are close-on-exec, the instance's and
+/// the window socket's included, so the new one claims them afresh.
+fn restart() -> ! {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_else(|| "kapelle".into());
+    log::info!("restarting as {}", program.to_string_lossy());
+    let err = std::process::Command::new(&program).args(args).exec();
+    eprintln!("error: couldn't start Kapelle again: {err}");
+    std::process::exit(1);
 }
 
 /// Where the signal handler writes, to wake `wait_for_signal`.
@@ -500,24 +622,33 @@ extern "C" fn on_signal(_signal: libc::c_int) {
     unsafe { libc::write(pipe, [1u8].as_ptr().cast(), 1) };
 }
 
-/// Returns once SIGINT or SIGTERM has arrived.
-fn wait_for_signal() {
+/// Makes the pipe that SIGINT, SIGTERM and a window's stop write to, and takes the signals:
+/// its reading end, or `None` if it couldn't be made.
+fn prepare_wake() -> Option<libc::c_int> {
     let mut pipe = [0 as libc::c_int; 2];
     // SAFETY: plain calls on file descriptors of our own. Close-on-exec, so
     // that the agents don't inherit the pipe; handlers aren't inherited
     // across exec either, so a signal still ends an agent as usual.
     unsafe {
         if libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
-            return log::error!("couldn't wait for a signal; stopping");
+            log::error!("couldn't wait for a signal; stopping");
+            return None;
         }
         WAKE.store(pipe[1], std::sync::atomic::Ordering::Relaxed);
         let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
-        let mut byte = [0u8];
-        while libc::read(pipe[0], byte.as_mut_ptr().cast(), 1) < 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-        {}
+    }
+    Some(pipe[0])
+}
+
+/// Returns once the pipe of `prepare_wake` was written to.
+fn wait_for_wake(pipe: Option<libc::c_int>) {
+    let Some(pipe) = pipe else { return };
+    let mut byte = [0u8];
+    // SAFETY: reading one byte from our own pipe.
+    unsafe {
+        while libc::read(pipe, byte.as_mut_ptr().cast(), 1) < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
     }
 }
 
@@ -579,5 +710,25 @@ fn seed_t3(dir: &std::path::Path) -> ! {
             eprintln!("error: {err}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_waits_for_a_pid() {
+        let mut child = std::process::Command::new("sleep").arg("0.3").spawn().unwrap();
+        let pid = child.id() as i32;
+        let started = std::time::Instant::now();
+        // Not reaped yet when it ends: it counts as ended all the same.
+        wait_for_exit(pid, std::time::Duration::from_secs(5));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(250), "returned while it ran");
+        assert!(started.elapsed() < std::time::Duration::from_secs(4), "waited on an ended one");
+        child.wait().unwrap();
+        let started = std::time::Instant::now();
+        wait_for_exit(pid, std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

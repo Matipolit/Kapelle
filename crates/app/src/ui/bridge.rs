@@ -124,7 +124,14 @@ impl Default for Backend {
                 }
                 kapelle_core::access::client::spawn(host, identity, name, sink)
             }
+            Backing::Service { socket } => {
+                show!(ui, onto_service = true, service_changed);
+                kapelle_core::local::client::spawn(socket, sink)
+            }
         };
+        if let Some(problem) = start.problem {
+            ui.set_problem(problem);
+        }
         match started {
             Ok(service) => *ui.commands.borrow_mut() = Some(service),
             Err(err) => ui.set_problem(format!("Kapelle couldn't start: {err}")),

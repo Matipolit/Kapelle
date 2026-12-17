@@ -239,6 +239,11 @@ session! {
         /// Remote access as the service last said it (`RemoteAccessView`), for the settings.
         remote_access "remoteAccess": Value,
     }
+    service_changed {
+        /// This window is onto this computer's service, which runs without a window: closing it
+        /// leaves the service running.
+        onto_service "ontoService": bool,
+    }
     remote_host_changed {
         /// The other Kapelle this window shows; empty: this computer's.
         remote_host "remoteHost": String,

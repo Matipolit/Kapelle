@@ -46,6 +46,8 @@ pub enum Backing {
     Local(ServiceConfig),
     /// Another Kapelle, reached as `name` with `identity`.
     Remote { host: kapelle_core::config::RemoteHost, identity: kapelle_core::access::Identity, name: String },
+    /// This computer's service, running without a window, at its window socket.
+    Service { socket: PathBuf },
 }
 
 pub struct Start {
@@ -62,6 +64,8 @@ pub struct Start {
     pub send: Option<String>,
     /// Files the first composer shown holds, as if picked (`--attach`).
     pub attach: Vec<String>,
+    /// What went wrong as the window started, to show at once.
+    pub problem: Option<String>,
 }
 
 /// Sets the session's `field` to `value`, and says so with `signal` only if it changed.
