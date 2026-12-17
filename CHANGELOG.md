@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.11 — 2026-12-17
+
+- A Wear OS app: the threads of the computer open in the phone app, the
+  waiting ones first; a thread's request answered (Allow, Deny, an option,
+  words said), a reply, Stop, and its last lines. It works through the
+  phone app over the Wearable Data Layer and has no connection of its own.
+  `tools/build-apk.py` builds and signs it beside the phone's.
+
 ## 0.8.10 — 2026-12-16
 
 - The Android app gets a long thread a part at a time: its last 150
