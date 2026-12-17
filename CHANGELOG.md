@@ -3,6 +3,15 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.14 — 2026-12-17
+
+- kwire: remote clients and their host speak a compact codec after the
+  welcome (`docs/kwire.md`): patches against what the other side has, a
+  binary encoding with numbered keys, strings and ids, and one deflate
+  stream. On a turn replayed from a real thread, 0.5% of the JSON. Older
+  clients and hosts stay JSON. The host logs what each client was sent.
+- A slow request from the watch is logged with where its time went.
+
 ## 0.8.13 — 2026-12-17
 
 - The Android release builds are shrunk and optimized by R8: the phone
