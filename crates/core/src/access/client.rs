@@ -82,7 +82,14 @@ async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Recei
             Err(_) => return Err(Refusal::Failed("it didn't answer".into())),
             Ok(Err(err)) => return Err(Refusal::Failed(err.to_string())),
             Ok(Ok(None)) => return Err(Refusal::Failed("it closed the connection".into())),
-            Ok(Ok(Some(Incoming::Message(Message::Welcome(welcome))))) => return Ok(welcome),
+            Ok(Ok(Some(Incoming::Message(Message::Welcome(welcome))))) => {
+                // What comes after the welcome comes in the codec it names, and goes in it.
+                if welcome.codec.as_deref() == Some(super::kwire::NAME) {
+                    receiver.speak_kwire();
+                    sender.speak_kwire();
+                }
+                return Ok(welcome);
+            }
             Ok(Ok(Some(Incoming::Message(Message::Refused { reason })))) => return Err(Refusal::Refused(reason)),
             Ok(Ok(Some(_))) => {}
         }
@@ -108,7 +115,7 @@ impl std::fmt::Display for Refusal {
 }
 
 fn hello(name: &str, pair: Option<String>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair }
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()] }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`.

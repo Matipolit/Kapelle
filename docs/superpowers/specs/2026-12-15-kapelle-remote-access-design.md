@@ -148,8 +148,8 @@ A message is a JSON object with exactly one key:
 
 | Key | From | Body |
 |---|---|---|
-| `hello` | client, first | `{"protocol": 1, "name": "<device name>", "client": "<program and version>", "pair": "<secret hex>" or null}` |
-| `welcome` | host, answer | `{"protocol": 1, "name": "<host name>", "kapelle": "<version>", "key": "<host key hex>"}` |
+| `hello` | client, first | `{"protocol": 1, "name": "<device name>", "client": "<program and version>", "pair": "<secret hex>" or null, "codecs": ["kwire1"]}` (`codecs` optional) |
+| `welcome` | host, answer | `{"protocol": 1, "name": "<host name>", "kapelle": "<version>", "key": "<host key hex>", "codec": "kwire1"}` (`codec` only when one of the hello's is spoken) |
 | `refused` | host, answer | `{"reason": "<text for the user>"}`, then the host closes |
 | `command` | client | a `Command` as JSON (`protocol.rs`, `"type"` tagged, camelCase) |
 | `event` | host | an `Event` as JSON (same) |
@@ -169,6 +169,12 @@ A message is a JSON object with exactly one key:
   a command the host can't read is answered with a `problem` event.
 - Either side pings after 30 s with nothing received and closes after 75 s
   with nothing received.
+- **Codecs** (Kapelle 0.8.14 and later): a hello may list codecs it speaks
+  after the welcome; the welcome names the one the host picked. From the
+  next message on, both directions carry that codec's frames instead of
+  JSON, each still a 4-byte length then the frame. `kwire1` is the only
+  one: `docs/kwire.md`. A host or client that doesn't know codecs leaves
+  them out, and the connection stays JSON.
 
 ### The relay
 

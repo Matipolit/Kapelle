@@ -249,7 +249,7 @@ impl Service {
         self.sink.clients.insert(client, events);
         self.access.clients.insert(client, key);
         log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
-        let welcome = Welcome { protocol: PROTOCOL, name: host_name(), kapelle: env!("CARGO_PKG_VERSION").into(), key: self.identity()?.key() };
+        let welcome = Welcome { protocol: PROTOCOL, name: host_name(), kapelle: env!("CARGO_PKG_VERSION").into(), key: self.identity()?.key(), codec: None };
         Ok(Admitted { client, events: receiver, welcome })
     }
 

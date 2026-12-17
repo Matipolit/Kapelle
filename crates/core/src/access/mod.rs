@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod host;
+pub mod kwire;
 pub mod noise;
 pub mod pairing;
 pub mod relay;
@@ -146,6 +147,9 @@ pub struct Hello {
     /// The pairing secret, in hex, when pairing.
     #[serde(default)]
     pub pair: Option<String>,
+    /// The codecs it can speak after the welcome, best first (`kwire1`); none: JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codecs: Vec<String>,
 }
 
 /// The host's answer to a hello it takes.
@@ -158,6 +162,9 @@ pub struct Welcome {
     /// Its Kapelle's version.
     pub kapelle: String,
     pub key: Key,
+    /// The codec of the hello's that both sides speak from after this message on; none: JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
 }
 
 /// One message on a connection between a client and a host: a JSON object with one key.
@@ -190,7 +197,11 @@ impl Message {
 
     /// `bytes` read as a message. `Err` when it isn't a JSON object of one key.
     pub fn from_json(bytes: &[u8]) -> Result<Incoming, String> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|err| format!("not JSON: {err}"))?;
+        Message::from_value(serde_json::from_slice(bytes).map_err(|err| format!("not JSON: {err}"))?)
+    }
+
+    /// `value` read as a message. `Err` when it isn't an object of one key.
+    pub fn from_value(value: serde_json::Value) -> Result<Incoming, String> {
         let Some((key, _)) = value.as_object().filter(|object| object.len() == 1).and_then(|object| object.iter().next()) else {
             return Err("not an object of one key".into());
         };
@@ -241,7 +252,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new() });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);

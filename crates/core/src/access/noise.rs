@@ -82,6 +82,11 @@ pub struct Sender<W> {
     state: Arc<StatelessTransportState>,
     nonce: u64,
     w: W,
+    /// After the welcome, when both speak it.
+    codec: Option<super::kwire::Encoder>,
+    /// Bytes of messages sent, and what they would have been as JSON.
+    pub sent: u64,
+    pub sent_as_json: u64,
 }
 
 /// The receiving half.
@@ -95,11 +100,27 @@ pub struct Receiver<R> {
     raw: Vec<u8>,
     /// Plaintext received and not yet handed out.
     buffer: Vec<u8>,
+    /// After the welcome, when both speak it.
+    codec: Option<super::kwire::Decoder>,
 }
 
 /// The two halves of the connection made by `handshake`.
 pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
-    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new() }, Sender { state, nonce: 0, w })
+    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender { state, nonce: 0, w, codec: None, sent: 0, sent_as_json: 0 })
+}
+
+impl<W> Sender<W> {
+    /// From the next message on, messages go as kwire frames.
+    pub fn speak_kwire(&mut self) {
+        self.codec = Some(super::kwire::Encoder::default());
+    }
+}
+
+impl<R> Receiver<R> {
+    /// From the next message on, messages come as kwire frames.
+    pub fn speak_kwire(&mut self) {
+        self.codec = Some(super::kwire::Decoder::default());
+    }
 }
 
 impl<W: AsyncWrite + Unpin> Sender<W> {
@@ -124,7 +145,21 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
     }
 
     pub async fn send(&mut self, message: &Message) -> io::Result<()> {
-        self.send_bytes(&message.to_json()).await
+        let (bytes, as_json) = match &mut self.codec {
+            Some(codec) => {
+                let value = serde_json::to_value(message).expect("messages are always JSON");
+                let as_json = serde_json::to_vec(&value).map_or(0, |json| json.len());
+                (codec.encode(&value), as_json)
+            }
+            None => {
+                let json = message.to_json();
+                let len = json.len();
+                (json, len)
+            }
+        };
+        self.sent += bytes.len() as u64;
+        self.sent_as_json += as_json as u64;
+        self.send_bytes(&bytes).await
     }
 
     pub async fn shutdown(&mut self) {
@@ -172,7 +207,14 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
     pub async fn recv(&mut self) -> io::Result<Option<Incoming>> {
         match self.recv_bytes().await? {
             None => Ok(None),
-            Some(bytes) => Message::from_json(&bytes).map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+            Some(bytes) => {
+                let read = match &mut self.codec {
+                    // A frame that can't be read leaves the two sides out of step: the end.
+                    Some(codec) => codec.decode(&bytes).map_err(|err| err.to_string()).and_then(Message::from_value),
+                    None => Message::from_json(&bytes),
+                };
+                read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+            }
         }
     }
 }
@@ -263,7 +305,7 @@ mod tests {
         let big = "y".repeat(150_000);
         let mut sealed = Vec::new();
         {
-            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed };
+            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed, codec: None, sent: 0, sent_as_json: 0 };
             tap.send_bytes(b"first").await.unwrap();
             tap.send_bytes(big.as_bytes()).await.unwrap();
         }

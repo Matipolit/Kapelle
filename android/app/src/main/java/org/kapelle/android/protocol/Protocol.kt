@@ -470,7 +470,8 @@ object Commands {
 
 /** The connection's own messages: a JSON object with exactly one key. */
 sealed interface Message {
-    data class Welcome(val name: String, val kapelle: String, val key: String) : Message
+    /** `codec`: what both speak after it (`kwire1`); null: JSON. */
+    data class Welcome(val name: String, val kapelle: String, val key: String, val codec: String? = null) : Message
     data class Refused(val reason: String) : Message
     data class EventMessage(val event: Event) : Message
     data class Ping(val n: Long) : Message
@@ -479,12 +480,14 @@ sealed interface Message {
     data class Unknown(val key: String) : Message
 
     companion object {
-        fun parse(text: String): Message {
-            val obj = wireJson.parseToJsonElement(text) as? JsonObject ?: throw IllegalArgumentException("A message that isn't an object.")
+        fun parse(text: String): Message = from(wireJson.parseToJsonElement(text))
+
+        fun from(element: JsonElement): Message {
+            val obj = element as? JsonObject ?: throw IllegalArgumentException("A message that isn't an object.")
             val (key, body) = obj.entries.singleOrNull() ?: throw IllegalArgumentException("A message with ${obj.size} keys.")
             return when (key) {
                 "welcome" -> body.jsonObject.let {
-                    Welcome(it.string("name"), it.string("kapelle"), it.string("key"))
+                    Welcome(it.string("name"), it.string("kapelle"), it.string("key"), (it["codec"] as? JsonPrimitive)?.takeIf { c -> c.isString }?.content)
                 }
                 "refused" -> Refused(body.jsonObject.string("reason"))
                 "event" -> EventMessage(wireJson.decodeFromJsonElement(Event.serializer(), body))
@@ -496,18 +499,20 @@ sealed interface Message {
 
         private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.content ?: ""
 
-        fun hello(name: String, client: String, pair: String?): String =
+        /** The hello, asking for `codecs` after the welcome: kwire, where the host speaks it. */
+        fun hello(name: String, client: String, pair: String?, codecs: List<String> = listOf(Kwire.NAME)): JsonObject =
             buildJsonObject {
                 putJsonObject("hello") {
                     put("protocol", 1)
                     put("name", name)
                     put("client", client)
                     put("pair", pair?.let { JsonPrimitive(it) } ?: JsonNull)
+                    if (codecs.isNotEmpty()) put("codecs", JsonArray(codecs.map(::JsonPrimitive)))
                 }
-            }.toString()
+            }
 
-        fun command(command: JsonObject): String = buildJsonObject { put("command", command) }.toString()
-        fun ping(n: Long): String = buildJsonObject { put("ping", n) }.toString()
-        fun pong(n: Long): String = buildJsonObject { put("pong", n) }.toString()
+        fun command(command: JsonObject): JsonObject = buildJsonObject { put("command", command) }
+        fun ping(n: Long): JsonObject = buildJsonObject { put("ping", n) }
+        fun pong(n: Long): JsonObject = buildJsonObject { put("pong", n) }
     }
 }

@@ -241,6 +241,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         let _ = sender.send(&Message::Refused { reason: reason.into() }).await;
         return;
     }
+    let kwire = hello.codecs.iter().any(|codec| codec == super::kwire::NAME);
     let (reply, answer) = oneshot::channel();
     tell(ToService::Hello { key: peer, hello, reply });
     let mut admitted = match answer.await {
@@ -254,9 +255,18 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         Err(_) => return,
     };
     let client = admitted.client;
-    if sender.send(&Message::Welcome(admitted.welcome.clone())).await.is_ok() {
+    // The client speaks kwire: the welcome says so, in JSON, and all after it is kwire.
+    let welcome = Welcome { codec: kwire.then(|| super::kwire::NAME.to_string()), ..admitted.welcome.clone() };
+    let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
+    if kwire {
+        sender.speak_kwire();
+        receiver.speak_kwire();
+    }
+    if welcomed {
         let ended = serve(&mut receiver, &mut sender, &mut admitted.events, client, &tell).await;
-        log::info!("remote access: client {client} ({}) left: {}", peer.short(), ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string()));
+        let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
+        let saved = if sender.sent_as_json > 0 { format!(", {}% of their JSON", sender.sent * 100 / sender.sent_as_json) } else { String::new() };
+        log::info!("remote access: client {client} ({}) left: {why}; sent {} KiB{saved}", peer.short(), sender.sent / 1024);
     }
     sender.shutdown().await;
     tell(ToService::Gone { client });

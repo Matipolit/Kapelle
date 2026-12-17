@@ -368,7 +368,10 @@ In `config.json`:
 
 The design, with the protocol, is
 `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`;
-`android/README.md` builds and installs the app.
+`android/README.md` builds and installs the app. Clients that speak it
+(the app, another Kapelle) switch to kwire after the welcome
+(`docs/kwire.md`): patches against what the other side has, a binary
+encoding and one deflate stream, about 0.5% of the JSON during a turn.
 
 ## What it needs
 
@@ -404,7 +407,8 @@ crates/core/src/            everything that isn't Qt (kapelle-core)
   machine/                  projects on another computer over ssh: the link, its CBOR
                             wire, the service there (server/) and its tools (tools/)
   access/                   reaching this Kapelle from a phone or another Kapelle:
-                            Noise, pairing, the relay, host and client
+                            Noise, pairing, the relay, host and client, and
+                            kwire, the compact codec after the welcome
   mcp/                      the `kapelle` MCP server the agents call
   store.rs, config.rs       the database and the settings file
 crates/app/src/             the window and the command line (kapelle)
