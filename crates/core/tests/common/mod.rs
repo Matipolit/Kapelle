@@ -513,6 +513,11 @@ impl Harness {
         seen.unwrap_or_else(|| self.wait(wanted))
     }
 
+    /// Whether an event `wanted` accepts was looked at already.
+    pub fn has_seen(&self, wanted: impl Fn(&Event) -> bool) -> bool {
+        self.seen.borrow().iter().any(wanted)
+    }
+
     /// Takes what has arrived for the next `time`, matching nothing.
     pub fn settle(&self, time: Duration) {
         let deadline = Instant::now() + time;

@@ -144,6 +144,13 @@ impl Hub {
         self.windows.remove(&client);
     }
 
+    /// Lets every window go: their events end with what was sent them.
+    pub(crate) fn remove_windows(&mut self) {
+        for window in std::mem::take(&mut self.windows) {
+            self.clients.remove(&window);
+        }
+    }
+
     pub(crate) fn is_window(&self, client: ClientId) -> bool {
         self.windows.contains(&client)
     }

@@ -325,6 +325,12 @@ pub(crate) struct Service {
     dialer: Dialer,
     machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
     window_socket: Option<PathBuf>,
+    /// A window asked the service to stop: with `restart`, at once (`stop_now`) or once no turn
+    /// runs (`stop_when_idle`).
+    stop_now: Option<bool>,
+    stop_when_idle: Option<bool>,
+    /// The task taking windows, and what ends once every window's task has.
+    window_listener: Option<(tokio::task::JoinHandle<()>, tokio::sync::mpsc::Receiver<()>)>,
     /// The links to other machines, and what is known of them.
     machines: machines::Machines,
     /// The token each session's bridge shows, and the session's thread.
@@ -430,6 +436,9 @@ impl Service {
             dialer: config.dialer,
             machine_starter: config.machine_starter,
             window_socket: config.window_socket,
+            stop_now: None,
+            stop_when_idle: None,
+            window_listener: None,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
             machine_jobs: Default::default(),
@@ -492,8 +501,14 @@ impl Service {
                 self.forget_settled_secret_files();
                 self.emit_sidebar();
             }
+            if let Some(restart) = self.stop_due() {
+                log::info!("{} as a window asked", if restart { "restarting" } else { "stopping" });
+                self.emit(Event::Stopping { restart });
+                break;
+            }
         }
         self.shutdown(&mut internal).await;
+        self.close_windows().await;
     }
 
     /// The earliest moment something is due.

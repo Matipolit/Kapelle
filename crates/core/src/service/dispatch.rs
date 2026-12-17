@@ -68,6 +68,9 @@ impl Service {
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
             Command::CheckComputers => self.check_computers(),
+            // Only a window onto this service may stop it (`command_from`); the window of a
+            // service of its own stops it by quitting.
+            Command::StopService { .. } => {}
             // The loop itself handles it.
             Command::Shutdown => {}
         }
@@ -99,6 +102,7 @@ impl Service {
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
             Command::CloseThread => self.close_thread_for(client),
+            Command::StopService { restart, when_idle } if self.sink.is_window(client) => self.stop_service(restart, when_idle),
             // A client can't quit the host.
             Command::Shutdown => {}
             command => self.command(command),
@@ -234,7 +238,18 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveRemoteHost { .. }
         | Command::CheckComputers
         | Command::SetAllows { .. }
+        | Command::StopService { .. }
         | Command::Shutdown => Needs::Here,
         _ => Needs::Steer,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_the_service_is_done_here_only() {
+        assert_eq!(needs(&Command::StopService { restart: false, when_idle: false }), Needs::Here);
     }
 }

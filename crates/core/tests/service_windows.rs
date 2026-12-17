@@ -125,3 +125,71 @@ fn a_window_hands_over_its_session_and_nothing_else() {
     assert!(handed.iter().any(|seen| seen["XDG_KAPELLE_TEST"] == "handed"), "{handed:?}");
     assert!(handed.iter().all(|seen| seen.get("KAPELLE_NOT_HANDED").is_none()), "{handed:?}");
 }
+
+#[test]
+fn a_window_stops_the_service() {
+    let h = Harness::new("default");
+    runtime().block_on(async {
+        let mut window = open_window(&h, hello(VERSION, &[])).await;
+        window.wait(|e| matches!(e, Event::Sidebar { .. })).await;
+        window.send(Message::Stop { restart: false, when_idle: false }).await;
+        window.wait(|e| matches!(e, Event::Stopping { restart: false })).await;
+        // Its connection ends with the service, which takes no window after.
+        let end = async {
+            while let Some(_) = local::read(&mut window.r).await.unwrap() {}
+        };
+        tokio::time::timeout(WAIT, end).await.expect("the connection ends");
+    });
+    h.seen_or_wait(|e| matches!(e, Event::Stopping { restart: false }));
+    assert!(std::os::unix::net::UnixStream::connect(h.paths().window_socket()).is_err());
+}
+
+#[test]
+fn restarting_when_idle_waits_for_the_turn() {
+    let h = Harness::new("slow_turn");
+    let thread = kapelle_core::model::Id::new();
+    runtime().block_on(async {
+        let mut window = open_window(&h, hello(VERSION, &[])).await;
+        window.command(send(thread, h.project(), "take your time")).await;
+        window.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|t| t.thread.id == thread && t.state == ThreadState::Working))).await;
+        window.send(Message::Stop { restart: true, when_idle: true }).await;
+    });
+    h.wait_thread(thread, |view| view.state == ThreadState::Active);
+    assert!(!h.has_seen(|e| matches!(e, Event::Stopping { .. })), "stopped while the turn worked");
+    h.wait(|e| matches!(e, Event::Stopping { restart: true }));
+}
+
+#[test]
+fn a_window_of_another_version_gets_only_the_welcome() {
+    let h = Harness::new("default");
+    runtime().block_on(async {
+        let mut window = open_window(&h, hello("0.0.1", &[])).await;
+        assert_eq!(window.welcome.kapelle, VERSION);
+        assert_eq!(window.welcome.working, 0);
+        assert_eq!(window.next_within(Duration::from_millis(300)).await, None, "told more than the welcome");
+        // What it can't be trusted to send right is ignored; stopping isn't.
+        window.command(Command::SetTextSize { size: Some(19) }).await;
+        h.settle(Duration::from_millis(300));
+        assert!(!h.has_seen(|e| matches!(e, Event::Settings { settings } if settings.text_size == Some(19))));
+        window.send(Message::Stop { restart: true, when_idle: false }).await;
+    });
+    h.wait(|e| matches!(e, Event::Stopping { restart: true }));
+}
+
+#[test]
+fn a_second_start_raises_the_open_window() {
+    let h = Harness::new("default");
+    runtime().block_on(async {
+        let raise = || Hello { raise: Some(local::Raise { activation_token: Some("tok".into()) }), ..hello(VERSION, &[]) };
+        // With no window open, a start that would raise one is the window.
+        let mut first = open_window(&h, raise()).await;
+        assert!(!first.welcome.raised);
+        assert_eq!(first.welcome.windows, 0);
+        first.wait(|e| matches!(e, Event::Sidebar { .. })).await;
+        let mut second = open_window(&h, raise()).await;
+        assert!(second.welcome.raised);
+        assert_eq!(second.welcome.windows, 1);
+        first.wait(|e| matches!(e, Event::Raise { activation_token: Some(token) } if token == "tok")).await;
+        assert_eq!(second.next_within(WAIT).await, Some(None), "the raising start's connection ends");
+    });
+}

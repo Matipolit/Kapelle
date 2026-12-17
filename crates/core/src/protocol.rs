@@ -211,6 +211,10 @@ pub enum Command {
     /// Asks each Kapelle this one opens what it lets this computer do now (and who it is),
     /// for Settings → Computers.
     CheckComputers,
+    /// From a window onto a service without one (`crate::local`): stop it, at once or once no
+    /// thread works, and with `restart` start it again as the program now on disk. Sent on the
+    /// window socket as `local::Message::Stop`, which a service of any version takes.
+    StopService { restart: bool, when_idle: bool },
     Shutdown,
 }
 
@@ -396,6 +400,23 @@ pub enum Event {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// The service is stopping, as a window onto it asked; `restart`: it starts again at once.
+    Stopping { restart: bool },
+    /// Kapelle was started again on this computer while this window was open: show it.
+    Raise {
+        #[serde(default)]
+        activation_token: Option<String>,
+    },
+    /// Only to a window onto the service on this computer (`local::client`), from its own side:
+    /// whether it is connected to it, and why not.
+    Service {
+        connected: bool,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// From `local::client`: the service on this computer is Kapelle `kapelle`, not this window's
+    /// version, with `working` threads that restarting it would stop. Nothing else of it comes.
+    ServiceOutdated { kapelle: String, working: u32 },
 }
 
 /// Remote access, as the settings show it.
@@ -766,12 +787,13 @@ mod tests {
             Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
             Command::RemoveRemoteHost { name: "Desk".into() },
             Command::CheckComputers,
+            Command::StopService { restart: true, when_idle: false },
             Command::Shutdown,
         ];
-        // One of each of the 56 variants (six of them twice).
+        // One of each of the 57 variants (six of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 56);
+        assert_eq!(names.len(), 57);
         commands.iter().for_each(round_trip);
     }
 
@@ -1024,11 +1046,15 @@ mod tests {
             },
             Event::RemoteAccess { view: RemoteAccessView::default() },
             Event::RemoteHost { name: "Desk".into(), connected: false, reason: Some("no route".into()) },
+            Event::Stopping { restart: true },
+            Event::Raise { activation_token: Some("tok".into()) },
+            Event::Service { connected: false, reason: Some("gone".into()) },
+            Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 28 variants.
+        // One of each of the 32 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 32);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

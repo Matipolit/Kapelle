@@ -42,7 +42,8 @@ impl Service {
                 let tell: Tell = Arc::new(move |message| {
                     let _ = internal.send(Internal::Window(message));
                 });
-                tokio::spawn(take_windows(listener, tell));
+                let (alive, done) = tokio::sync::mpsc::channel(1);
+                self.window_listener = Some((tokio::spawn(take_windows(listener, tell, alive)), done));
             }
             Err(err) => log::error!("couldn't listen for windows at {}: {err}", path.display()),
         }
@@ -56,6 +57,14 @@ impl Service {
                 if !same {
                     log::info!("a window of Kapelle {} asked to open onto this one, {}", hello.kapelle, welcome.kapelle);
                     let _ = reply.send((welcome, None));
+                    return;
+                }
+                // A start of Kapelle while a window is open shows that one.
+                if let Some(raise) = hello.raise
+                    && welcome.windows > 0
+                {
+                    self.sink.emit_to(crate::access::host::WINDOW, Event::Raise { activation_token: raise.activation_token });
+                    let _ = reply.send((Welcome { raised: true, ..welcome }, None));
                     return;
                 }
                 self.take_session(&hello.env);
@@ -73,9 +82,19 @@ impl Service {
                     self.command_from(client, command);
                 }
             }
-            WindowMessage::Stop { .. } => {}
+            WindowMessage::Stop { restart, when_idle } => self.stop_service(restart, when_idle),
             WindowMessage::Gone { client } => self.window_gone(client),
         }
+    }
+
+    /// As the service ends: no more windows are taken, and those open are told what is left for
+    /// them before their connections close.
+    pub(super) async fn close_windows(&mut self) {
+        let Some((listener, mut done)) = self.window_listener.take() else { return };
+        listener.abort();
+        let _ = listener.await;
+        self.sink.remove_windows();
+        let _ = tokio::time::timeout(Duration::from_secs(2), done.recv()).await;
     }
 
     fn window_gone(&mut self, client: ClientId) {
@@ -85,6 +104,24 @@ impl Service {
         log::info!("window {client} closed");
         self.sink.remove_window(client);
         self.close_thread_for(client);
+    }
+
+    /// Stops the service, as a window asked: at once, or once no turn runs.
+    pub(super) fn stop_service(&mut self, restart: bool, when_idle: bool) {
+        if when_idle {
+            self.stop_when_idle = Some(restart);
+        } else {
+            self.stop_now = Some(restart);
+        }
+    }
+
+    /// Whether the service is to stop now, and if so whether to restart.
+    pub(super) fn stop_due(&mut self) -> Option<bool> {
+        if let Some(restart) = self.stop_now.take() {
+            return Some(restart);
+        }
+        let idle = !self.live.values().any(|live| live.turn_running);
+        self.stop_when_idle.filter(|_| idle)
     }
 
     /// The threads whose turn is running, tasks aside: what stopping would stop.
@@ -127,11 +164,16 @@ fn bind(path: &Path) -> std::io::Result<UnixListener> {
     UnixListener::from_std(listener)
 }
 
-async fn take_windows(listener: UnixListener, tell: Tell) {
+/// `alive` goes with each window's task, so that the service can wait for the last to end.
+async fn take_windows(listener: UnixListener, tell: Tell, alive: tokio::sync::mpsc::Sender<()>) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(window(stream, tell.clone()));
+                let (tell, alive) = (tell.clone(), alive.clone());
+                tokio::spawn(async move {
+                    window(stream, tell).await;
+                    drop(alive);
+                });
             }
             Err(err) => {
                 log::warn!("couldn't take a window's connection: {err}");
@@ -152,7 +194,8 @@ async fn window(stream: UnixStream, tell: Tell) {
     let (reply, answer) = oneshot::channel();
     tell(WindowMessage::Hello { hello, reply });
     let Ok((welcome, admitted)) = answer.await else { return };
-    if local::write(&mut w, &Message::Welcome(welcome)).await.is_err() {
+    let raised = welcome.raised;
+    if local::write(&mut w, &Message::Welcome(welcome)).await.is_err() || raised {
         if let Some((client, _)) = admitted {
             tell(WindowMessage::Gone { client });
         }

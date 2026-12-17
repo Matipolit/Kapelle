@@ -795,6 +795,8 @@ impl Ui {
                 session.remote_access = serde_json::to_value(view).unwrap_or_default();
                 session.remote_access_changed();
             }
+            // The window onto a service of this computer's: Task 6 shows them.
+            Event::Stopping { .. } | Event::Raise { .. } | Event::Service { .. } | Event::ServiceOutdated { .. } => {}
             Event::RemoteHost { name, connected, reason } => {
                 let mut session = self.session.borrow_mut();
                 session.remote_state = if connected {
