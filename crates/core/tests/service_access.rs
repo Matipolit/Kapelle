@@ -531,7 +531,7 @@ fn a_steer_only_key_reads_only_inside_its_projects() {
     std::fs::write(outside.path().join("secret.txt"), "outside").unwrap();
     std::os::unix::fs::symlink(outside.path().join("secret.txt"), inside.join("link.txt")).unwrap();
     let mut c = connected(&h, port, me);
-    let mut read = |c: &mut Client, target: &str| {
+    let read = |c: &mut Client, target: &str| {
         let request = Id::new();
         c.send(Command::ReadFile { request, project: h.project(), thread: None, target: target.into() });
         match c.wait(|e| matches!(e, Event::FileOpened { request: r, .. } if *r == request)) {
