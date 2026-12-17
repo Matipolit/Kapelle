@@ -20,7 +20,7 @@ const RETRY_EVERY: Duration = Duration::from_millis(50);
 const START_WAIT: Duration = Duration::from_secs(5);
 
 /// Something that starts the service on this machine.
-pub trait Starter {
+pub trait Starter: Send + Sync {
     /// Asks for the service to start; it needn't be listening when this returns.
     fn start(&self) -> io::Result<()>;
 }
@@ -68,7 +68,7 @@ impl Starter for SystemdStarter {
 }
 
 /// Starts the service by running a function, for tests.
-pub struct DirectStarter(pub Box<dyn Fn() -> io::Result<()>>);
+pub struct DirectStarter(pub Box<dyn Fn() -> io::Result<()> + Send + Sync>);
 
 impl Starter for DirectStarter {
     fn start(&self) -> io::Result<()> {
@@ -78,14 +78,23 @@ impl Starter for DirectStarter {
 
 /// Connects to the service, starting it if the first try fails.
 async fn connect(paths: &Paths, starter: &dyn Starter) -> io::Result<UnixStream> {
-    let socket = paths.remote_socket();
-    if let Ok(stream) = UnixStream::connect(&socket).await {
+    connect_to(&paths.remote_socket(), Some(starter)).await
+}
+
+/// Connects to the service listening at `socket`, starting it with `starter` if the first try
+/// fails; with none, the first try is all.
+pub async fn connect_to(socket: &std::path::Path, starter: Option<&dyn Starter>) -> io::Result<UnixStream> {
+    let first = UnixStream::connect(socket).await;
+    let Some(starter) = starter else {
+        return first.map_err(|err| io::Error::new(err.kind(), format!("The Kapelle service isn't running: {err}")));
+    };
+    if let Ok(stream) = first {
         return Ok(stream);
     }
     starter.start()?;
     let started = Instant::now();
     loop {
-        match UnixStream::connect(&socket).await {
+        match UnixStream::connect(socket).await {
             Ok(stream) => return Ok(stream),
             Err(err) if started.elapsed() >= START_WAIT => {
                 return Err(io::Error::new(err.kind(), format!("The Kapelle service didn't start listening within {} seconds: {err}", START_WAIT.as_secs())));

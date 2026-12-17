@@ -12,9 +12,9 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use super::{EventSink, Internal, Service};
-use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW};
+use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW, WorkPlace};
 use crate::access::pairing::{self, PairingLink, host_name, qr_png};
-use crate::access::{Hello, Identity, Key, PROTOCOL, Welcome};
+use crate::access::{Hello, Identity, Key, PROTOCOL, Purpose, Welcome};
 use crate::config::{Allows, Device, RemoteHost};
 use crate::model::Id;
 use crate::protocol::{Command, DeviceView, Event, PairedView, PairingView, RemoteAccessView, RemoteHostView};
@@ -167,9 +167,16 @@ pub(super) struct Access {
     paired_with_host: Option<String>,
     /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
     said: HashMap<Key, String>,
+    /// The `work` connections, each with what closes it when dropped.
+    work: HashMap<ClientId, UnboundedSender<Event>>,
 }
 
 impl Service {
+    /// This Kapelle's key pair, for dialing a paired computer.
+    pub(super) fn paired_identity(&mut self) -> Result<Identity, String> {
+        self.identity()
+    }
+
     fn identity(&mut self) -> Result<Identity, String> {
         if let Some(identity) = &self.access.identity {
             return Ok(identity.clone());
@@ -233,6 +240,7 @@ impl Service {
         match message {
             ToService::Hello { key, hello, reply } => {
                 let asking = hello.asking;
+                let working = hello.purpose != Purpose::Steer;
                 let admitted = self.admit(key, hello);
                 let client = admitted.as_ref().ok().map(|admitted| admitted.client);
                 if reply.send(admitted).is_err()
@@ -244,7 +252,9 @@ impl Service {
                 match client {
                     // Only asking, or paired by a link that lets it see nothing: welcomed, so that
                     // it knows who this is and what it may do, and let go.
-                    Some(client) if asking || !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
+                    Some(client) if asking => self.client_gone(client),
+                    Some(_) if working => self.emit_remote_access(),
+                    Some(client) if !self.may(client).is_some_and(|may| may.steer) => self.client_gone(client),
                     Some(client) => self.greet(client),
                     None => {}
                 }
@@ -286,6 +296,7 @@ impl Service {
             }
         }
         self.save_config();
+        self.redial_paired(key);
     }
 
     /// `wanted`, or `wanted (2)` and on, so that no device or host of another key has it: a
@@ -308,7 +319,10 @@ impl Service {
         if !self.config.remote_access.enabled {
             return Err("That computer doesn't let paired devices and computers in.".into());
         }
+        // One that only asks is told what it may do, whatever that is.
         if let Some(device) = self.config.remote_access.devices.iter().find(|device| device.key == key)
+            && hello.purpose == Purpose::Steer
+            && !hello.asking
             && !device.may.steer
         {
             return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
@@ -335,13 +349,34 @@ impl Service {
             self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may, computer: hello.reach.is_some() });
             self.save_config();
         }
+        // Checked once the key is paired, also when it paired in this hello: a link's switches
+        // say what its device may do from the first connection on.
+        let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may).unwrap_or_default();
+        if hello.purpose != Purpose::Steer && !hello.asking && !may.files {
+            return Err(format!("{} doesn't let this computer use its files and commands; turn that on in Settings → Computers there.", host_name()));
+        }
         if let Some(reach) = &hello.reach {
             self.keep_reach(key, &hello.name, reach);
         }
         self.access.next_client += 1;
         let client = self.access.next_client;
         let (events, receiver) = unbounded_channel();
-        self.sink.clients.insert(client, events);
+        let work = match hello.purpose {
+            // One that only asks is welcomed and let go, for whatever it is.
+            _ if hello.asking => {
+                self.sink.clients.insert(client, events);
+                None
+            }
+            Purpose::Steer => {
+                self.sink.clients.insert(client, events);
+                None
+            }
+            // Nothing is sent to it; dropping `events` ends it.
+            Purpose::Work | Purpose::Stream => {
+                self.access.work.insert(client, events);
+                Some(WorkPlace { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() })
+            }
+        };
         self.access.clients.insert(client, key);
         log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
         let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
@@ -354,7 +389,7 @@ impl Service {
             id: Some(self.store.machine()),
             allows: may,
         };
-        Ok(Admitted { client, events: receiver, welcome })
+        Ok(Admitted { client, events: receiver, welcome, work })
     }
 
     /// What a client just let in is told first: what the window is told at the start.
@@ -374,6 +409,7 @@ impl Service {
             return;
         }
         self.sink.clients.remove(&client);
+        self.access.work.remove(&client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }
@@ -430,8 +466,16 @@ impl Service {
             }
         }
         self.save_config();
-        if !may.steer {
-            self.let_clients_go(|connected| *connected == key);
+        // What needs a switch turned off ends now: steering, or work.
+        let gone: Vec<ClientId> = self
+            .access
+            .clients
+            .iter()
+            .filter(|(client, connected)| **connected == key && if self.access.work.contains_key(client) { !may.files } else { !may.steer })
+            .map(|(client, _)| *client)
+            .collect();
+        for client in gone {
+            self.client_gone(client);
         }
         self.emit_remote_access();
     }
@@ -475,8 +519,11 @@ impl Service {
         match result {
             Ok(host) => {
                 self.access.paired_with_host = Some(format!("Paired with {}.", host.name));
+                let key = host.key;
                 self.config.keep_paired_host(host, self.clock.now() / 1000);
                 self.save_config();
+                self.hold_folders_of(key);
+                self.redial_paired(key);
             }
             Err(err) => self.access.paired_with_host = Some(err),
         }
@@ -519,6 +566,7 @@ impl Service {
                     (host.id, host.allows) = (id, allows);
                     self.save_config();
                 }
+                self.hold_folders_of(key);
             }
             Err(said) => {
                 self.access.said.insert(key, said);
@@ -527,8 +575,47 @@ impl Service {
         self.emit_remote_access();
     }
 
+    /// The links to the machines that are the paired computer with `key` dial it as it is
+    /// known now: where it is, whether it is still paired, whether it is that machine.
+    fn redial_paired(&mut self, key: Key) {
+        let machines: Vec<crate::config::MachineConfig> = self.config.machines.iter().filter(|machine| machine.paired == Some(key)).cloned().collect();
+        for machine in machines {
+            let Some(link) = self.link_if_any(&machine.name) else { continue };
+            match self.dial_for(&machine) {
+                Ok(dial) => link.reconfigure(machine.name.clone(), Some(dial), false),
+                Err(message) => log::warn!("{}: {message}", machine.name),
+            }
+        }
+    }
+
+    /// A paired computer that lets this one use its files can hold projects' folders: it is a
+    /// machine, reached the paired way. The ssh machine that is the same computer (by id) is
+    /// that machine; otherwise one is made. Kept when the switch goes off there: its projects
+    /// stay, and dialing it says why it can't be used.
+    fn hold_folders_of(&mut self, key: Key) {
+        let Some(host) = self.config.remote_hosts.iter().find(|host| host.key == key).cloned() else { return };
+        if !host.allows.is_some_and(|allows| allows.files) || self.config.machines.iter().any(|machine| machine.paired == Some(key)) {
+            return;
+        }
+        match host.id.and_then(|id| self.config.machines.iter_mut().find(|machine| machine.id == Some(id))) {
+            Some(twin) => twin.paired = Some(key),
+            None => {
+                let taken = |name: &str| self.config.machines.iter().any(|machine| machine.name == name);
+                let name = (1..).map(|n| if n == 1 { host.name.clone() } else { format!("{} ({n})", host.name) }).find(|name| !taken(name)).expect("a free name");
+                self.config.machines.push(crate::config::MachineConfig { name, ssh: String::new(), profile: None, id: host.id, paired: Some(key) });
+            }
+        }
+        self.save_config();
+        self.emit_machines();
+        self.redial_paired(key);
+    }
+
     pub(super) fn remove_remote_host(&mut self, name: &str) {
+        let gone: Vec<Key> = self.config.remote_hosts.iter().filter(|host| host.name == name).map(|host| host.key).collect();
         self.config.remote_hosts.retain(|host| host.name != name);
+        for key in gone {
+            self.redial_paired(key);
+        }
         self.save_config();
         self.emit_remote_access();
     }
@@ -537,8 +624,9 @@ impl Service {
     fn paired_view(&self) -> Vec<PairedView> {
         let connected = |key: &Key| self.access.clients.values().filter(|known| *known == key).count() as u32;
         let machine = |host: Option<&RemoteHost>| {
-            let id = host?.id?;
-            self.config.machines.iter().find(|machine| machine.id == Some(id)).map(|machine| machine.name.clone())
+            let host = host?;
+            let paired = self.config.machines.iter().find(|machine| machine.paired == Some(host.key));
+            paired.or_else(|| self.config.machines.iter().find(|machine| host.id.is_some() && machine.id == host.id)).map(|machine| machine.name.clone())
         };
         let host_of = |key: &Key| self.config.remote_hosts.iter().find(|host| host.key == *key);
         let devices = self.config.remote_access.devices.iter().map(|device| {

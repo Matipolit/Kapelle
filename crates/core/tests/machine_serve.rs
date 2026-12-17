@@ -3,8 +3,6 @@
 
 use crate::machine_common::{self, local};
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use kapelle_core::model::Id;
@@ -73,13 +71,13 @@ async fn starts_the_service_when_absent() {
         let dir = pc_dir();
         let config = config_in(dir.path());
         let paths = config.paths.clone();
-        let calls = Rc::new(Cell::new(0));
-        let config = Cell::new(Some(config));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let config = std::sync::Mutex::new(Some(config));
         let starter = DirectStarter(Box::new({
             let calls = calls.clone();
             move || {
-                calls.set(calls.get() + 1);
-                let config = config.take().expect("started once");
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let config = config.lock().unwrap().take().expect("started once");
                 tokio::task::spawn_local(async move {
                     let _ = serve(config).await;
                 });
@@ -95,7 +93,7 @@ async fn starts_the_service_when_absent() {
         let far = hello_and_ping(far).await;
         drop(far);
         timeout(Duration::from_secs(5), relaying).await.expect("the relay ends").unwrap().unwrap();
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     })
     .await;
 }

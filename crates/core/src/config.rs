@@ -130,6 +130,10 @@ pub struct MachineConfig {
     pub profile: Option<String>,
     /// The service's id, once seen; `None` until the first connection.
     pub id: Option<Id>,
+    /// The paired computer with this key is the same: reached the paired way first, and over
+    /// ssh (when `ssh` isn't empty) when that can't be had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<crate::access::Key>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -443,7 +447,7 @@ mod tests {
             show_claude_usage: false,
             show_codex_usage: true,
             show_antigravity_usage: false,
-            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None }],
+            machines: vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: Some("dev".into()), id: None, paired: None }],
             ssh_command: "/usr/bin/ssh".into(),
             profiles: vec![Profile { id: Id::new(), name: "Work".into(), activity: Some("31a990ed".into()) }],
             remote_access: RemoteAccessConfig {
@@ -557,7 +561,7 @@ mod tests {
         // None yet: the whole config, as it is in memory.
         let fresh = dir.path().join("fresh/config.json");
         let mut config = Config::default();
-        config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id) });
+        config.machines.push(MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: Some(id), paired: None });
         config.save_machine_id(&fresh, "PC", id).unwrap();
         assert_eq!(Config::load(&fresh), config);
     }
@@ -618,8 +622,8 @@ mod tests {
 
         std::fs::write(&path, r#"{"machines":[{"name":"PC","ssh":"rtx"}]}"#).unwrap();
         let mut c = Config::load(&path);
-        assert_eq!(c.machines, vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None }]);
-        c.machines.push(MachineConfig { name: "Lab".into(), ssh: "lab".into(), profile: Some("work".into()), id: Some(Id::new()) });
+        assert_eq!(c.machines, vec![MachineConfig { name: "PC".into(), ssh: "rtx".into(), profile: None, id: None, paired: None }]);
+        c.machines.push(MachineConfig { name: "Lab".into(), ssh: "lab".into(), profile: Some("work".into()), id: Some(Id::new()), paired: None });
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path), c);
     }

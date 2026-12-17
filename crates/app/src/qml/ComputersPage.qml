@@ -283,9 +283,13 @@ FormCard.FormCardPage {
                 }
 
                 FormCard.FormTextDelegate {
-                    visible: row.modelData.machine !== null && row.modelData.machine !== undefined
-                    text: "Also reached over ssh"
-                    description: "As " + (row.modelData.machine ?? "") + ", below: its projects with files there use ssh."
+                    readonly property var held: (page.session.machines ?? []).find(machine => machine.name === row.modelData.machine) ?? null
+
+                    visible: held !== null
+                    text: held !== null && held.ssh !== "" ? "Also reached over ssh" : "Holds folders of projects here"
+                    description: held === null ? ""
+                        : held.ssh !== "" ? "As " + held.name + ", below: its projects with files there use the paired way when it lets this computer, ssh otherwise."
+                        : "As " + held.name + ", below: their files and commands are there, their agents here."
                 }
             }
 

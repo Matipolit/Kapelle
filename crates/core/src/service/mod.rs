@@ -125,6 +125,9 @@ pub struct ServiceConfig {
     pub secrets: Option<PathBuf>,
     /// What runs waypipe for "Show me": `waypipe`, looked for on `PATH`, or a path.
     pub waypipe: String,
+    /// Starts this computer's machine service for a paired computer's `work` connection when it
+    /// isn't running; `None`: it must be running.
+    pub machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
 }
 
 /// Where events go. Called on the service's thread.
@@ -314,6 +317,7 @@ pub(crate) struct Service {
     /// The import from T3 Code under way.
     importing: Option<import::Importing>,
     dialer: Dialer,
+    machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
     /// The links to other machines, and what is known of them.
     machines: machines::Machines,
     /// The token each session's bridge shows, and the session's thread.
@@ -417,6 +421,7 @@ impl Service {
             t3_home: config.t3_home,
             importing: None,
             dialer: config.dialer,
+            machine_starter: config.machine_starter,
             machines: machines::Machines::new(started_at),
             mcp_tokens: HashMap::new(),
             machine_jobs: Default::default(),

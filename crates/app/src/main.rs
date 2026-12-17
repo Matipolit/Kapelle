@@ -387,6 +387,7 @@ fn main() {
         usage,
         secrets,
         waypipe: "waypipe".into(),
+        machine_starter: windowless::machine_starter(&args.data).map(Arc::from).map_err(|err| log::warn!("paired computers can't start this computer's service: {err}")).ok(),
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.
@@ -550,7 +551,7 @@ fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
     let machine = kapelle_core::model::Id::new();
     let config = Config {
         ssh_command: ssh_command.into(),
-        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine) }],
+        machines: vec![MachineConfig { name: "PC".into(), ssh: "pc".into(), profile: None, id: Some(machine), paired: None }],
         ..Config::default()
     };
     let seeded = config

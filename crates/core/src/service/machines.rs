@@ -175,6 +175,20 @@ impl Service {
         project.is_remote(self.store.machine()) && !self.config.machines.iter().any(|known| known.id == Some(project.machine))
     }
 
+    /// How `machine` is reached: the paired way (then ssh, if it has a destination) when it is a
+    /// paired computer, else as the dialer says.
+    pub(super) fn dial_for(&mut self, machine: &MachineConfig) -> Result<Arc<dyn Dial>, String> {
+        let Some(key) = machine.paired else { return (self.dialer)(machine, &self.config.ssh_command) };
+        let ssh = (!machine.ssh.trim().is_empty()).then(|| (self.dialer)(machine, &self.config.ssh_command)).transpose()?;
+        let host = self.config.remote_hosts.iter().find(|host| host.key == key).cloned();
+        let Some(host) = host else {
+            return ssh.ok_or_else(|| format!("{} isn't paired with this computer any more; pair it again in Settings → Computers.", machine.name));
+        };
+        let me = self.paired_identity()?;
+        let reach = self.config.remote_access.reach();
+        Ok(Arc::new(crate::access::client::PairedDial { host, me, name: crate::access::pairing::host_name(), reach, ssh }))
+    }
+
     /// The link to the machine named `name`, if there is one: none is started.
     pub(super) fn link_if_any(&self, name: &str) -> Option<LinkHandle> {
         self.machines.link(name).cloned()
@@ -186,8 +200,9 @@ impl Service {
         if let Some(link) = self.machines.link(name) {
             return Ok(link.clone());
         }
-        let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?;
-        let dial = (self.dialer)(machine, &self.config.ssh_command)?;
+        let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?.clone();
+        let dial = self.dial_for(&machine)?;
+        let machine = &machine;
         let mut config = LinkConfig::new(name, self.store.machine(), machine.id);
         config.clock = self.clock.clone();
         let (events, mut receiver) = unbounded_channel();
@@ -653,6 +668,8 @@ impl Service {
         // Reached another way with nothing on it, it is what that way finds.
         let forget = moved && !used && current.id.is_some();
         machine.id = if forget { None } else { current.id };
+        // The paired way stays: the same computer, whatever its ssh destination is called.
+        machine.paired = current.paired;
         let before = std::mem::replace(&mut self.config.machines[at], machine.clone());
         self.save_config();
         let renamed = machine.name != before.name;
@@ -666,7 +683,7 @@ impl Service {
             (state.connected, state.since, state.reason, state.refused, state.answered) = (false, now, None, false, None);
         }
         if let Some(link) = self.machines.link(&machine.name).cloned() {
-            let dial = match moved.then(|| (self.dialer)(&machine, &self.config.ssh_command)) {
+            let dial = match moved.then(|| self.dial_for(&machine)) {
                 Some(Ok(dial)) => Some(dial),
                 Some(Err(message)) => {
                     self.emit(Event::Problem { message });
@@ -815,7 +832,7 @@ impl Service {
         }
         let data = data.map(|data| data.trim().to_owned()).filter(|data| !data.is_empty());
         SshDial::new(&self.config.ssh_command, ssh, data.as_deref().unwrap_or("default"))?;
-        Ok(MachineConfig { name: name.to_owned(), ssh: ssh.to_owned(), profile: data, id: None })
+        Ok(MachineConfig { name: name.to_owned(), ssh: ssh.to_owned(), profile: data, id: None, paired: None })
     }
 
     /// Asks the machine named `name` what it is, through its own link: a second connection would

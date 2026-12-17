@@ -151,7 +151,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default() })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -632,7 +632,7 @@ fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default() };
         sender.send(&Message::Hello(hello)).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         (welcome, receiver.recv().await)
@@ -705,8 +705,269 @@ fn what_a_computer_lets_this_one_do_is_asked_again() {
     assert_eq!(kept.allows, Some(Allows { steer: true, files: true, projects: true }));
     assert!(kept.id.is_some());
 
-    // And when it lets it see nothing, what it said is shown.
+    // And when it lets it do nothing, that is known too.
     pc.send(Command::SetAllows { key: laptop_key, may: Allows::default() });
     laptop.send(Command::CheckComputers);
-    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.said.as_deref().is_some_and(|said| said.contains("see its threads"))));
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key && p.allows == Some(Allows::default()) && p.said.is_none()));
+}
+
+/// Something that answers every byte with itself at `socket`, in place of the machine service.
+fn echo_at(socket: &std::path::Path) {
+    use std::io::{Read, Write};
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buffer) {
+                    if n == 0 || stream.write_all(&buffer[..n]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+}
+
+type Raw = (kapelle_core::access::noise::Receiver<tokio::io::ReadHalf<tokio::net::TcpStream>>, kapelle_core::access::noise::Sender<tokio::io::WriteHalf<tokio::net::TcpStream>>);
+
+/// A connection for `purpose` as `me` to the host on `port`: welcomed, or refused with why.
+async fn raw_hello(port: u16, me: &Identity, purpose: kapelle_core::access::Purpose) -> Result<Raw, String> {
+    use kapelle_core::access::{Hello, Incoming, Message, noise};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
+    let (r, w) = tokio::io::split(stream);
+    let (mut receiver, mut sender) = noise::split(transport, r, w);
+    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose };
+    sender.send(&Message::Hello(hello)).await.unwrap();
+    match receiver.recv().await.unwrap() {
+        Some(Incoming::Message(Message::Welcome(_))) => Ok((receiver, sender)),
+        Some(Incoming::Message(Message::Refused { reason })) => Err(reason),
+        other => panic!("neither a welcome nor a refusal: {other:?}"),
+    }
+}
+
+/// Sends `bytes` on a work connection and reads what comes back, at most a few seconds.
+async fn round_trip(raw: &mut Raw, bytes: &[u8]) -> Option<Vec<u8>> {
+    raw.1.send_bytes(bytes).await.ok()?;
+    tokio::time::timeout(Duration::from_secs(5), raw.0.recv_bytes()).await.ok()?.ok()?
+}
+
+#[test]
+fn a_work_connection_is_piped_to_the_machine_service() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: false });
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    runtime().block_on(async {
+        let mut raw = raw_hello(port, &me, Purpose::Work).await.expect("welcomed for work");
+        assert_eq!(round_trip(&mut raw, b"hello there").await.as_deref(), Some(&b"hello there"[..]));
+        // Events of the host's aren't for it: what comes next is what it sent, nothing else.
+        h.send(Command::RenameProject { project: h.project(), title: "renamed".into() });
+        h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects[0].title == "renamed"));
+        assert_eq!(round_trip(&mut raw, b"x").await.as_deref(), Some(&b"x"[..]));
+    });
+    view(&h, |view| view.paired.iter().any(|p| p.connected == 1));
+}
+
+#[test]
+fn work_needs_files() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows::PHONE);
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Work)).err().expect("refused");
+    assert!(refused.contains("use its files and commands"), "{refused}");
+}
+
+#[test]
+fn turning_files_off_ends_work_connections() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let key = me.key().to_string();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    runtime().block_on(async {
+        let mut work = raw_hello(port, &me, Purpose::Work).await.unwrap();
+        assert!(round_trip(&mut work, b"one").await.is_some());
+        h.send(Command::SetAllows { key, may: Allows { steer: true, files: false, projects: false } });
+        let ended = tokio::time::timeout(Duration::from_secs(5), work.0.recv_bytes()).await.expect("it ends");
+        assert!(matches!(ended, Ok(None) | Err(_)), "{ended:?}");
+    });
+}
+
+#[test]
+fn work_with_no_service_to_reach_is_refused_with_why() {
+    use kapelle_core::access::Purpose;
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: false });
+    host_key(&h);
+    // Nothing listens where the machine service would, and nothing may start one.
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Work)).err().expect("refused");
+    assert!(refused.contains("isn't running"), "{refused}");
+    view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
+}
+
+/// This computer's machine service for `h`'s data, as `id`, on a thread of its own until the
+/// sender is dropped.
+fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
+    let mut config = kapelle_core::machine::server::ServerConfig::new(h.paths(), id);
+    crate::machine_common::stand_in_screens(&mut config, screens);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async move {
+            let service = tokio::task::spawn_local(kapelle_core::machine::server::serve(config));
+            let _ = stopped.await;
+            service.abort();
+        });
+    });
+    stop
+}
+
+#[test]
+fn a_project_folder_on_a_paired_computer() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    let pc_id = kapelle_core::store::Store::open(&pc.paths().database()).unwrap().machine();
+    let screens = tempfile::tempdir().unwrap();
+    let _service = machine_service_of(&pc, pc_id, screens.path());
+    let folder = pc.project_dir().join("sub");
+    std::fs::create_dir(&folder).unwrap();
+    pc.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    // It lets this computer use its files: it is a computer that holds folders here.
+    let machines = laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.id == Some(pc_id))));
+    let Event::Machines { machines } = machines else { unreachable!() };
+    let name = machines.iter().find(|m| m.id == Some(pc_id)).unwrap().name.clone();
+    let config = Config::load(&laptop.config_file());
+    let machine = config.machines.iter().find(|m| m.name == name).unwrap();
+    assert_eq!((machine.ssh.as_str(), machine.paired), ("", Some(host_key(&pc))));
+
+    let request = Id::new();
+    laptop.send(Command::ListFolders { request, machine: name.clone(), path: pc.project_dir().display().to_string() });
+    let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
+    assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
+    laptop.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some(name) });
+    laptop.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder && p.machine == pc_id)));
+}
+
+#[test]
+fn a_paired_computer_out_of_reach_is_reached_over_ssh() {
+    let pc = crate::machine_common::Pc::start(Id::new());
+    let folder = pc.folder("code");
+    std::fs::create_dir(folder.join("sub")).unwrap();
+    // Paired, at an address where nothing listens; reached over ssh as `pc` too.
+    let key = Identity::generate().key();
+    let config = json!({
+        "machines": [{ "name": "PC", "ssh": "pc", "paired": key.to_string() }],
+        "remoteHosts": [{ "name": "PC", "key": key.to_string(), "direct": [format!("127.0.0.1:{}", free_port())] }],
+    });
+    let laptop = Harness::with_config("turn", config, pc.dialer());
+    let request = Id::new();
+    laptop.send(Command::ListFolders { request, machine: "PC".into(), path: folder.display().to_string() });
+    let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
+    assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
+}
+
+#[test]
+fn a_phone_link_doesnt_open_files_to_a_work_hello() {
+    use kapelle_core::access::{Hello, Incoming, Message, Purpose, noise};
+    let port = free_port();
+    let h = host(port, &[]);
+    echo_at(&h.paths().remote_socket());
+    h.send(Command::PairDevice { may: None });
+    let shown = view(&h, |view| view.pairing.is_some()).pairing.unwrap();
+    let secret = PairingLink::parse(&shown.link).unwrap().secret;
+    let me = Identity::generate();
+    let answer = runtime().block_on(async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
+        let (r, w) = tokio::io::split(stream);
+        let (mut receiver, mut sender) = noise::split(transport, r, w);
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work };
+        sender.send(&Message::Hello(hello)).await.unwrap();
+        receiver.recv().await.unwrap()
+    });
+    assert!(matches!(&answer, Some(Incoming::Message(Message::Refused { reason })) if reason.contains("use its files")), "{answer:?}");
+}
+
+#[test]
+fn a_computer_that_lets_only_files_is_learned_by_a_check() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    pc.send(Command::PairDevice { may: None });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = host(free_port(), &[]);
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let pc_key = host_key(&pc);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string() && p.allows.is_some()));
+    let laptop_key = view(&pc, |view| !view.paired.is_empty()).paired[0].key.clone();
+    // Folders there, agents here: files without steering.
+    pc.send(Command::SetAllows { key: laptop_key, may: Allows { steer: false, files: true, projects: false } });
+    laptop.send(Command::CheckComputers);
+    view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string() && p.allows == Some(Allows { steer: false, files: true, projects: false }) && p.said.is_none()));
+    laptop.seen_or_wait(|e| matches!(e, Event::Machines { machines } if !machines.is_empty()));
+    assert!(Config::load(&laptop.config_file()).machines.iter().any(|m| m.paired == Some(pc_key)));
+}
+
+#[test]
+fn editing_a_computer_keeps_its_paired_way() {
+    let key = Identity::generate().key();
+    let config = json!({ "machines": [{ "name": "PC", "ssh": "rtx", "paired": key.to_string() }] });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    h.send(Command::EditMachine { name: "PC".into(), new_name: "Desk".into(), ssh: "rtx".into(), data: None });
+    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "Desk")));
+    let kept = Config::load(&h.config_file()).machines;
+    assert_eq!((kept[0].name.as_str(), kept[0].paired), ("Desk", Some(key)));
+}
+
+#[test]
+fn a_new_pairing_reaches_a_link_already_made() {
+    let port = free_port();
+    let pc = host(port, &[]);
+    let pc_id = kapelle_core::store::Store::open(&pc.paths().database()).unwrap().machine();
+    let screens = tempfile::tempdir().unwrap();
+    let _service = machine_service_of(&pc, pc_id, screens.path());
+    let pc_key = host_key(&pc);
+    // The laptop knows the PC at an address where it no longer is.
+    let config = json!({
+        "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{}", free_port()) },
+        "machines": [{ "name": "PC", "ssh": "", "paired": pc_key.to_string(), "id": pc_id }],
+        "remoteHosts": [{ "name": "PC", "key": pc_key.to_string(), "direct": [format!("127.0.0.1:{}", free_port())] }],
+    });
+    let laptop = Harness::with_config("turn", config, service::ssh_dialer());
+    let list = |laptop: &Harness| {
+        let request = Id::new();
+        laptop.send(Command::ListFolders { request, machine: "PC".into(), path: pc.project_dir().display().to_string() });
+        laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request))
+    };
+    // Asked once, so that its link is made, dialing the old address.
+    laptop.send(Command::ListFolders { request: Id::new(), machine: "PC".into(), path: String::new() });
+    // Paired again, with where it is now: the link dials there.
+    pc.send(Command::PairDevice { may: Some(Allows { steer: true, files: true, projects: false }) });
+    let shown = view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    view(&laptop, |view| view.paired_with_host.as_deref().is_some_and(|said| said.starts_with("Paired")));
+    laptop.send(Command::ReconnectMachine { name: "PC".into() });
+    laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    assert!(matches!(list(&laptop), Event::Folders { problem: None, .. }));
 }

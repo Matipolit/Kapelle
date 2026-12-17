@@ -418,6 +418,12 @@ impl Harness {
         self.scratch
     }
 
+    /// Where the service keeps things, as it was started with.
+    pub fn paths(&self) -> Paths {
+        let dir = self.dir.path();
+        Paths { data_dir: dir.join("data"), config_file: dir.join("config/config.json"), runtime_dir: dir.join("run") }
+    }
+
     /// The service's config file.
     pub fn config_file(&self) -> PathBuf {
         self.dir.path().join("config/config.json")
@@ -606,6 +612,7 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         bridge_program: PathBuf::from("/usr/bin/kapelle"),
         secrets: waits.secrets.then(|| dir.join("secrets")),
         waypipe: dir.join("waypipe").to_string_lossy().into_owned(),
+        machine_starter: None,
         // Only where a test put a reading: see `with_codex_and_usage`.
         usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
             shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },

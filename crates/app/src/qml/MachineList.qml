@@ -116,7 +116,8 @@ ColumnLayout {
                 : Kirigami.Theme.disabledTextColor
             // How it is reached, and what of Kapelle's is on it.
             readonly property string address: {
-                const parts = [card.ssh]
+                // A paired computer with no ssh destination is reached the paired way alone.
+                const parts = [card.ssh !== "" ? card.ssh : "reached the paired way"]
                 if (card.dataName !== "")
                     parts.push("data: " + card.dataName)
                 const projects = machine.projects.length

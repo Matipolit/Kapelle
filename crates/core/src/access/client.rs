@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout};
 use super::noise::{self, Receiver, Sender};
 use super::pairing::PairingLink;
 use super::relay::{self, Keepalive};
-use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Reach, Welcome};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
 use crate::config::RemoteHost;
 use crate::model::Id;
 use crate::protocol::{Command, Event};
@@ -115,7 +115,7 @@ impl std::fmt::Display for Refusal {
 }
 
 fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false }
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
@@ -141,6 +141,64 @@ pub async fn check(host: &RemoteHost, me: &Identity, name: &str, reach: Option<R
     let welcome = greet(&mut receiver, &mut sender, Hello { asking: true, ..hello(name, None, reach) }).await;
     sender.shutdown().await;
     welcome
+}
+
+/// Reaches a computer's machine service over the paired connection: a `work` connection, its
+/// bytes bridged to a pipe the machine link reads and writes. When it can't be had (not
+/// reachable, or refused), `ssh` is tried, if the computer has a destination.
+pub struct PairedDial {
+    pub host: RemoteHost,
+    pub me: Identity,
+    /// What this Kapelle calls itself.
+    pub name: String,
+    pub reach: Option<Reach>,
+    pub ssh: Option<std::sync::Arc<dyn crate::machine::link::Dial>>,
+}
+
+impl crate::machine::link::Dial for PairedDial {
+    fn dial(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<crate::machine::link::Streams>> + Send>> {
+        let (host, me, name, reach, ssh) = (self.host.clone(), self.me.clone(), self.name.clone(), self.reach.clone(), self.ssh.clone());
+        Box::pin(async move {
+            let refusal = match work(&host, &me, &name, reach).await {
+                Ok(streams) => return Ok(streams),
+                Err(refusal) => refusal,
+            };
+            if let Some(ssh) = ssh {
+                log::info!("{}: the paired way didn't work ({refusal}); trying ssh", host.name);
+                return ssh.dial().await;
+            }
+            Err(match refusal {
+                Refusal::Refused(reason) => io::Error::new(io::ErrorKind::PermissionDenied, reason),
+                Refusal::Failed(reason) => io::Error::new(io::ErrorKind::NotConnected, reason),
+            })
+        })
+    }
+}
+
+/// A `work` connection to `host`, as a pipe each way.
+async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>) -> Result<crate::machine::link::Streams, Refusal> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut receiver, mut sender) = dial(host.key, &host.direct, host.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
+    greet(&mut receiver, &mut sender, Hello { purpose: Purpose::Work, ..hello(name, None, reach) }).await?;
+    let (near, mut far) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            tokio::select! {
+                read = receiver.recv_bytes() => match read {
+                    Ok(Some(bytes)) => if far.write_all(&bytes).await.is_err() { break },
+                    _ => break,
+                },
+                read = far.read(&mut buffer) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => if sender.send_bytes(&buffer[..n]).await.is_err() { break },
+                },
+            }
+        }
+        sender.shutdown().await;
+    });
+    let (r, w) = tokio::io::split(near);
+    Ok((Box::new(r), Box::new(w)))
 }
 
 /// Connects to `host` as `name` and keeps connected until the handle is dropped, as a service
