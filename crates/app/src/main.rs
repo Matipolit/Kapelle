@@ -389,6 +389,7 @@ fn main() {
         waypipe: "waypipe".into(),
         machine_starter: windowless::machine_starter(&args.data).map(Arc::from).map_err(|err| log::warn!("paired computers can't start this computer's service: {err}")).ok(),
         window_socket: None,
+        unit: None,
     };
     if let Some(target) = args.add_project {
         // Nothing of Qt is touched, and no agent is asked what it offers.

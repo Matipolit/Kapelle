@@ -48,6 +48,7 @@ fn codex_calls_agents_in_ask_mode() {
         waypipe: "waypipe".into(),
         machine_starter: None,
         window_socket: None,
+        unit: None,
     };
     let (sender, events) = channel();
     let handle = service::spawn(config, Arc::new(move |event| {

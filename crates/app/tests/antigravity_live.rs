@@ -55,6 +55,7 @@ fn agy_calls_agents() {
         waypipe: "waypipe".into(),
         machine_starter: None,
         window_socket: None,
+        unit: None,
     };
     let (sender, events) = channel();
     let handle = service::spawn(config, Arc::new(move |event| {

@@ -215,6 +215,10 @@ pub enum Command {
     /// thread works, and with `restart` start it again as the program now on disk. Sent on the
     /// window socket as `local::Message::Stop`, which a service of any version takes.
     StopService { restart: bool, when_idle: bool },
+    /// "Keep running without a window": its user unit written and enabled, or disabled and gone.
+    SetKeepRunning { on: bool },
+    /// Lingering turned on, so that the unit runs from the computer's start.
+    EnableLinger,
     Shutdown,
 }
 
@@ -459,6 +463,23 @@ pub struct RemoteAccessView {
     /// for a key that is both.
     #[serde(default)]
     pub paired: Vec<PairedView>,
+    /// "Keep running without a window".
+    #[serde(default)]
+    pub keep_running: KeepRunningView,
+}
+
+/// Whether this computer's Kapelle keeps running without a window, as Settings → Computers shows.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeepRunningView {
+    /// Its unit is enabled: from the next start, Kapelle runs without its window.
+    pub on: bool,
+    /// There is a systemd here to run it.
+    pub offered: bool,
+    /// Lingering is on: it runs from the computer's start, and on after logging out.
+    pub lingering: bool,
+    /// Why the switch or lingering couldn't be changed.
+    pub problem: Option<String>,
 }
 
 /// A paired phone or computer, as Settings → Computers shows it.
@@ -788,12 +809,14 @@ mod tests {
             Command::RemoveRemoteHost { name: "Desk".into() },
             Command::CheckComputers,
             Command::StopService { restart: true, when_idle: false },
+            Command::SetKeepRunning { on: true },
+            Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 57 variants (six of them twice).
+        // One of each of the 59 variants (six of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 57);
+        assert_eq!(names.len(), 59);
         commands.iter().for_each(round_trip);
     }
 
@@ -1042,6 +1065,7 @@ mod tests {
                         machine: Some("Box".into()),
                         said: Some("It doesn't let this computer see its threads.".into()),
                     }],
+                    keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()) },
                 },
             },
             Event::RemoteAccess { view: RemoteAccessView::default() },

@@ -22,7 +22,8 @@ const WELCOME_WAIT: Duration = Duration::from_secs(10);
 /// What `look` found at the window socket.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
-    /// No service: nothing there, or a socket nothing answers on (taken away).
+    /// No service: nothing there, a socket nothing listens on (taken away), or one that doesn't
+    /// answer.
     Absent,
     /// A window onto it was open, and was raised.
     Raised,
@@ -52,9 +53,10 @@ pub fn look(socket: &Path, activation_token: Option<String>) -> Look {
     match welcome {
         Ok(Message::Welcome(Welcome { raised: true, .. })) => Look::Raised,
         Ok(_) => Look::There,
+        // Whatever holds the socket isn't a service to open onto.
         Err(err) => {
-            log::warn!("the Kapelle at {} didn't answer: {err}", socket.display());
-            Look::There
+            log::warn!("nothing that answers listens at {}: {err}", socket.display());
+            Look::Absent
         }
     }
 }

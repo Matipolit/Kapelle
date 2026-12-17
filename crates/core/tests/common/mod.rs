@@ -619,6 +619,15 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
         waypipe: dir.join("waypipe").to_string_lossy().into_owned(),
         machine_starter: None,
         window_socket: Some(dir.join("run/window.sock")),
+        // The session's tools are fakes a test writes there: see `service_windows`.
+        unit: Some(kapelle_core::service::unit::Unit {
+            dir: dir.join("systemd"),
+            program: PathBuf::from("/usr/bin/kapelle"),
+            data: "test".into(),
+            systemctl: dir.join("systemctl"),
+            loginctl: dir.join("loginctl"),
+            linger_file: dir.join("linger"),
+        }),
         // Only where a test put a reading: see `with_codex_and_usage`.
         usage: dir.join("shared/usage.json").exists().then(|| kapelle_core::usage::Fetcher {
             shared: kapelle_core::usage::SharedPaths { dir: dir.join("shared") },

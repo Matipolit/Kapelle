@@ -737,6 +737,7 @@ impl Service {
             pairing_with_host: self.access.pairing_with_host,
             paired_with_host: self.access.paired_with_host.clone(),
             paired: self.paired_view(),
+            keep_running: self.keep_running_view(),
         };
         // Pairing and the paired keys are this computer's own business.
         self.sink.emit_to(WINDOW_CLIENT, Event::RemoteAccess { view });

@@ -6,6 +6,7 @@ use crate::common;
 use std::time::Duration;
 
 use common::*;
+use kapelle_core::config::Config;
 use kapelle_core::local::{self, Hello, Message, Welcome};
 use kapelle_core::model::ThreadState;
 use kapelle_core::protocol::{Command, Event};
@@ -72,7 +73,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[test]
 fn a_window_is_told_what_the_window_is_told() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     runtime().block_on(async {
         let mut window = open_window(&h, hello(VERSION, &[])).await;
         assert_eq!(window.welcome.kapelle, VERSION);
@@ -86,7 +87,7 @@ fn a_window_is_told_what_the_window_is_told() {
 
 #[test]
 fn a_window_may_change_settings() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     runtime().block_on(async {
         let mut window = open_window(&h, hello(VERSION, &[])).await;
         window.command(Command::SetTextSize { size: Some(15) }).await;
@@ -113,7 +114,7 @@ fn a_window_that_goes_leaves_its_turn_working() {
 
 #[test]
 fn a_window_hands_over_its_session_and_nothing_else() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     let thread = kapelle_core::model::Id::new();
     runtime().block_on(async {
         let mut window = open_window(&h, hello(VERSION, &[("XDG_KAPELLE_TEST", "handed"), ("KAPELLE_NOT_HANDED", "kept out")])).await;
@@ -128,7 +129,7 @@ fn a_window_hands_over_its_session_and_nothing_else() {
 
 #[test]
 fn a_window_stops_the_service() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     runtime().block_on(async {
         let mut window = open_window(&h, hello(VERSION, &[])).await;
         window.wait(|e| matches!(e, Event::Sidebar { .. })).await;
@@ -166,7 +167,7 @@ fn restarting_when_idle_waits_for_the_turn() {
 
 #[test]
 fn a_window_of_another_version_gets_only_the_welcome() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     runtime().block_on(async {
         let mut window = open_window(&h, hello("0.0.1", &[])).await;
         assert_eq!(window.welcome.kapelle, VERSION);
@@ -183,7 +184,7 @@ fn a_window_of_another_version_gets_only_the_welcome() {
 
 #[test]
 fn a_second_start_raises_the_open_window() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     runtime().block_on(async {
         let raise = || Hello { raise: Some(local::Raise { activation_token: Some("tok".into()) }), ..hello(VERSION, &[]) };
         // With no window open, a start that would raise one only learns so.
@@ -223,7 +224,7 @@ fn next(events: &std::sync::mpsc::Receiver<Event>, wanted: impl Fn(&Event) -> bo
 
 #[test]
 fn a_window_comes_back_after_the_service_restarts() {
-    let mut h = Harness::new("default");
+    let mut h = Harness::new("turn");
     let thread = kapelle_core::model::Id::new();
     h.send(send(thread, h.project(), "hi"));
     h.wait_thread(thread, |view| view.state == ThreadState::Active);
@@ -240,7 +241,7 @@ fn a_window_comes_back_after_the_service_restarts() {
 
 #[test]
 fn closing_a_window_doesnt_stop_the_service() {
-    let h = Harness::new("default");
+    let h = Harness::new("turn");
     let (window, events) = window_side(&h);
     next(&events, |e| matches!(e, Event::Sidebar { .. }));
     drop(window);
@@ -256,9 +257,13 @@ fn look_says_absent_running_or_raised() {
     // Left by a service that was killed: nothing answers, and it goes.
     let stale = dir.path().join("stale.sock");
     drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-    assert_eq!(look(&stale, None), Look::Absent);
-    assert!(!stale.exists());
-    let h = Harness::new("default");
+    // A program another test starts may hold it for the moment between its fork and exec.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while stale.exists() {
+        assert_eq!(look(&stale, None), Look::Absent);
+        assert!(std::time::Instant::now() < deadline, "the stale socket stays");
+    }
+    let h = Harness::new("turn");
     assert_eq!(look(&h.paths().window_socket(), None), Look::There);
     let (_window, events) = window_side(&h);
     next(&events, |e| matches!(e, Event::Sidebar { .. }));
@@ -295,4 +300,73 @@ fn an_older_service_is_said_and_stopped_only_when_asked() {
     window.send(Command::SetTextSize { size: Some(19) });
     window.send(Command::StopService { restart: true, when_idle: false });
     assert_eq!(said.recv_timeout(WAIT).unwrap(), Message::Stop { restart: true, when_idle: false });
+}
+
+/// Fake `systemctl` and `loginctl` beside the harness's folders, writing their arguments to a log;
+/// `fail`: they say so on stderr and exit 1.
+fn fake_session_tools(h: &Harness, fail: bool) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = h.paths().data_dir.parent().unwrap().to_path_buf();
+    let log = dir.join("session-tools.log");
+    for tool in ["systemctl", "loginctl"] {
+        let body = if fail { "echo \"Failed to do it: no session\" >&2\nexit 1".to_string() } else { "exit 0".to_string() };
+        let script = format!("#!/bin/sh\necho \"{tool} $*\" >> '{}'\n{body}\n", log.display());
+        let path = dir.join(tool);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    log
+}
+
+fn keep_running(h: &Harness, wanted: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let event = h.wait(|e| matches!(e, Event::RemoteAccess { view } if wanted(&serde_json::to_value(&view.keep_running).unwrap())));
+    let Event::RemoteAccess { view } = event else { unreachable!() };
+    serde_json::to_value(&view.keep_running).unwrap()
+}
+
+#[test]
+fn keep_running_installs_and_enables_the_unit() {
+    let h = Harness::new("turn");
+    let log = fake_session_tools(&h, false);
+    let unit = h.paths().data_dir.parent().unwrap().join("systemd/kapelle-test.service");
+    h.send(Command::SetKeepRunning { on: true });
+    let view = keep_running(&h, |view| view["on"] == true);
+    assert_eq!(view["offered"], true);
+    let text = std::fs::read_to_string(&unit).expect("the unit is written");
+    assert!(text.contains("ExecStart=\"/usr/bin/kapelle\" --headless --data test --from-unit"), "{text}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "systemctl --user daemon-reload\nsystemctl --user enable kapelle-test.service\n");
+    assert_eq!(Config::load(&h.config_file()).keep_running, true);
+    h.send(Command::SetKeepRunning { on: false });
+    keep_running(&h, |view| view["on"] == false);
+    assert!(std::fs::read_to_string(&log).unwrap().ends_with("systemctl --user disable kapelle-test.service\n"));
+    assert!(!unit.exists());
+    assert_eq!(Config::load(&h.config_file()).keep_running, false);
+}
+
+#[test]
+fn a_unit_that_cant_be_enabled_says_why() {
+    let h = Harness::new("turn");
+    fake_session_tools(&h, true);
+    h.send(Command::SetKeepRunning { on: true });
+    let view = keep_running(&h, |view| view["problem"].is_string());
+    assert_eq!(view["on"], false);
+    assert!(view["problem"].as_str().unwrap().contains("Failed to do it: no session"), "{view}");
+    assert_eq!(Config::load(&h.config_file()).keep_running, false);
+}
+
+#[test]
+fn lingering_is_read_and_turned_on() {
+    let h = Harness::new("turn");
+    let log = fake_session_tools(&h, false);
+    let linger = h.paths().data_dir.parent().unwrap().join("linger");
+    // As the service told at its start.
+    let started = h.seen_or_wait(|e| matches!(e, Event::RemoteAccess { .. }));
+    let Event::RemoteAccess { view } = started else { unreachable!() };
+    assert!(view.keep_running.offered && !view.keep_running.lingering && !view.keep_running.on, "{:?}", view.keep_running);
+    h.send(Command::EnableLinger);
+    // The fake did nothing; the next view says what is so.
+    keep_running(&h, |_| std::fs::read_to_string(&log).is_ok_and(|log| log.contains("loginctl enable-linger")));
+    std::fs::write(&linger, "").unwrap();
+    h.send(Command::EnableLinger);
+    keep_running(&h, |view| view["lingering"] == true);
 }

@@ -68,6 +68,8 @@ impl Service {
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
             Command::CheckComputers => self.check_computers(),
+            Command::SetKeepRunning { on } => self.set_keep_running(on),
+            Command::EnableLinger => self.enable_linger(),
             // Only a window onto this service may stop it (`command_from`); the window of a
             // service of its own stops it by quitting.
             Command::StopService { .. } => {}
@@ -190,6 +192,7 @@ impl Service {
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
             Internal::Window(message) => self.window_message(message),
+            Internal::Unit(done) => self.unit_done(done),
         }
     }
 }
@@ -239,6 +242,8 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::CheckComputers
         | Command::SetAllows { .. }
         | Command::StopService { .. }
+        | Command::SetKeepRunning { .. }
+        | Command::EnableLinger
         | Command::Shutdown => Needs::Here,
         _ => Needs::Steer,
     }
@@ -251,5 +256,7 @@ mod tests {
     #[test]
     fn stopping_the_service_is_done_here_only() {
         assert_eq!(needs(&Command::StopService { restart: false, when_idle: false }), Needs::Here);
+        assert_eq!(needs(&Command::SetKeepRunning { on: true }), Needs::Here);
+        assert_eq!(needs(&Command::EnableLinger), Needs::Here);
     }
 }
