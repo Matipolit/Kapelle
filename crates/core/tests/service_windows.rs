@@ -141,7 +141,12 @@ fn a_window_stops_the_service() {
         tokio::time::timeout(WAIT, end).await.expect("the connection ends");
     });
     h.seen_or_wait(|e| matches!(e, Event::Stopping { restart: false }));
-    assert!(std::os::unix::net::UnixStream::connect(h.paths().window_socket()).is_err());
+    // A program another test starts may hold the socket for the moment between its fork and exec.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::os::unix::net::UnixStream::connect(h.paths().window_socket()).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "windows are still taken");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -181,10 +186,12 @@ fn a_second_start_raises_the_open_window() {
     let h = Harness::new("default");
     runtime().block_on(async {
         let raise = || Hello { raise: Some(local::Raise { activation_token: Some("tok".into()) }), ..hello(VERSION, &[]) };
-        // With no window open, a start that would raise one is the window.
-        let mut first = open_window(&h, raise()).await;
-        assert!(!first.welcome.raised);
-        assert_eq!(first.welcome.windows, 0);
+        // With no window open, a start that would raise one only learns so.
+        let mut looking = open_window(&h, raise()).await;
+        assert!(!looking.welcome.raised);
+        assert_eq!(looking.welcome.windows, 0);
+        assert_eq!(looking.next_within(WAIT).await, Some(None), "a look isn't a window");
+        let mut first = open_window(&h, hello(VERSION, &[])).await;
         first.wait(|e| matches!(e, Event::Sidebar { .. })).await;
         let mut second = open_window(&h, raise()).await;
         assert!(second.welcome.raised);
@@ -192,4 +199,100 @@ fn a_second_start_raises_the_open_window() {
         first.wait(|e| matches!(e, Event::Raise { activation_token: Some(token) } if token == "tok")).await;
         assert_eq!(second.next_within(WAIT).await, Some(None), "the raising start's connection ends");
     });
+}
+
+/// What a window's side hands its window, in a channel.
+fn window_side(h: &Harness) -> (kapelle_core::service::Handle, std::sync::mpsc::Receiver<Event>) {
+    let (sender, events) = std::sync::mpsc::channel();
+    let handle = local::client::spawn(h.paths().window_socket(), std::sync::Arc::new(move |event| {
+        let _ = sender.send(event);
+    }))
+    .unwrap();
+    (handle, events)
+}
+
+fn next(events: &std::sync::mpsc::Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let event = events.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("waited in vain");
+        if wanted(&event) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn a_window_comes_back_after_the_service_restarts() {
+    let mut h = Harness::new("default");
+    let thread = kapelle_core::model::Id::new();
+    h.send(send(thread, h.project(), "hi"));
+    h.wait_thread(thread, |view| view.state == ThreadState::Active);
+    let (window, events) = window_side(&h);
+    next(&events, |e| matches!(e, Event::Service { connected: true, .. }));
+    window.send(Command::OpenThread { thread });
+    next(&events, |e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread));
+    h.restart();
+    next(&events, |e| matches!(e, Event::Service { connected: false, reason: Some(_) }));
+    next(&events, |e| matches!(e, Event::Service { connected: true, .. }));
+    // The thread it showed is shown again.
+    next(&events, |e| matches!(e, Event::ThreadOpened { thread: opened, .. } if *opened == thread));
+}
+
+#[test]
+fn closing_a_window_doesnt_stop_the_service() {
+    let h = Harness::new("default");
+    let (window, events) = window_side(&h);
+    next(&events, |e| matches!(e, Event::Sidebar { .. }));
+    drop(window);
+    h.send(Command::RenameProject { project: h.project(), title: "still here".into() });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.title == "still here")));
+}
+
+#[test]
+fn look_says_absent_running_or_raised() {
+    use local::client::{Look, look};
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(look(&dir.path().join("none.sock"), None), Look::Absent);
+    // Left by a service that was killed: nothing answers, and it goes.
+    let stale = dir.path().join("stale.sock");
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    assert_eq!(look(&stale, None), Look::Absent);
+    assert!(!stale.exists());
+    let h = Harness::new("default");
+    assert_eq!(look(&h.paths().window_socket(), None), Look::There);
+    let (_window, events) = window_side(&h);
+    next(&events, |e| matches!(e, Event::Sidebar { .. }));
+    assert_eq!(look(&h.paths().window_socket(), Some("tok".into())), Look::Raised);
+}
+
+#[test]
+fn an_older_service_is_said_and_stopped_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("window.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (heard, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        runtime().block_on(async move {
+            listener.set_nonblocking(true).unwrap();
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut r, mut w) = stream.into_split();
+            let Some(Message::Hello(_)) = local::read(&mut r).await.unwrap() else { panic!("no hello") };
+            let welcome = Welcome { kapelle: "0.0.1".into(), windows: 0, working: 2, raised: false };
+            local::write(&mut w, &Message::Welcome(welcome)).await.unwrap();
+            while let Ok(Some(message)) = local::read(&mut r).await {
+                let _ = heard.send(message);
+            }
+        })
+    });
+    let (sender, events) = std::sync::mpsc::channel();
+    let window = local::client::spawn(socket, std::sync::Arc::new(move |event| {
+        let _ = sender.send(event);
+    }))
+    .unwrap();
+    next(&events, |e| matches!(e, Event::ServiceOutdated { kapelle, working: 2 } if kapelle == "0.0.1"));
+    // What it can't be trusted to read right isn't sent.
+    window.send(Command::SetTextSize { size: Some(19) });
+    window.send(Command::StopService { restart: true, when_idle: false });
+    assert_eq!(said.recv_timeout(WAIT).unwrap(), Message::Stop { restart: true, when_idle: false });
 }

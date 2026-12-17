@@ -7,6 +7,8 @@
 //! A window of another version gets the welcome and nothing more, and may only stop the service.
 
 
+pub mod client;
+
 use std::io;
 
 use serde::{Deserialize, Serialize};

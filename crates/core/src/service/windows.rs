@@ -59,12 +59,13 @@ impl Service {
                     let _ = reply.send((welcome, None));
                     return;
                 }
-                // A start of Kapelle while a window is open shows that one.
-                if let Some(raise) = hello.raise
-                    && welcome.windows > 0
-                {
-                    self.sink.emit_to(crate::access::host::WINDOW, Event::Raise { activation_token: raise.activation_token });
-                    let _ = reply.send((Welcome { raised: true, ..welcome }, None));
+                // A start of Kapelle only looks: while a window is open, it shows that one.
+                if let Some(raise) = hello.raise {
+                    let raised = welcome.windows > 0;
+                    if raised {
+                        self.sink.emit_to(crate::access::host::WINDOW, Event::Raise { activation_token: raise.activation_token });
+                    }
+                    let _ = reply.send((Welcome { raised, ..welcome }, None));
                     return;
                 }
                 self.take_session(&hello.env);
@@ -191,11 +192,13 @@ async fn window(stream: UnixStream, tell: Tell) {
         Ok(Some(Ok(Message::Hello(hello)))) => hello,
         _ => return log::info!("a window's connection said no hello"),
     };
+    let same = hello.kapelle == env!("CARGO_PKG_VERSION");
     let (reply, answer) = oneshot::channel();
     tell(WindowMessage::Hello { hello, reply });
     let Ok((welcome, admitted)) = answer.await else { return };
-    let raised = welcome.raised;
-    if local::write(&mut w, &Message::Welcome(welcome)).await.is_err() || raised {
+    // One that only looked is done with the welcome.
+    let looked = admitted.is_none() && same;
+    if local::write(&mut w, &Message::Welcome(welcome)).await.is_err() || looked {
         if let Some((client, _)) = admitted {
             tell(WindowMessage::Gone { client });
         }
