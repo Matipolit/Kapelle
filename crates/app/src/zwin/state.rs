@@ -617,10 +617,6 @@ impl Win {
         profiles::resolve(&self.profiles(), self.state.borrow().profile)
     }
 
-    pub fn scratch(&self) -> Option<Id> {
-        self.scratch.get()
-    }
-
     fn here(&self) -> Option<Id> {
         if let Some(here) = self.here.get() {
             return Some(here);
@@ -886,11 +882,6 @@ impl Win {
             let ops = self.view.borrow_mut().show_all(item);
             self.apply(ops);
         }
-    }
-
-    /// A message's Markdown, for copying.
-    pub fn message_markdown(&self, item: &str) -> Option<String> {
-        id(item).and_then(|item| self.view.borrow().markdown_of(item))
     }
 
     // ---- Threads
@@ -1332,11 +1323,6 @@ impl Win {
             }
         }
         self.save_state();
-        self.refresh_sidebar();
-    }
-
-    pub fn set_filter(&self, text: String) {
-        self.shown.filter.set(text);
         self.refresh_sidebar();
     }
 
