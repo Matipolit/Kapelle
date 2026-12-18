@@ -1,7 +1,5 @@
 package org.kapelle.android
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -142,8 +140,7 @@ class ProtocolTest {
         assertEquals("""{"type":"refuseSecret","thread":"$t","ask":"a1"}""", Commands.refuseSecret(t, "a1").toString())
         assertEquals("""{"type":"stop","thread":"$t"}""", Commands.stop(t).toString())
         assertEquals("""{"type":"settle","thread":"$t"}""", Commands.settle(t).toString())
-        // Every command is one JSON object with a "type".
-        assertTrue(Json.parseToJsonElement(Commands.unsettle(t).toString()) is JsonObject)
+        assertEquals("""{"type":"unsettle","thread":"$t"}""", Commands.unsettle(t).toString())
     }
 
     @Test

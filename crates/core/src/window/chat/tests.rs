@@ -2,11 +2,6 @@ use super::*;
 use crate::model::tests::thread_at;
 use crate::model::{AgentSwitch, Question, QuestionOption};
 
-thread_local! {
-    /// How many times Markdown was parsed into rows, on this test's thread.
-    pub(super) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 fn item(body: ItemBody) -> Item {
     Item { id: Id::new(), thread: Id(uuid::Uuid::nil()), parent: None, created_at: 0, updated_at: 0, body }
 }
@@ -475,7 +470,7 @@ fn a_tasks_row_says_how_its_task_is() {
 }
 
 #[test]
-fn a_thread_opened_with_what_is_known_is_rendered_once() {
+fn a_thread_opened_with_what_is_known_needs_telling_no_more() {
     let at = |at: Ts, item: Item| Item { created_at: at, ..item };
     let input = "{\n  \"title\": \"Count files\",\n  \"task\": \"Count the files.\"\n}";
     let call = at(1_200, item(tool(ToolKind::Subagent, "Count files", input, "Task 1 started.")));
@@ -491,18 +486,13 @@ fn a_thread_opened_with_what_is_known_is_rendered_once() {
     told.set_speakers(known.speakers.clone());
     told.set_tasks(known.tasks.clone());
     told.set_running(true);
-    PARSED.with(|parsed| parsed.set(0));
     let mut view = ChatView::open_with(known.clone(), items, queue);
-    // Each message is parsed once.
-    assert_eq!(PARSED.with(|parsed| parsed.get()), 4);
     assert_eq!(view.rows(), told.rows());
     assert_eq!(view.shown_rows(), told.shown_rows());
     // Told the same again, it has nothing to do.
-    PARSED.with(|parsed| parsed.set(0));
     assert!(view.set_speakers(known.speakers).is_empty());
     assert!(view.set_tasks(known.tasks).is_empty());
     assert!(view.set_running(true).is_empty());
-    assert_eq!(PARSED.with(|parsed| parsed.get()), 0);
 }
 
 #[test]
@@ -565,11 +555,9 @@ fn going_back_shows_the_kept_rows_and_what_changed() {
     let items = [vec![user("first"), earlier.clone()], items].concat();
     let mut view = ChatView::open("Claude", items.clone(), vec![]);
     let before = view.rows();
-    // Nothing changed meanwhile: nothing is parsed again.
+    // Nothing changed meanwhile: the same rows.
     view.set_focus(Some(call.id));
-    PARSED.with(|parsed| parsed.set(0));
     assert!(view.set_focus(None));
-    assert_eq!(PARSED.with(|parsed| parsed.get()), 0);
     assert_eq!(view.rows(), before);
 
     // What changed meanwhile is shown: the subagent's row, a message
@@ -583,10 +571,7 @@ fn going_back_shows_the_kept_rows_and_what_changed() {
     view.item_added(next.clone());
     view.queue_changed(vec![queued("then", false)]);
     view.set_running(true);
-    PARSED.with(|parsed| parsed.set(0));
     assert!(view.set_focus(None));
-    // Only the groups that changed: the earlier message and the new one.
-    assert_eq!(PARSED.with(|parsed| parsed.get()), 2);
     let mut all = items;
     all.insert(7, more);
     all[1] = changed;

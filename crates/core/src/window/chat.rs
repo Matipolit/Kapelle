@@ -1227,8 +1227,6 @@ fn is_agents(body: &ItemBody) -> bool {
 /// message is still arriving; one that has nothing yet gets an empty row,
 /// for the cursor to stand in.
 fn markdown_rows(text: &str, streaming: bool, row: &impl Fn(&str, RowKind) -> ChatRow, rows: &mut Vec<ChatRow>) {
-    #[cfg(test)]
-    tests::PARSED.with(|parsed| parsed.set(parsed.get() + 1));
     let first = rows.len();
     for (n, block) in blocks(text).into_iter().enumerate() {
         let part = n.to_string();

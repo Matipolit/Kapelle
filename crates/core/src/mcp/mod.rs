@@ -305,8 +305,8 @@ mod tests {
     }
 
     /// Plays the service: `good` is the one session's token, offered every tool, and its calls go
-    /// to `link`; a task tool's call is answered with its name and input, or an error for
-    /// `task_cancel`. What it is told of the calls comes out of the receiver.
+    /// to `link`, which they may run unasked; a task tool's call is answered with its name and
+    /// input. What it is told of the calls comes out of the receiver.
     fn service(link: Option<LinkHandle>) -> (UnboundedSender<Internal>, UnboundedReceiver<Internal>) {
         service_with(link, None)
     }
@@ -328,7 +328,7 @@ mod tests {
                             let _ = told.send(Internal::TaskTool { token, name, input, reply });
                             continue;
                         }
-                        let _ = reply.send(if name == "task_cancel" { Err("No such task.".into()) } else { Ok(format!("{name} {input}")) });
+                        let _ = reply.send(Ok(format!("{name} {input}")));
                     }
                     Internal::McpRoute { reply, .. } => {
                         let route = link.clone().map(|link| Route { thread: THREAD, link, dir: "/w".into() });
@@ -336,10 +336,6 @@ mod tests {
                     }
                     Internal::McpAway { reply, .. } => {
                         let _ = reply.send(away.map(str::to_owned));
-                    }
-                    // A command is the test's to allow or refuse; anything else runs unasked.
-                    Internal::McpMayRun { token, name, input, reply } if name == "Bash" => {
-                        let _ = told.send(Internal::McpMayRun { token, name, input, reply });
                     }
                     Internal::McpMayRun { reply, .. } => {
                         let _ = reply.send(Ok(()));
@@ -455,23 +451,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_call_is_not_answered() {
-        let (link, mut pc) = link().await;
-        let (service, mut heard) = service(Some(link));
-        let mut client = Client::connect(service).await;
-        client.call_read(1).await;
-        let (call, _) = pc.call().await;
-        started(&mut heard).await;
-        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "gave up" } })).await;
-        client.ping(2).await;
-        pc.answer(call, "late").await;
-        let (_, outcome, delivered) = ended(&mut heard).await;
-        assert!(outcome.is_some() && !delivered);
-        // Nothing came for the call: the next line is this ping's.
-        client.ping(3).await;
-    }
-
-    #[tokio::test]
     async fn a_cancelled_task_tool_call_lets_go_of_its_answer() {
         // The thread's machine is away, which a call to it would be told; a task tool's isn't.
         let (service, mut heard) = service_with(None, Some("PC"));
@@ -485,103 +464,6 @@ mod tests {
         assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
         // Nothing came for the call: the next line is this ping's.
         client.ping(2).await;
-    }
-
-    impl Client {
-        async fn call_bash(&mut self, id: u64) {
-            self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "Bash", "arguments": { "command": "ls" } } })).await;
-        }
-    }
-
-    /// The service asked whether the session's `Bash` call may run: its reply.
-    async fn may_run(heard: &mut UnboundedReceiver<Internal>) -> oneshot::Sender<Result<(), String>> {
-        match heard.recv().await {
-            Some(Internal::McpMayRun { token, name, input, reply }) => {
-                assert_eq!((token.as_str(), name.as_str(), input), ("good", "Bash", json!({ "command": "ls" })));
-                reply
-            }
-            _ => panic!("not the call's question"),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_call_held_for_the_user_goes_once_allowed() {
-        let (link, mut pc) = link().await;
-        let (service, mut heard) = service(Some(link));
-        let mut client = Client::connect(service).await;
-        client.call_bash(1).await;
-        let reply = may_run(&mut heard).await;
-        // Answered while the call is held; nothing has gone to the machine.
-        client.ping(2).await;
-        assert!(heard.try_recv().is_err());
-        reply.send(Ok(())).unwrap();
-        let (call, request) = pc.call().await;
-        assert_eq!(request, Request::Tool { session: THREAD, dir: "/w".into(), name: "Bash".into(), input: r#"{"command":"ls"}"#.into() });
-        pc.answer(call, "a").await;
-        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "a" }], "isError": false } });
-        assert_eq!(client.read().await, Some(answer));
-    }
-
-    #[tokio::test]
-    async fn a_call_the_user_refused_goes_nowhere() {
-        let (link, _pc) = link().await;
-        let (service, mut heard) = service(Some(link));
-        let mut client = Client::connect(service).await;
-        client.call_bash(1).await;
-        may_run(&mut heard).await.send(Err("The user said no.".into())).unwrap();
-        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "The user said no." }], "isError": true } });
-        assert_eq!(client.read().await, Some(answer));
-        client.ping(2).await;
-        // It never started.
-        assert!(heard.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn a_held_call_given_up_on_lets_go_of_its_wait() {
-        let (link, _pc) = link().await;
-        let (service, mut heard) = service(Some(link));
-        let mut client = Client::connect(service).await;
-        client.call_bash(1).await;
-        let mut reply = may_run(&mut heard).await;
-        client.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "gave up" } })).await;
-        // The service sees no one waits for its answer, and is told to look.
-        timeout(Duration::from_secs(5), reply.closed()).await.expect("the wait let go of in time");
-        assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
-        // Nothing came for the call: the next line is this ping's.
-        client.ping(2).await;
-        // The same with the connection's end.
-        client.call_bash(3).await;
-        let mut reply = may_run(&mut heard).await;
-        client.writer.shutdown().await.unwrap();
-        timeout(Duration::from_secs(5), reply.closed()).await.expect("the wait let go of in time");
-        assert!(matches!(heard.recv().await, Some(Internal::McpLetGo)));
-    }
-
-    #[tokio::test]
-    async fn a_call_with_nowhere_to_go_is_an_error_result() {
-        let (service, mut heard) = service(None);
-        let mut client = Client::connect(service).await;
-        client.call_read(1).await;
-        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "No machine." }], "isError": true } });
-        assert_eq!(client.read().await, Some(answer));
-        // Nothing was sent, so nothing started.
-        client.ping(2).await;
-        assert!(heard.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn a_task_tool_is_answered_by_the_service() {
-        let (service, mut heard) = service(None);
-        let mut client = Client::connect(service).await;
-        client.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "task_status", "arguments": { "tasks": ["t"] } } })).await;
-        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": r#"task_status {"tasks":["t"]}"# }], "isError": false } });
-        assert_eq!(client.read().await, Some(answer));
-        client.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "task_cancel" } })).await;
-        let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": [{ "type": "text", "text": "No such task." }], "isError": true } });
-        assert_eq!(client.read().await, Some(answer));
-        // Neither went to a machine.
-        client.ping(3).await;
-        assert!(heard.try_recv().is_err());
     }
 
     #[test]

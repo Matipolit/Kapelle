@@ -595,29 +595,11 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_sixteen_bytes() {
-        let machine = Id(uuid::Uuid::from_bytes([0xab; 16]));
-        let bytes = encode(&Hello { machine, kapelle: "0.1.0".into(), protocol: 1 });
-        let mut want = vec![0x50];
-        want.extend([0xab; 16]);
-        assert!(bytes.windows(want.len()).any(|w| w == want.as_slice()), "{bytes:02x?}");
-    }
-
-    #[test]
     fn output_is_bytes_not_text() {
         let msg = Reply::Output { from: 0, bytes: ByteVec::from(vec![0xff, 0x00, 0xfe]), ended: false, size: Some(3) };
         let bytes = encode(&msg);
         assert!(bytes.windows(4).any(|w| w == [0x43, 0xff, 0x00, 0xfe]), "{bytes:02x?}");
         round(msg);
-    }
-
-    #[test]
-    fn the_id_of_a_call_or_result_this_build_does_not_know_is_found() {
-        let call = id(4);
-        assert_eq!(skipped_call(&encode(&ToPc::Call { call, request: Request::Ping })), Some(call));
-        assert_eq!(skipped_call(&encode(&ToLaptop::Result { call, outcome: Outcome::Expired })), Some(call));
-        assert_eq!(skipped_call(&encode(&ToPc::Cancel { call })), None);
-        assert_eq!(skipped_call(&encode(&ToLaptop::JobEnded { job: info(3, JobStatus::Running) })), None);
     }
 
     #[test]

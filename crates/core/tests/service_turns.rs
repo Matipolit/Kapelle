@@ -2,8 +2,6 @@
 
 use crate::common;
 
-use std::time::Duration;
-
 use common::*;
 use kapelle_core::model::{Id, ItemBody, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event};
@@ -139,7 +137,10 @@ fn a_thread_opened_mid_reply_has_the_text_so_far() {
     let t = Id::new();
     h.send(send(t, h.project(), "go"));
     h.wait_thread(t, |v| v.state == ThreadState::Working);
-    h.settle(Duration::from_millis(120));
+    // Shown the thread, the window is told of the reply as it comes: once it has begun, the
+    // thread is opened again, mid-reply.
+    h.send(Command::OpenThread { thread: t });
+    h.wait(|e| matches!(e, Event::TextAppended { .. }));
     h.send(Command::OpenThread { thread: t });
     let Event::ThreadOpened { items, .. } = h.wait(|e| matches!(e, Event::ThreadOpened { .. })) else { unreachable!() };
     let ItemBody::AssistantMessage { text: so_far, streaming: true } = &items[1].body else { panic!("{items:?}") };
@@ -148,10 +149,10 @@ fn a_thread_opened_mid_reply_has_the_text_so_far() {
     let Event::ItemChanged { item } = done else { unreachable!() };
     let ItemBody::AssistantMessage { text, .. } = &item.body else { unreachable!() };
     // What was there when it opened plus what was appended since is the whole reply: nothing twice, nothing lost.
-    let appended: String = h
-        .history()
+    let history = h.history();
+    let opened = history.iter().rposition(|e| matches!(e, Event::ThreadOpened { .. })).unwrap();
+    let appended: String = history[opened..]
         .iter()
-        .skip_while(|e| !matches!(e, Event::ThreadOpened { .. }))
         .filter_map(|e| match e {
             Event::TextAppended { delta, .. } => Some(delta.as_str()),
             _ => None,

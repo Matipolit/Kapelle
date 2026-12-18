@@ -44,8 +44,10 @@ pub fn codex_scenario(name: &str) -> PathBuf {
 /// How long the fake Codex's shared process lives with no thread on it.
 pub const CODEX_IDLE: Duration = Duration::from_millis(300);
 
-/// How long the fake Codex is given to answer `initialize`.
-pub const CODEX_START_WAIT: Duration = Duration::from_millis(500);
+/// How long the fake Codex is given to answer `initialize` and `debug models`: a Python that starts
+/// while the whole suite runs can take over half a second. A test of a program that never answers
+/// sets its own, shorter.
+pub const CODEX_START_WAIT: Duration = Duration::from_secs(10);
 
 /// A Codex adapter on the fake, following `name`, logging to `log`.
 pub fn fake_codex_adapter(name: &str, log: &Path) -> CodexAdapter {

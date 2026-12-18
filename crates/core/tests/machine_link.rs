@@ -173,7 +173,8 @@ async fn a_call_waits_across_a_cut() {
         sleep(Duration::from_millis(100)).await;
         cut.cut();
         event_where(&mut events, disconnected).await;
-        let outcome = timeout_at(started + Duration::from_secs(3), result).await.expect("a result within 3 s").expect("an outcome");
+        // A bound for a hang, not a speed: one reconnect is what `dials` says below.
+        let outcome = timeout_at(started + Duration::from_secs(10), result).await.expect("a result within 10 s").expect("an outcome");
         match outcome {
             Outcome::Done(Reply::JobFinished { job, tail }) => {
                 assert!(matches!(job.status, JobStatus::Exited { code: 0, .. }), "{job:?}");

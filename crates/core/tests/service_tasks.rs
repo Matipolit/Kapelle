@@ -591,21 +591,6 @@ fn task_wait_returns_at_its_timeout() {
 }
 
 #[test]
-fn task_wait_returns_when_a_task_needs_the_user() {
-    // The parent and its task both ask for an approval, and wait.
-    let h = Harness::new("approval");
-    models_known(&h, 1);
-    let parent = thread_in(&h, h.project());
-    let mut client = connect(&h, parent);
-    let task = delegate(&mut client, 2, json!({ "title": "Probe", "task": "write the probe" }));
-    let text = text_of(&client.call(3, "task_wait", json!({ "tasks": [task.to_string()] })));
-    assert_eq!(text, format!("Task {task} \"Probe\" (Claude · default): needs the user. The user has been asked in its thread; wait again, or carry on."));
-    assert!(h.wait_thread(task, |view| view.needs_user).needs_user);
-    let link = h.thread(task).task.unwrap();
-    assert_eq!((link.ended, link.told), (None, false));
-}
-
-#[test]
 fn task_wait_tells_once_that_a_task_needs_the_user() {
     let h = Harness::new("approval");
     models_known(&h, 1);
@@ -750,13 +735,16 @@ fn note_added(h: &Harness, thread: Id) -> (String, String) {
 fn a_parent_not_waiting_is_told_when_its_task_ends() {
     let h = Harness::new("turn");
     models_known(&h, 1);
+    // Its session has ended.
     let parent = idle_thread_in(&h, h.project());
+    let session = h.thread(parent).session.expect("the parent's session");
     let mut client = connect(&h, parent);
     opened(&h, parent);
     let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
     let report = format!("Task {task} \"Count files\" (Claude · default): done\nResult:\none");
     assert_eq!(note_added(&h, parent), ("task `Count files` ended: done".to_string(), report.clone()));
-    // Its agent is given the note as Kapelle's.
+    // The note starts its agent again, on its conversation, and gives it the note as Kapelle's.
+    eventually("the parent's agent is started again", || session_argvs(&h.log()).iter().filter(|argv| has_pair(argv, "--resume", &session)).count() == 1);
     eventually("the parent's agent is given the note", || user_texts(&h.log()).iter().any(|text| text.contains(&report) && text.contains("<kapelle-job-notification>")));
     h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
 }
@@ -813,20 +801,6 @@ fn a_busy_parent_that_asks_for_its_tasks_status_isnt_told_after_its_turn() {
     h.settle(Duration::from_millis(500));
     let (items, queue) = opened(&h, parent);
     assert_eq!((notes(&items), queue), (Vec::new(), Vec::new()));
-}
-
-#[test]
-fn a_parent_whose_session_ended_is_still_told() {
-    let h = Harness::new("turn");
-    models_known(&h, 1);
-    let parent = idle_thread_in(&h, h.project());
-    let session = h.thread(parent).session.expect("the parent's session");
-    let mut client = connect(&h, parent);
-    let task = delegate(&mut client, 2, json!({ "title": "Count files", "task": "count the files" }));
-    h.wait_thread(task, |view| view.thread.task.as_ref().is_some_and(|link| link.told));
-    // The note starts the parent's agent again, on its conversation.
-    eventually("the parent's agent is started again", || session_argvs(&h.log()).iter().filter(|argv| has_pair(argv, "--resume", &session)).count() == 1);
-    eventually("the parent's agent is given the note", || user_texts(&h.log()).iter().any(|text| text.contains("<kapelle-job-notification>")));
 }
 
 #[test]

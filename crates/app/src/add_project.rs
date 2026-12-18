@@ -161,7 +161,7 @@ impl Watch {
     }
 
     /// Why the machine named `machine` isn't connected, if it said.
-    pub fn reason(&self, machine: &str) -> Option<&str> {
+    fn reason(&self, machine: &str) -> Option<&str> {
         self.reasons.get(machine).map(String::as_str)
     }
 
@@ -424,12 +424,18 @@ mod tests {
     }
 
     #[test]
-    fn the_machines_last_reason_is_kept() {
+    fn a_given_up_add_says_the_machines_last_reason_only() {
+        let given_up = |watch: &mut Watch| {
+            watch.asked(target("PC", "/a"), 0);
+            let mut late = watch.expire(30_000);
+            late.pop().unwrap().1.unwrap_err()
+        };
         let mut watch = Watch::new(Duration::from_secs(30));
-        assert_eq!(watch.reason("PC"), None);
+        assert_eq!(given_up(&mut watch), "PC didn't answer within 30 seconds, so nothing was added.");
         watch.event(&machines("PC", None, Some("ssh: Could not resolve hostname rtx")));
-        assert_eq!(watch.reason("PC"), Some("ssh: Could not resolve hostname rtx"));
+        assert!(given_up(&mut watch).ends_with(" The last try: ssh: Could not resolve hostname rtx"));
+        // Connected since: the old reason is no longer said.
         watch.event(&machines("PC", Some(Id::new()), None));
-        assert_eq!(watch.reason("PC"), None);
+        assert_eq!(given_up(&mut watch), "PC didn't answer within 30 seconds, so nothing was added.");
     }
 }

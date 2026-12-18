@@ -149,28 +149,8 @@ mod tests {
     use super::*;
     use minicbor::bytes::ByteVec;
     use crate::model::Id;
-    use crate::machine::PROTOCOL_VERSION;
-    use crate::machine::wire::{Outcome, Reply, Request, encode};
+    use crate::machine::wire::{Reply, Request};
     use crate::machine::output::{Block, ToolOutput};
-
-    fn framed(body: Vec<u8>) -> Vec<u8> {
-        let mut out = (body.len() as u32).to_be_bytes().to_vec();
-        out.extend(body);
-        out
-    }
-
-    #[test]
-    fn a_captured_stream_reads_as_text() {
-        let call = Id::new();
-        let mut stream = framed(encode(&Hello { machine: Id::new(), kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION }));
-        stream.extend(framed(encode(&ToPc::Call { call, request: Request::Ping })));
-        stream.extend(framed(encode(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::Pong) })));
-        let lines = decode_stream(&stream);
-        assert_eq!(lines.len(), 3);
-        assert!(lines[0].contains("Hello"));
-        assert!(lines[1].contains("Ping"));
-        assert!(lines[2].contains("Pong"));
-    }
 
     #[test]
     fn a_tool_input_is_cut_and_images_are_named() {

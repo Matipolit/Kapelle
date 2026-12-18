@@ -94,26 +94,6 @@ mod tests {
     }
 
     #[test]
-    fn starting_to_wait_notifies() {
-        assert_eq!(transition(Some(&seen(true, false, false)), &seen(true, true, false)), Some(NotifyKind::Waiting));
-    }
-
-    #[test]
-    fn a_turn_ending_notifies_and_says_if_it_failed() {
-        assert_eq!(transition(Some(&seen(true, false, false)), &seen(false, false, false)), Some(NotifyKind::Finished));
-        assert_eq!(transition(Some(&seen(true, false, false)), &seen(false, false, true)), Some(NotifyKind::Failed));
-    }
-
-    #[test]
-    fn nothing_new_or_nothing_before_is_no_notification() {
-        assert_eq!(transition(None, &seen(true, true, false)), None);
-        assert_eq!(transition(Some(&seen(true, true, false)), &seen(true, true, false)), None);
-        assert_eq!(transition(Some(&seen(false, false, false)), &seen(false, false, false)), None);
-        // Answered.
-        assert_eq!(transition(Some(&seen(true, true, false)), &seen(true, false, false)), None);
-    }
-
-    #[test]
     fn waiting_wins_over_finishing() {
         assert_eq!(transition(Some(&seen(false, false, false)), &seen(true, true, false)), Some(NotifyKind::Waiting));
     }

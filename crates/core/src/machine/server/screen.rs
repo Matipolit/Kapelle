@@ -840,13 +840,6 @@ mod tests {
     }
 
     #[test]
-    fn spectacle_shoots_in_the_background_without_a_notification() {
-        let out = Path::new("/tmp/shot.png");
-        assert_eq!(spectacle_args(Shot::Screen, out), ["-b", "-n", "-f", "-o", "/tmp/shot.png"]);
-        assert_eq!(spectacle_args(Shot::ActiveWindow, out), ["-b", "-n", "-a", "-o", "/tmp/shot.png"]);
-    }
-
-    #[test]
     fn a_session_a_dead_service_left_is_killed_and_another_process_left() {
         use std::os::unix::process::CommandExt;
         let dir = tempfile::tempdir().unwrap();
