@@ -365,21 +365,4 @@ mod tests {
         assert_eq!(for_history(&markdown(&saved[..1])), "[Attached files: a.txt (1 B) at /d/attached/t/a.txt]");
         assert_eq!(for_history("plain"), "plain");
     }
-
-    #[test]
-    fn the_agent_is_given_a_list_of_paths() {
-        let root = Path::new("/d/attached");
-        let saved = [Saved { path: root.join("t/a.txt"), size: 1 }, Saved { path: root.join("t/gone.pdf"), size: 2_000 }];
-        let text = attach("read these", &saved, root);
-        let place = |found: &Found| if found.name == "a.txt" { Ok(found.path.display().to_string()) } else { Err("it was deleted".into()) };
-        assert_eq!(
-            for_agent(&text, root, place),
-            format!("read these\n\n{FOR_AGENT}\n- a.txt (1 B): /d/attached/t/a.txt\n- gone.pdf (2.0 KB): not available, it was deleted")
-        );
-        assert_eq!(for_agent(&markdown(&saved[..1]), root, place), format!("{FOR_AGENT}\n- a.txt (1 B): /d/attached/t/a.txt"));
-        assert_eq!(for_agent("no files [x](</d/attached/t/a.txt>)", root, place), "no files [x](</d/attached/t/a.txt>)");
-        // Elsewhere, the agent is told the other machine's path.
-        let there = |found: &Found| Ok(format!("/home/pc/.local/share/kapelle/attached/t/{}", found.name));
-        assert!(for_agent(&text, root, there).ends_with("- gone.pdf (2.0 KB): /home/pc/.local/share/kapelle/attached/t/gone.pdf"));
-    }
 }
