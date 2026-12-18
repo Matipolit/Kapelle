@@ -67,6 +67,23 @@ fn a_background_task_keeps_the_thread_working() {
 }
 
 #[test]
+fn a_subagent_using_another_tool_changes_its_strip_and_not_the_sidebar() {
+    let h = Harness::new("subagent_tools");
+    let t = Id::new();
+    h.send(send(t, h.project(), "use a subagent"));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let history = h.history();
+    let strip = |tool: &str| {
+        history.iter().position(|e| matches!(e, Event::Background { thread, tasks } if *thread == t && tasks.first().is_some_and(|task| task.last_tool == tool))).expect(tool)
+    };
+    let ended = history.iter().position(|e| matches!(e, Event::Background { thread, tasks } if *thread == t && tasks.is_empty())).unwrap();
+    let (bash, read) = (strip("Bash"), strip("Read"));
+    assert!(bash < read && read < ended);
+    // From the first tool it used until it ended, the sidebar had nothing new to show.
+    assert!(!history[bash..ended].iter().any(|e| matches!(e, Event::Sidebar { .. })), "{:#?}", &history[bash..ended]);
+}
+
+#[test]
 fn stop_adds_a_notice_and_keeps_the_session() {
     let h = Harness::new("stop");
     let t = Id::new();

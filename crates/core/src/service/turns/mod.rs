@@ -553,8 +553,13 @@ impl Service {
                     session.turn_expected = Some(Instant::now() + TURN_EXPECTED);
                     session.subagents_ended = had_subagents;
                 }
+                // The sidebar shows only whether anything runs and whether a subagent does
+                // (`Live::busy`, `Live::in_turn`); the strip shows the rest. A subagent using
+                // another tool is sent again and again.
+                if session.tasks.is_empty() != tasks.is_empty() || had_subagents != has_subagents {
+                    self.sidebar_dirty = true;
+                }
                 session.tasks = tasks.into_iter().map(|task| background_task(task, &session.keys, &session.tasks, now)).collect();
-                self.sidebar_dirty = true;
                 self.emit_background(thread);
             }
             AgentEvent::Context { used, window } => {
