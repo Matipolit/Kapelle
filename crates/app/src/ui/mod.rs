@@ -26,7 +26,7 @@ use kapelle_core::secrets::Secret;
 use kapelle_core::service::{self, EventSink, Handle, ServiceConfig};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::protocol as places;
-use kapelle_core::window::chat::{ChatRow, ChatView, RowKind, RowOp, Speakers, SubagentState};
+use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speakers, SubagentState};
 use kapelle_core::window::reader::{self, ReaderRow};
 use kapelle_core::window::sidebar::{self, SideRow};
 use kapelle_core::window::UiState;

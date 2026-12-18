@@ -33,7 +33,8 @@ def view(thread):
 
 
 def sidebar(views):
-    return {"type": "sidebar", "projects": projects, "threads": views, "scratch": projects[0]["id"], "here": "m"}
+    # A copy: the turn below changes the views after each sidebar has gone.
+    return {"type": "sidebar", "projects": projects, "threads": copy.deepcopy(views), "scratch": projects[0]["id"], "here": "m"}
 
 
 def items_of(thread, last):

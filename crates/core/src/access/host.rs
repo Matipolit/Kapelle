@@ -252,7 +252,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         let _ = sender.send(&Message::Refused { reason: reason.into() }).await;
         return;
     }
-    let kwire = hello.purpose == super::Purpose::Steer && hello.codecs.iter().any(|codec| codec == super::kwire::NAME);
+    let codec = hello.codec();
     let (reply, answer) = oneshot::channel();
     tell(ToService::Hello { key: peer, hello, reply });
     let mut admitted = match answer.await {
@@ -269,7 +269,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
     // A work connection reaches the machine service before it is welcomed: if it can't, the
     // client is told why, not just let go.
     let service = match &admitted.work {
-        Some(place) => match crate::machine::serve::connect_to(&place.socket, place.starter.as_deref()).await {
+        Some(place) => match crate::machine::serve::connect_to(&place.socket, place.starter.clone()).await {
             Ok(stream) => Some(stream),
             Err(err) => {
                 log::info!("remote access: work connection {client} ({}) refused: {err}", peer.short());
@@ -281,9 +281,9 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         None => None,
     };
     // The client speaks kwire: the welcome says so, in JSON, and all after it is kwire.
-    let welcome = Welcome { codec: kwire.then(|| super::kwire::NAME.to_string()), ..admitted.welcome.clone() };
+    let welcome = Welcome { codec: codec.map(String::from), ..admitted.welcome.clone() };
     let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
-    if kwire {
+    if codec == Some(super::kwire::NAME) {
         sender.speak_kwire();
         receiver.speak_kwire();
     }
@@ -294,8 +294,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
     } else if welcomed {
         let ended = serve(&mut receiver, &mut sender, &mut admitted.events, client, &tell).await;
         let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
-        let saved = if sender.sent_as_json > 0 { format!(", {}% of their JSON", sender.sent * 100 / sender.sent_as_json) } else { String::new() };
-        log::info!("remote access: client {client} ({}) left: {why}; sent {} KiB{saved}", peer.short(), sender.sent / 1024);
+        log::info!("remote access: client {client} ({}) left: {why}; sent {} KiB", peer.short(), sender.sent / 1024);
     }
     sender.shutdown().await;
     tell(ToService::Gone { client });

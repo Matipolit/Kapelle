@@ -17,7 +17,7 @@ use crate::access::pairing::{self, PairingLink, host_name, qr_png};
 use crate::access::{Hello, Identity, Key, PROTOCOL, Purpose, Welcome};
 use crate::config::{Allows, Device, RemoteHost};
 use crate::model::Id;
-use crate::protocol::{Command, DeviceView, Event, PairedView, PairingView, RemoteAccessView, RemoteHostView};
+use crate::protocol::{Command, Event, PairedView, PairingView, RemoteAccessView};
 
 /// The window's number among the clients.
 pub(super) const WINDOW_CLIENT: ClientId = WINDOW;
@@ -158,6 +158,11 @@ impl Hub {
     /// How many windows are open onto this service.
     pub(crate) fn windows(&self) -> u32 {
         self.windows.len() as u32
+    }
+
+    /// Whether a window or a client is connected: the window of the service's own isn't counted.
+    pub(crate) fn anyone(&self) -> bool {
+        !self.clients.is_empty()
     }
 
     /// Whether anyone has `thread` open.
@@ -412,14 +417,15 @@ impl Service {
                 self.sink.clients.insert(client, events);
                 None
             }
+            Purpose::Stream => return Err(crate::access::STREAM_REFUSED.into()),
             // Nothing is sent to it; dropping `events` ends it.
-            Purpose::Work | Purpose::Stream => {
+            Purpose::Work => {
                 self.access.work.insert(client, events);
                 Some(WorkPlace { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() })
             }
         };
         self.access.clients.insert(client, key);
-        log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
+        log::info!("remote access: client {client} ({}, {}) connected, speaking {}", hello.name, key.short(), hello.codec().unwrap_or("JSON"));
         let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
         let welcome = Welcome {
             protocol: PROTOCOL,
@@ -722,18 +728,7 @@ impl Service {
             relay_up: self.access.relay.as_ref().map(|(up, _)| *up),
             relay_reason: self.access.relay.as_ref().and_then(|(_, reason)| reason.clone()),
             relay_password_set: settings.relay_password.as_deref().is_some_and(|password| !password.is_empty()),
-            devices: settings
-                .devices
-                .iter()
-                .map(|device| DeviceView {
-                    name: device.name.clone(),
-                    key: device.key.to_string(),
-                    paired: device.paired,
-                    connected: self.access.clients.values().filter(|key| **key == device.key).count() as u32,
-                })
-                .collect(),
             pairing,
-            hosts: self.config.remote_hosts.iter().map(|host| RemoteHostView { name: host.name.clone(), key: host.key.to_string(), direct: host.direct.clone(), relay: host.relay.clone() }).collect(),
             pairing_with_host: self.access.pairing_with_host,
             paired_with_host: self.access.paired_with_host.clone(),
             paired: self.paired_view(),

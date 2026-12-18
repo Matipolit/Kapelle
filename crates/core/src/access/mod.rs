@@ -162,6 +162,14 @@ pub struct Hello {
     pub purpose: Purpose,
 }
 
+impl Hello {
+    /// What the host speaks with it after the welcome: kwire to a steering client that offers
+    /// it; none: JSON.
+    pub fn codec(&self) -> Option<&'static str> {
+        (self.purpose == Purpose::Steer && self.codecs.iter().any(|codec| codec == kwire::NAME)).then_some(kwire::NAME)
+    }
+}
+
 /// What a connection is for, as its hello says.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -172,9 +180,13 @@ pub enum Purpose {
     /// The machine link's bytes, to the host's machine service: its files and commands.
     /// Needs "Use files and run commands".
     Work,
-    /// The bytes of one program's window (Show me).
+    /// The bytes of one program's window (Show me). Not carried yet: a host refuses it with
+    /// `STREAM_REFUSED`, and the variant stays so that such a hello still reads.
     Stream,
 }
+
+/// Why a host refuses a `stream` connection.
+pub const STREAM_REFUSED: &str = "This Kapelle can't show a program's window over a connection yet.";
 
 impl Purpose {
     fn is_steer(&self) -> bool {
@@ -274,20 +286,33 @@ pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect()
 }
 
-/// `count` random bytes.
+/// `count` random bytes, from the kernel's generator.
 pub(crate) fn random_bytes(count: usize) -> Vec<u8> {
-    // A fresh key pair's private half is 32 random bytes from the platform.
-    let mut out = Vec::with_capacity(count);
-    while out.len() < count {
-        out.extend_from_slice(&Identity::generate().private);
+    let mut out = vec![0u8; count];
+    let mut filled = 0;
+    while filled < count {
+        // SAFETY: getrandom writes at most the length it is given into the buffer it is given.
+        let n = unsafe { libc::getrandom(out[filled..].as_mut_ptr().cast(), count - filled, 0) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            assert!(err.kind() == io::ErrorKind::Interrupted, "the platform has randomness: {err}");
+            continue;
+        }
+        filled += n as usize;
     }
-    out.truncate(count);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_bytes_are_as_many_as_asked_and_differ() {
+        let (one, two) = (random_bytes(100), random_bytes(100));
+        assert_eq!((one.len(), random_bytes(0).len()), (100, 0));
+        assert_ne!(one, two);
+    }
 
     #[test]
     fn a_key_goes_to_hex_and_back() {

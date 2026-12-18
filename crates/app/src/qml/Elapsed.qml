@@ -12,8 +12,9 @@ QtObject {
     property bool active: false
     // `ago` is the text shown, which says `just now` for a whole minute.
     property bool showsAgo: false
-    readonly property string duration: describe(now - since).duration
-    readonly property string ago: describe(now - since).ago
+    readonly property string duration: described.duration
+    readonly property string ago: described.ago
+    readonly property var described: describe(now - since)
 
     // The clock as last read; read again when the text may have changed.
     property real now: Date.now()

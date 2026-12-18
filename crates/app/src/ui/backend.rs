@@ -370,12 +370,6 @@ backend! {
         }
     }
 
-    #[qslot]
-    fn close_thread(&self) {
-        self.ui.close_thread();
-        self.ui.forget_open();
-    }
-
     /// The user's message for the open thread, with the images pasted into
     /// it (`[{mediaType, data}]`), the files attached to it (`[{name, data}]`)
     /// and what is picked for it. A command Kapelle carries out itself
@@ -432,7 +426,8 @@ backend! {
     fn delete_thread(&self, thread: String) {
         let Some(thread) = id(&thread) else { return };
         if self.ui.open.get() == Some(thread) {
-            self.close_thread();
+            self.ui.close_thread();
+            self.ui.forget_open();
         }
         self.ui.send(Command::DeleteThread { thread });
     }
@@ -552,10 +547,12 @@ backend! {
             .ui
             .view
             .borrow()
-            .rows()
-            .into_iter()
+            .shown_rows()
+            .iter()
+            // The queue's rows are last.
+            .rev()
             .find(|row| row.kind == RowKind::Queued && row.item == queued)
-            .map(|row| row.text)
+            .map(|row| row.text.clone())
             .unwrap_or_default();
         self.remove_queued(queued);
         text
@@ -704,7 +701,7 @@ impl Backend {
         let exists = self.ui.threads.borrow().iter().any(|view| view.thread.id == thread);
         match local {
             Local::Model(name) | Local::Effort(name) if name.is_empty() => {
-                self.session.borrow_mut().picker_requested("model".into());
+                self.session.borrow_mut().picker_requested();
             }
             Local::Model(name) => {
                 let Some((current, mode)) = picked else { return refuse("Kapelle isn't ready yet.".into()) };

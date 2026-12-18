@@ -106,7 +106,7 @@ fn a_paired_client_drives_the_host_and_gets_only_its_threads_items() {
     h.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "again")));
     c.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "again")));
     // The host lists the device as connected.
-    view(&h, |view| view.devices.iter().any(|d| d.connected == 1));
+    view(&h, |view| view.paired.iter().any(|d| d.connected == 1));
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn a_client_cant_quit_the_host() {
     drop(c);
     h.send(Command::RenameProject { project: h.project(), title: "still here".into() });
     h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects[0].title == "still here"));
-    view(&h, |view| view.devices.iter().all(|d| d.connected == 0));
+    view(&h, |view| view.paired.iter().all(|d| d.connected == 0));
 }
 
 #[test]
@@ -226,9 +226,9 @@ fn a_pairing_link_pairs_one_device_once() {
     let phone = Identity::generate();
     let paired = runtime().block_on(client::pair(&link, &phone, "Pixel", None)).unwrap();
     assert_eq!(paired.key, host_key(&h));
-    let after = view(&h, |view| !view.devices.is_empty());
-    assert_eq!(after.devices[0].name, "Pixel");
-    assert_eq!(after.devices[0].key, phone.key().to_string());
+    let after = view(&h, |view| !view.paired.is_empty());
+    assert_eq!(after.paired[0].name, "Pixel");
+    assert_eq!(after.paired[0].key, phone.key().to_string());
     assert!(after.pairing.is_none());
     assert_eq!(Config::load(&h.config_file()).remote_access.devices[0].key, phone.key());
 
@@ -254,7 +254,7 @@ fn removing_a_device_cuts_it_off() {
     // And it isn't let back in.
     let refused = c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(_), .. } ));
     let _ = refused;
-    view(&h, |view| view.devices.is_empty());
+    view(&h, |view| view.paired.is_empty());
 }
 
 #[test]
@@ -814,6 +814,20 @@ fn work_with_no_service_to_reach_is_refused_with_why() {
     // Nothing listens where the machine service would, and nothing may start one.
     let refused = runtime().block_on(raw_hello(port, &me, Purpose::Work)).err().expect("refused");
     assert!(refused.contains("isn't running"), "{refused}");
+    view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
+}
+
+#[test]
+fn a_stream_connection_is_refused_not_piped() {
+    use kapelle_core::access::{Purpose, STREAM_REFUSED};
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    // A service there would echo what came: the stream's bytes aren't for it.
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Stream)).err().expect("refused");
+    assert_eq!(refused, STREAM_REFUSED);
     view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
 }
 

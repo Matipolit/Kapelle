@@ -25,7 +25,9 @@ mod answers;
 mod send;
 mod viewers;
 
-/// What a thread is doing right now. Threads with nothing going on have none.
+/// What a thread is doing right now, and what outlives its agent's process: how its last turn
+/// ended, its task's last tool and since when it runs. A thread has one from the first time
+/// anything goes on in it until it is deleted.
 #[derive(Default)]
 pub(super) struct Live {
     pub session: Option<Session>,
@@ -553,8 +555,13 @@ impl Service {
                     session.turn_expected = Some(Instant::now() + TURN_EXPECTED);
                     session.subagents_ended = had_subagents;
                 }
+                // The sidebar shows only whether anything runs and whether a subagent does
+                // (`Live::busy`, `Live::in_turn`); the strip shows the rest. A subagent using
+                // another tool is sent again and again.
+                if session.tasks.is_empty() != tasks.is_empty() || had_subagents != has_subagents {
+                    self.sidebar_dirty = true;
+                }
                 session.tasks = tasks.into_iter().map(|task| background_task(task, &session.keys, &session.tasks, now)).collect();
-                self.sidebar_dirty = true;
                 self.emit_background(thread);
             }
             AgentEvent::Context { used, window } => {

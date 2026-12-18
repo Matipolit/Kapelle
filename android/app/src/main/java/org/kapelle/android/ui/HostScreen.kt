@@ -212,7 +212,8 @@ fun LinkBanner(state: HostState, onRetry: () -> Unit) {
     val link = state.link
     if (link is Link.Online || (link is Link.Connecting && link.attempt <= 1 && !state.synced)) return
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(link) {
+    // Only a retry's countdown reads the time.
+    if (link is Link.Retrying) LaunchedEffect(link) {
         while (true) {
             now = System.currentTimeMillis()
             delay(1000)

@@ -228,7 +228,7 @@ async fn a_missing_folder_is_refused() {
     local(async {
         let mut s = Setup::new();
         assert_eq!(s.jobs.start("/nonexistent", "true", "test", None, false, None), Err("No folder /nonexistent on this machine.".to_owned()));
-        assert!(s.store.jobs(None).is_empty());
+        assert!(s.store.jobs_page(None, 0).0.is_empty());
     })
     .await;
 }
@@ -318,25 +318,6 @@ async fn reboot_marks_lost_by_boot_id() {
         let ended = s.ended().await;
         assert_eq!(ended.id, here.id, "the one from this boot was taken over");
         assert!(matches!(ended.status, JobStatus::EndedUnknown { .. }), "{ended:?}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn kill_deadline_cancelled_when_group_gone() {
-    local(async {
-        let mut s = Setup::new();
-        // A group of one process: once it has ended, nothing is left for a SIGKILL.
-        let job = s.start("echo ready; exec sleep 1000");
-        s.wait_for(job.id, b"ready").await;
-        s.jobs.stop(job.id);
-        let ended = s.ended().await;
-        assert!(matches!(ended.status, JobStatus::Killed { signal: 15, .. }), "{ended:?}");
-        let at = Instant::now();
-        while s.jobs.guards() > 0 {
-            assert!(at.elapsed() < Duration::from_secs(2), "the SIGKILL is still due to a group that has gone");
-            sleep(Duration::from_millis(10)).await;
-        }
     })
     .await;
 }

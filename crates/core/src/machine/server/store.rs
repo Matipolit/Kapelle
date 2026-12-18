@@ -195,7 +195,8 @@ impl JobStore {
         read_info(&body?)
     }
 
-    /// A page of `jobs(ended_since)`, newest first, and whether a later page has more.
+    /// A page of the jobs, newest first: every running one, and those that ended at or after
+    /// `ended_since` (all of them when `None`); and whether a later page has more.
     pub fn jobs_page(&self, ended_since: Option<Ts>, page: u32) -> (Vec<JobInfo>, bool) {
         let rows = || -> rusqlite::Result<Vec<Vec<u8>>> {
             let mut stmt = self.db.prepare("SELECT body FROM jobs WHERE ended_at IS NULL OR ended_at >= ?1 ORDER BY rowid DESC LIMIT ?2 OFFSET ?3")?;
@@ -207,15 +208,6 @@ impl JobStore {
         let more = rows.len() > JOBS_PER_PAGE as usize;
         rows.truncate(JOBS_PER_PAGE as usize);
         (rows.iter().filter_map(|body| read_info(body)).collect(), more)
-    }
-
-    /// Every running job, and those that ended at or after `ended_since`; all of them when `None`.
-    pub fn jobs(&self, ended_since: Option<Ts>) -> Vec<JobInfo> {
-        let rows = || -> rusqlite::Result<Vec<Vec<u8>>> {
-            let mut stmt = self.db.prepare("SELECT body FROM jobs WHERE ended_at IS NULL OR ended_at >= ?1 ORDER BY rowid")?;
-            stmt.query_map([ended_since.unwrap_or(Ts::MIN)], |row| row.get(0))?.collect()
-        };
-        or_empty("the jobs", rows()).iter().filter_map(|body| read_info(body)).collect()
     }
 
     /// The jobs not known to have ended, each with its process.
@@ -249,12 +241,13 @@ impl JobStore {
         Ok(())
     }
 
-    /// Holds a call's result until the laptop acknowledges it.
-    pub fn finish_call(&self, call: CallId, outcome: &Outcome, at: Ts) -> rusqlite::Result<()> {
+    /// Holds a call's result until the laptop acknowledges it: `result` is its outcome as
+    /// `wire::encode` gives it, which the caller has already, to tell whether it fits a frame.
+    pub fn finish_call(&self, call: CallId, result: &[u8], at: Ts) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO calls (id, result, finished_at, recorded_at) VALUES (?1, ?2, ?3, ?3)
              ON CONFLICT(id) DO UPDATE SET result = excluded.result, finished_at = excluded.finished_at",
-            params![call.to_string(), wire::encode(outcome), at],
+            params![call.to_string(), result, at],
         )?;
         Ok(())
     }
@@ -377,8 +370,8 @@ mod tests {
         store.put_job(&recent, None).unwrap();
         assert_eq!(store.job(id(1)), Some(running.clone()));
         assert_eq!(store.job(id(9)), None);
-        assert_eq!(store.jobs(None), vec![running.clone(), old.clone(), recent.clone()]);
-        assert_eq!(store.jobs(Some(5000)), vec![running.clone(), recent.clone()]);
+        assert_eq!(store.jobs_page(None, 0), (vec![recent.clone(), old.clone(), running.clone()], false));
+        assert_eq!(store.jobs_page(Some(5000), 0), (vec![recent.clone(), running.clone()], false));
         assert_eq!(store.running(), vec![(running.clone(), Some(process))]);
 
         let finished = job(1, exited(9500));
@@ -394,7 +387,7 @@ mod tests {
         store.start_job(&job(7, JobStatus::Running), Some(id(1))).unwrap();
         assert_eq!(store.call(id(1)), Some(CallRecord { job: Some(id(7)), ..CallRecord::default() }));
         assert!(store.unacked_results().is_empty());
-        store.finish_call(id(1), &Outcome::Done(Reply::JobStarted { job: id(7) }), 100).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Done(Reply::JobStarted { job: id(7) })), 100).unwrap();
         assert_eq!(store.call(id(1)).unwrap().result, Some(Outcome::Done(Reply::JobStarted { job: id(7) })));
         assert_eq!(store.unacked_results(), vec![(id(1), Outcome::Done(Reply::JobStarted { job: id(7) }))]);
         store.ack(&[id(1)]).unwrap();
@@ -409,7 +402,7 @@ mod tests {
         store.db.execute("INSERT INTO jobs (id, body, ended_at) VALUES (?1, X'ff', NULL)", [id(1).to_string()]).unwrap();
         store.db.execute("INSERT INTO calls (id, result, finished_at) VALUES (?1, X'ff', 1)", [id(2).to_string()]).unwrap();
         store.put_job(&job(3, JobStatus::Running), None).unwrap();
-        assert_eq!(store.jobs(None).len(), 1);
+        assert_eq!(store.jobs_page(None, 0).0.len(), 1);
         assert_eq!(store.running().len(), 1);
         assert_eq!(store.job(id(1)), None);
         assert!(store.unacked_results().is_empty());
@@ -423,8 +416,8 @@ mod tests {
         std::fs::create_dir(&logs).unwrap();
         let store = open(&dir);
         let now = 100 * DAY_MS;
-        store.finish_call(id(1), &Outcome::Expired, now - 8 * DAY_MS).unwrap();
-        store.finish_call(id(2), &Outcome::Expired, now - 6 * DAY_MS).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Expired), now - 8 * DAY_MS).unwrap();
+        store.finish_call(id(2), &wire::encode(&Outcome::Expired), now - 6 * DAY_MS).unwrap();
         store.put_job(&job(3, exited(now - 8 * DAY_MS)), None).unwrap();
         store.put_job(&job(4, exited(now - 6 * DAY_MS)), None).unwrap();
         for n in [3, 4] {
@@ -444,8 +437,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
         let now = 100 * DAY_MS;
-        store.finish_call(id(1), &Outcome::Expired, now - 31 * DAY_MS).unwrap();
-        store.finish_call(id(2), &Outcome::Expired, now - 29 * DAY_MS).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Expired), now - 31 * DAY_MS).unwrap();
+        store.finish_call(id(2), &wire::encode(&Outcome::Expired), now - 29 * DAY_MS).unwrap();
         store.sweep(now, dir.path(), 7, u64::MAX).unwrap();
         assert_eq!(store.call(id(1)), None);
         assert_eq!(store.call(id(2)), Some(CallRecord { expired: true, ..CallRecord::default() }));
@@ -510,7 +503,7 @@ mod tests {
         assert!(exists(1), "a running job's log stays");
         assert!(!exists(2), "the oldest finished log goes");
         assert!(exists(3) && exists(4));
-        assert_eq!(store.jobs(None).len(), 4, "the rows stay");
+        assert_eq!(store.jobs_page(None, 0).0.len(), 4, "the rows stay");
     }
 
     #[test]

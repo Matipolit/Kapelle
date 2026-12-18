@@ -73,6 +73,8 @@ impl Server {
                 if let Some(paths) = self.secret_files.remove(&thread) {
                     secrets::remove(&paths);
                 }
+                // The thread settled or is gone: so is its tool session, whose id is the thread's.
+                self.records.forget_session(thread);
                 Outcome::Done(Reply::Done)
             }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {
@@ -148,10 +150,7 @@ impl Server {
             CallRecord { job: Some(job), result: None, .. } => match self.store.job(job) {
                 Some(info) if !matches!(info.status, JobStatus::Running | JobStatus::Lost { .. }) => match bash {
                     Some((session, _)) => self.answer_bash(call, session, info),
-                    None => {
-                        let outcome = self.finished(info);
-                        self.deliver(call, outcome);
-                    }
+                    None => self.answer_finished(call, info),
                 },
                 _ => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
             },
@@ -163,14 +162,17 @@ impl Server {
     /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected. One
     /// too large for a frame is a failure instead, or it would end the connection each time it is sent.
     pub(super) fn deliver(&mut self, call: CallId, outcome: Outcome) {
-        let size = wire::encode(&outcome).len();
-        let outcome = if size + RESULT_OVERHEAD > MAX_FRAME {
-            log::warn!("remote: the result of call {call} takes {size} bytes, more than a frame holds");
-            Outcome::Failed { message: TOO_LARGE.into() }
+        // Encoded once: its size decides, and the store keeps these bytes.
+        let mut encoded = wire::encode(&outcome);
+        let outcome = if encoded.len() + RESULT_OVERHEAD > MAX_FRAME {
+            log::warn!("remote: the result of call {call} takes {} bytes, more than a frame holds", encoded.len());
+            let failed = Outcome::Failed { message: TOO_LARGE.into() };
+            encoded = wire::encode(&failed);
+            failed
         } else {
             outcome
         };
-        if let Err(err) = self.store.finish_call(call, &outcome, self.config.clock.now()) {
+        if let Err(err) = self.store.finish_call(call, &encoded, self.config.clock.now()) {
             log::error!("remote: couldn't keep the result of call {call}: {err}");
         }
         self.send_result(call, outcome);
@@ -222,11 +224,10 @@ impl Server {
             let _ = client.out.send(Out::Ended(info.clone()));
         }
         if let Some(call) = self.foreground.remove(&info.id) {
-            let outcome = match info.status {
-                JobStatus::Lost { .. } => Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() },
-                _ => self.finished(info),
-            };
-            self.deliver(call, outcome);
+            match info.status {
+                JobStatus::Lost { .. } => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
+                _ => self.answer_finished(call, info),
+            }
         }
         // Jobs end often, one per command; sweeping after each would read every log's size each time.
         if self.sweep_at.is_none() {
@@ -235,15 +236,19 @@ impl Server {
         }
     }
 
-    /// A foreground call's result: how its job ended, and the end of its output.
-    pub(super) fn finished(&self, job: JobInfo) -> Outcome {
-        let tail = match self.jobs.read(job.id, job.output_bytes.saturating_sub(TAIL), TAIL as u32) {
-            Ok((bytes, ..)) => bytes,
-            Err(err) => {
-                log::warn!("remote: no output of job {} to send with its end: {err}", job.id);
-                Vec::new()
-            }
-        };
-        Outcome::Done(Reply::JobFinished { job, tail: tail.into() })
+    /// Answers a foreground call with how its job ended and the end of its output, read off the
+    /// service's task.
+    pub(super) fn answer_finished(&mut self, call: CallId, job: JobInfo) {
+        let log = self.log_of(job.id);
+        self.off_task(call, move || {
+            let tail = match jobs::read_log(&log, job.output_bytes.saturating_sub(TAIL), TAIL as u32) {
+                Ok((bytes, _)) => bytes,
+                Err(err) => {
+                    log::warn!("remote: no output of job {} to send with its end: {err}", job.id);
+                    Vec::new()
+                }
+            };
+            (Outcome::Done(Reply::JobFinished { job, tail: tail.into() }), None)
+        });
     }
 }

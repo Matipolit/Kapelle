@@ -583,7 +583,7 @@ struct Subagents {
 
 /// The parent's rows come in, as the service sends them on opening it.
 fn rows_in(ui: &Ui, thread: Id, items: &[Item]) {
-    ui.handle(UiEvent::Opened { thread, view: Box::new(ChatView::open("", items.to_vec(), Vec::new())) });
+    ui.handle(opened(&ui.known_open, thread, items.to_vec(), Vec::new()));
 }
 
 fn subagents() -> Subagents {
@@ -603,6 +603,34 @@ fn subagents() -> Subagents {
     let items = vec![task_item, native, inner];
     rows_in(&ui, parent.thread.id, &items);
     Subagents { ui, garden, parent, task, task_call, native_call, inner_call, items }
+}
+
+#[test]
+fn a_thread_is_read_with_what_the_window_knows_of_it() {
+    let Subagents { ui, parent, task_call, items, .. } = subagents();
+    let header = |ui: &Ui| ui.view.borrow().rows().into_iter().find(|row| row.kind == RowKind::Speaker).map(|row| row.text);
+    let task_agent = |ui: &Ui| chat_row(ui, task_call).extra["agent"].clone();
+    assert_eq!((header(&ui).as_deref(), task_agent(&ui)), (Some("Claude"), json!("Codex · default")));
+
+    // Read on the service's thread with what the window knows: taking it in
+    // renders nothing again.
+    ui.open_thread(parent.thread.id);
+    let UiEvent::Opened { view, .. } = opened(&ui.known_open, parent.thread.id, items.clone(), Vec::new()) else { unreachable!() };
+    let mut view = *view;
+    let known = ui.open_known();
+    assert!(view.set_running(known.running).is_empty());
+    assert!(view.set_speakers(known.speakers).is_empty());
+    assert!(view.set_tasks(known.tasks).is_empty());
+
+    // What the window knows changed after it was read: its rows follow all the same.
+    let event = opened(&ui.known_open, parent.thread.id, items.clone(), Vec::new());
+    ui.service_event(Event::Providers { providers: vec![provider("claude", "Claude Code"), provider("codex", "OpenAI Codex")] });
+    ui.handle(event);
+    assert_eq!((header(&ui).as_deref(), task_agent(&ui)), (Some("Claude Code"), json!("OpenAI Codex · default")));
+
+    // With no thread open, nothing is known for a reading.
+    ui.close_thread();
+    assert!(ui.known_open.lock().unwrap().is_none());
 }
 
 #[test]

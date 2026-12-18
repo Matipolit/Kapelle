@@ -475,6 +475,37 @@ fn a_tasks_row_says_how_its_task_is() {
 }
 
 #[test]
+fn a_thread_opened_with_what_is_known_is_rendered_once() {
+    let at = |at: Ts, item: Item| Item { created_at: at, ..item };
+    let input = "{\n  \"title\": \"Count files\",\n  \"task\": \"Count the files.\"\n}";
+    let call = at(1_200, item(tool(ToolKind::Subagent, "Count files", input, "Task 1 started.")));
+    let items = vec![at(1_000, user("a")), at(1_100, assistant("one", false)), call.clone(), at(2_000, user("b")), at(2_100, assistant("two", true))];
+    let known = Known {
+        speakers: Speakers { until: vec![(1_500, "Claude".into())], now: "Codex".into(), first_message: None },
+        tasks: [(call.id, SubagentState { state: "running".into(), agent: "Codex · gpt-5.5".into(), last_tool: "ls".into() })].into(),
+        running: true,
+    };
+    let queue = vec![queued("next", false)];
+    // The same rows as a thread opened bare and told afterwards.
+    let mut told = ChatView::open("", items.clone(), queue.clone());
+    told.set_speakers(known.speakers.clone());
+    told.set_tasks(known.tasks.clone());
+    told.set_running(true);
+    PARSED.with(|parsed| parsed.set(0));
+    let mut view = ChatView::open_with(known.clone(), items, queue);
+    // Each message is parsed once.
+    assert_eq!(PARSED.with(|parsed| parsed.get()), 4);
+    assert_eq!(view.rows(), told.rows());
+    assert_eq!(view.shown_rows(), told.shown_rows());
+    // Told the same again, it has nothing to do.
+    PARSED.with(|parsed| parsed.set(0));
+    assert!(view.set_speakers(known.speakers).is_empty());
+    assert!(view.set_tasks(known.tasks).is_empty());
+    assert!(view.set_running(true).is_empty());
+    assert_eq!(PARSED.with(|parsed| parsed.get()), 0);
+}
+
+#[test]
 fn a_subagents_view_ends_with_its_answer_when_it_isnt_there() {
     let (call, items) = subagent();
     // What it said last is its answer: nothing more.

@@ -58,7 +58,7 @@ impl Service {
             log::info!("job {job} isn't running for thread {thread}, so it isn't shown");
             return;
         };
-        let missing = self.show_me_missing(&machine);
+        let missing = self.show_me_missing(&machine, self.waypipe_here());
         if !missing.is_empty() {
             return self.emit(Event::Problem { message: format!("Show me can't start `{}`: {missing}.", info.label) });
         }
@@ -107,9 +107,10 @@ impl Service {
         }
     }
 
-    /// Why Show me can't start an app of the machine named `machine`; empty when it can.
-    pub(super) fn show_me_missing(&self, machine: &str) -> String {
+    /// Why Show me can't start an app of the machine named `machine`, with waypipe installed here
+    /// or not (`waypipe_here`); empty when it can.
+    pub(super) fn show_me_missing(&self, machine: &str, here: bool) -> String {
         let there = self.machine_status(machine).and_then(|status| status.waypipe);
-        show_me::missing(machine, self.waypipe_here(), there)
+        show_me::missing(machine, here, there)
     }
 }

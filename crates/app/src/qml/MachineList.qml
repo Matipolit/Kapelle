@@ -8,8 +8,9 @@ import kapelle
 // The computers reached over ssh, in Settings → Computers: a card each with
 // its name, how it is reached and how its connection is, a Test and what it
 // found, and its fields behind Edit; and a card to add one. Every change is
-// the service's to save; one it refuses is in `problem`, for the page to
-// say, and the fields show what is kept.
+// the service's to save; one it refuses is the session's `problem`, for the
+// page to say, and the fields show what is kept. `changing` says that a
+// change goes to the service: what went wrong before is no longer news.
 //
 // `only`: the names of those to show (a paired computer's row shows its own);
 // otherwise all but `hidden`.
@@ -23,13 +24,15 @@ ColumnLayout {
     property bool offersAdding: true
     readonly property bool asking: removeMachine.visible || acceptMachine.visible
 
+    signal changing
+
     readonly property var machines: session.machines ?? []
-    readonly property var shown: machines.filter(machine => page.only !== null ? page.only.includes(machine.name) : !page.hidden.includes(machine.name))
+    function shows(name) {
+        return page.only !== null ? page.only.includes(name) : !page.hidden.includes(name)
+    }
+    readonly property var shown: machines.filter(machine => page.shows(machine.name))
     // A machine with nothing known, for a card while the list shrinks.
     readonly property var nobody: ({ name: "", ssh: "", data: "", connected: false, linked: false, refused: false, since: 0, reason: "", lingering: null, jobsRunning: 0, projects: [], testing: false, test: null, otherIdAnswered: false })
-    // What went wrong since the page last changed something (the window's
-    // own message is under the page).
-    property string problem: ""
     // The card to add one is open.
     property bool addOpen: false
     // The name of the machine being added: the card is emptied once it is there.
@@ -38,7 +41,7 @@ ColumnLayout {
     function addMachine() {
         if (newName.value.trim() === "" || newSsh.value.trim() === "")
             return
-        page.problem = ""
+        page.changing()
         page.adding = newName.value.trim()
         Backend.addMachine(newName.value, newSsh.value, newData.value)
     }
@@ -53,10 +56,6 @@ ColumnLayout {
 
     Connections {
         target: page.session
-
-        function onProblemChanged() {
-            page.problem = page.session.problem
-        }
 
         function onMachinesChanged() {
             if (page.adding !== "" && page.machines.some(machine => machine.name === page.adding)) {
@@ -141,7 +140,7 @@ ColumnLayout {
             function save() {
                 const [name, ssh, data] = [nameField.value.trim(), sshField.value.trim(), dataField.value.trim()]
                 if (name !== card.name || ssh !== card.ssh || data !== card.dataName) {
-                    page.problem = ""
+                    page.changing()
                     Backend.editMachine(card.name, name, ssh, data)
                 }
                 card.cancel()
@@ -154,7 +153,7 @@ ColumnLayout {
             }
 
             Layout.topMargin: Kirigami.Units.largeSpacing
-            visible: page.only !== null ? page.only.includes(card.name) : !page.hidden.includes(card.name)
+            visible: page.shows(card.name)
 
             // Its name, how it is reached and how its connection is.
             FormCard.AbstractFormDelegate {
@@ -211,7 +210,7 @@ ColumnLayout {
                         text: "Reconnect"
                         icon.name: "view-refresh"
                         onClicked: {
-                            page.problem = ""
+                            page.changing()
                             Backend.reconnectMachine(card.name)
                         }
                     }
@@ -222,7 +221,7 @@ ColumnLayout {
                         icon.name: "system-run"
                         enabled: !card.machine.testing
                         onClicked: {
-                            page.problem = ""
+                            page.changing()
                             Backend.testMachine(card.name)
                         }
                     }
@@ -437,7 +436,7 @@ ColumnLayout {
         actionText: "Use this computer"
         actionIcon: "computer"
         onConfirmed: {
-            page.problem = ""
+            page.changing()
             Backend.acceptMachine(acceptMachine.name)
         }
     }
@@ -456,7 +455,7 @@ ColumnLayout {
         subtitle: "Kapelle stops reaching it. Nothing on it is deleted."
         actionText: "Remove"
         onConfirmed: {
-            page.problem = ""
+            page.changing()
             Backend.removeMachine(removeMachine.name)
         }
     }

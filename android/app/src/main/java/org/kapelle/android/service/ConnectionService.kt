@@ -17,7 +17,7 @@ class ConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as KapelleApp
         val state = app.session.value?.state?.value
-        val working = state?.threads?.count { it.state == "working" } ?: 0
+        val working = state?.working ?: 0
         val notification = app.notifications.keeping(state?.host?.name ?: "", working)
         // Always first, whatever is asked: a start that is waiting for it would crash the app.
         if (Build.VERSION.SDK_INT >= 34) {

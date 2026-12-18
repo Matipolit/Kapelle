@@ -10,7 +10,6 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::{Hello, Message, Raise, Welcome, handed_over_from};
-use crate::model::Id;
 use crate::protocol::{Command, Event};
 use crate::service::{EventSink, Handle};
 
@@ -100,8 +99,8 @@ enum Ended {
 }
 
 async fn stay_connected(socket: PathBuf, sink: EventSink, mut commands: UnboundedReceiver<Command>) {
-    // The thread the window has open, opened again on a new connection.
-    let mut open: Option<Id> = None;
+    // What opened the thread the window has open, sent again on a new connection.
+    let mut open: Option<Command> = None;
     let mut backoff = Duration::from_millis(200);
     loop {
         let reason = match UnixStream::connect(&socket).await {
@@ -130,22 +129,14 @@ async fn stay_connected(socket: PathBuf, sink: EventSink, mut commands: Unbounde
 }
 
 /// A command while the service can't be reached: a message is handed back, as a send that failed.
-fn offline(command: Command, open: &mut Option<Id>, sink: &EventSink) {
-    follow(&command, open);
+fn offline(command: Command, open: &mut Option<Command>, sink: &EventSink) {
+    command.follow_open(open);
     if let Command::Send { thread, text, images, files, .. } = command {
         sink(Event::SendFailed { thread, text, message: "Kapelle isn't running on this computer just now; try again in a moment.".into(), images, files });
     }
 }
 
-fn follow(command: &Command, open: &mut Option<Id>) {
-    match command {
-        Command::OpenThread { thread } | Command::OpenThreadEnd { thread, .. } => *open = Some(*thread),
-        Command::CloseThread => *open = None,
-        _ => {}
-    }
-}
-
-async fn connected(stream: UnixStream, sink: &EventSink, commands: &mut UnboundedReceiver<Command>, open: &mut Option<Id>) -> Ended {
+async fn connected(stream: UnixStream, sink: &EventSink, commands: &mut UnboundedReceiver<Command>, open: &mut Option<Command>) -> Ended {
     let (r, mut w) = stream.into_split();
     let mut messages = super::reader(r);
     let hello = Hello { kapelle: VERSION.into(), env: handed_over_from(std::env::vars()), raise: None };
@@ -162,8 +153,8 @@ async fn connected(stream: UnixStream, sink: &EventSink, commands: &mut Unbounde
     let same = welcome.kapelle == VERSION;
     if !same {
         sink(Event::ServiceOutdated { kapelle: welcome.kapelle, working: welcome.working });
-    } else if let Some(thread) = *open
-        && let Err(err) = super::write(&mut w, &Message::Command(Box::new(Command::OpenThread { thread }))).await
+    } else if let Some(opened) = open.clone()
+        && let Err(err) = super::write(&mut w, &Message::Command(Box::new(opened))).await
     {
         return Ended::Lost(err.to_string());
     }
@@ -175,7 +166,7 @@ async fn connected(stream: UnixStream, sink: &EventSink, commands: &mut Unbounde
                 // A service of another version may not read it right.
                 Some(_) if !same => Ok(()),
                 Some(command) => {
-                    follow(&command, open);
+                    command.follow_open(open);
                     super::write(&mut w, &Message::Command(Box::new(command))).await
                 }
             },

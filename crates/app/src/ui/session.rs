@@ -43,8 +43,8 @@ session! {
         /// An image of the open thread's project was read: `url` to show it,
         /// or `problem` saying why it can't be.
         fn image_ready(target: String, url: String, problem: String);
-        /// Something typed as a command wants a picker opened: `model`.
-        fn picker_requested(which: String);
+        /// Something typed as a command wants the model picker opened.
+        fn picker_requested();
         /// A file was read for the reader: show it.
         fn file_opened();
         /// Kapelle was started again: show the window and bring it forward.

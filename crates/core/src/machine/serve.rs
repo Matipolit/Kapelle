@@ -5,6 +5,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, copy};
@@ -76,22 +77,29 @@ impl Starter for DirectStarter {
     }
 }
 
-/// Connects to the service, starting it if the first try fails.
+/// Connects to the service, starting it if the first try fails. The relay has nothing else to do
+/// meanwhile, so the start runs on its own thread.
 async fn connect(paths: &Paths, starter: &dyn Starter) -> io::Result<UnixStream> {
-    connect_to(&paths.remote_socket(), Some(starter)).await
+    connect_or_start(&paths.remote_socket(), Some(async { starter.start() })).await
 }
 
 /// Connects to the service listening at `socket`, starting it with `starter` if the first try
-/// fails; with none, the first try is all.
-pub async fn connect_to(socket: &std::path::Path, starter: Option<&dyn Starter>) -> io::Result<UnixStream> {
+/// fails; with none, the first try is all. The start (systemd-run waits for its unit) runs on one
+/// of tokio's blocking threads, not on the caller's, which serves other connections.
+pub async fn connect_to(socket: &std::path::Path, starter: Option<Arc<dyn Starter>>) -> io::Result<UnixStream> {
+    let start = starter.map(|starter| async move { tokio::task::spawn_blocking(move || starter.start()).await.map_err(io::Error::other)? });
+    connect_or_start(socket, start).await
+}
+
+async fn connect_or_start(socket: &std::path::Path, start: Option<impl Future<Output = io::Result<()>>>) -> io::Result<UnixStream> {
     let first = UnixStream::connect(socket).await;
-    let Some(starter) = starter else {
+    let Some(start) = start else {
         return first.map_err(|err| io::Error::new(err.kind(), format!("The Kapelle service isn't running: {err}")));
     };
     if let Ok(stream) = first {
         return Ok(stream);
     }
-    starter.start()?;
+    start.await?;
     let started = Instant::now();
     loop {
         match UnixStream::connect(socket).await {

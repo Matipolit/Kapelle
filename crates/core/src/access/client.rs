@@ -15,7 +15,6 @@ use super::pairing::PairingLink;
 use super::relay::{self, Keepalive};
 use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
 use crate::config::RemoteHost;
-use crate::model::Id;
 use crate::protocol::{Command, Event};
 use crate::service::{EventSink, Handle};
 
@@ -218,17 +217,13 @@ pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> R
 
 /// What the client keeps across connections.
 struct Kept {
-    /// The thread the window has open, opened again on a new connection.
-    open: Option<Id>,
+    /// What opened the thread the window has open, sent again on a new connection.
+    open: Option<Command>,
 }
 
 impl Kept {
     fn follow(&mut self, command: &Command) {
-        match command {
-            Command::OpenThread { thread } => self.open = Some(*thread),
-            Command::CloseThread => self.open = None,
-            _ => {}
-        }
+        command.follow_open(&mut self.open);
     }
 }
 
@@ -295,8 +290,8 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     kept: &mut Kept,
     sink: &EventSink,
 ) -> Ended {
-    if let Some(thread) = kept.open
-        && let Err(err) = sender.send(&Message::Command(Box::new(Command::OpenThread { thread }))).await
+    if let Some(opened) = kept.open.clone()
+        && let Err(err) = sender.send(&Message::Command(Box::new(opened))).await
     {
         return Ended::Lost(err.to_string());
     }

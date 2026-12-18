@@ -93,9 +93,11 @@ impl Setup {
         std::fs::write(self.folder.join("go"), "").unwrap();
     }
 
-    /// The PC's record of its jobs.
+    /// The PC's record of its jobs, oldest first.
     fn pc_jobs(&self) -> Vec<JobInfo> {
-        JobStore::open(&self.pc.paths.remote_database()).unwrap().jobs(None)
+        let (mut jobs, _) = JobStore::open(&self.pc.paths.remote_database()).unwrap().jobs_page(None, 0);
+        jobs.reverse();
+        jobs
     }
 
     fn pc_job(&self, job: Id) -> JobInfo {

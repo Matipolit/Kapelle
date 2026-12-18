@@ -203,19 +203,15 @@ impl Jobs {
     /// end (`u64::MAX` asks for the size alone), no bytes.
     pub fn read(&self, job: JobId, from: u64, max: u32) -> io::Result<(Vec<u8>, bool, u64)> {
         let ended = !self.live.get(&job).is_some_and(|live| !*live.done.borrow());
-        let file = File::open(log_path(&self.logs, job))?;
-        let left = file.metadata()?.len().saturating_sub(from);
-        let mut bytes = vec![0; (max as usize).min(MAX_READ).min(usize::try_from(left).unwrap_or(usize::MAX))];
-        let n = read_at(&file, &mut bytes, from)?;
-        bytes.truncate(n);
-        let size = file.metadata()?.len();
-        let at_end = ended && from.saturating_add(n as u64) >= size;
+        let (bytes, size) = read_log(&log_path(&self.logs, job), from, max)?;
+        let at_end = ended && from.saturating_add(bytes.len() as u64) >= size;
         Ok((bytes, at_end, size))
     }
 
     /// How many jobs' processes are still guarded: a guard outlives its job while a stop's SIGKILL is
     /// due to what is left of the job's group.
-    pub fn guards(&self) -> usize {
+    #[cfg(test)]
+    fn guards(&self) -> usize {
         self.live.values().filter(|live| !live.stop.is_closed()).count()
     }
 
@@ -479,6 +475,17 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// At most `min(max, MAX_READ)` bytes of the log at `path` from `from`, and how long the log is.
+/// Touches nothing but the file, so it can run on any thread.
+pub(super) fn read_log(path: &Path, from: u64, max: u32) -> io::Result<(Vec<u8>, u64)> {
+    let file = File::open(path)?;
+    let left = file.metadata()?.len().saturating_sub(from);
+    let mut bytes = vec![0; (max as usize).min(MAX_READ).min(usize::try_from(left).unwrap_or(usize::MAX))];
+    let n = read_at(&file, &mut bytes, from)?;
+    bytes.truncate(n);
+    Ok((bytes, file.metadata()?.len()))
+}
+
 /// Fills `buffer` from `offset` as far as the file goes.
 fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut filled = 0;
@@ -548,5 +555,38 @@ fn signal_group(pgid: i32, signal: i32) {
     // SAFETY: a signal to the process group the job was started in.
     unsafe {
         libc::kill(-pgid, signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+
+    #[tokio::test]
+    async fn kill_deadline_cancelled_when_group_gone() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = Rc::new(JobStore::open(&dir.path().join("remote.sqlite")).unwrap());
+                let (sender, mut ended) = mpsc::unbounded_channel();
+                let mut jobs = Jobs::new(store, dir.path().join("jobs"), Arc::new(SystemClock), sender);
+                // A group of one process: once it has ended, nothing is left for a SIGKILL.
+                let job = jobs.start(dir.path().to_str().unwrap(), "echo ready; exec sleep 1000", "test", None, false, None).unwrap();
+                let at = Instant::now();
+                while !jobs.read(job.id, 0, u32::MAX).unwrap().0.starts_with(b"ready") {
+                    assert!(at.elapsed() < Duration::from_secs(5), "the job never started");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                jobs.stop(job.id);
+                let info = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.unwrap().unwrap();
+                assert!(matches!(info.status, JobStatus::Killed { signal: 15, .. }), "{info:?}");
+                let at = Instant::now();
+                while jobs.guards() > 0 {
+                    assert!(at.elapsed() < Duration::from_secs(2), "the SIGKILL is still due to a group that has gone");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
     }
 }

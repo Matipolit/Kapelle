@@ -105,8 +105,10 @@ data class HostState(
     fun machineOf(project: Project): String? =
         if (project.machine.isEmpty() || project.machine == here) null else machines.firstOrNull { it.id == project.machine }?.name
 
-    /** A thread works (a turn, background work, or waiting for the user). */
-    val anyWorking get() = threads.any { it.state == "working" }
+    /** How many threads work (a turn, background work, or waiting for the user). */
+    val working get() = threads.count { it.state == "working" }
+
+    val anyWorking get() = working > 0
 
     /** What the next message in `thread` goes with: what was picked, else the thread's, else the defaults. */
     fun choice(thread: String): Choice? {

@@ -371,9 +371,6 @@ Kirigami.ApplicationWindow {
             openSettings()
         if (Qt.application.arguments.includes("--machines"))
             openMachines()
-        // `--remote-access`: the settings on computers too (for pictures).
-        if (Qt.application.arguments.includes("--remote-access"))
-            openSettings("computers")
         if (Qt.application.arguments.includes("--import-t3"))
             openImport()
         if (argument("--add-on") !== "")

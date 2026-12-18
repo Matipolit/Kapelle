@@ -39,28 +39,39 @@ pub fn command(program: &Path) -> String {
 /// say. What each session was told is kept in `said_dir/<session_id>`; what can't be kept there
 /// isn't said, or it would be said on every call.
 pub fn respond(input: &str, file: Option<&UsageFile>, said_dir: &Path, now: i64) -> Option<String> {
-    let input: Value = serde_json::from_str(input).ok()?;
-    let session = input["session_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))?;
-    let event = input["hook_event_name"].as_str()?;
     let file = file?;
     if now - file.fetched_at? > TOO_OLD {
         return None;
     }
+    // The limits past a threshold, before the input is read: mostly there are none, and the input
+    // carries the tool's whole output.
+    let past: Vec<(Limit, f64)> = limits_from_response(file.response.as_ref()?)
+        .into_iter()
+        .filter_map(|limit| {
+            // A window already reset is a new one, which the next reading tells of.
+            if (limit.kind != "session" && limit.kind != "weekly_all") || limit.resets_at.is_some_and(|at| at <= now) {
+                return None;
+            }
+            let threshold = if limit.percent >= SECOND {
+                SECOND
+            } else if limit.percent >= FIRST {
+                FIRST
+            } else {
+                return None;
+            };
+            Some((limit, threshold))
+        })
+        .collect();
+    if past.is_empty() {
+        return None;
+    }
+    let input: Value = serde_json::from_str(input).ok()?;
+    let session = input["session_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))?;
+    let event = input["hook_event_name"].as_str()?;
     let record = said_dir.join(session);
     let mut said = Said::parse(&std::fs::read_to_string(&record).unwrap_or_default());
     let mut notes = Vec::new();
-    for limit in limits_from_response(file.response.as_ref()?) {
-        // A window already reset is a new one, which the next reading tells of.
-        if (limit.kind != "session" && limit.kind != "weekly_all") || limit.resets_at.is_some_and(|at| at <= now) {
-            continue;
-        }
-        let threshold = if limit.percent >= SECOND {
-            SECOND
-        } else if limit.percent >= FIRST {
-            FIRST
-        } else {
-            continue;
-        };
+    for (limit, threshold) in past {
         if said.told(&limit.kind, limit.resets_at, threshold) {
             continue;
         }

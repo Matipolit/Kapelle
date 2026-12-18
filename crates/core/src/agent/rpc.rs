@@ -271,18 +271,20 @@ impl<D: Dialect> State<D> {
 
     /// A line from the program.
     async fn line(&mut self, line: &str) {
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
+        let Ok(mut message) = serde_json::from_str::<Value>(line) else {
             log::debug!(target: D::TARGET, "{}: not JSON: {line}", D::LOG);
             return;
         };
         let method = message["method"].as_str().map(str::to_string);
-        match (method, message.get("id")) {
+        // Taken out, as what it carries is: the message is dropped after.
+        let id = message.get_mut("id").map(Value::take);
+        match (method, id.as_ref()) {
             // An answer to one of ours.
             (None, Some(id)) => {
                 let Some((reply, open)) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return };
                 let result = match message.get("error") {
                     Some(error) => Err(RpcError { code: error["code"].as_i64().unwrap_or(0), message: error["message"].as_str().unwrap_or_default().to_string() }),
-                    None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                    None => Ok(message.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
                 };
                 match (&result, open) {
                     (Ok(result), Some((token, known, events))) => {
@@ -303,7 +305,7 @@ impl<D: Dialect> State<D> {
                 }
             }
             (Some(method), id) => {
-                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                let params = message.get_mut("params").map(Value::take).unwrap_or(Value::Null);
                 let subscribed = &self.subscribed;
                 let Some((key, root)) = self.dialect.route(&method, id, &params, &|key| subscribed.contains_key(key)) else { return };
                 let events = root.as_deref().and_then(|root| self.subscribed.get(root)).map(|(_, events)| events.clone());
