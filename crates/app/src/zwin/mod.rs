@@ -16,6 +16,7 @@ use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, row, switch};
 
 use crate::ui::{self, Backing, UiEvent, opened};
 
+mod activities;
 mod chat;
 mod composer;
 mod dialogs;
@@ -172,6 +173,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     }
     // Before `keys`: while a dialog asks, its keys come first.
     let asking = dialogs::dialogs(cx, win.clone());
+    activities::follow(cx, &win);
     keys(cx, &win);
 
     let theme = cx.theme().clone();

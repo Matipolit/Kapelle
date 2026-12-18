@@ -250,6 +250,9 @@ pub struct Win {
     pub files_picked: RefCell<Option<zax::Sender<(Vec<PastedImage>, Vec<AttachedFile>, String)>>>,
     /// Files the first composer shown holds (`--attach`).
     pub attach_first: RefCell<Vec<String>>,
+    /// Plasma's current activity, as last heard, and whether its profile was shown at start.
+    activity: RefCell<Option<String>>,
+    activity_applied: Cell<bool>,
     /// Open this file in the reader once a thread is open (`--open-file`).
     pub open_file: RefCell<Option<String>>,
     /// What was typed for each thread and not sent, kept while Kapelle runs.
@@ -295,6 +298,8 @@ impl Win {
             files_picked: RefCell::default(),
             attach_first: RefCell::default(),
             open_file: RefCell::default(),
+            activity: RefCell::default(),
+            activity_applied: Cell::new(false),
             drafts: RefCell::default(),
             refills: Cell::new(0),
         }
@@ -368,6 +373,7 @@ impl Win {
                 self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
+                self.apply_start_activity();
                 self.refresh_sidebar();
                 self.refresh_tasks();
                 if let (Some(open), Some(parent)) = (open, parent)
@@ -447,6 +453,7 @@ impl Win {
                 self.shown.settings.set(Some(settings.clone()));
                 *self.settings.borrow_mut() = Some(settings);
                 self.refresh_thread();
+                self.apply_start_activity();
                 self.refresh_sidebar();
             }
             Event::SendFailed { thread, text, message, images, files } => {
@@ -1327,6 +1334,30 @@ impl Win {
         }
         self.save_state();
         self.refresh_sidebar();
+    }
+
+    /// Plasma's current activity is `activity` now: its profile, if one is tied to it, is shown.
+    /// Heard before the profiles are known, it is shown once they are.
+    pub fn activity_changed(&self, activity: String) {
+        let profile = profiles::for_activity(&self.profiles(), &activity);
+        *self.activity.borrow_mut() = Some(activity);
+        if self.settings.borrow().is_some() && !self.threads.borrow().is_empty() {
+            self.activity_applied.set(true);
+        }
+        if let Some(profile) = profile {
+            self.show_profile(profile);
+        }
+    }
+
+    /// The profile of the activity heard at start, once the profiles and threads are known.
+    fn apply_start_activity(&self) {
+        if self.activity_applied.get() || self.settings.borrow().is_none() || self.threads.borrow().is_empty() {
+            return;
+        }
+        self.activity_applied.set(true);
+        if let Some(activity) = self.activity.borrow().clone() {
+            self.activity_changed(activity);
+        }
     }
 
     /// Folds an agent's limits in the usage meter to one line, or opens them.
