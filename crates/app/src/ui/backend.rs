@@ -701,7 +701,7 @@ impl Backend {
         let exists = self.ui.threads.borrow().iter().any(|view| view.thread.id == thread);
         match local {
             Local::Model(name) | Local::Effort(name) if name.is_empty() => {
-                self.session.borrow_mut().picker_requested("model".into());
+                self.session.borrow_mut().picker_requested();
             }
             Local::Model(name) => {
                 let Some((current, mode)) = picked else { return refuse("Kapelle isn't ready yet.".into()) };
