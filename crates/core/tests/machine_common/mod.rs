@@ -187,7 +187,7 @@ pub fn stand_in_screens(config: &mut ServerConfig, dir: &Path) {
     let dbus = script("dbus-run-session", "shift\nDBUS_SESSION_BUS_ADDRESS=unix:path=/stand-in/bus exec \"$@\"\n".into());
     let kwin = script("kwin_wayland", format!("echo $$ > {d}/kwin.pid\nexec sleep 600\n"));
     config.spectacle = script("spectacle", format!("env > {d}/spectacle.env\necho \"$@\" > {d}/spectacle.args\nfor last; do :; done\ncp {d}/shot.png \"$last\"\n"));
-    config.screen_support = kapelle_core::machine::server::screen::Support::all();
+    config.screen_support = kapelle_core::machine::server::screen::Support { kwin: true, dbus_run_session: true, xwayland: true, spectacle: true, runtime_dir: true };
     config.screens = Some(kapelle_core::machine::server::screen::ScreenConfig {
         runtime_dir: dir.join("screen-run"),
         files: dir.join("screen-files"),

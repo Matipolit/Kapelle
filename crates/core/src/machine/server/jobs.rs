@@ -215,7 +215,8 @@ impl Jobs {
 
     /// How many jobs' processes are still guarded: a guard outlives its job while a stop's SIGKILL is
     /// due to what is left of the job's group.
-    pub fn guards(&self) -> usize {
+    #[cfg(test)]
+    fn guards(&self) -> usize {
         self.live.values().filter(|live| !live.stop.is_closed()).count()
     }
 
@@ -548,5 +549,38 @@ fn signal_group(pgid: i32, signal: i32) {
     // SAFETY: a signal to the process group the job was started in.
     unsafe {
         libc::kill(-pgid, signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+
+    #[tokio::test]
+    async fn kill_deadline_cancelled_when_group_gone() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = Rc::new(JobStore::open(&dir.path().join("remote.sqlite")).unwrap());
+                let (sender, mut ended) = mpsc::unbounded_channel();
+                let mut jobs = Jobs::new(store, dir.path().join("jobs"), Arc::new(SystemClock), sender);
+                // A group of one process: once it has ended, nothing is left for a SIGKILL.
+                let job = jobs.start(dir.path().to_str().unwrap(), "echo ready; exec sleep 1000", "test", None, false, None).unwrap();
+                let at = Instant::now();
+                while !jobs.read(job.id, 0, u32::MAX).unwrap().0.starts_with(b"ready") {
+                    assert!(at.elapsed() < Duration::from_secs(5), "the job never started");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                jobs.stop(job.id);
+                let info = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.unwrap().unwrap();
+                assert!(matches!(info.status, JobStatus::Killed { signal: 15, .. }), "{info:?}");
+                let at = Instant::now();
+                while jobs.guards() > 0 {
+                    assert!(at.elapsed() < Duration::from_secs(2), "the SIGKILL is still due to a group that has gone");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
     }
 }

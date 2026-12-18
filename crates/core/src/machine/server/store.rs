@@ -195,7 +195,8 @@ impl JobStore {
         read_info(&body?)
     }
 
-    /// A page of `jobs(ended_since)`, newest first, and whether a later page has more.
+    /// A page of the jobs, newest first: every running one, and those that ended at or after
+    /// `ended_since` (all of them when `None`); and whether a later page has more.
     pub fn jobs_page(&self, ended_since: Option<Ts>, page: u32) -> (Vec<JobInfo>, bool) {
         let rows = || -> rusqlite::Result<Vec<Vec<u8>>> {
             let mut stmt = self.db.prepare("SELECT body FROM jobs WHERE ended_at IS NULL OR ended_at >= ?1 ORDER BY rowid DESC LIMIT ?2 OFFSET ?3")?;
@@ -207,15 +208,6 @@ impl JobStore {
         let more = rows.len() > JOBS_PER_PAGE as usize;
         rows.truncate(JOBS_PER_PAGE as usize);
         (rows.iter().filter_map(|body| read_info(body)).collect(), more)
-    }
-
-    /// Every running job, and those that ended at or after `ended_since`; all of them when `None`.
-    pub fn jobs(&self, ended_since: Option<Ts>) -> Vec<JobInfo> {
-        let rows = || -> rusqlite::Result<Vec<Vec<u8>>> {
-            let mut stmt = self.db.prepare("SELECT body FROM jobs WHERE ended_at IS NULL OR ended_at >= ?1 ORDER BY rowid")?;
-            stmt.query_map([ended_since.unwrap_or(Ts::MIN)], |row| row.get(0))?.collect()
-        };
-        or_empty("the jobs", rows()).iter().filter_map(|body| read_info(body)).collect()
     }
 
     /// The jobs not known to have ended, each with its process.
@@ -378,8 +370,8 @@ mod tests {
         store.put_job(&recent, None).unwrap();
         assert_eq!(store.job(id(1)), Some(running.clone()));
         assert_eq!(store.job(id(9)), None);
-        assert_eq!(store.jobs(None), vec![running.clone(), old.clone(), recent.clone()]);
-        assert_eq!(store.jobs(Some(5000)), vec![running.clone(), recent.clone()]);
+        assert_eq!(store.jobs_page(None, 0), (vec![recent.clone(), old.clone(), running.clone()], false));
+        assert_eq!(store.jobs_page(Some(5000), 0), (vec![recent.clone(), running.clone()], false));
         assert_eq!(store.running(), vec![(running.clone(), Some(process))]);
 
         let finished = job(1, exited(9500));
@@ -410,7 +402,7 @@ mod tests {
         store.db.execute("INSERT INTO jobs (id, body, ended_at) VALUES (?1, X'ff', NULL)", [id(1).to_string()]).unwrap();
         store.db.execute("INSERT INTO calls (id, result, finished_at) VALUES (?1, X'ff', 1)", [id(2).to_string()]).unwrap();
         store.put_job(&job(3, JobStatus::Running), None).unwrap();
-        assert_eq!(store.jobs(None).len(), 1);
+        assert_eq!(store.jobs_page(None, 0).0.len(), 1);
         assert_eq!(store.running().len(), 1);
         assert_eq!(store.job(id(1)), None);
         assert!(store.unacked_results().is_empty());
@@ -511,7 +503,7 @@ mod tests {
         assert!(exists(1), "a running job's log stays");
         assert!(!exists(2), "the oldest finished log goes");
         assert!(exists(3) && exists(4));
-        assert_eq!(store.jobs(None).len(), 4, "the rows stay");
+        assert_eq!(store.jobs_page(None, 0).0.len(), 4, "the rows stay");
     }
 
     #[test]

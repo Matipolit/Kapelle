@@ -247,7 +247,7 @@ async fn a_pc_says_whether_it_can_have_a_screen() {
         let other = pc_dir();
         let mut config = config_in(other.path());
         config.screens = None;
-        config.screen_support = Support { kwin: false, spectacle: false, ..Support::all() };
+        config.screen_support = Support { kwin: false, dbus_run_session: true, xwayland: true, spectacle: false, runtime_dir: true };
         let paths = config.paths.clone();
         let _service = spawn_service(config);
         let (mut r, mut w) = raw_client(&paths, Id::new()).await;

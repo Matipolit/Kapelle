@@ -75,7 +75,8 @@ impl Support {
     }
 
     /// Everything there.
-    pub fn all() -> Support {
+    #[cfg(test)]
+    fn all() -> Support {
         Support { kwin: true, dbus_run_session: true, xwayland: true, spectacle: true, runtime_dir: true }
     }
 
@@ -360,11 +361,6 @@ impl Screen {
                 let _ = listener.set_nonblocking(false);
             }
         }
-    }
-
-    /// The private bus's address, once KWin's session has written it.
-    pub fn bus(&self) -> Option<String> {
-        read_bus(&self.bus_file)
     }
 
     /// Where a screenshot of this screen finds what it needs, once KWin is up.
@@ -929,7 +925,7 @@ mod tests {
         }
         let members = session_members(session);
         assert_eq!(members.len(), 2, "dbus-run-session's stand-in became KWin's, which left a sleep in its session: {members:?}");
-        assert_eq!(screen.bus().as_deref(), Some("unix:path=/fake/bus"));
+        assert_eq!(read_bus(&screen.bus_file).as_deref(), Some("unix:path=/fake/bus"));
         let said_text = std::fs::read_to_string(&said).unwrap();
         assert!(said_text.starts_with("open "), "{said_text}");
         assert!(!said_text.contains("desktop"), "{said_text}");
