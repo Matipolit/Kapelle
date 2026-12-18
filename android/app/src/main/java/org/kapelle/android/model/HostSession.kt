@@ -230,13 +230,10 @@ class HostSession(
 
     private fun received(message: Message) {
         val event = (message as? Message.EventMessage)?.event ?: return
-        val applyStart = System.nanoTime()
         _state.update { it.apply(event) }
         when (event) {
             is Event.ItemsRead -> peeking[event.thread]?.complete(event.items)
             is Event.ThreadOpened -> {
-                val asked = openedAt.remove(event.thread)
-                android.util.Log.i("Kapelle", "thread opened: ${event.items.size} items, ${asked?.let { "${(applyStart - it) / 1_000_000} ms after asking, " } ?: ""}taken in ${(System.nanoTime() - applyStart) / 1_000_000} ms")
                 peeking[event.thread]?.complete(event.items)
                 // Opening a thread ends the watches of the one before: the shown thread's go on.
                 val chat = _state.value.chat
@@ -264,7 +261,6 @@ class HostSession(
     fun openThread(thread: String) {
         imagesAsked.clear()
         _state.update { it.copy(chat = ChatState(thread)) }
-        openedAt[thread] = System.nanoTime()
         command(opening(thread))
     }
 
@@ -282,9 +278,6 @@ class HostSession(
         _state.update { state -> state.copy(chat = state.chat?.takeIf { it.thread == chat.thread }?.copy(readingEarlier = true) ?: state.chat) }
         queue(Commands.readItems(chat.thread, first.id, PAGE_ROWS))
     }
-
-    /** When each thread was asked for, to log how long it took to come. */
-    private val openedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** An empty thread in `project`; it is made by its first message. */
     fun newThread(project: String): String {

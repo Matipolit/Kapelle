@@ -332,11 +332,6 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                             stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
                         }
                     }
-                    // When the rows were first drawn, against the log's "thread opened".
-                    LaunchedEffect(Unit) {
-                        androidx.compose.runtime.withFrameNanos {}
-                        android.util.Log.i("Kapelle", "thread drawn: ${top.size} rows")
-                    }
                     // Near the oldest row shown, the ones before it are asked for.
                     val earlier = chat.earlier
                     LaunchedEffect(listState, earlier, top.size) {
