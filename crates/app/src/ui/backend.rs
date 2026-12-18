@@ -370,12 +370,6 @@ backend! {
         }
     }
 
-    #[qslot]
-    fn close_thread(&self) {
-        self.ui.close_thread();
-        self.ui.forget_open();
-    }
-
     /// The user's message for the open thread, with the images pasted into
     /// it (`[{mediaType, data}]`), the files attached to it (`[{name, data}]`)
     /// and what is picked for it. A command Kapelle carries out itself
@@ -432,7 +426,8 @@ backend! {
     fn delete_thread(&self, thread: String) {
         let Some(thread) = id(&thread) else { return };
         if self.ui.open.get() == Some(thread) {
-            self.close_thread();
+            self.ui.close_thread();
+            self.ui.forget_open();
         }
         self.ui.send(Command::DeleteThread { thread });
     }
