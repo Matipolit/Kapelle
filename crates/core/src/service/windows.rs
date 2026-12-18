@@ -53,7 +53,7 @@ impl Service {
         match message {
             WindowMessage::Hello { hello, reply } => {
                 let same = hello.kapelle == env!("CARGO_PKG_VERSION");
-                let welcome = Welcome { kapelle: env!("CARGO_PKG_VERSION").into(), windows: self.sink.windows(), working: self.turns_working(), raised: false };
+                let welcome = Welcome { kapelle: env!("CARGO_PKG_VERSION").into(), windows: self.sink.windows(), working: self.threads_working(), raised: false };
                 if !same {
                     log::info!("a window of Kapelle {} asked to open onto this one, {}", hello.kapelle, welcome.kapelle);
                     let _ = reply.send((welcome, None));
@@ -125,14 +125,14 @@ impl Service {
         if let Some(restart) = self.stop_now.take() {
             return Some(restart);
         }
-        self.stop_when_idle.filter(|_| self.turns_working() == 0)
+        self.stop_when_idle.filter(|_| self.threads_working() == 0)
     }
 
-    /// The threads whose turn is running, a task through its parent: what stopping would stop,
-    /// and what stopping once idle waits for.
-    pub(super) fn turns_working(&self) -> u32 {
-        let running: Vec<crate::model::Id> = self.live.iter().filter(|(_, live)| live.turn_running).map(|(thread, _)| *thread).collect();
-        working_count(&running, |thread| self.threads.get(&thread).and_then(|known| known.task.as_ref()).map(|link| link.parent))
+    /// The threads stopping would stop, as the last sidebar showed them, a task through its
+    /// parent: what a window asks about before stopping, and what stopping once idle waits for.
+    /// A thread whose turn ended counts while its subagents or commands run on.
+    pub(super) fn threads_working(&self) -> u32 {
+        self.working_shown.get()
     }
 
     /// What a window hands over of its session, for what is started from now on; only the
@@ -149,30 +149,6 @@ impl Service {
                 unsafe { std::env::set_var(name, value) };
             }
         }
-    }
-}
-
-/// The threads that stopping would stop, given those whose turn runs (`running`) and each one's
-/// parent if it is a task: a task and its parent count once, as the sidebar shows them.
-pub(super) fn working_count(running: &[crate::model::Id], parent_of: impl Fn(crate::model::Id) -> Option<crate::model::Id>) -> u32 {
-    let tops: std::collections::HashSet<crate::model::Id> = running.iter().map(|thread| parent_of(*thread).unwrap_or(*thread)).collect();
-    tops.len() as u32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::Id;
-
-    #[test]
-    fn a_task_counts_through_its_parent() {
-        let (parent, task, other) = (Id::new(), Id::new(), Id::new());
-        let parent_of = |thread: Id| (thread == task).then_some(parent);
-        assert_eq!(working_count(&[parent, task], parent_of), 1);
-        // Its parent's turn ended, the task's runs: stopping stops work all the same.
-        assert_eq!(working_count(&[task], parent_of), 1);
-        assert_eq!(working_count(&[task, other], parent_of), 2);
-        assert_eq!(working_count(&[], parent_of), 0);
     }
 }
 

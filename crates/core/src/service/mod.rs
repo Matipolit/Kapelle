@@ -306,7 +306,7 @@ pub(crate) struct Service {
     projects: Vec<Project>,
     threads: HashMap<Id, Thread>,
     providers: Vec<ProviderInfo>,
-    /// What each thread with something going on is doing.
+    /// What each thread that had something going on is doing (`Live`).
     live: HashMap<Id, Live>,
     /// The commands the agent takes in each project, once asked for.
     commands: HashMap<Id, Vec<SlashCommand>>,
@@ -322,6 +322,9 @@ pub(crate) struct Service {
     sidebar_dirty: bool,
     /// What the clock said when the sidebar was last sent.
     sidebar_sent_at: Cell<Ts>,
+    /// How many threads stopping the service would stop, as the last sidebar showed them
+    /// (`sidebar::threads_stopped`).
+    working_shown: Cell<u32>,
     /// What the last sidebar showed of each top-level thread, for noticing what changed.
     last_seen: RefCell<HashMap<Id, notify::Seen>>,
     next_epoch: u64,
@@ -438,6 +441,7 @@ impl Service {
             persist_at: None,
             sidebar_dirty: false,
             sidebar_sent_at: Cell::new(Ts::MIN),
+            working_shown: Cell::new(0),
             last_seen: RefCell::new(HashMap::new()),
             next_epoch: 1,
             t3_home: config.t3_home,
@@ -488,7 +492,7 @@ impl Service {
         self.watch_usage();
         loop {
             // After each thing handled, as before the first.
-            self.follow_links();
+            self.want_limits();
             let deadline = self.next_deadline();
             tokio::select! {
                 command = commands.recv() => match command {
@@ -556,7 +560,7 @@ impl Service {
         self.give_up_asks(now);
         self.withdraw_late_secrets(now);
         self.close_idle(now);
-        self.close_unused_links(now);
+        self.follow_links(now);
         // Waits that time out, and what a wait dropped unanswered leaves untold.
         self.settle_tasks();
         self.show_newly_settled();
@@ -629,6 +633,8 @@ impl Service {
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
         self.sidebar_sent_at.set(now);
+        // Counted as the window counts them for its question, from the same views.
+        self.working_shown.set(crate::window::sidebar::threads_stopped(&threads) as u32);
         let notices = self.notices(&threads);
         self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()), here: Some(self.store.machine()) });
         for notice in notices {

@@ -445,14 +445,9 @@ pub struct RemoteAccessView {
     /// A password is kept for the relay (the password itself is never sent to a window).
     #[serde(default)]
     pub relay_password_set: bool,
-    #[serde(default)]
-    pub devices: Vec<DeviceView>,
     /// The pairing link in force, with its QR code.
     #[serde(default)]
     pub pairing: Option<PairingView>,
-    /// Other Kapelles this one can open.
-    #[serde(default)]
-    pub hosts: Vec<RemoteHostView>,
     /// A pairing with another Kapelle under way.
     #[serde(default)]
     pub pairing_with_host: bool,
@@ -516,32 +511,12 @@ pub struct PairedView {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct DeviceView {
-    pub name: String,
-    pub key: String,
-    /// When it paired, unix seconds.
-    pub paired: i64,
-    /// How many connections it has open now.
-    pub connected: u32,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct PairingView {
     pub link: String,
     /// The link as a QR code: `data:image/png;base64,…`.
     pub qr: String,
     /// When it stops being good, unix seconds.
     pub until: i64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteHostView {
-    pub name: String,
-    pub key: String,
-    pub direct: Vec<String>,
-    pub relay: Option<String>,
 }
 
 /// A secret an agent asks the user for: what it is, why it is needed, and a hint for the field.
@@ -1075,9 +1050,7 @@ mod tests {
                     relay_up: Some(false),
                     relay_reason: Some("wrong password".into()),
                     relay_password_set: true,
-                    devices: vec![DeviceView { name: "Phone".into(), key: "k1".into(), paired: 1_700_000_000, connected: 2 }],
                     pairing: Some(PairingView { link: "kapelle://pair?name=Desk".into(), qr: "data:image/png;base64,AA==".into(), until: 1_700_000_600 }),
-                    hosts: vec![RemoteHostView { name: "Desk".into(), key: "k2".into(), direct: vec!["desk.lan:7373".into()], relay: None }],
                     pairing_with_host: true,
                     paired_with_host: Some("Paired with Desk.".into()),
                     paired: vec![PairedView {

@@ -77,15 +77,22 @@ pub struct Folds {
     pub open_settled: BTreeSet<Id>,
 }
 
-/// What to ask before quitting; "" when nothing would be lost. Quitting
-/// stops the threads that work, but not one whose only work is its jobs on
-/// another machine; the commands running on other machines, jobs or calls
-/// waited for, run on, and are named by machine. Only the threads the
-/// sidebar shows are counted: a working task's parent works while it does,
-/// and stands for it.
-pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
+/// How many of `threads` stopping Kapelle stops: those that work, but not
+/// one whose only work is its jobs on another machine, which run on. Only
+/// the threads the sidebar shows are counted: a working task's parent works
+/// while it does, and stands for it. What the window asks before quitting
+/// or stopping counts, and what the service waits for to stop once idle.
+pub fn threads_stopped(threads: &[ThreadView]) -> usize {
     let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
-    let stopped = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view) && !view.is_task()).count();
+    threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view) && !view.is_task()).count()
+}
+
+/// What to ask before quitting; "" when nothing would be lost. Quitting
+/// stops the threads that work (`threads_stopped`); the commands running on
+/// other machines, jobs or calls waited for, run on, and are named by
+/// machine.
+pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String {
+    let stopped = threads_stopped(threads);
     let mut sentences = Vec::new();
     match stopped {
         0 => {}
@@ -104,11 +111,9 @@ pub fn quit_question(threads: &[ThreadView], machines: &[MachineView]) -> String
 }
 
 /// What stopping Kapelle on this computer would stop, for a window onto its service: the threads
-/// working (counted as `quit_question` counts them) and the paired devices and computers connected
-/// to it.
+/// working (`threads_stopped`) and the paired devices and computers connected to it.
 pub fn stop_question(threads: &[ThreadView], paired: &[crate::protocol::PairedView]) -> String {
-    let only_jobs = |view: &ThreadView| view.jobs_running > 0 && !view.turn_running && !view.needs_user;
-    let working = threads.iter().filter(|view| view.state == ThreadState::Working && !only_jobs(view) && !view.is_task()).count();
+    let working = threads_stopped(threads);
     let users: Vec<&str> = paired.iter().filter(|view| view.connected > 0).map(|view| view.name.as_str()).collect();
     let mut parts = Vec::new();
     match working {
