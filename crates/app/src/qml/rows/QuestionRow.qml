@@ -65,6 +65,8 @@ ChatRow {
 
                     // Whether the agent said what any of the choices means.
                     readonly property bool described: (modelData.options ?? []).some(option => (option.description ?? "") !== "")
+                    // The choices to click: none once it is answered.
+                    readonly property var choices: row.pending ? modelData.options ?? [] : []
 
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
@@ -98,11 +100,11 @@ ChatRow {
                     // The choices side by side, where the agent only named them.
                     Flow {
                         Layout.fillWidth: true
-                        visible: row.pending && !question.described
+                        visible: !question.described && question.choices.length > 0
                         spacing: Kirigami.Units.smallSpacing
 
                         Repeater {
-                            model: question.described ? [] : question.modelData.options ?? []
+                            model: question.described ? [] : question.choices
 
                             QQC2.Button {
                                 required property var modelData
@@ -118,7 +120,7 @@ ChatRow {
                     // One under the other, each with what it means, where
                     // the agent said: the meaning is on the button it is of.
                     Repeater {
-                        model: row.pending && question.described ? question.modelData.options ?? [] : []
+                        model: question.described ? question.choices : []
 
                         QQC2.Button {
                             id: choice
