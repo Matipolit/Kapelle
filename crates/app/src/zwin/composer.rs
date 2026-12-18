@@ -170,9 +170,19 @@ pub fn composer(win: Shared) -> impl View + use<> {
         move |text: &str, caret: usize| slash(commands.with_untracked(|commands| commands.iter().map(|c| (c.name.clone(), c.description.clone())).collect()), text, caret)
     };
     let enter = send.clone();
+    // The keyboard comes to it when another thread opens, and when the chat is back from a page;
+    // not on each change of the thread's state (it would take the keyboard from elsewhere).
+    let opened = signal(None);
+    effect(move || opened.set(thread.with(|shown| shown.id)));
+    let page = win.shown.page;
+    let take_keys = move || {
+        opened.get();
+        page.with(|page| *page == super::state::Page::Chat)
+    };
     let field = text_area()
         .value(draft)
         .placeholder(placeholder)
+        .autofocus(take_keys)
         .max_lines(12)
         .styling(styling)
         .suggest(suggest)
