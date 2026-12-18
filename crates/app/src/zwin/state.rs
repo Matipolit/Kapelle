@@ -236,9 +236,9 @@ pub struct Win {
     task_tools: RefCell<HashMap<Id, String>>,
     machines: RefCell<Vec<MachineView>>,
     restarting: Cell<bool>,
-    /// The file the reader asked for last, and in which project: an answer to an earlier asking
-    /// is dropped.
-    reading: RefCell<Option<(Id, Id)>>,
+    /// The file the reader asked for last, in which project, and as written (for reading it
+    /// again): an answer to an earlier asking is dropped.
+    reading: RefCell<Option<(Id, Id, String)>>,
     /// Where a folder picked for a new project goes (`pick_local_folder`).
     pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
     /// Where files picked for a message go, read (`composer::pick_files`).
@@ -329,7 +329,7 @@ impl Win {
                 self.refresh_background();
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
-                let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _)| *asked == request).map(|(_, project)| *project) else { return };
+                let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
                 let remote = self.on_another_machine(project);
                 self.shown.reader.set(Some(ReaderShown { display, path, line, markdown, body, rows, remote }));
                 self.shown.page.set(Page::Reader);
@@ -1230,8 +1230,16 @@ impl Win {
         let open = self.open.get();
         let own = open.is_some_and(|open| self.thread(open).is_some_and(|view| view.thread.folder.is_some()));
         let request = Id::new();
-        *self.reading.borrow_mut() = Some((request, project));
+        *self.reading.borrow_mut() = Some((request, project, target.clone()));
         self.send(Command::ReadFile { request, project, thread: open.filter(|_| own), target });
+    }
+
+    /// Reads the reader's file again.
+    pub fn reload_file(&self) {
+        let target = self.reading.borrow().as_ref().map(|(_, _, target)| target.clone());
+        if let Some(target) = target {
+            self.read_file(target);
+        }
     }
 
     /// Asks for the folders in `path` on `machine` (`Shown::folders` has them once they come).
@@ -1292,9 +1300,6 @@ impl Win {
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
-        if page == Page::Import && self.shown.t3.with_untracked(|t3| t3.chats.is_empty()) {
-            self.send(Command::ListT3Chats);
-        }
         if page == Page::Computers {
             self.send(Command::CheckComputers);
         }
