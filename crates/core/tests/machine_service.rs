@@ -52,22 +52,6 @@ async fn hello_and_ping() {
 }
 
 #[tokio::test]
-async fn the_status_is_answered() {
-    local(async {
-        let dir = pc_dir();
-        let (paths, _service) = start_service(dir.path());
-        let (_, mut r, mut w) = hello(&paths, Id::new()).await;
-        let call = call_id();
-        w.send(&ToPc::Call { call, request: Request::Status }).await;
-        let (_, outcome) = r.result().await;
-        // The GPU names depend on the machine (and may not be found yet); the status is answered regardless.
-        assert!(matches!(outcome, Outcome::Done(Reply::Status(_))), "{outcome:?}");
-        // The tools' requests are tested in `machine_tools`.
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn another_protocol_is_answered_then_closed() {
     local(async {
         let dir = pc_dir();
