@@ -716,6 +716,19 @@ pub fn machine_away(machine: &MachineView) -> bool {
     machine.refused || (machine.linked && !machine.connected && machine.reason.as_deref().is_some_and(|reason| !reason.is_empty()))
 }
 
+impl Command {
+    /// Follows which thread a window has open, as both the window socket's client and a remote
+    /// one keep it to open again on a new connection: `open` is the command that opened it, sent
+    /// again as it was.
+    pub fn follow_open(&self, open: &mut Option<Command>) {
+        match self {
+            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } => *open = Some(self.clone()),
+            Command::CloseThread => *open = None,
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
@@ -731,6 +744,19 @@ mod tests {
 
     fn id() -> Id {
         Id::new()
+    }
+
+    #[test]
+    fn the_open_thread_is_followed_whichever_command_opened_it() {
+        let mut open = None;
+        let (first, second) = (Command::OpenThread { thread: id() }, Command::OpenThreadEnd { thread: id(), rows: 150 });
+        first.follow_open(&mut open);
+        assert_eq!(open, Some(first));
+        Command::ReadItems { thread: id(), before: None, rows: 40 }.follow_open(&mut open);
+        second.follow_open(&mut open);
+        assert_eq!(open, Some(second), "a remote client opens with only the end");
+        Command::CloseThread.follow_open(&mut open);
+        assert_eq!(open, None);
     }
 
     #[test]
