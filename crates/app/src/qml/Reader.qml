@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQml.Models
 import Qt.labs.qmlmodels
 import org.kde.kirigami as Kirigami
 import kapelle
@@ -76,22 +77,35 @@ Kirigami.Page {
         if (line <= 0 || !page.isText)
             return
         if (page.rendered) {
-            for (let n = 0; n < blocks.count; n++) {
-                const row = blocks.itemAtIndex(n)
-                // Rows far away aren't made yet: go by the model instead.
-                if (row && row.first_line <= line && line <= row.last_line)
-                    return blocks.positionViewAtIndex(n, ListView.Beginning)
-            }
-            blocks.positionViewAtIndex(Math.min(blocks.count - 1, Math.max(0, page.rowOf(line))), ListView.Beginning)
+            blocks.positionViewAtIndex(page.rowOf(line), ListView.Beginning)
         } else {
             const at = lineRectangle(line)
             page.marked = at
             scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height, at.y - scroller.height / 3))
         }
     }
-    // The block a line is in: by halving, as the rows are in order.
+    // The block a line is in, or the last before it (a blank line between
+    // blocks is in none): by halving, as the blocks are in the file's order.
+    // From the model, as rows far away aren't made.
     function rowOf(line) {
-        return Math.round((line / Math.max(1, page.text.split("\n").length)) * blocks.count)
+        let low = 0
+        let high = lines.count - 1
+        while (low < high) {
+            const middle = Math.ceil((low + high) / 2)
+            if (lines.items.get(middle).model.first_line <= line)
+                low = middle
+            else
+                high = middle - 1
+        }
+        return low
+    }
+    // The blocks' lines, read without making their rows. (With no delegate
+    // it would count none; this one is never made.)
+    DelegateModel {
+        id: lines
+
+        model: Backend.readerRows
+        delegate: Item {}
     }
 
     // The image read: shown at the zoom it had if it is the same file again.
