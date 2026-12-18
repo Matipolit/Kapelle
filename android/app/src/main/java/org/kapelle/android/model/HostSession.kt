@@ -438,7 +438,8 @@ class HostSession(
 
     /** Waits until the host is connected and its sidebar has come; false after `timeout`. */
     suspend fun ready(timeout: Long = 20_000): Boolean {
-        reconnectNow()
+        // A wake while online would be left queued, and the next drop retried at once.
+        if (!online) reconnectNow()
         return withTimeoutOrNull(timeout) { state.first { it.link is Link.Online && it.synced } } != null
     }
 
