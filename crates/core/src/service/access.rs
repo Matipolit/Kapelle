@@ -419,7 +419,7 @@ impl Service {
             }
         };
         self.access.clients.insert(client, key);
-        log::info!("remote access: client {client} ({}, {}) connected", hello.name, key.short());
+        log::info!("remote access: client {client} ({}, {}) connected, speaking {}", hello.name, key.short(), hello.codec().unwrap_or("JSON"));
         let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
         let welcome = Welcome {
             protocol: PROTOCOL,

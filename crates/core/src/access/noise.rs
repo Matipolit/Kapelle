@@ -84,9 +84,8 @@ pub struct Sender<W> {
     w: W,
     /// After the welcome, when both speak it.
     codec: Option<super::kwire::Encoder>,
-    /// Bytes of messages sent, and what they would have been as JSON.
+    /// Bytes of messages sent.
     pub sent: u64,
-    pub sent_as_json: u64,
 }
 
 /// The receiving half.
@@ -106,7 +105,7 @@ pub struct Receiver<R> {
 
 /// The two halves of the connection made by `handshake`.
 pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
-    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender { state, nonce: 0, w, codec: None, sent: 0, sent_as_json: 0 })
+    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender { state, nonce: 0, w, codec: None, sent: 0 })
 }
 
 impl<W> Sender<W> {
@@ -145,20 +144,11 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
     }
 
     pub async fn send(&mut self, message: &Message) -> io::Result<()> {
-        let (bytes, as_json) = match &mut self.codec {
-            Some(codec) => {
-                let value = serde_json::to_value(message).expect("messages are always JSON");
-                let as_json = serde_json::to_vec(&value).map_or(0, |json| json.len());
-                (codec.encode(&value), as_json)
-            }
-            None => {
-                let json = message.to_json();
-                let len = json.len();
-                (json, len)
-            }
+        let bytes = match &mut self.codec {
+            Some(codec) => codec.encode(&serde_json::to_value(message).expect("messages are always JSON")),
+            None => message.to_json(),
         };
         self.sent += bytes.len() as u64;
-        self.sent_as_json += as_json as u64;
         self.send_bytes(&bytes).await
     }
 
@@ -305,7 +295,7 @@ mod tests {
         let big = "y".repeat(150_000);
         let mut sealed = Vec::new();
         {
-            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed, codec: None, sent: 0, sent_as_json: 0 };
+            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed, codec: None, sent: 0 };
             tap.send_bytes(b"first").await.unwrap();
             tap.send_bytes(big.as_bytes()).await.unwrap();
         }

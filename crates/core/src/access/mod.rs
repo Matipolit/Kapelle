@@ -162,6 +162,14 @@ pub struct Hello {
     pub purpose: Purpose,
 }
 
+impl Hello {
+    /// What the host speaks with it after the welcome: kwire to a steering client that offers
+    /// it; none: JSON.
+    pub fn codec(&self) -> Option<&'static str> {
+        (self.purpose == Purpose::Steer && self.codecs.iter().any(|codec| codec == kwire::NAME)).then_some(kwire::NAME)
+    }
+}
+
 /// What a connection is for, as its hello says.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
