@@ -547,10 +547,12 @@ backend! {
             .ui
             .view
             .borrow()
-            .rows()
-            .into_iter()
+            .shown_rows()
+            .iter()
+            // The queue's rows are last.
+            .rev()
             .find(|row| row.kind == RowKind::Queued && row.item == queued)
-            .map(|row| row.text)
+            .map(|row| row.text.clone())
             .unwrap_or_default();
         self.remove_queued(queued);
         text

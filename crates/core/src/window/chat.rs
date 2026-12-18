@@ -706,6 +706,11 @@ impl ChatView {
         self.rows.clone()
     }
 
+    /// The rows, borrowed: `rows` copies them all.
+    pub fn shown_rows(&self) -> &[ChatRow] {
+        &self.rows
+    }
+
     pub fn item_added(&mut self, item: Item) -> Vec<RowOp> {
         if self.index.contains_key(&item.id) {
             return self.item_changed(item);

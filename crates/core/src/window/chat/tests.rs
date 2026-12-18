@@ -496,6 +496,7 @@ fn a_thread_opened_with_what_is_known_is_rendered_once() {
     // Each message is parsed once.
     assert_eq!(PARSED.with(|parsed| parsed.get()), 4);
     assert_eq!(view.rows(), told.rows());
+    assert_eq!(view.shown_rows(), told.shown_rows());
     // Told the same again, it has nothing to do.
     PARSED.with(|parsed| parsed.set(0));
     assert!(view.set_speakers(known.speakers).is_empty());
