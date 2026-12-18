@@ -73,6 +73,8 @@ impl Server {
                 if let Some(paths) = self.secret_files.remove(&thread) {
                     secrets::remove(&paths);
                 }
+                // The thread settled or is gone: so is its tool session, whose id is the thread's.
+                self.records.forget_session(thread);
                 Outcome::Done(Reply::Done)
             }
             Request::ReadOutput { job, from, max } => match self.jobs.read(job, from, max) {

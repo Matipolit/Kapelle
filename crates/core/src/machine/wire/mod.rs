@@ -160,7 +160,8 @@ pub enum Request {
         #[n(1)]
         value: Secret,
     },
-    /// The files of the secrets `thread` was given are deleted: it settled or is gone.
+    /// The files of the secrets `thread` was given are deleted: it settled or is gone. What its
+    /// tool session read is forgotten with them.
     #[n(11)]
     DropSecrets {
         #[n(0)]

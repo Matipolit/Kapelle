@@ -161,6 +161,30 @@ async fn read_edit_round_trip_through_service() {
 }
 
 #[tokio::test]
+async fn a_settled_threads_reads_are_forgotten() {
+    local(async {
+        let tmp = pc_dir();
+        let (_work, dir) = real_dir();
+        let (paths, _service) = start_service(tmp.path());
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let thread = Id::new();
+        let file = dir.join("notes.txt");
+        fs::write(&file, "one\n").unwrap();
+        let out = run(&mut r, &mut w, thread, &dir, "Read", json!({"file_path": s(&file)})).await;
+        assert!(!out.is_error, "{out:?}");
+        fs::write(&file, "changed outside\n").unwrap();
+        let out = run(&mut r, &mut w, thread, &dir, "Write", json!({"file_path": s(&file), "content": "two\n"})).await;
+        assert!(out.is_error, "the session read it before it changed: {out:?}");
+        assert_eq!(ask(&mut r, &mut w, Request::DropSecrets { thread }).await, Outcome::Done(Reply::Done));
+        // The session's records went with the thread: nothing says the file changed since.
+        let out = run(&mut r, &mut w, thread, &dir, "Write", json!({"file_path": s(&file), "content": "two\n"})).await;
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "two\n");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_tool_call_sent_again_runs_once() {
     local(async {
         let tmp = pc_dir();
