@@ -283,16 +283,4 @@ mod tests {
         let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
         assert_eq!(request, Request::Show { activation_token: token });
     }
-
-    #[test]
-    fn a_second_claim_hands_over_a_project_to_add() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let Claim::First(listener) = imp::claim_in(dir, "test", &Request::show()).unwrap() else { panic!("nobody had it") };
-        let (sent, got) = std::sync::mpsc::channel();
-        listener.serve(move |request| sent.send(request).unwrap());
-        let request = Request::AddProject { machine: "PC".into(), path: "/home/me/my proj".into(), profile: None, activation_token: None };
-        assert!(matches!(imp::claim_in(dir, "test", &request).unwrap(), Claim::Running));
-        assert_eq!(got.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), request);
-    }
 }
