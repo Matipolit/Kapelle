@@ -20,8 +20,6 @@ pub(super) struct Ui {
     pub(super) send_first: RefCell<Option<String>>,
     /// Files the first composer shown holds (`--attach`).
     pub(super) attach_first: RefCell<Vec<String>>,
-    /// When the thread being opened was asked for, to say how long it took.
-    pub(super) opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
     pub(super) view: RefCell<ChatView>,
     /// The open thread and what is known of it, shared with the service's
@@ -415,7 +413,6 @@ impl Ui {
             open_file: RefCell::default(),
             send_first: RefCell::default(),
             attach_first: RefCell::default(),
-            opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             known_open: Arc::default(),
             open: Cell::new(None),
@@ -493,9 +490,6 @@ impl Ui {
                         self.refresh_thread();
                     }
                     self.refresh_background();
-                    if let Some(asked) = self.opening.take() {
-                        log::debug!("thread opened: {} rows in {:?}", self.view.borrow().rows().len(), asked.elapsed());
-                    }
                 }
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
@@ -1126,7 +1120,6 @@ impl Ui {
             self.job_outputs.borrow_mut().clear();
             self.refresh_job_outputs();
         }
-        self.opening.set(Some(std::time::Instant::now()));
         self.back.set(None);
         self.focus_when_open.set(None);
         self.new_in.set(None);
