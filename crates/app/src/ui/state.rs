@@ -20,10 +20,12 @@ pub(super) struct Ui {
     pub(super) send_first: RefCell<Option<String>>,
     /// Files the first composer shown holds (`--attach`).
     pub(super) attach_first: RefCell<Vec<String>>,
-    /// When the thread being opened was asked for, to say how long it took.
-    pub(super) opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
     pub(super) view: RefCell<ChatView>,
+    /// The open thread and what is known of it, shared with the service's
+    /// thread, where its rows are built with it when it is read
+    /// (`bridge::opened`); `None` with no thread open.
+    pub(super) known_open: Arc<Mutex<Option<(Id, Known)>>>,
     pub(super) open: Cell<Option<Id>>,
     /// Where going back from a subagent's view leads; one step only.
     pub(super) back: Cell<Option<Back>>,
@@ -411,8 +413,8 @@ impl Ui {
             open_file: RefCell::default(),
             send_first: RefCell::default(),
             attach_first: RefCell::default(),
-            opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
+            known_open: Arc::default(),
             open: Cell::new(None),
             back: Cell::new(None),
             focus_when_open: Cell::new(None),
@@ -471,11 +473,12 @@ impl Ui {
             UiEvent::Opened { thread, view } => {
                 if self.open.get() == Some(thread) {
                     let mut view = *view;
-                    let running = self.threads.borrow().iter().any(|known| known.thread.id == thread && known.turn_running);
-                    view.set_running(running);
-                    // Its rows were built without the agents' names, or how its tasks are.
-                    view.set_speakers(self.speakers());
-                    view.set_tasks(self.task_states());
+                    // Its rows were built with what was known of it then
+                    // (`share_known`): only what changed since is rendered anew.
+                    let known = self.open_known();
+                    view.set_running(known.running);
+                    view.set_speakers(known.speakers);
+                    view.set_tasks(known.tasks);
                     // Back to a subagent's view in it.
                     let focus = self.focus_when_open.take();
                     if focus.is_some() {
@@ -487,9 +490,6 @@ impl Ui {
                         self.refresh_thread();
                     }
                     self.refresh_background();
-                    if let Some(asked) = self.opening.take() {
-                        log::debug!("thread opened: {} rows in {:?}", self.view.borrow().rows().len(), asked.elapsed());
-                    }
                 }
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
@@ -546,7 +546,14 @@ impl Ui {
                 };
                 self.show_window(activation_token);
             }
-            UiEvent::Service(event) => self.service_event(event),
+            UiEvent::Service(event) => {
+                // What is known of the open thread comes from these.
+                let known_changes = matches!(event, Event::Sidebar { .. } | Event::Providers { .. } | Event::Background { .. });
+                self.service_event(event);
+                if known_changes {
+                    self.share_known();
+                }
+            }
         }
     }
 
@@ -641,6 +648,8 @@ impl Ui {
                 self.apply(ops);
             }
             Event::ItemAdded { .. } | Event::ItemChanged { .. } | Event::TextAppended { .. } | Event::QueueChanged { .. } => {}
+            // The same again: nothing to show anew.
+            Event::Providers { providers } if *self.providers.borrow() == providers => {}
             Event::Providers { providers } => {
                 {
                     let mut session = self.session.borrow_mut();
@@ -656,12 +665,25 @@ impl Ui {
             Event::Settings { settings } => {
                 {
                     let mut session = self.session.borrow_mut();
-                    session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
-                    session.text_size = settings.text_size.map_or(0, |size| size as i32);
-                    session.show_claude_usage = settings.show_claude_usage;
-                    session.show_codex_usage = settings.show_codex_usage;
-                    session.show_antigravity_usage = settings.show_antigravity_usage;
-                    session.settings_changed();
+                    // Each chat row binds the text size: said only when something changed.
+                    let shown = (
+                        serde_json::to_value(&settings.title_model).unwrap_or_default(),
+                        settings.text_size.map_or(0, |size| size as i32),
+                        settings.show_claude_usage,
+                        settings.show_codex_usage,
+                        settings.show_antigravity_usage,
+                    );
+                    let held = (
+                        session.title_model.clone(),
+                        session.text_size,
+                        session.show_claude_usage,
+                        session.show_codex_usage,
+                        session.show_antigravity_usage,
+                    );
+                    if held != shown {
+                        (session.title_model, session.text_size, session.show_claude_usage, session.show_codex_usage, session.show_antigravity_usage) = shown;
+                        session.settings_changed();
+                    }
                     let listed = serde_json::to_value(&settings.profiles).unwrap_or_default();
                     if session.profile_settings != listed {
                         session.profile_settings = listed;
@@ -684,14 +706,16 @@ impl Ui {
             // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
             Event::ImageRead { project, thread, target, body } => {
-                let result = match &body {
-                    ImageBody::Image { url } => Ok(url.clone()),
-                    other => Err(image_problem(other)),
+                let result = match body {
+                    ImageBody::Image { url } => Ok(url),
+                    other => Err(image_problem(&other)),
                 };
-                let (url, problem) = match &result {
+                // The URL (up to tens of MB) is copied only for the open
+                // thread: the cache keeps its own.
+                let shown = (self.open_place() == Some((project, thread))).then(|| match &result {
                     Ok(url) => (url.clone(), String::new()),
                     Err(problem) => (String::new(), problem.clone()),
-                };
+                });
                 let key = ((project, thread), target.clone());
                 // Another machine's image may be read once it is back: a
                 // failure isn't kept, and it is asked again when next shown.
@@ -700,7 +724,7 @@ impl Ui {
                 } else {
                     self.images.borrow_mut().keep(key, result);
                 }
-                if self.open_place() == Some((project, thread)) {
+                if let Some((url, problem)) = shown {
                     self.session.borrow_mut().image_ready(target, url, problem);
                 }
             }
@@ -1113,7 +1137,6 @@ impl Ui {
             self.job_outputs.borrow_mut().clear();
             self.refresh_job_outputs();
         }
-        self.opening.set(Some(std::time::Instant::now()));
         self.back.set(None);
         self.focus_when_open.set(None);
         self.new_in.set(None);
@@ -1123,6 +1146,7 @@ impl Ui {
         self.refresh_thread();
         self.refresh_background();
         self.refresh_secrets();
+        self.share_known();
         self.send(Command::OpenThread { thread });
     }
 
@@ -1176,6 +1200,7 @@ impl Ui {
         *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
         self.refresh_thread();
+        self.share_known();
         self.send(Command::CloseThread);
     }
 
