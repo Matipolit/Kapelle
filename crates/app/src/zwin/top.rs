@@ -67,37 +67,3 @@ fn banners(win: Shared) -> impl View + use<> {
     .gap(space::XS)
     .padding_xy(space::L, 0.0)
 }
-
-/// How much of each plan's limits is used: the fullest of each agent's, with every limit in its
-/// tooltip.
-pub fn usage_meter(win: Shared) -> impl View + use<> {
-    let theme = super::theme_now();
-    let usage = win.shown.usage;
-    let said = move || {
-        usage.with(|usage| {
-            let Some(usage) = usage else { return String::new() };
-            [("Claude", &usage.limits), ("Codex", &usage.codex), ("Antigravity", &usage.antigravity)]
-                .into_iter()
-                .filter_map(|(name, limits)| limits.iter().map(|limit| limit.percent).fold(None, |most: Option<f64>, p| Some(most.map_or(p, |m| m.max(p)))).map(|most| format!("{name} {most:.0}%")))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        })
-    };
-    let detail = move || {
-        usage.with(|usage| {
-            let Some(usage) = usage else { return String::new() };
-            let mut lines = Vec::new();
-            for (name, limits) in [("Claude", &usage.limits), ("Codex", &usage.codex), ("Antigravity", &usage.antigravity)] {
-                for limit in limits {
-                    let resets = limit.resets_at.map(|at| format!(", resets {}", super::chat::clock_time(at * 1000))).unwrap_or_default();
-                    lines.push(format!("{name} {}: {:.0}%{resets}", limit.label, limit.percent));
-                }
-            }
-            if let Some(error) = &usage.error {
-                lines.push(format!("Couldn't read the limits: {error}"));
-            }
-            lines.join("\n")
-        })
-    };
-    text(said).dim().size(theme.type_scale.caption.size).tooltip(detail)
-}

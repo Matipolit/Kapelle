@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use zax::reactive::signal;
-use zax::{AnyView, Color, Icon, Key, Mods, Popup, Signal, Theme, Transition, View, ViewExt, button, column, oklch, rich, row, span, text, text_input};
+use zax::{AnyView, Color, Icon, Key, Mods, Popup, Signal, Theme, View, ViewExt, button, column, oklch, rich, row, span, text, text_input};
 
 /// The hues of a project's tile colours, as Kapelle's settings number them (0 to 7).
 const HUES: [f32; 8] = [25.0, 55.0, 90.0, 145.0, 190.0, 250.0, 300.0, 350.0];
@@ -92,11 +92,6 @@ pub fn rename_field(start: String, done: impl Fn(Option<String>) + 'static) -> i
             }
             _ => false,
         })
-}
-
-/// A spring for things that appear.
-pub fn appear() -> Transition {
-    Transition::spring()
 }
 
 /// What `build` makes while `on` holds, and nothing (no space) otherwise.
