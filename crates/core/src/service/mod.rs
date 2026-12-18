@@ -322,6 +322,9 @@ pub(crate) struct Service {
     sidebar_dirty: bool,
     /// What the clock said when the sidebar was last sent.
     sidebar_sent_at: Cell<Ts>,
+    /// How many threads stopping the service would stop, as the last sidebar showed them
+    /// (`sidebar::threads_stopped`).
+    working_shown: Cell<u32>,
     /// What the last sidebar showed of each top-level thread, for noticing what changed.
     last_seen: RefCell<HashMap<Id, notify::Seen>>,
     next_epoch: u64,
@@ -438,6 +441,7 @@ impl Service {
             persist_at: None,
             sidebar_dirty: false,
             sidebar_sent_at: Cell::new(Ts::MIN),
+            working_shown: Cell::new(0),
             last_seen: RefCell::new(HashMap::new()),
             next_epoch: 1,
             t3_home: config.t3_home,
@@ -629,6 +633,8 @@ impl Service {
             .collect();
         threads.sort_by_key(|view| (view.thread.created_at, view.thread.id));
         self.sidebar_sent_at.set(now);
+        // Counted as the window counts them for its question, from the same views.
+        self.working_shown.set(crate::window::sidebar::threads_stopped(&threads) as u32);
         let notices = self.notices(&threads);
         self.emit(Event::Sidebar { projects: self.projects.clone(), threads, scratch: Some(self.store.scratch()), here: Some(self.store.machine()) });
         for notice in notices {

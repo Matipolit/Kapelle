@@ -167,6 +167,24 @@ fn restarting_when_idle_waits_for_the_turn() {
 }
 
 #[test]
+fn stopping_when_idle_waits_for_subagents_after_the_turn() {
+    let h = Harness::new("background");
+    let thread = kapelle_core::model::Id::new();
+    runtime().block_on(async {
+        let mut window = open_window(&h, hello(VERSION, &[])).await;
+        window.command(send(thread, h.project(), "use a subagent")).await;
+        // The turn ended; its subagent works on for 600 ms, and the window counts the thread.
+        let working = |e: &Event| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|t| t.thread.id == thread && t.state == ThreadState::Working && !t.turn_running));
+        let Event::Sidebar { threads, .. } = window.wait(working).await else { unreachable!() };
+        assert_eq!(kapelle_core::window::sidebar::stop_question(&threads, &[]), "1 thread is working.");
+        window.send(Message::Stop { restart: false, when_idle: true }).await;
+    });
+    h.wait_thread(thread, |view| view.state == ThreadState::Active);
+    assert!(!h.has_seen(|e| matches!(e, Event::Stopping { .. })), "stopped while the subagent worked");
+    h.wait(|e| matches!(e, Event::Stopping { restart: false }));
+}
+
+#[test]
 fn a_window_of_another_version_gets_only_the_welcome() {
     let h = Harness::new("turn");
     runtime().block_on(async {
