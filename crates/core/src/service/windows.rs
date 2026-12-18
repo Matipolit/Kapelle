@@ -234,21 +234,73 @@ async fn serve(
                     None => std::future::pending().await,
                 }
             } => match event {
-                Some(event) => local::write(w, &Message::Event(Box::new(event))).await?,
+                Some(event) => {
+                    if let Err(err) = local::write(w, &Message::Event(Box::new(event))).await {
+                        // It closed, but what it sent before is still to be read: a command sent
+                        // as a window closes is carried out.
+                        while let Some(Ok(message)) = messages.recv().await {
+                            told(message, client, tell);
+                        }
+                        return Err(err);
+                    }
+                }
                 // The service let it go: it is stopping.
                 None => return Ok(()),
             },
             message = messages.recv() => match message.transpose()? {
                 None => return Ok(()),
-                Some(Message::Command(command)) => {
-                    // A window of another version may only stop the service.
-                    if let Some(client) = client {
-                        tell(WindowMessage::Command { client, command: *command });
-                    }
-                }
-                Some(Message::Stop { restart, when_idle }) => tell(WindowMessage::Stop { restart, when_idle }),
-                Some(_) => {}
+                Some(message) => told(message, client, tell),
             },
         }
+    }
+}
+
+/// Tells the service what a window sent.
+fn told(message: Message, client: Option<ClientId>, tell: &Tell) {
+    match message {
+        Message::Command(command) => {
+            // A window of another version may only stop the service.
+            if let Some(client) = client {
+                tell(WindowMessage::Command { client, command: *command });
+            }
+        }
+        Message::Stop { restart, when_idle } => tell(WindowMessage::Stop { restart, when_idle }),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::model::Id;
+
+    /// A window that sends a command and closes at once: the command is carried out, though the
+    /// events waiting for the window can't be written to it.
+    #[tokio::test]
+    async fn a_command_sent_as_a_window_closes_is_carried_out() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        let (_, mut w) = ours.into_split();
+        let (events_in, events) = unbounded_channel();
+        events_in.send(Event::Raise { activation_token: None }).unwrap();
+        // What the window sent is still on its way when the event is written.
+        let (messages_in, mut messages) = unbounded_channel();
+        let thread = Id::new();
+        tokio::spawn(async move {
+            let _ = messages_in.send(Ok(Message::Command(Box::new(Command::OpenThread { thread }))));
+        });
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tell: Tell = {
+            let told = told.clone();
+            Arc::new(move |message| {
+                if let WindowMessage::Command { command, .. } = message {
+                    told.lock().unwrap().push(command);
+                }
+            })
+        };
+        let _ = serve(&mut messages, &mut w, Some(events), Some(1), &tell).await;
+        assert_eq!(*told.lock().unwrap(), [Command::OpenThread { thread }]);
     }
 }
