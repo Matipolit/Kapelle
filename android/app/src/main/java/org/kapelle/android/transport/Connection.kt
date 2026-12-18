@@ -157,6 +157,8 @@ class Connection private constructor(
     private val lastReceived = AtomicLong(System.currentTimeMillis())
     private val lastPing = AtomicLong(0)
     private var pings = 0L
+    /** Sends the pings, and closes a connection the host has gone quiet on. */
+    @Volatile private var pinger: Thread? = null
     /** After the welcome, when the host speaks kwire: one encoder and one decoder for the connection. */
     private val encoder = if (welcome.codec == Kwire.NAME) KwireEncoder() else null
     private val decoder = if (welcome.codec == Kwire.NAME) KwireDecoder() else null
@@ -204,21 +206,17 @@ class Connection private constructor(
             } finally {
                 val first = closed.compareAndSet(false, true)
                 runCatching { socket.close() }
+                pinger?.interrupt()
                 if (first) android.util.Log.i("Kapelle", "connection: ended: ${why?.toString() ?: "the host closed it"}")
                 if (first) onClosed(why) else onClosed(null)
             }
         }
-        thread(name = "kapelle-pinger", isDaemon = true) {
+        pinger = thread(name = "kapelle-pinger", isDaemon = true) {
             while (!closed.get()) {
-                try {
-                    Thread.sleep(1_000)
-                } catch (_: InterruptedException) {
-                    break
-                }
                 val now = System.currentTimeMillis()
-                val quiet = now - lastReceived.get()
+                val heard = lastReceived.get()
+                val quiet = now - heard
                 if (quiet >= CLOSE_AFTER_MS) {
-                    android.util.Log.i("Kapelle", "connection: the host was quiet for ${quiet / 1000} s")
                     android.util.Log.w("Kapelle", "Nothing from the host for ${quiet / 1000} s; closing.")
                     runCatching { socket.close() }
                     break
@@ -226,6 +224,14 @@ class Connection private constructor(
                 if (quiet >= PING_AFTER_MS && now - lastPing.get() >= PING_AFTER_MS) {
                     lastPing.set(now)
                     runCatching { sendMessage(Message.ping(++pings)) }
+                }
+                // Asleep until a ping may be due or the host has been quiet too long; what comes
+                // meanwhile only moves those on, seen on waking.
+                val next = minOf(heard + CLOSE_AFTER_MS, maxOf(heard, lastPing.get()) + PING_AFTER_MS)
+                try {
+                    Thread.sleep((next - System.currentTimeMillis()).coerceAtLeast(1))
+                } catch (_: InterruptedException) {
+                    break
                 }
             }
         }
@@ -236,6 +242,7 @@ class Connection private constructor(
         if (!closed.get()) android.util.Log.i("Kapelle", "connection: closed by the app", Throwable("closed here"))
         closed.set(true)
         runCatching { socket.close() }
+        pinger?.interrupt()
     }
 
     val isOpen get() = !closed.get()
