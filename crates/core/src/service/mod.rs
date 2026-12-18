@@ -489,6 +489,7 @@ impl Service {
         loop {
             // After each thing handled, as before the first.
             self.follow_links();
+            self.want_limits();
             let deadline = self.next_deadline();
             tokio::select! {
                 command = commands.recv() => match command {

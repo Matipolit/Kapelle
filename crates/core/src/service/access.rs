@@ -160,6 +160,11 @@ impl Hub {
         self.windows.len() as u32
     }
 
+    /// Whether a window or a client is connected: the window of the service's own isn't counted.
+    pub(crate) fn anyone(&self) -> bool {
+        !self.clients.is_empty()
+    }
+
     /// Whether anyone has `thread` open.
     pub(crate) fn is_open(&self, thread: Id) -> bool {
         self.views.values().any(|open| *open == thread)

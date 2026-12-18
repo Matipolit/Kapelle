@@ -46,6 +46,7 @@ mod service_secrets;
 mod service_tasks;
 mod service_turns;
 mod service_usability;
+mod service_usage;
 mod service_windows;
 mod tools_files;
 mod tools_search;

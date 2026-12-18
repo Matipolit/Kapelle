@@ -1,10 +1,12 @@
 //! The plan's usage, for the window: a task keeps the shared Claude reading fresh (see
-//! `crate::usage`), another polls agents that report limits on demand (Antigravity), and agents
-//! that push limits during sessions (Codex) feed in too. Codex's and Antigravity's limits are
-//! cached on disk so the sidebar shows them immediately on startup.
+//! `crate::usage`), another polls agents that report limits on demand (Antigravity) while their
+//! meter can be seen, and agents that push limits during sessions (Codex) feed in too. Codex's and
+//! Antigravity's limits are cached on disk so the sidebar shows them immediately on startup.
 
 use std::path::PathBuf;
 use std::time::Duration;
+
+use tokio::sync::watch;
 
 use super::{Internal, Service};
 use crate::agent::UsageForAgents;
@@ -24,6 +26,9 @@ pub(super) struct Usage {
     sent: Option<UsageView>,
     /// Where Claude's reading is shared; `None` when Claude's usage isn't fetched.
     shared: Option<SharedPaths>,
+    /// Whether the limits of each agent that has them fetched on demand are wanted now
+    /// (`want_limits`): its task fetches them only while they are.
+    wanted: Vec<(&'static str, watch::Sender<bool>)>,
 }
 
 impl Usage {
@@ -66,7 +71,8 @@ impl Service {
             });
         }
 
-        // Agents whose limits are fetched on demand (Antigravity).
+        // Agents whose limits are fetched on demand (Antigravity): each fetch runs a process, so
+        // only while they are wanted.
         for adapter in &self.adapters {
             if adapter.fetch_limits().is_none() {
                 continue;
@@ -77,26 +83,37 @@ impl Service {
             let clock = self.clock.clone();
             let mut last_fetched = match provider {
                 "antigravity" => self.usage.cache.antigravity_fetched_at,
-                "codex" => self.usage.cache.codex_fetched_at,
                 _ => None,
             };
+            let (wanted, mut wants) = watch::channel(false);
+            self.usage.wanted.push((provider, wanted));
             tokio::spawn(async move {
                 loop {
+                    // The service is gone when nothing can say any more.
+                    if wants.wait_for(|wanted| *wanted).await.is_err() {
+                        return;
+                    }
                     let now = clock.now().div_euclid(1000);
-                    let due = last_fetched.is_none_or(|fetched| now - fetched >= INTERVAL);
-                    if due && let Some(fut) = adapter.fetch_limits() {
-                        match fut.await {
-                            Ok(limits) if !limits.is_empty() => {
-                                last_fetched = Some(clock.now().div_euclid(1000));
-                                if internal.send(Internal::AgentLimits { provider, limits }).is_err() {
-                                    return;
+                    let wait = match last_fetched {
+                        // What is left of the interval since the last fetch.
+                        Some(fetched) if now - fetched < INTERVAL => (INTERVAL - (now - fetched)).min(INTERVAL),
+                        _ => {
+                            if let Some(fut) = adapter.fetch_limits() {
+                                match fut.await {
+                                    Ok(limits) if !limits.is_empty() => {
+                                        last_fetched = Some(clock.now().div_euclid(1000));
+                                        if internal.send(Internal::AgentLimits { provider, limits }).is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => log::debug!("usage ({provider}): {err}"),
                                 }
                             }
-                            Ok(_) => {}
-                            Err(err) => log::debug!("usage ({provider}): {err}"),
+                            INTERVAL
                         }
-                    }
-                    tokio::time::sleep(Duration::from_secs(INTERVAL as u64)).await;
+                    };
+                    tokio::time::sleep(Duration::from_secs(wait as u64)).await;
                 }
             });
         }
@@ -114,6 +131,22 @@ impl Service {
                 tokio::time::sleep(Duration::from_secs(INTERVAL as u64)).await;
             }
         });
+    }
+
+    /// Tells each agent's task whether its limits are wanted now: the agent is there to ask, its
+    /// meter is shown, and someone sees it (a window of its own, or a window or a client onto
+    /// it). Cheap, so done after each thing the service handles.
+    pub(super) fn want_limits(&self) {
+        let seen = self.window_socket.is_none() || self.sink.anyone();
+        for (provider, wanted) in &self.usage.wanted {
+            let shown = match *provider {
+                "antigravity" => self.config.show_antigravity_usage,
+                _ => true,
+            };
+            let there = self.providers.iter().any(|info| info.id == *provider && info.available);
+            let now = seen && shown && there;
+            wanted.send_if_modified(|was| std::mem::replace(was, now) != now);
+        }
     }
 
     /// How a session's agent learns of the usage; `None` when Kapelle doesn't keep it.
