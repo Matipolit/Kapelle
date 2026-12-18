@@ -13,7 +13,9 @@ FormCard.FormCardPage {
     id: page
 
     required property var session
+    // The ssh computers' lists ask too: the one below and those on paired rows.
     readonly property bool asking: overSsh.asking || removePaired.visible
+        || Array.from({ length: pairedRows.count }, (_, at) => pairedRows.itemAt(at)?.asking ?? false).includes(true)
 
     readonly property var access: session.remoteAccess ?? ({})
     readonly property var keep: access.keepRunning ?? ({})
@@ -26,6 +28,9 @@ FormCard.FormCardPage {
     // How this computer is reached is open; the switches for a new device are.
     property bool reachOpen: false
     property bool pairOpen: false
+    // What went wrong since a list of ssh computers last changed something
+    // (the window's own message is under the page).
+    property string machineProblem: ""
 
     function save(enabled) {
         Backend.setRemoteAccess(enabled, listen.value, relay.value)
@@ -68,7 +73,7 @@ FormCard.FormCardPage {
     header: Kirigami.InlineMessage {
         position: Kirigami.InlineMessage.Position.Header
         type: Kirigami.MessageType.Error
-        text: page.access.problem ?? overSsh.problem
+        text: page.access.problem ?? page.machineProblem
         visible: text !== ""
     }
 
@@ -161,7 +166,7 @@ FormCard.FormCardPage {
             label: "Listen for direct connections on"
             placeholderText: "0.0.0.0:47100 (empty: none)"
             value: page.access.listen ?? ""
-            onAccepted: page.save(enabled.checked)
+            // Enter too: it finishes the editing.
             onEditingFinished: if (value !== (page.access.listen ?? "")) page.save(enabled.checked)
         }
 
@@ -172,7 +177,6 @@ FormCard.FormCardPage {
             label: "Relay"
             placeholderText: "relay.example.org:47101 (empty: none)"
             value: page.access.relay ?? ""
-            onAccepted: page.save(enabled.checked)
             onEditingFinished: if (value !== (page.access.relay ?? "")) page.save(enabled.checked)
         }
 
@@ -185,10 +189,6 @@ FormCard.FormCardPage {
             label: "Relay password"
             echoMode: TextInput.Password
             placeholderText: (page.access.relayPasswordSet ?? false) ? "Kept; type a new one to change it" : "Only if the relay wants one"
-            onAccepted: if (value !== "") {
-                Backend.setRelayPassword(value)
-                value = ""
-            }
             onEditingFinished: if (value !== "") {
                 Backend.setRelayPassword(value)
                 value = ""
@@ -231,6 +231,8 @@ FormCard.FormCardPage {
     }
 
     Repeater {
+        id: pairedRows
+
         model: page.paired
 
         ColumnLayout {
@@ -239,6 +241,7 @@ FormCard.FormCardPage {
             required property var modelData
             required property int index
             readonly property var may: modelData.may
+            readonly property bool asking: twin.item?.asking ?? false
             // What this computer is let do there.
             readonly property string letsHere: modelData.allows ? page.lets(modelData.allows) : ""
 
@@ -354,12 +357,19 @@ FormCard.FormCardPage {
             }
 
             // The same computer, over ssh: its card here, not in the list below.
-            MachineList {
+            Loader {
+                id: twin
+
                 Layout.fillWidth: true
-                visible: row.modelData.machine !== null && row.modelData.machine !== undefined
-                session: page.session
-                only: row.modelData.machine ? [row.modelData.machine] : []
-                offersAdding: false
+                active: !!row.modelData.machine
+                visible: active
+
+                sourceComponent: MachineList {
+                    session: page.session
+                    only: [row.modelData.machine]
+                    offersAdding: false
+                    onChanging: page.machineProblem = ""
+                }
             }
         }
     }
@@ -532,10 +542,15 @@ FormCard.FormCardPage {
         Layout.fillWidth: true
         session: page.session
         hidden: page.twins
+        onChanging: page.machineProblem = ""
     }
 
     Connections {
         target: page.session
+
+        function onProblemChanged() {
+            page.machineProblem = page.session.problem
+        }
 
         // A pairing that went through empties the field.
         function onRemoteAccessChanged() {

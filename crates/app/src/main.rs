@@ -219,7 +219,7 @@ fn parse_args() -> Result<Args, String> {
             "--attach" => args.attach.push(value("--attach")?),
             // Main.qml opens the settings page, the machines over it, or the
             // import from T3 Code (for pictures).
-            "--settings" | "--machines" | "--import-t3" | "--remote-access" => {}
+            "--settings" | "--machines" | "--import-t3" => {}
             // Main.qml opens adding a project on the machine named (for pictures).
             "--add-on" => {
                 value("--add-on")?;
