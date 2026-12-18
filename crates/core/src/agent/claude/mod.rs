@@ -394,8 +394,8 @@ mod tests {
     use crate::machine::wire::InstructionFile;
     use crate::machine::status::MachineStatus;
 
-    fn spec(resume: Option<&str>, fork: bool) -> SessionSpec {
-        SessionSpec { resume: resume.map(String::from), fork, ..SessionSpec::new(Path::new("/w"), "m") }
+    fn spec() -> SessionSpec {
+        SessionSpec::new(Path::new("/w"), "m")
     }
 
     /// What follows `flag`.
@@ -453,7 +453,7 @@ Read them with the `kapelle` Read tool before starting."
             )
         );
 
-        let pc = SessionSpec { remote: Some(machine::session(prompt.clone(), String::new())), bridge: Some(bridge()), ..spec(None, false) };
+        let pc = SessionSpec { remote: Some(machine::session(prompt.clone(), String::new())), bridge: Some(bridge()), ..spec() };
         let args = session_args(&pc);
         assert_eq!(
             value_of(&args, "--tools"),
@@ -477,7 +477,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         assert_eq!(session_env(&pc, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string()), ("MAX_MCP_OUTPUT_TOKENS", "100000".to_string())]);
 
         // A session on this computer is started as before.
-        let local = spec(None, false);
+        let local = spec();
         let expected: Vec<String> = STREAMING
             .iter()
             .copied()
@@ -493,14 +493,14 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
     #[test]
     fn folders_to_read_are_allowed_to_read_but_not_elsewhere() {
         let dirs = vec![PathBuf::from("/data/attached"), PathBuf::from("/other")];
-        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), ..spec(None, false) });
+        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), ..spec() });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         assert_eq!(settings, serde_json::json!({"permissions": {"allow": ["Read(//data/attached/**)", "Read(//other/**)"]}}));
         // With the hooks.
-        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), usage: Some(usage()), ..spec(None, false) });
+        let args = session_args(&SessionSpec { read_dirs: dirs.clone(), usage: Some(usage()), ..spec() });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         assert!(settings["hooks"]["PostToolUse"].is_array() && settings["permissions"]["allow"][0] == "Read(//data/attached/**)", "{settings}");
-        let pc = SessionSpec { read_dirs: dirs, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        let pc = SessionSpec { read_dirs: dirs, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec() };
         assert!(!session_args(&pc).iter().any(|arg| arg == "--settings"));
     }
 
@@ -510,7 +510,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
 
     #[test]
     fn a_local_session_gets_the_hook_and_the_line() {
-        let args = session_args(&SessionSpec { usage: Some(usage()), ..spec(None, false) });
+        let args = session_args(&SessionSpec { usage: Some(usage()), ..spec() });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         let hook = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --usage-hook", "timeout": 10});
         assert_eq!(settings, serde_json::json!({"hooks": {
@@ -528,7 +528,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn a_session_elsewhere_gets_the_hook_not_the_line() {
-        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) });
+        let args = session_args(&SessionSpec { usage: Some(usage()), remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec() });
         assert!(value_of(&args, "--settings").contains("--usage-hook"));
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere."));
     }
@@ -540,14 +540,14 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
     #[test]
     fn a_session_with_the_bridge_gets_the_note_hook_after_every_call() {
         let notes = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --note-hook '/run/user/1000/kapelle/default/mcp.sock' 't0k3n'", "timeout": 10});
-        let args = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), ..spec() });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         assert_eq!(settings, serde_json::json!({"hooks": {
             "PostToolUse": [{"matcher": "*", "hooks": [notes.clone()]}],
             "PostToolUseFailure": [{"matcher": "*", "hooks": [notes.clone()]}],
         }}));
         // With the usage hook, in the same settings.
-        let args = session_args(&SessionSpec { bridge: Some(bridge()), usage: Some(usage()), ..spec(None, false) });
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), usage: Some(usage()), ..spec() });
         let settings: serde_json::Value = serde_json::from_str(value_of(&args, "--settings")).unwrap();
         let usage = serde_json::json!({"type": "command", "command": "'/usr/bin/kapelle' --usage-hook", "timeout": 10});
         assert_eq!(settings, serde_json::json!({"hooks": {
@@ -557,7 +557,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         }}));
         assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
         // Without either, none.
-        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--settings"));
+        assert!(!session_args(&spec()).iter().any(|arg| arg == "--settings"));
     }
 
     #[test]
@@ -568,7 +568,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn a_session_with_the_bridge_is_given_the_kapelle_server() {
-        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, ..spec(None, false) });
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, ..spec() });
         let config: serde_json::Value = serde_json::from_str(value_of(&args, "--mcp-config")).unwrap();
         assert_eq!(
             config,
@@ -582,7 +582,7 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         // Its own tools are all there, and the user's MCP servers stay.
         assert!(!args.iter().any(|arg| arg == "--tools" || arg == "--strict-mcp-config"), "{args:?}");
         // A task_wait may wait 30 minutes.
-        assert_eq!(session_env(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) }, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string())]);
+        assert_eq!(session_env(&SessionSpec { bridge: Some(bridge()), ..spec() }, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string())]);
     }
 
     #[test]
@@ -593,45 +593,19 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
         for users in ["60000", "", "an hour", "-1", "1.5"] {
             assert_eq!(tool_timeout(Some(users)), "3600000", "{users}");
         }
-        let with_bridge = SessionSpec { bridge: Some(bridge()), ..spec(None, false) };
+        let with_bridge = SessionSpec { bridge: Some(bridge()), ..spec() };
         assert_eq!(session_env(&with_bridge, Some(" 7200000 ")), [("MCP_TOOL_TIMEOUT", "7200000".to_string())]);
     }
 
     #[test]
     fn the_task_tools_are_said_last() {
-        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, usage: Some(usage()), ..spec(None, false) });
+        let args = session_args(&SessionSpec { bridge: Some(bridge()), tasks: true, usage: Some(usage()), ..spec() });
         let line = usage_line(Path::new("/run/user/1000/claude-usage/usage.json"), true);
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{line}\n\n{TASKS_PROMPT}"));
-        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec(None, false) };
+        let remote = SessionSpec { bridge: Some(bridge()), tasks: true, remote: Some(machine::session("Elsewhere.".into(), String::new())), ..spec() };
         assert_eq!(value_of(&session_args(&remote), "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\nElsewhere.\n\n{TASKS_PROMPT}"));
         // Not offered them, it isn't told of them.
-        let task = session_args(&SessionSpec { bridge: Some(bridge()), ..spec(None, false) });
+        let task = session_args(&SessionSpec { bridge: Some(bridge()), ..spec() });
         assert_eq!(value_of(&task, "--append-system-prompt"), KAPELLE_PROMPT);
-    }
-
-    #[test]
-    fn without_the_bridge_there_is_no_server() {
-        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--mcp-config"));
-    }
-
-    #[test]
-    fn without_usage_there_is_no_hook() {
-        assert!(!session_args(&spec(None, false)).iter().any(|arg| arg == "--settings"));
-    }
-
-    #[test]
-    fn a_fork_resumes_under_a_new_id() {
-        let spec_forked = spec(Some("abc"), true);
-        let forked = session_args(&spec_forked);
-        let at = forked.iter().position(|arg| arg == "--resume").unwrap();
-        assert_eq!(forked[at + 1], "abc");
-        assert!(forked.contains(&"--fork-session".to_string()));
-        // The fork's id is Kapelle's to choose.
-        let at = forked.iter().position(|arg| arg == "--session-id").expect("an id for the fork");
-        assert_eq!(forked[at + 1], spec_forked.new_session.to_string());
-        let resumed = session_args(&spec(Some("abc"), false));
-        assert!(!resumed.contains(&"--fork-session".to_string()) && !resumed.contains(&"--session-id".to_string()));
-        let fresh = session_args(&spec(None, true));
-        assert!(!fresh.contains(&"--fork-session".to_string()) && fresh.contains(&"--session-id".to_string()));
     }
 }

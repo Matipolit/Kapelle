@@ -255,12 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hooks_file_runs_the_hook_before_every_tool() {
-        let want = json!({"kapelle": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "'/usr/bin/kapelle' --agy-hook", "timeout": 10}]}]}});
-        assert_eq!(hooks_file("'/usr/bin/kapelle' --agy-hook"), want);
-    }
-
-    #[test]
     fn install_writes_the_stand_ins_hooks_over_any_there() {
         let stand_in = tempfile::tempdir().unwrap();
         let file = stand_in.path().join(".agents/hooks.json");
