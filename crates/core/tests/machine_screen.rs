@@ -188,13 +188,13 @@ async fn a_screen_whose_kwin_ended_starts_again_for_the_next_app() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_kwin_that_fails_at_once_turns_the_app_away_and_waits_before_trying_again() {
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt;
     local(async {
         let tmp = pc_dir();
         let mut config = config_in(tmp.path());
+        // It fails after a moment, as one under load would: the screen runs until it has ended.
         let (failing, starts) = (tmp.path().join("screen-bin/failing-kwin"), tmp.path().join("starts"));
-        fs::write(&failing, format!("#!/bin/sh\necho start >> {}\necho 'kwin: no EGL' >&2\nexit 1\n", starts.display())).unwrap();
+        fs::write(&failing, format!("#!/bin/sh\necho start >> {}\necho 'kwin: no EGL' >&2\nsleep 0.3\nexit 1\n", starts.display())).unwrap();
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
         config.screens.as_mut().unwrap().kwin = failing.to_string_lossy().into_owned();
         let paths = config.paths.clone();
@@ -203,36 +203,43 @@ async fn a_kwin_that_fails_at_once_turns_the_app_away_and_waits_before_trying_ag
         let dir = project(tmp.path(), "p");
         run(&mut r, &mut w, Id::new(), &dir, "Bash", json!({ "command": "true" })).await;
         let socket = tmp.path().join("screen-run/kapelle-screen-1");
-        let mut app = std::os::unix::net::UnixStream::connect(&socket).unwrap();
         // The app is turned away: its connection closes, rather than wait for a KWin that won't come.
-        app.set_nonblocking(true).unwrap();
-        let started = Instant::now();
-        loop {
-            match app.read(&mut [0; 1]) {
-                Ok(0) => break,
-                Ok(_) => panic!("a KWin answered"),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => break,
-            }
-            assert!(started.elapsed() < Duration::from_secs(5), "the app still waits");
-            sleep(Duration::from_millis(20)).await;
-        }
+        let mut app = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        turned_away(&mut app).await;
         // Started once, not again and again.
         sleep(Duration::from_millis(500)).await;
         assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 1);
-        // After the pause (1 s the first time), the next app starts it again.
+        // After the pause (1 s the first time), the next app starts it again, and is turned away.
         sleep(Duration::from_millis(800)).await;
-        let _again = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let mut again = std::os::unix::net::UnixStream::connect(&socket).unwrap();
         let started = Instant::now();
         while fs::read_to_string(&starts).unwrap().lines().count() < 2 {
             assert!(started.elapsed() < Duration::from_secs(5), "never tried again");
             sleep(Duration::from_millis(20)).await;
         }
+        turned_away(&mut again).await;
         // Meanwhile Screenshot says nothing is there, and the service goes on.
         let out = run(&mut r, &mut w, Id::new(), &dir, "Screenshot", json!({})).await;
         assert!(text(&out).starts_with("Nothing has opened a window"), "{out:?}");
     })
     .await;
+}
+
+/// Waits for the screen to close `app`'s connection: its KWin ended, so it is no longer running.
+async fn turned_away(app: &mut std::os::unix::net::UnixStream) {
+    use std::io::Read as _;
+    app.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    loop {
+        match app.read(&mut [0; 1]) {
+            Ok(0) => return,
+            Ok(_) => panic!("a KWin answered"),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => return,
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "the app still waits");
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

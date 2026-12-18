@@ -70,6 +70,8 @@ Item {
         function init() {
             meter.folded = []
             fold.clear()
+            // Each test starts from the meter laid out unfolded, not from the last test's height.
+            verify(waitForPolish(meter.Window.window))
         }
 
         function test_names_say_the_window_the_same_way() {

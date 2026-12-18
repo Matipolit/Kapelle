@@ -99,7 +99,8 @@ macro_rules! what_both_servers_do {
         async fn a_program_that_never_answers_is_given_up_on() {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("log");
-            let adapter = adapter("silent", &log);
+            let wait = Duration::from_millis(500);
+            let adapter = adapter("silent", &log).start_wait(wait);
             let started = std::time::Instant::now();
             let err = tokio::time::timeout(Duration::from_secs(3), open(&adapter.server().unwrap(), dir.path()))
                 .await
@@ -107,7 +108,7 @@ macro_rules! what_both_servers_do {
                 .err()
                 .expect("it fails");
             assert_eq!(err.message, format!("{NAME} didn't answer when it was started (waited 0.5 s)."));
-            assert!(started.elapsed() < CODEX_START_WAIT + GRACE * 4, "{:?}", started.elapsed());
+            assert!(started.elapsed() < wait + GRACE * 4, "{:?}", started.elapsed());
         }
 
         #[tokio::test]
