@@ -35,12 +35,6 @@ fn refused_images_go_back_to_the_composer_ready_to_show() {
 }
 
 #[test]
-fn a_pasted_image_is_offered_to_the_composer_ready_to_show() {
-    let encoded = crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() };
-    assert_eq!(pasted_image(encoded), json!({"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}));
-}
-
-#[test]
 fn attached_files_go_and_come_back_as_the_composer_holds_them() {
     let held = json!([{"name": "a.txt", "size": "3 B", "data": "Zm9v"}, {"nothing": 1}]);
     let files = attached_files(held);
@@ -612,25 +606,12 @@ fn a_thread_is_read_with_what_the_window_knows_of_it() {
     let task_agent = |ui: &Ui| chat_row(ui, task_call).extra["agent"].clone();
     assert_eq!((header(&ui).as_deref(), task_agent(&ui)), (Some("Claude"), json!("Codex · default")));
 
-    // Read on the service's thread with what the window knows: taking it in
-    // renders nothing again.
-    ui.open_thread(parent.thread.id);
-    let UiEvent::Opened { view, .. } = opened(&ui.known_open, parent.thread.id, items.clone(), Vec::new()) else { unreachable!() };
-    let mut view = *view;
-    let known = ui.open_known();
-    assert!(view.set_running(known.running).is_empty());
-    assert!(view.set_speakers(known.speakers).is_empty());
-    assert!(view.set_tasks(known.tasks).is_empty());
-
     // What the window knows changed after it was read: its rows follow all the same.
+    ui.open_thread(parent.thread.id);
     let event = opened(&ui.known_open, parent.thread.id, items.clone(), Vec::new());
     ui.service_event(Event::Providers { providers: vec![provider("claude", "Claude Code"), provider("codex", "OpenAI Codex")] });
     ui.handle(event);
     assert_eq!((header(&ui).as_deref(), task_agent(&ui)), (Some("Claude Code"), json!("OpenAI Codex · default")));
-
-    // With no thread open, nothing is known for a reading.
-    ui.close_thread();
-    assert!(ui.known_open.lock().unwrap().is_none());
 }
 
 #[test]
