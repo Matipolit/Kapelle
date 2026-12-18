@@ -77,6 +77,14 @@ pub async fn handshake_hashed<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S,
     Ok((Key(key), Arc::new(state.into_stateless_transport_mode().map_err(broken)?), hash))
 }
 
+/// Seals `piece` into `out` as a transport message with its 2-byte length; how long that is.
+fn seal(state: &StatelessTransportState, nonce: &mut u64, piece: &[u8], out: &mut [u8]) -> io::Result<usize> {
+    let len = state.write_message(*nonce, piece, &mut out[2..]).map_err(broken)?;
+    *nonce += 1;
+    out[..2].copy_from_slice(&(len as u16).to_be_bytes());
+    Ok(2 + len)
+}
+
 /// The sending half of an encrypted connection.
 pub struct Sender<W> {
     state: Arc<StatelessTransportState>,
@@ -86,6 +94,10 @@ pub struct Sender<W> {
     codec: Option<super::kwire::Encoder>,
     /// Bytes of messages sent.
     pub sent: u64,
+    /// The first piece of a message (its length, then its start), and a sealed piece with its
+    /// length: kept from message to message, so sending allocates nothing.
+    first: Vec<u8>,
+    sealed: Vec<u8>,
 }
 
 /// The receiving half.
@@ -95,7 +107,7 @@ pub struct Receiver<R> {
     r: R,
     /// Bytes read that don't make a whole Noise message yet. Kept here, not in a read's own
     /// variables, so that a `recv_bytes` given up halfway (another branch of a `select!` won)
-    /// loses nothing.
+    /// loses nothing. Reads go straight into it, and messages are opened straight into `buffer`.
     raw: Vec<u8>,
     /// Plaintext received and not yet handed out.
     buffer: Vec<u8>,
@@ -105,10 +117,14 @@ pub struct Receiver<R> {
 
 /// The two halves of the connection made by `handshake`.
 pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
-    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender { state, nonce: 0, w, codec: None, sent: 0 })
+    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender::new(state, w))
 }
 
 impl<W> Sender<W> {
+    fn new(state: Arc<StatelessTransportState>, w: W) -> Sender<W> {
+        Sender { state, nonce: 0, w, codec: None, sent: 0, first: Vec::new(), sealed: Vec::new() }
+    }
+
     /// From the next message on, messages go as kwire frames.
     pub fn speak_kwire(&mut self) {
         self.codec = Some(super::kwire::Encoder::default());
@@ -128,18 +144,19 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
         if bytes.len() > MAX_MESSAGE {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a message of {} bytes is over the limit of {MAX_MESSAGE}", bytes.len())));
         }
-        let mut plain = Vec::with_capacity(4 + bytes.len());
-        plain.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        plain.extend_from_slice(bytes);
-        let mut out = Vec::with_capacity(plain.len() + plain.len().div_ceil(MAX_PLAIN) * (2 + TAG));
-        let mut sealed = vec![0u8; MAX_NOISE];
-        for piece in plain.chunks(MAX_PLAIN) {
-            let len = self.state.write_message(self.nonce, piece, &mut sealed).map_err(broken)?;
-            self.nonce += 1;
-            out.extend_from_slice(&(len as u16).to_be_bytes());
-            out.extend_from_slice(&sealed[..len]);
+        // The pieces are those of the length and the message together, cut every MAX_PLAIN bytes:
+        // only the first, which holds the length, is copied; each is written as it is sealed.
+        let start = bytes.len().min(MAX_PLAIN - 4);
+        self.first.clear();
+        self.first.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        self.first.extend_from_slice(&bytes[..start]);
+        self.sealed.resize(2 + MAX_NOISE, 0);
+        let n = seal(&self.state, &mut self.nonce, &self.first, &mut self.sealed)?;
+        self.w.write_all(&self.sealed[..n]).await?;
+        for piece in bytes[start..].chunks(MAX_PLAIN) {
+            let n = seal(&self.state, &mut self.nonce, piece, &mut self.sealed)?;
+            self.w.write_all(&self.sealed[..n]).await?;
         }
-        self.w.write_all(&out).await?;
         self.w.flush().await
     }
 
@@ -161,8 +178,6 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
     /// The next message's bytes, or `None` when the other side ended cleanly between messages.
     /// Cancel-safe: each await is one `read`, and what it brought is kept in `self`.
     pub async fn recv_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let mut plain = vec![0u8; MAX_NOISE];
-        let mut read = vec![0u8; MAX_NOISE];
         loop {
             if self.buffer.len() >= 4 {
                 let len = u32::from_be_bytes(self.buffer[..4].try_into().expect("four bytes")) as usize;
@@ -178,17 +193,23 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
             if self.raw.len() >= 2 {
                 let len = u16::from_be_bytes([self.raw[0], self.raw[1]]) as usize;
                 if self.raw.len() >= 2 + len {
-                    let n = self.state.read_message(self.nonce, &self.raw[2..2 + len], &mut plain).map_err(broken)?;
+                    let at = self.buffer.len();
+                    self.buffer.resize(at + len, 0);
+                    let opened = self.state.read_message(self.nonce, &self.raw[2..2 + len], &mut self.buffer[at..]);
+                    let n = opened.inspect_err(|_| self.buffer.truncate(at)).map_err(broken)?;
+                    self.buffer.truncate(at + n);
                     self.nonce += 1;
                     self.raw.drain(..2 + len);
-                    self.buffer.extend_from_slice(&plain[..n]);
                     continue;
                 }
             }
-            match self.r.read(&mut read).await? {
+            // Room for a whole Noise message: allocated once, as `raw` keeps its capacity.
+            self.raw.reserve(2 + MAX_NOISE);
+            // Cancel-safe: given up, it has read nothing.
+            match self.r.read_buf(&mut self.raw).await? {
                 0 if self.raw.is_empty() && self.buffer.is_empty() => return Ok(None),
                 0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message")),
-                n => self.raw.extend_from_slice(&read[..n]),
+                _ => {}
             }
         }
     }
@@ -295,7 +316,7 @@ mod tests {
         let big = "y".repeat(150_000);
         let mut sealed = Vec::new();
         {
-            let mut tap = Sender { state: sender.state.clone(), nonce: 0, w: &mut sealed, codec: None, sent: 0 };
+            let mut tap = Sender::new(sender.state.clone(), &mut sealed);
             tap.send_bytes(b"first").await.unwrap();
             tap.send_bytes(big.as_bytes()).await.unwrap();
         }
