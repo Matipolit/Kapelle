@@ -691,14 +691,16 @@ impl Ui {
             // Its rows were built on the service's thread: see `File`.
             Event::FileOpened { .. } => {}
             Event::ImageRead { project, thread, target, body } => {
-                let result = match &body {
-                    ImageBody::Image { url } => Ok(url.clone()),
-                    other => Err(image_problem(other)),
+                let result = match body {
+                    ImageBody::Image { url } => Ok(url),
+                    other => Err(image_problem(&other)),
                 };
-                let (url, problem) = match &result {
+                // The URL (up to tens of MB) is copied only for the open
+                // thread: the cache keeps its own.
+                let shown = (self.open_place() == Some((project, thread))).then(|| match &result {
                     Ok(url) => (url.clone(), String::new()),
                     Err(problem) => (String::new(), problem.clone()),
-                };
+                });
                 let key = ((project, thread), target.clone());
                 // Another machine's image may be read once it is back: a
                 // failure isn't kept, and it is asked again when next shown.
@@ -707,7 +709,7 @@ impl Ui {
                 } else {
                     self.images.borrow_mut().keep(key, result);
                 }
-                if self.open_place() == Some((project, thread)) {
+                if let Some((url, problem)) = shown {
                     self.session.borrow_mut().image_ready(target, url, problem);
                 }
             }
