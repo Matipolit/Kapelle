@@ -2,9 +2,11 @@
 //! thread it is a subagent of, and whose it is), the lines that say what is wrong, and the usage
 //! meter.
 
-use zax::{Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
+use kapelle_core::protocol::Command;
+use zax::reactive::signal;
+use zax::{AnyView, Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
 
-use super::parts::when;
+use super::parts::{rename_field, when};
 use super::state::Shared;
 
 pub fn top(win: Shared) -> impl View + use<> {
@@ -23,7 +25,37 @@ pub fn top(win: Shared) -> impl View + use<> {
             zax::AnyView::new(button(short).small().ghost().icon(Icon::CornerDownLeft).on_click(move || win.go_back()).tooltip(format!("Back to {of} (Esc)")))
         })
     };
-    let title = rich(move || vec![span(thread.with(|shown| shown.title.clone())).weight(600)]).size(theme.type_scale.title).elide();
+    // Clicked, the title is a field to rename the thread; an agent's own subagent's title is its
+    // call's, and a thread not sent to yet has none to rename.
+    let renaming = signal(false);
+    let renamable = move || thread.with(|shown| !shown.is_new && shown.id.is_some() && shown.subagent_of.is_empty());
+    let title = {
+        let win = win.clone();
+        let size = theme.type_scale.title;
+        zax::switch(move || renaming.get(), move |editing| {
+            if editing {
+                let win = win.clone();
+                let start = thread.with_untracked(|shown| shown.title.clone());
+                return AnyView::new(rename_field(start, move |title| {
+                    renaming.set(false);
+                    if let (Some(title), Some(thread)) = (title.filter(|title| !title.trim().is_empty()), thread.with_untracked(|shown| shown.id)) {
+                        win.send(Command::RenameThread { thread, title });
+                    }
+                }));
+            }
+            AnyView::new(
+                rich(move || vec![span(thread.with(|shown| shown.title.clone())).weight(600)])
+                    .size(size)
+                    .elide()
+                    .cursor(zax::CursorShape::Text)
+                    .on_click(move || {
+                        if renamable() {
+                            renaming.set(true);
+                        }
+                    }),
+            )
+        })
+    };
     let under = text(move || {
         thread.with(|shown| {
             let mut parts = Vec::new();
@@ -40,7 +72,25 @@ pub fn top(win: Shared) -> impl View + use<> {
     .size(theme.type_scale.small.size)
     .elide();
     let status = move || thread.with(|shown| if shown.needs_user { Status::NeedsYou } else if shown.state == "working" { Status::Running } else { Status::Done });
-    let mark = when(move || thread.with(|shown| shown.needs_user || shown.state == "working"), move || state_mark(status));
+    let warning = theme.warning;
+    let mark = when(move || thread.with(|shown| shown.needs_user || shown.state == "working"), move || {
+        row((state_mark(status), text(move || if thread.with(|shown| shown.needs_user) { "Waiting for you" } else { "" }).color(warning))).gap(space::XS).align_center()
+    });
+    // Settle a thread that is done with; un-settle one that is settled. Stop where the composer,
+    // which has it beside Send, isn't there: a thread that is read, not written to.
+    let actions = {
+        let win = win.clone();
+        zax::switch(move || thread.with(|shown| (shown.id, shown.state.clone(), !shown.read_only.is_empty())), move |(id, state, read_only)| {
+            let Some(id) = id else { return super::parts::nothing() };
+            let win = win.clone();
+            match state.as_str() {
+                "active" => AnyView::new(button("Settle").small().ghost().icon(Icon::Check).on_click(move || win.send(Command::Settle { thread: id })).tooltip("Put it away under its project's settled threads")),
+                "settled" => AnyView::new(button("Un-settle").small().ghost().icon(Icon::CornerDownLeft).on_click(move || win.send(Command::Unsettle { thread: id }))),
+                "working" if read_only => AnyView::new(button("Stop").small().ghost().icon(Icon::Square).on_click(move || win.stop())),
+                _ => super::parts::nothing(),
+            }
+        })
+    };
     let sidebar_button = {
         let win = win.clone();
         when(move || hidden.get(), move || {
@@ -48,7 +98,7 @@ pub fn top(win: Shared) -> impl View + use<> {
             icon_button(Icon::PanelLeft).small().on_click(move || win.set_sidebar_hidden(false)).tooltip("Show the sidebar (Ctrl+B)")
         })
     };
-    let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark))
+    let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions))
         .gap(space::S)
         .align_center()
         .padding_xy(space::L, space::S)

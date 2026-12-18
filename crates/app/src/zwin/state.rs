@@ -39,6 +39,8 @@ pub struct ThreadShown {
     pub is_new: bool,
     /// Why nothing can be sent, said in the composer's place; empty when something can.
     pub read_only: String,
+    /// How much of the model's context it fills, in tokens: used, and the window.
+    pub context: Option<(u64, u64)>,
     /// In a subagent's view: the title of the thread it is a subagent of.
     pub subagent_of: String,
     /// And the subagent's agent, as the user knows it (`Codex`).
@@ -788,6 +790,7 @@ impl Win {
                 };
                 shown.project = Some(view.thread.project);
                 shown.needs_user = view.needs_user;
+                shown.context = view.thread.context.filter(|context| context.window > 0).map(|context| (context.used, context.window));
                 shown.jobs = view.thread.pc_jobs.iter().filter(|job| !job.ended).cloned().collect();
                 shown.jobs_running = view.jobs_running;
                 Some((view.thread.model.clone(), view.thread.permission_mode))

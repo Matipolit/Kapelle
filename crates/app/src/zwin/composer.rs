@@ -220,7 +220,7 @@ pub fn composer(win: Shared) -> impl View + use<> {
         let win = win.clone();
         icon_button(Icon::Paperclip).small().on_click(move || pick_files(&win)).tooltip("Attach files")
     };
-    let bar = row((attach, picker(win.clone(), &theme, models_open), column(()).grow(1.0), send_button)).gap(space::XS).align_center();
+    let bar = row((attach, picker(win.clone(), &theme, models_open), column(()).grow(1.0), context_meter(win.clone(), &theme), send_button)).gap(space::XS).align_center();
     let card = column((held(images, files), field, bar)).gap(space::XS).padding(space::S).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_rest).border(1.0, theme.border);
 
     let read_only = move || thread.with(|shown| shown.read_only.clone());
@@ -240,6 +240,35 @@ pub fn composer(win: Shared) -> impl View + use<> {
     column((secrets(win.clone(), draft), super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
         .padding_xy(space::XL, space::M)
         .max_width(1100.0 + 2.0 * space::XL)
+}
+
+/// How much of the model's context the thread fills: a bar and `62k / 200k`, amber from 70%,
+/// red from 90%; nothing until it is known.
+fn context_meter(win: Shared, theme: &Theme) -> impl View + use<> {
+    let thread = win.shown.thread;
+    let theme = theme.clone();
+    switch(move || thread.with(|shown| shown.context), move |context| {
+        let Some((used, window)) = context else { return AnyView::new(column(())) };
+        let share = (used as f32 / window as f32).min(1.0);
+        let tint = if share >= 0.9 { theme.negative } else if share >= 0.7 { theme.warning } else { theme.text_faint };
+        let [r, g, b, _] = theme.text_faint;
+        let bar = column((column(()).layout(move |s| s.size.width = zax::taffy::Dimension::percent(share)).height(6.0).radius(3.0).background(tint),))
+            .width(48.0)
+            .height(6.0)
+            .radius(3.0)
+            .background([r, g, b, 0.3]);
+        let said = format!("Context: {used} of {window} tokens ({}%)", (share * 100.0).round());
+        AnyView::new(row((bar, text(format!("{} / {}", tokens(used), tokens(window))).size(theme.type_scale.small.size).color(tint))).gap(space::S).align_center().padding_xy(space::S, 0.0).tooltip(said))
+    })
+}
+
+/// A count of tokens, short: `950`, `62k`, `1.2M`.
+fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{}k", (n as f64 / 1000.0).round()),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
 }
 
 /// The accent, lighter under the pointer.
@@ -601,4 +630,26 @@ fn mode_name(mode: PermissionMode) -> &'static str {
 fn menu_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, label: String, open: Signal<bool>, items: I) -> impl View + use<I> {
     let _ = theme;
     button(label).small().ghost().icon_end(Icon::ChevronDown).on_click(move || open.set(true)).menu(open, items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_said_short() {
+        assert_eq!(tokens(950), "950");
+        assert_eq!(tokens(62_400), "62k");
+        assert_eq!(tokens(1_234_567), "1.2M");
+    }
+
+    #[test]
+    fn slash_offers_what_begins_with_what_is_typed() {
+        let commands = vec![("compact".to_string(), "summarize".to_string())];
+        let offered = slash(commands.clone(), "/co", 3).unwrap();
+        assert_eq!(offered.range, 0..3);
+        assert_eq!(offered.items.len(), 1);
+        assert!(slash(commands.clone(), "hello /co", 9).is_none(), "only a first word");
+        assert!(slash(commands, "/compact more", 12).is_none(), "the caret past the first word");
+    }
 }
