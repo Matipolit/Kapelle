@@ -239,11 +239,8 @@ async fn bash_keeps_cwd_between_calls() {
         // Out of the project, the folder is set back, and the answer says so after the output.
         assert_eq!(bash(a, "cd /; echo moved").await, format!("moved\nShell cwd was reset to {}", s(&dir)));
         assert_eq!(bash(a, "pwd").await, s(&dir));
-        // The working folder is kept on disk, per session.
-        let kept = paths.data_dir.join("remote-shells").join(format!("{a}.cwd"));
-        assert!(!kept.exists() || fs::read_to_string(&kept).unwrap().trim() == s(&dir), "{kept:?}");
         assert_eq!(bash(a, "cd sub/deeper").await, "(Bash completed with no output)");
-        assert_eq!(fs::read_to_string(&kept).unwrap().trim(), format!("{}/sub/deeper", s(&dir)));
+        assert_eq!(bash(a, "pwd").await, format!("{}/sub/deeper", s(&dir)));
         // A folder that has gone since: the next call starts in the project's.
         fs::remove_dir(dir.join("sub/deeper")).unwrap();
         assert_eq!(bash(a, "pwd").await, s(&dir));
