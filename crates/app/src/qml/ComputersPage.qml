@@ -161,7 +161,7 @@ FormCard.FormCardPage {
             label: "Listen for direct connections on"
             placeholderText: "0.0.0.0:47100 (empty: none)"
             value: page.access.listen ?? ""
-            onAccepted: page.save(enabled.checked)
+            // Enter too: it finishes the editing.
             onEditingFinished: if (value !== (page.access.listen ?? "")) page.save(enabled.checked)
         }
 
@@ -172,7 +172,6 @@ FormCard.FormCardPage {
             label: "Relay"
             placeholderText: "relay.example.org:47101 (empty: none)"
             value: page.access.relay ?? ""
-            onAccepted: page.save(enabled.checked)
             onEditingFinished: if (value !== (page.access.relay ?? "")) page.save(enabled.checked)
         }
 
@@ -185,10 +184,6 @@ FormCard.FormCardPage {
             label: "Relay password"
             echoMode: TextInput.Password
             placeholderText: (page.access.relayPasswordSet ?? false) ? "Kept; type a new one to change it" : "Only if the relay wants one"
-            onAccepted: if (value !== "") {
-                Backend.setRelayPassword(value)
-                value = ""
-            }
             onEditingFinished: if (value !== "") {
                 Backend.setRelayPassword(value)
                 value = ""
