@@ -3,6 +3,20 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.8.17 — 2026-12-18
+
+- Work that bought nothing is gone: a thread opens with one render, off
+  the window's thread; a subagent's tool no longer re-sends the sidebar;
+  remote access keeps its buffers and logs the codec a client speaks
+  when it connects; Antigravity's usage is fetched only while someone can
+  see it; the phone and watch wake less.
+- Fixes: stop once idle no longer stops at once while a subagent runs on;
+  a long login environment no longer leaves the service without it; a
+  command a window sends as it closes is carried out; the reader lands on
+  the line it was opened at; Esc doesn't close Settings over a question.
+- Tests that guarded no behavior are pruned, and the ones that failed
+  under load wait for what they check.
+
 ## 0.8.16 — 2026-12-17
 
 - A paired computer that lets this one use its files holds projects'
