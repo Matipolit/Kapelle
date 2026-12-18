@@ -15,6 +15,13 @@ build installs over the one before.
 
     tools/build-apk.py            # the APKs, in target/android/ (kapelle-wear-… for the watch)
     tools/build-apk.py --test     # and the JVM tests first
+    tools/build-apk.py --install  # and installed on every phone and watch adb reaches
+
+`--install` connects first to the devices that offer wireless debugging on this
+network (a watch or phone paired with `adb pair` once), then installs the
+watch's APK on each watch and the phone's on each other device, over what is
+there. An install that fails is told, never answered by uninstalling: that
+would lose the app's key and its paired hosts.
 """
 
 import argparse
@@ -85,9 +92,74 @@ def apksigner(sdk):
     return tools[-1]
 
 
+def adb_path(sdk):
+    """The SDK's adb, else the one on PATH."""
+    bundled = sdk / "platform-tools/adb"
+    if bundled.exists():
+        return str(bundled)
+    found = shutil.which("adb")
+    if not found:
+        sys.exit(f"error: no adb in {sdk / 'platform-tools'} or on PATH; install platform-tools with sdkmanager")
+    return found
+
+
+def adb(path, *args):
+    """What adb says to `args`, or None when it fails."""
+    done = subprocess.run([path, *args], capture_output=True, text=True, timeout=60)
+    return done.stdout if done.returncode == 0 else None
+
+
+def devices(path):
+    """The devices adb can use, each with whether it is a watch, after connecting to those that
+    offer wireless debugging here. Those it can't use yet are told, with what to do."""
+    # A device paired once, its wireless debugging on, is found by mDNS: its port changes each time.
+    for line in (adb(path, "mdns", "services") or "").splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1].startswith("_adb-tls-connect."):
+            adb(path, "connect", fields[2])
+    found = []
+    for line in (adb(path, "devices") or "").splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        serial, state = fields[0], fields[1]
+        if state != "device":
+            why = "allow USB debugging on it" if state == "unauthorized" else f"it is {state}"
+            print(f"skipped {serial}: {why}", file=sys.stderr)
+            continue
+        characteristics = adb(path, "-s", serial, "shell", "getprop", "ro.build.characteristics") or ""
+        found.append((serial, "watch" in characteristics.strip().split(",")))
+    return found
+
+
+def install(path, phone_apk, watch_apk):
+    """Installs each APK on the devices it is for; False if any install failed or none was made."""
+    reached = devices(path)
+    if not reached:
+        print("error: adb reaches no phone or watch. Plug the phone in with USB debugging on, or turn on "
+              "wireless debugging (on a watch, once: adb pair <address> <code>); see android/README.md",
+              file=sys.stderr)
+        return False
+    ok = True
+    for serial, watch in reached:
+        apk = watch_apk if watch else phone_apk
+        done = subprocess.run([path, "-s", serial, "install", "-r", str(apk)], capture_output=True, text=True)
+        said = (done.stdout + done.stderr).strip().splitlines()
+        if done.returncode == 0:
+            print(f"installed {apk.name} on {serial} ({'watch' if watch else 'phone'})")
+            continue
+        ok = False
+        reason = next((line for line in said if "Failure" in line or "INSTALL_" in line), said[-1] if said else "no reason given")
+        if "UPDATE_INCOMPATIBLE" in reason:
+            reason += " (the installed app is signed with another key, a debug build's perhaps)"
+        print(f"error: couldn't install {apk.name} on {serial}: {reason}", file=sys.stderr)
+    return ok
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build a signed release APK of the Android app.")
     parser.add_argument("--test", action="store_true", help="run the JVM tests first")
+    parser.add_argument("--install", action="store_true", help="install the APKs on every phone and watch adb reaches")
     args = parser.parse_args()
 
     sdk = sdk_dir()
@@ -117,6 +189,7 @@ def main():
 
     target = Path(metadata["target_directory"]) / "android"
     target.mkdir(parents=True, exist_ok=True)
+    apks = []
     for module, name in (("app", "kapelle"), ("wear", "kapelle-wear")):
         built = ANDROID / f"{module}/build/outputs/apk/release/{module}-release.apk"
         # The flag quiets the JDK's warning about the native library apksigner loads.
@@ -124,6 +197,10 @@ def main():
         destination = target / f"{name}-{version}.apk"
         shutil.copyfile(built, destination)
         print(destination)
+        apks.append(destination)
+
+    if args.install and not install(adb_path(sdk), *apks):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
