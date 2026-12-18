@@ -29,6 +29,37 @@ cargo run -p kapelle -- --help        # all options
   until Ctrl+C. Starting Kapelle again on the same data opens a window
   onto it (see "Without a window"); it also takes a project to add
   (`--add-project`, under "Another machine").
+- `--zax` (or `KAPELLE_ZAX=1`) draws the window with zax instead of Qt
+  (see "The window drawn with zax").
+
+### The window drawn with zax
+
+The same window without Qt: drawn with
+[zax](../zax), a Wayland and Vulkan toolkit that does no work while
+nothing changes (measured: no CPU time and no wake-ups at all in 8 s of
+a window at rest). It is a second client of the same service, so it
+opens onto everything the Qt window does, and the two can be switched
+between from one start to the next.
+
+It has the sidebar (profiles, filter, folding, rename, colours, settle,
+delete, Add project on this computer or another), the chat (every kind of
+row, tables, code coloured by `kapelle_core::highlight`, one selection
+across the rows, a button back to the newest message), the composer
+(attachments through Plasma's or GTK's file dialog, `/` commands, the
+model picker, the context meter, secret cards, the jobs on another
+machine and the strip of running work), the reader, Settings, Computers,
+importing T3 Code's chats, notifications (through `notify-send`), profiles
+that follow Plasma's activity (through `gdbus`), and the questions before
+quitting or restarting the service.
+
+Not yet: pictures (zax draws none: an image row or file says so and opens
+in another app), pasting an image, dropping files on the window, the
+middle-button selection, resizing the sidebar, and the sidebar over the
+chat in a narrow window.
+
+`tools/zax-shot.sh OUT.png` takes a picture of it with made-up threads,
+in a KWin with no monitor (zax's `tools/headless.sh`); `SHOT_POKE` drives
+it with KWin's fake input.
 
 ### Without a window
 
@@ -472,6 +503,9 @@ crates/app/src/             the window and the command line (kapelle)
                             backend.rs (one line a slot that sends a command),
                             state.rs (what the window knows), models.rs, bridge.rs
   qml/                      the window itself
+  zwin/                     the window drawn with zax (`--zax`): state.rs (what it
+                            knows, in signals: `Shown`), then a file a part
+                            (sidebar, chat, composer, top, reader, settings, …)
 crates/relay/               kapelle-relay, the relay for remote access
 android/                    the Android client
 ```
