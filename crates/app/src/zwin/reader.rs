@@ -2,7 +2,7 @@
 //! other text as code with its lines numbered, the line it was asked at marked. A picture, which
 //! zax can't draw, and a file that can't be shown say so, and offer another app.
 //!
-//! zax can't scroll a view to a place yet: the line asked at is marked, not brought into view.
+//! Other text is brought to the line asked at; in a Markdown file the block is marked only.
 
 use kapelle_core::markdown::code_link;
 use kapelle_core::protocol::FileBody;
@@ -12,7 +12,7 @@ use zax::reactive::signal;
 use zax::taffy::{Dimension, LengthPercentageAuto, Position, Rect};
 use zax::{AnyView, Icon, Rows, Theme, TypeSize, View, ViewExt, button, code_block, column, for_rows, icon, markdown, rich, row, scroll, separator, space, span, switch, text};
 
-use super::chat::{open_link, xdg_open};
+use super::chat::{Palette, code_spans, open_link, xdg_open};
 use super::parts::{page_head, when};
 use super::state::{ReaderShown, Shared};
 
@@ -68,7 +68,10 @@ fn body(win: Shared, shown: ReaderShown, source: bool) -> AnyView {
     let elsewhere = (!shown.remote).then(|| path.clone());
     match shown.body {
         FileBody::Text { .. } if shown.markdown && !source => blocks(win, &theme, shown.rows, shown.line, size),
-        FileBody::Text { text } => numbered(&theme, &text, shown.line, size),
+        FileBody::Text { text } => {
+            let lang = shown.path.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+            numbered(&theme, &text, &lang, shown.line, size)
+        }
         FileBody::Image { .. } => says(&theme, "This window can't show pictures yet", path, elsewhere),
         FileBody::NotText => says(&theme, "This isn't a text file", path, elsewhere),
         FileBody::NotImage => says(&theme, "This isn't an image Kapelle can show", path, elsewhere),
@@ -98,11 +101,22 @@ fn blocks(win: Shared, theme: &Theme, rows: Vec<ReaderRow>, line: Option<u32>, s
     let list = for_rows(rows, move |block| {
         let (at, kind) = block.with_untracked(|(at, row)| (*at, row.kind));
         let view = match kind {
-            RowKind::Code => AnyView::new(code_block(move || block.with(|(_, row)| row.text.clone())).lang(move || block.with(|(_, row)| row.lang.clone()))),
+            RowKind::Code => {
+                let palette = Palette::of(&super::theme_now());
+                let spans = move || block.with(|(_, row)| code_spans(&palette, &row.text, &row.lang));
+                AnyView::new(code_block(move || block.with(|(_, row)| row.text.clone())).lang(move || block.with(|(_, row)| row.lang.clone())).spans(spans))
+            }
             RowKind::Rule => AnyView::new(column((separator(),)).padding_xy(0.0, space::S)),
             _ => {
                 let opener = win.clone();
-                AnyView::new(markdown(move || block.with(|(_, row)| row.source.clone())).size(size).link_for_code(code_link).on_link(move |target| open_link(&opener, target)))
+                let palette = Palette::of(&super::theme_now());
+                AnyView::new(
+                    markdown(move || block.with(|(_, row)| row.source.clone()))
+                        .size(size)
+                        .link_for_code(code_link)
+                        .highlight(move |code, lang| code_spans(&palette, code, lang))
+                        .on_link(move |target| open_link(&opener, target)),
+                )
             }
         };
         let tint = if Some(at) == asked { mark } else { [0.0; 4] };
@@ -116,15 +130,18 @@ fn blocks(win: Shared, theme: &Theme, rows: Vec<ReaderRow>, line: Option<u32>, s
     AnyView::new(scroll(column((list,)).align_center().padding_xy(space::L, space::L)).selection_group().grow(1.0).min_width(0.0))
 }
 
-/// Text as code: its lines numbered, the line it was asked at tinted; scrolling both ways.
-fn numbered(theme: &Theme, text: &str, line: Option<u32>, size: TypeSize) -> AnyView {
+/// Text as code, coloured by its language (`lang`, the file's extension): its lines numbered, the
+/// line it was asked at tinted and brought into view, a few lines from the top; scrolling both ways.
+fn numbered(theme: &Theme, text: &str, lang: &str, line: Option<u32>, size: TypeSize) -> AnyView {
     let text = text.strip_suffix('\n').unwrap_or(text).to_string();
     let count = text.split('\n').count();
     let digits = count.to_string().len();
     let numbers = (1..=count).map(|n| format!("{n:>digits$}")).collect::<Vec<_>>().join("\n");
     let faint = theme.text_faint;
     let numbers = rich(vec![span(numbers).mono().color(faint)]).size(size).opacity(0.6).padding_xy(space::L, 0.0);
-    let code = rich(vec![span(text).mono()]).size(size).selectable().padding_xy(space::S, 0.0);
+    let spans = code_spans(&Palette::of(theme), &text, lang).into_iter().map(|piece| piece.mono()).collect::<Vec<_>>();
+    let spans = if spans.is_empty() { vec![span(text).mono()] } else { spans };
+    let code = rich(spans).size(size).selectable().padding_xy(space::S, 0.0);
     let marked = line.filter(|line| *line > 0 && (*line as usize) <= count).map(|line| space::M + (line - 1) as f32 * size.line);
     let mark = theme.accent_soft;
     let strip = when(move || marked.is_some(), move || {
@@ -140,7 +157,12 @@ fn numbered(theme: &Theme, text: &str, line: Option<u32>, size: TypeSize) -> Any
         s.position = Position::Relative;
         s.min_size.width = LengthPercentageAuto::percent(1.0);
     });
-    AnyView::new(scroll(content).both().grow(1.0).min_width(0.0))
+    let control = zax::ScrollControl::new();
+    if let Some(top) = marked {
+        // A few lines above the line, so it doesn't sit at the very top (once it is laid out).
+        control.to_y(top - 4.0 * size.line);
+    }
+    AnyView::new(scroll(content).both().control(control).grow(1.0).min_width(0.0))
 }
 
 /// A file that can't be shown: what's wrong, where it is, and another app to open it in.

@@ -586,8 +586,8 @@ pub(super) fn code_spans(palette: &Palette, code: &str, lang: &str) -> Vec<zax::
             Class::Comment => palette.comment,
             Class::Number | Class::Literal => palette.number,
         };
-        let piece = span(&code[range.clone()]).color(colour);
-        spans.push(if class == Class::Comment { piece.italic() } else { piece });
+        // Not italic: a monospace line keeps one height (a reader's line numbers stay beside it).
+        spans.push(span(&code[range.clone()]).color(colour));
         at = range.end;
     }
     if at < code.len() {

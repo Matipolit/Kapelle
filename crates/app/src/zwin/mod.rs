@@ -194,11 +194,11 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             .visible(move || page.with(|page| *page == Page::Chat));
         let pages = switch(move || page.get(), move |shown| match shown {
             Page::Chat => zax::AnyView::new(column(())),
-            Page::Settings => zax::AnyView::new(settings::page(win.clone())),
-            Page::Computers => zax::AnyView::new(machines::page(win.clone())),
-            Page::Reader => zax::AnyView::new(reader::page(win.clone())),
-            Page::Import => zax::AnyView::new(import::page(win.clone())),
-            Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine)),
+            Page::Settings => zax::AnyView::new(fill(settings::page(win.clone()))),
+            Page::Computers => zax::AnyView::new(fill(machines::page(win.clone()))),
+            Page::Reader => zax::AnyView::new(fill(reader::page(win.clone()))),
+            Page::Import => zax::AnyView::new(fill(import::page(win.clone()))),
+            Page::RemoteFolder { machine } => zax::AnyView::new(fill(machines::remote_folder(win.clone(), machine))),
         });
         let pages = pages.layout(|s| {
             s.position = zax::taffy::Position::Absolute;
@@ -207,6 +207,15 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas)
     };
     row((side, main, asking)).grow(1.0).background(theme.canvas)
+}
+
+/// A page as tall as the place it is shown in, never taller: what scrolls in it scrolls (a box
+/// in a column is otherwise at least as tall as what it holds).
+fn fill<V: View>(page: V) -> impl View + use<V> {
+    page.layout(|s| {
+        s.flex_grow = 1.0;
+        s.min_size = zax::taffy::Size { width: zax::taffy::LengthPercentageAuto::length(0.0), height: zax::taffy::LengthPercentageAuto::length(0.0) };
+    })
 }
 
 /// The window's shortcuts.
