@@ -249,12 +249,13 @@ impl JobStore {
         Ok(())
     }
 
-    /// Holds a call's result until the laptop acknowledges it.
-    pub fn finish_call(&self, call: CallId, outcome: &Outcome, at: Ts) -> rusqlite::Result<()> {
+    /// Holds a call's result until the laptop acknowledges it: `result` is its outcome as
+    /// `wire::encode` gives it, which the caller has already, to tell whether it fits a frame.
+    pub fn finish_call(&self, call: CallId, result: &[u8], at: Ts) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO calls (id, result, finished_at, recorded_at) VALUES (?1, ?2, ?3, ?3)
              ON CONFLICT(id) DO UPDATE SET result = excluded.result, finished_at = excluded.finished_at",
-            params![call.to_string(), wire::encode(outcome), at],
+            params![call.to_string(), result, at],
         )?;
         Ok(())
     }
@@ -394,7 +395,7 @@ mod tests {
         store.start_job(&job(7, JobStatus::Running), Some(id(1))).unwrap();
         assert_eq!(store.call(id(1)), Some(CallRecord { job: Some(id(7)), ..CallRecord::default() }));
         assert!(store.unacked_results().is_empty());
-        store.finish_call(id(1), &Outcome::Done(Reply::JobStarted { job: id(7) }), 100).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Done(Reply::JobStarted { job: id(7) })), 100).unwrap();
         assert_eq!(store.call(id(1)).unwrap().result, Some(Outcome::Done(Reply::JobStarted { job: id(7) })));
         assert_eq!(store.unacked_results(), vec![(id(1), Outcome::Done(Reply::JobStarted { job: id(7) }))]);
         store.ack(&[id(1)]).unwrap();
@@ -423,8 +424,8 @@ mod tests {
         std::fs::create_dir(&logs).unwrap();
         let store = open(&dir);
         let now = 100 * DAY_MS;
-        store.finish_call(id(1), &Outcome::Expired, now - 8 * DAY_MS).unwrap();
-        store.finish_call(id(2), &Outcome::Expired, now - 6 * DAY_MS).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Expired), now - 8 * DAY_MS).unwrap();
+        store.finish_call(id(2), &wire::encode(&Outcome::Expired), now - 6 * DAY_MS).unwrap();
         store.put_job(&job(3, exited(now - 8 * DAY_MS)), None).unwrap();
         store.put_job(&job(4, exited(now - 6 * DAY_MS)), None).unwrap();
         for n in [3, 4] {
@@ -444,8 +445,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir);
         let now = 100 * DAY_MS;
-        store.finish_call(id(1), &Outcome::Expired, now - 31 * DAY_MS).unwrap();
-        store.finish_call(id(2), &Outcome::Expired, now - 29 * DAY_MS).unwrap();
+        store.finish_call(id(1), &wire::encode(&Outcome::Expired), now - 31 * DAY_MS).unwrap();
+        store.finish_call(id(2), &wire::encode(&Outcome::Expired), now - 29 * DAY_MS).unwrap();
         store.sweep(now, dir.path(), 7, u64::MAX).unwrap();
         assert_eq!(store.call(id(1)), None);
         assert_eq!(store.call(id(2)), Some(CallRecord { expired: true, ..CallRecord::default() }));

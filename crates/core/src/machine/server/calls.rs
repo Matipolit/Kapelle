@@ -163,14 +163,17 @@ impl Server {
     /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected. One
     /// too large for a frame is a failure instead, or it would end the connection each time it is sent.
     pub(super) fn deliver(&mut self, call: CallId, outcome: Outcome) {
-        let size = wire::encode(&outcome).len();
-        let outcome = if size + RESULT_OVERHEAD > MAX_FRAME {
-            log::warn!("remote: the result of call {call} takes {size} bytes, more than a frame holds");
-            Outcome::Failed { message: TOO_LARGE.into() }
+        // Encoded once: its size decides, and the store keeps these bytes.
+        let mut encoded = wire::encode(&outcome);
+        let outcome = if encoded.len() + RESULT_OVERHEAD > MAX_FRAME {
+            log::warn!("remote: the result of call {call} takes {} bytes, more than a frame holds", encoded.len());
+            let failed = Outcome::Failed { message: TOO_LARGE.into() };
+            encoded = wire::encode(&failed);
+            failed
         } else {
             outcome
         };
-        if let Err(err) = self.store.finish_call(call, &outcome, self.config.clock.now()) {
+        if let Err(err) = self.store.finish_call(call, &encoded, self.config.clock.now()) {
             log::error!("remote: couldn't keep the result of call {call}: {err}");
         }
         self.send_result(call, outcome);
