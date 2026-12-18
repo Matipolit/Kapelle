@@ -3,7 +3,8 @@
 //!
 //! `state` is what the window knows and how the service's events change it; the rest are its
 //! views: `sidebar`, `chat` (the rows of the open thread), `composer` (with the model picker),
-//! and `top` (the bar over the chat, and the lines that say what is wrong).
+//! `top` (the bar over the chat, and the lines that say what is wrong), and `dialogs` (the
+//! questions asked over the whole window: before quitting, restarting an older service).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::ui::{self, Backing, UiEvent, opened};
 
 mod chat;
 mod composer;
+mod dialogs;
 mod import;
 mod machines;
 pub(crate) mod notify;
@@ -93,9 +95,12 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         reader: cx.signal(None),
         job_outputs: cx.signal(Default::default()),
         onto_service: cx.signal(false),
+        attached: cx.signal(Default::default()),
+        outdated: cx.signal(None),
     };
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
     *win.open_file.borrow_mut() = start.open_file.clone();
+    *win.attach_first.borrow_mut() = start.attach.clone();
     // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>.
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
@@ -155,7 +160,11 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     {
         let adder = win.clone();
         *win.folder_picked.borrow_mut() = Some(cx.channel(move |path: std::path::PathBuf| adder.add_local_project(path)));
+        let attacher = win.clone();
+        *win.files_picked.borrow_mut() = Some(cx.channel(move |(images, files, problem)| attacher.attach(images, files, problem)));
     }
+    // Before `keys`: while a dialog asks, its keys come first.
+    let asking = dialogs::dialogs(cx, win.clone());
     keys(cx, &win);
 
     let theme = cx.theme().clone();
@@ -189,14 +198,13 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         });
         column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas)
     };
-    row((side, main)).grow(1.0).background(theme.canvas)
+    row((side, main, asking)).grow(1.0).background(theme.canvas)
 }
 
 /// The window's shortcuts.
 fn keys(cx: &mut Cx, win: &Shared) {
     use zax::{Key, Mods};
     let win = win.clone();
-    let window = cx.window();
     cx.on_key(move |ev| {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         let ctrl_shift = Mods { ctrl: true, shift: true, ..Mods::NONE };
@@ -215,10 +223,6 @@ fn keys(cx: &mut Cx, win: &Shared) {
             (Key::Char('b'), m) if m == ctrl => {
                 let hidden = win.shown.sidebar_hidden.get_untracked();
                 win.set_sidebar_hidden(!hidden);
-                true
-            }
-            (Key::Char('q'), m) if m == ctrl => {
-                window.quit();
                 true
             }
             (Key::Escape, m) if m == Mods::NONE && win.shown.page.with_untracked(|page| *page != Page::Chat) => {

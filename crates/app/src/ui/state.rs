@@ -164,7 +164,7 @@ impl Images {
 
 /// The images the composer holds, as it hands them over; what isn't one
 /// is passed over.
-pub(super) fn pasted_images(held: Value) -> Vec<PastedImage> {
+pub(crate) fn pasted_images(held: Value) -> Vec<PastedImage> {
     let Value::Array(held) = held else { return Vec::new() };
     held.into_iter().filter_map(|image| serde_json::from_value(image).ok()).collect()
 }
@@ -182,7 +182,7 @@ pub(super) fn held_images(images: &[PastedImage]) -> Value {
 
 /// The files the composer holds, as it hands them over; what isn't one is
 /// passed over.
-pub(super) fn attached_files(held: Value) -> Vec<AttachedFile> {
+pub(crate) fn attached_files(held: Value) -> Vec<AttachedFile> {
     let Value::Array(held) = held else { return Vec::new() };
     held.into_iter().filter_map(|file| serde_json::from_value(file).ok()).collect()
 }
@@ -1240,7 +1240,7 @@ impl Ui {
 }
 
 /// Whether this process's program was replaced on disk, by an update or a build.
-fn exe_replaced() -> bool {
+pub(crate) fn exe_replaced() -> bool {
     std::fs::read_link("/proc/self/exe").is_ok_and(|exe| exe_replaced_at(&exe))
 }
 
@@ -1259,7 +1259,7 @@ pub(super) fn program_to_start(argv0: Option<std::ffi::OsString>, exe: PathBuf) 
 }
 
 /// Starts Kapelle again on this data once this process has ended (`--after`).
-pub(super) fn start_again() {
+pub(crate) fn start_again() {
     let program = program_to_start(std::env::args_os().next(), std::env::current_exe().unwrap_or_else(|_| "kapelle".into()));
     let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
     if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).spawn() {

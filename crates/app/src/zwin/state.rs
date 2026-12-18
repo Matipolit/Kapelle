@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
+use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
 use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, MachineCheck, MachineView, RemoteAccessView, SecretAsk, SettingsView, ThreadView, UsageView};
 use kapelle_core::t3::ChatInfo;
@@ -41,6 +41,8 @@ pub struct ThreadShown {
     pub read_only: String,
     /// In a subagent's view: the title of the thread it is a subagent of.
     pub subagent_of: String,
+    /// And the subagent's agent, as the user knows it (`Codex`).
+    pub subagent_agent: String,
     /// The project's machine, when it is another computer: its name, and whether it is away.
     pub machine: String,
     pub machine_away: bool,
@@ -122,6 +124,16 @@ pub struct ProfileShown {
     pub waiting: u32,
 }
 
+/// Images and files that join the composer's message: picked, or given back with a message that
+/// wasn't taken; and why some couldn't be attached. The number tells one from the next.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attached {
+    pub n: u64,
+    pub images: Vec<PastedImage>,
+    pub files: Vec<AttachedFile>,
+    pub problem: String,
+}
+
 /// What the views read. Each is set only when what it says changed.
 #[derive(Clone, Copy)]
 pub struct Shown {
@@ -177,6 +189,10 @@ pub struct Shown {
     pub job_outputs: Signal<HashMap<Id, String>>,
     /// This window is onto this computer's service, running without a window.
     pub onto_service: Signal<bool>,
+    /// Images and files for the composer's message (`Win::attach`).
+    pub attached: Signal<Attached>,
+    /// The service this window is onto is older: its version, and how many threads work.
+    pub outdated: Signal<Option<(String, u32)>>,
 }
 
 /// A place in the window going back from a subagent's view returns to.
@@ -223,6 +239,10 @@ pub struct Win {
     reading: RefCell<Option<(Id, Id)>>,
     /// Where a folder picked for a new project goes (`pick_local_folder`).
     pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
+    /// Where files picked for a message go, read (`composer::pick_files`).
+    pub files_picked: RefCell<Option<zax::Sender<(Vec<PastedImage>, Vec<AttachedFile>, String)>>>,
+    /// Files the first composer shown holds (`--attach`).
+    pub attach_first: RefCell<Vec<String>>,
     /// Open this file in the reader once a thread is open (`--open-file`).
     pub open_file: RefCell<Option<String>>,
     /// What was typed for each thread and not sent, kept while Kapelle runs.
@@ -264,6 +284,8 @@ impl Win {
             restarting: Cell::new(false),
             reading: RefCell::default(),
             folder_picked: RefCell::default(),
+            files_picked: RefCell::default(),
+            attach_first: RefCell::default(),
             open_file: RefCell::default(),
             drafts: RefCell::default(),
             refills: Cell::new(0),
@@ -419,9 +441,12 @@ impl Win {
                 self.refresh_thread();
                 self.refresh_sidebar();
             }
-            Event::SendFailed { thread, text, message, .. } => {
+            Event::SendFailed { thread, text, message, images, files } => {
                 if Some(thread) == open {
                     self.refill(text, message);
+                    if !images.is_empty() || !files.is_empty() {
+                        self.attach(images, files, String::new());
+                    }
                 } else {
                     self.set_problem(message);
                 }
@@ -521,6 +546,7 @@ impl Win {
             Event::Service { connected: true, .. } => {
                 self.restarting.set(false);
                 self.shown.service.set(String::new());
+                self.shown.outdated.set(None);
             }
             Event::Service { connected: false, reason } => {
                 if !self.restarting.get() {
@@ -528,9 +554,12 @@ impl Win {
                     self.shown.service.set(format!("Kapelle stopped running on this computer: {}. Trying again…", reason.trim_end_matches('.')));
                 }
             }
-            Event::ServiceOutdated { kapelle, .. } => {
-                self.shown.service.set(format!("Kapelle {kapelle} runs on this computer; this window is another version. Restart Kapelle to use this one."));
+            // This window is the old one: it opens again as the program now on disk.
+            Event::ServiceOutdated { .. } if crate::ui::exe_replaced() => {
+                crate::ui::start_again();
+                self.window.quit();
             }
+            Event::ServiceOutdated { kapelle, working } => self.shown.outdated.set(Some((kapelle, working))),
             Event::RemoteHost { name, connected, reason } => {
                 self.shown.service.set(if connected { String::new() } else { format!("Not connected to {name}: {}. Trying again…", reason.unwrap_or_default().trim_end_matches('.')) });
             }
@@ -783,11 +812,13 @@ impl Win {
             (Some(call), Some(thread)) => {
                 let agent = self.speakers().at(call.created_at).to_string();
                 shown.subagent_of = thread.thread.title.clone();
+                shown.subagent_agent = agent.clone();
                 shown.read_only = format!("This subagent belongs to {agent}'s conversation; write to {} instead.", thread.thread.title);
             }
             (None, Some(thread)) => {
                 if let Some(task) = &thread.thread.task {
                     shown.subagent_of = threads.iter().find(|known| known.thread.id == task.parent).map(|parent| parent.thread.title.clone()).unwrap_or_default();
+                    shown.subagent_agent = self.provider_name(&thread.thread.provider);
                 }
                 if read_only_provider {
                     shown.read_only = "Imported from T3 Code; Kapelle can't carry on Codex chats yet".into();
@@ -991,15 +1022,27 @@ impl Win {
         self.shown.refill.set((self.refills.get(), text, message));
     }
 
-    /// The user's message for the open thread. A command Kapelle carries out itself (`/model`,
-    /// `/effort`, `/clear`, `/rename`) is carried out instead. `Err`: why it wasn't sent.
-    pub fn send_message(&self, text: String) -> Result<(), String> {
+    /// Images and files join the composer's message; `problem` says what couldn't.
+    pub fn attach(&self, images: Vec<PastedImage>, files: Vec<AttachedFile>, problem: String) {
+        let n = self.shown.attached.with_untracked(|attached| attached.n) + 1;
+        self.shown.attached.set(Attached { n, images, files, problem });
+    }
+
+    /// The user's message for the open thread, with the images and files it holds. A command
+    /// Kapelle carries out itself (`/model`, `/effort`, `/clear`, `/rename`) is carried out
+    /// instead. `Err`: why it wasn't sent.
+    pub fn send_message(&self, text: String, images: Vec<PastedImage>, files: Vec<AttachedFile>) -> Result<(), String> {
         let Some(thread) = self.open.get() else { return Err("Open a thread first.".into()) };
         let reason = self.shown.thread.with_untracked(|shown| shown.read_only.clone());
         if !reason.is_empty() {
             return Err(reason);
         }
         if let Some(local) = local_command(&text) {
+            if !images.is_empty() || !files.is_empty() {
+                let command = text.split_whitespace().next().unwrap_or_default();
+                let what = if files.is_empty() { "Images" } else { "Attached files" };
+                return Err(format!("{what} can't go with {command}."));
+            }
             return self.run_local(thread, local);
         }
         let project = self.threads.borrow().iter().find(|view| view.thread.id == thread).map(|view| view.thread.project).or(self.new_in.get());
@@ -1007,7 +1050,7 @@ impl Win {
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
                 let profile = self.shown_profile();
-                self.send(Command::Send { thread, project, text, images: Vec::new(), files: Vec::new(), model, permission_mode, profile });
+                self.send(Command::Send { thread, project, text, images, files, model, permission_mode, profile });
                 Ok(())
             }
             _ => Err("Kapelle isn't ready yet.".into()),
@@ -1096,6 +1139,27 @@ impl Win {
         if let Some(thread) = self.open.get() {
             self.send(Command::Stop { thread });
         }
+    }
+
+    /// Stops a Kapelle task of the open thread's (its thread `task`).
+    pub fn stop_task(&self, task: &str) {
+        let Some(task) = id(task) else { return };
+        let open = self.open.get();
+        let ours = self.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| Some(link.parent) == open));
+        if ours {
+            self.send(Command::Stop { thread: task });
+        }
+    }
+
+    /// Restarts the service this window is onto as the program now on disk: at once (the window
+    /// says so until it is back), or once no thread works.
+    pub fn restart_service(&self, when_idle: bool) {
+        if !when_idle {
+            self.restarting.set(true);
+            self.shown.outdated.set(None);
+            self.shown.service.set("Kapelle is restarting…".into());
+        }
+        self.send(Command::StopService { restart: true, when_idle });
     }
 
     pub fn answer_approval(&self, item: &str, allow: bool) {

@@ -1,7 +1,8 @@
-//! The bar over the chat (the thread's title, where it runs, the way back from a subagent), the
-//! lines that say what is wrong, and the usage meter.
+//! The bar over the chat (the thread's title, where it runs, the way back from a subagent to the
+//! thread it is a subagent of, and whose it is), the lines that say what is wrong, and the usage
+//! meter.
 
-use zax::{Icon, Status, Tone, View, ViewExt, banner, column, icon_button, rich, row, space, span, state_mark, text};
+use zax::{Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
 
 use super::parts::when;
 use super::state::Shared;
@@ -12,9 +13,14 @@ pub fn top(win: Shared) -> impl View + use<> {
     let hidden = win.shown.sidebar_hidden;
     let back = {
         let win = win.clone();
-        when(move || thread.with(|shown| !shown.subagent_of.is_empty()), move || {
+        // Built again for another thread's title.
+        zax::switch(move || thread.with(|shown| shown.subagent_of.clone()), move |of| {
+            if of.is_empty() {
+                return super::parts::nothing();
+            }
             let win = win.clone();
-            icon_button(Icon::CornerDownLeft).small().on_click(move || win.go_back()).tooltip("Back (Esc)")
+            let short: String = if of.chars().count() > 32 { format!("{}…", of.chars().take(31).collect::<String>()) } else { of.clone() };
+            zax::AnyView::new(button(short).small().ghost().icon(Icon::CornerDownLeft).on_click(move || win.go_back()).tooltip(format!("Back to {of} (Esc)")))
         })
     };
     let title = rich(move || vec![span(thread.with(|shown| shown.title.clone())).weight(600)]).size(theme.type_scale.title).elide();
@@ -22,7 +28,7 @@ pub fn top(win: Shared) -> impl View + use<> {
         thread.with(|shown| {
             let mut parts = Vec::new();
             if !shown.subagent_of.is_empty() {
-                parts.push(format!("A subagent of {}", shown.subagent_of));
+                parts.push(if shown.subagent_agent.is_empty() { "Subagent".to_string() } else { format!("Subagent · {}", shown.subagent_agent) });
             }
             if !shown.machine.is_empty() {
                 parts.push(if shown.machine_away { format!("On {}, away", shown.machine) } else { format!("On {}", shown.machine) });
