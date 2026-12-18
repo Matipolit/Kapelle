@@ -117,7 +117,12 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
         RowKind::Text => {
             let opener = win.clone();
             let streaming = column((spinner(),)).visible(move || chat.with(|row| row.streaming && row.source.is_empty()));
-            let md = markdown(field(|row| row.source.clone())).size(size).link_for_code(code_link).on_link(move |target| open_link(&opener, target));
+            let palette = Palette::of(theme);
+            let md = markdown(field(|row| row.source.clone()))
+                .size(size)
+                .link_for_code(code_link)
+                .highlight(move |code, lang| code_spans(&palette, code, lang))
+                .on_link(move |target| open_link(&opener, target));
             if shape.panel != Panel::None { AnyView::new(column((md, streaming)).opacity(0.85)) } else { AnyView::new(column((md, streaming))) }
         }
         RowKind::Code => {
