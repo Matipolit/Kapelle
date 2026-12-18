@@ -91,7 +91,7 @@ A signed release APK, versioned as Kapelle is (its version, the build's
 time and commit), comes from the repository's root:
 
 ```sh
-tools/build-apk.py          # --test runs the JVM tests first
+tools/build-apk.py          # --test runs the JVM tests first, --install installs them
 ```
 
 It prints the APKs' paths, in `target/android/`: the phone's, and the
@@ -102,7 +102,14 @@ update signed with another key won't install over the app.
 
 ## Installing
 
-With USB debugging on and the phone plugged in:
+`tools/build-apk.py --install` builds the release APKs and installs them on
+every phone and watch adb reaches: the watch's on each watch, the phone's on
+the rest. It connects by itself to a device paired once for wireless
+debugging (below) whose wireless debugging is on, so its changing port never
+needs looking up. An install that fails is told, with why; nothing is
+uninstalled, which would lose the app's key and paired hosts.
+
+By hand: with USB debugging on and the phone plugged in,
 
 ```sh
 ~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -110,8 +117,9 @@ With USB debugging on and the phone plugged in:
 
 On a watch, turn on Developer options (Settings → About watch → Software →
 tap the software version five times), then ADB debugging and Wireless
-debugging. Pair with the code it shows, connect to the address on the
-Wireless debugging screen (not the pairing one), and install:
+debugging. Pair with the code it shows, once; after that `--install` finds
+it. By hand, connect to the address on the Wireless debugging screen (not
+the pairing one), and install:
 
 ```sh
 adb pair <watch>:<pairing port> <code>
