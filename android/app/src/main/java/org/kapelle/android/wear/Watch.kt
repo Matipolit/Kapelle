@@ -69,7 +69,6 @@ fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long): WatchState
                 title = view.title,
                 project = if (project?.scratch == true) "Chats" else project?.title ?: "",
                 state = threadState,
-                lastActivity = view.lastActivityAt,
                 ask = if (threadState == ThreadState.Waiting) asks[view.id]?.let(::watchAsk) else null,
             )
         }

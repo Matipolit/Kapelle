@@ -12,8 +12,8 @@ class WearLinkTest {
             connected = true,
             at = 5,
             threads = listOf(
-                WatchThread("t1", "Fix it", "kapelle", ThreadState.Waiting, 4, WatchAsk.Question("q", "Which?", listOf("A", "B"))),
-                WatchThread("t2", "Plan", "garden", ThreadState.Working, 3, WatchAsk.Approval("a", "Bash", "rm -rf build")),
+                WatchThread("t1", "Fix it", "kapelle", ThreadState.Waiting, WatchAsk.Question("q", "Which?", listOf("A", "B"))),
+                WatchThread("t2", "Plan", "garden", ThreadState.Working, WatchAsk.Approval("a", "Bash", "rm -rf build")),
                 WatchThread("t3", "Chat", "Chats", ThreadState.Idle),
             ),
         )

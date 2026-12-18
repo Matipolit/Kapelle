@@ -44,7 +44,6 @@ data class WatchThread(
     /** Its project's name ("Chats" for a scratch chat). */
     val project: String,
     val state: ThreadState,
-    val lastActivity: Long = 0,
     /** What it waits on, when it waits and the phone has learnt what. */
     val ask: WatchAsk? = null,
 )
