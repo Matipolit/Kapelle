@@ -164,7 +164,7 @@ class KapelleApp : Application() {
                 .collect { keep -> if (keep) startKeeping() else stopKeeping() }
         }
         scope.launch {
-            _session.flatMapLatest { s -> s?.state?.map { st -> st.threads.count { it.state == "working" } to st.host.name } ?: flowOf(0 to "") }
+            _session.flatMapLatest { s -> s?.state?.map { st -> st.working to st.host.name } ?: flowOf(0 to "") }
                 .distinctUntilChanged()
                 .collect { (count, name) -> notifications.updateKeeping(name, count) }
         }
