@@ -72,9 +72,6 @@ pub fn take() {
     let vars = parse(&out);
     log::info!("took {} variables from {shell} -l", vars.len());
     for (name, value) in vars {
-        if name.contains('\0') || value.contains('\0') {
-            continue;
-        }
         // SAFETY: no other thread runs yet.
         unsafe { std::env::set_var(name, value) };
     }
