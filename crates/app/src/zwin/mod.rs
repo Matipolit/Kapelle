@@ -89,6 +89,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         profile: cx.signal(None),
         sidebar_hidden: cx.signal(false),
         filter: cx.signal(String::new()),
+        filter_asked: cx.signal(0),
         usage: cx.signal(None),
         text_size: cx.signal(0),
         picker_asked: cx.signal(0),
@@ -242,6 +243,20 @@ fn keys(cx: &mut Cx, win: &Shared) {
             (Key::Char('b'), m) if m == ctrl => {
                 let hidden = win.shown.sidebar_hidden.get_untracked();
                 win.set_sidebar_hidden(!hidden);
+                true
+            }
+            // F9, as Dolphin and the Qt window toggle their sidebars.
+            (Key::Other(0xffc6), m) if m == Mods::NONE => {
+                let hidden = win.shown.sidebar_hidden.get_untracked();
+                win.set_sidebar_hidden(!hidden);
+                true
+            }
+            // The sidebar brought out, for filtering its threads.
+            (Key::Char('k'), m) if m == ctrl => {
+                if win.shown.sidebar_hidden.get_untracked() {
+                    win.set_sidebar_hidden(false);
+                }
+                win.shown.filter_asked.update(|n| *n += 1);
                 true
             }
             (Key::Escape, m) if m == Mods::NONE && win.shown.page.with_untracked(|page| *page != Page::Chat) => {

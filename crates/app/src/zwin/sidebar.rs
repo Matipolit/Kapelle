@@ -31,7 +31,8 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         let win = win.clone();
         icon_button(Icon::PanelLeft).small().on_click(move || win.set_sidebar_hidden(true)).tooltip("Hide the sidebar (Ctrl+B)")
     };
-    let search = text_input().value(filter).placeholder("Filter threads").grow(1.0).min_width(0.0);
+    let asked = win.shown.filter_asked;
+    let search = text_input().value(filter).placeholder("Filter threads (Ctrl+K)").autofocus(move || asked.get() > 0).grow(1.0).min_width(0.0);
     let head = row((search, new_chat, hide)).gap(space::XS).align_center().padding_xy(space::S, space::S);
     let rows = win.shown.sidebar;
     let list = {

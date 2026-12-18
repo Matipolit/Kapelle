@@ -170,6 +170,9 @@ pub struct Shown {
     pub sidebar_hidden: Signal<bool>,
     /// What the sidebar is narrowed to.
     pub filter: Signal<String>,
+    /// Asks the sidebar's filter to take the keyboard (Ctrl+K): the number tells one ask from
+    /// the next.
+    pub filter_asked: Signal<u64>,
     pub usage: Signal<Option<UsageView>>,
     /// The chat's text size in points; 0 for the theme's.
     pub text_size: Signal<u32>,
