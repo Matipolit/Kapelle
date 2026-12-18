@@ -187,7 +187,9 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             s.position = zax::taffy::Position::Absolute;
             s.inset = zax::taffy::Rect { left: zax::taffy::LengthPercentageAuto::length(0.0), right: zax::taffy::LengthPercentageAuto::length(0.0), top: zax::taffy::LengthPercentageAuto::length(0.0), bottom: zax::taffy::LengthPercentageAuto::length(0.0) };
         });
-        column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas)
+        // Relative: the pages' box is placed in this one (Taffy's default, static, would place it
+        // in the window).
+        column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas).layout(|s| s.position = zax::taffy::Position::Relative)
     };
     row((side, main)).grow(1.0).background(theme.canvas)
 }

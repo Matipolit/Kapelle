@@ -540,7 +540,7 @@ fn diff_spans(text: &str, positive: Color, negative: Color) -> Vec<zax::Span> {
 
 /// Opens what a link in the chat leads to: the web and mail in the browser, a file with the
 /// program the desktop has for it.
-fn open_link(win: &Shared, target: &str) {
+pub(super) fn open_link(win: &Shared, target: &str) {
     let Some(target) = link_target(target).or_else(|| target.starts_with(FILE_SCHEME).then(|| target.to_string())) else { return };
     match target.strip_prefix(FILE_SCHEME) {
         Some(path) => win.read_file(percent_decode(path)),
@@ -575,7 +575,7 @@ fn open_path(win: &Shared, written: &str) {
     xdg_open(&full.to_string_lossy());
 }
 
-fn xdg_open(target: &str) {
+pub(super) fn xdg_open(target: &str) {
     match std::process::Command::new("xdg-open").arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
@@ -603,7 +603,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// A moment, in milliseconds since the epoch, as local time.
-fn local(ms: i64) -> libc::tm {
+pub(super) fn local(ms: i64) -> libc::tm {
     let secs = ms.div_euclid(1000) as libc::time_t;
     // SAFETY: localtime_r writes only into `tm`.
     unsafe {
