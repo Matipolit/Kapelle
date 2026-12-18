@@ -87,7 +87,7 @@ ChatRow {
 
         TapHandler {
             acceptedButtons: Qt.RightButton
-            onTapped: menu.popup()
+            onTapped: menu.createObject(row, { parent: edit }).popup()
         }
     }
 
@@ -97,24 +97,31 @@ ChatRow {
         readonly property string mark: " <span style=\"color:" + Kirigami.Theme.highlightColor + "\">▍</span>"
     }
 
-    QQC2.Menu {
+    // Made on a right click, not with every row, and gone once it closes.
+    Component {
         id: menu
 
-        QQC2.MenuItem {
-            text: "Copy"
-            icon.name: "edit-copy"
-            // In the chat: all of the selection, whatever rows it is over.
-            enabled: row.selection ? !row.selection.empty : edit.selectedText !== ""
-            onTriggered: row.selection ? row.selection.copy() : edit.copy()
-        }
+        QQC2.Menu {
+            id: shown
 
-        QQC2.MenuItem {
-            // Not in the reader, where a row is no message's.
-            visible: row.item !== ""
-            height: visible ? implicitHeight : 0
-            text: "Copy message"
-            icon.name: "edit-copy"
-            onTriggered: row.copyRequested(Backend.messageMarkdown(row.item))
+            onClosed: shown.destroy()
+
+            QQC2.MenuItem {
+                text: "Copy"
+                icon.name: "edit-copy"
+                // In the chat: all of the selection, whatever rows it is over.
+                enabled: row.selection ? !row.selection.empty : edit.selectedText !== ""
+                onTriggered: row.selection ? row.selection.copy() : edit.copy()
+            }
+
+            QQC2.MenuItem {
+                // Not in the reader, where a row is no message's.
+                visible: row.item !== ""
+                height: visible ? implicitHeight : 0
+                text: "Copy message"
+                icon.name: "edit-copy"
+                onTriggered: row.copyRequested(Backend.messageMarkdown(row.item))
+            }
         }
     }
 }
