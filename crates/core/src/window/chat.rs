@@ -261,6 +261,17 @@ impl Speakers {
     }
 }
 
+/// What the window knows of a thread besides its items, for its rows to be
+/// built with from the start: what its agents are called (`set_speakers`),
+/// how its tasks are (`set_tasks`), and whether its last turn is still
+/// running (`set_running`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    pub speakers: Speakers,
+    pub tasks: HashMap<Id, SubagentState>,
+    pub running: bool,
+}
+
 /// A thread as rows, kept up to date change by change.
 ///
 /// The rows of one top-level item (with what is opened under it) are a
@@ -318,9 +329,18 @@ impl ChatView {
         ChatView::open(speaker, Vec::new(), Vec::new())
     }
 
+    /// A thread with nothing known of it but its agent's name `speaker`.
     pub fn open(speaker: &str, items: Vec<Item>, queue: Vec<QueuedMessage>) -> ChatView {
+        ChatView::open_with(Known { speakers: Speakers { now: speaker.into(), ..Speakers::default() }, ..Known::default() }, items, queue)
+    }
+
+    /// A thread as rows, rendered once with what is `known` of it: the same
+    /// as `open` followed by `set_speakers`, `set_tasks` and `set_running`,
+    /// without rendering it again for each.
+    pub fn open_with(known: Known, items: Vec<Item>, queue: Vec<QueuedMessage>) -> ChatView {
+        let Known { speakers, tasks, running } = known;
         let mut view = ChatView {
-            speakers: Speakers { now: speaker.into(), ..Speakers::default() },
+            speakers,
             items: Vec::with_capacity(items.len()),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -331,11 +351,11 @@ impl ChatView {
             counts: Vec::new(),
             layouts: Vec::new(),
             tail: 0,
-            running: false,
+            running,
             queue: Vec::new(),
             rows: Vec::new(),
             kept: None,
-            tasks: HashMap::new(),
+            tasks,
             opened: HashSet::new(),
             whole: HashSet::new(),
         };

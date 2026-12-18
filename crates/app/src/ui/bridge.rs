@@ -1,6 +1,7 @@
 //! From the service's thread to Qt's: events wait in a queue the pump empties on the Qt thread.
 
 use super::*;
+use kapelle_core::model::{Item, QueuedMessage};
 
 // ---- From the service's thread to Qt's
 
@@ -21,6 +22,19 @@ pub(super) enum UiEvent {
     },
     /// Another Kapelle on this data started, with a request.
     Instance(instance::Request),
+}
+
+/// `thread`'s rows, built on the service's thread when it was read, so that
+/// opening a long thread doesn't hold up the window; with what the window
+/// knows of it (`Ui::share_known`), so that they needn't be built again on
+/// the Qt thread. Should that have changed by the time they are taken in,
+/// what changed is rendered anew there.
+pub(super) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
+    let known = match &*known_open.lock().unwrap() {
+        Some((open, known)) if *open == thread => known.clone(),
+        _ => Known::default(),
+    };
+    UiEvent::Opened { thread, view: Box::new(ChatView::open_with(known, items, queue)) }
 }
 
 /// Adds `event` to what waits for the Qt thread. A job's output joins the
@@ -96,13 +110,10 @@ impl Default for Backend {
         });
         let sink: EventSink = {
             let deliver = deliver.clone();
+            let known_open = ui.known_open.clone();
             Arc::new(move |event| {
                 deliver(match event {
-                    // Parsed here, on the service's thread, so that opening a
-                    // long thread doesn't hold up the window.
-                    Event::ThreadOpened { thread, items, queue, .. } => {
-                        UiEvent::Opened { thread, view: Box::new(ChatView::open("", items, queue)) }
-                    }
+                    Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
                     Event::FileOpened { request, path, display, line, markdown, body } => {
                         let rows = match &body {
                             FileBody::Text { text } if markdown => reader::reader_rows(text),

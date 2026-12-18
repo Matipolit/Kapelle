@@ -24,6 +24,10 @@ pub(super) struct Ui {
     pub(super) opening: Cell<Option<std::time::Instant>>,
     /// The open thread as rows.
     pub(super) view: RefCell<ChatView>,
+    /// The open thread and what is known of it, shared with the service's
+    /// thread, where its rows are built with it when it is read
+    /// (`bridge::opened`); `None` with no thread open.
+    pub(super) known_open: Arc<Mutex<Option<(Id, Known)>>>,
     pub(super) open: Cell<Option<Id>>,
     /// Where going back from a subagent's view leads; one step only.
     pub(super) back: Cell<Option<Back>>,
@@ -413,6 +417,7 @@ impl Ui {
             attach_first: RefCell::default(),
             opening: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
+            known_open: Arc::default(),
             open: Cell::new(None),
             back: Cell::new(None),
             focus_when_open: Cell::new(None),
@@ -471,11 +476,12 @@ impl Ui {
             UiEvent::Opened { thread, view } => {
                 if self.open.get() == Some(thread) {
                     let mut view = *view;
-                    let running = self.threads.borrow().iter().any(|known| known.thread.id == thread && known.turn_running);
-                    view.set_running(running);
-                    // Its rows were built without the agents' names, or how its tasks are.
-                    view.set_speakers(self.speakers());
-                    view.set_tasks(self.task_states());
+                    // Its rows were built with what was known of it then
+                    // (`share_known`): only what changed since is rendered anew.
+                    let known = self.open_known();
+                    view.set_running(known.running);
+                    view.set_speakers(known.speakers);
+                    view.set_tasks(known.tasks);
                     // Back to a subagent's view in it.
                     let focus = self.focus_when_open.take();
                     if focus.is_some() {
@@ -546,7 +552,14 @@ impl Ui {
                 };
                 self.show_window(activation_token);
             }
-            UiEvent::Service(event) => self.service_event(event),
+            UiEvent::Service(event) => {
+                // What is known of the open thread comes from these.
+                let known_changes = matches!(event, Event::Sidebar { .. } | Event::Providers { .. } | Event::Background { .. });
+                self.service_event(event);
+                if known_changes {
+                    self.share_known();
+                }
+            }
         }
     }
 
@@ -1123,6 +1136,7 @@ impl Ui {
         self.refresh_thread();
         self.refresh_background();
         self.refresh_secrets();
+        self.share_known();
         self.send(Command::OpenThread { thread });
     }
 
@@ -1176,6 +1190,7 @@ impl Ui {
         *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
         self.refresh_thread();
+        self.share_known();
         self.send(Command::CloseThread);
     }
 

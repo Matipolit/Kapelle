@@ -23,6 +23,20 @@ impl Ui {
         }
     }
 
+    /// What is known of the open thread now, for its rows.
+    pub(super) fn open_known(&self) -> Known {
+        let open = self.open.get();
+        let running = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.turn_running);
+        Known { speakers: self.speakers(), tasks: self.task_states(), running }
+    }
+
+    /// Shares what is known of the open thread with the service's thread, for
+    /// its rows to be built with when it is read.
+    pub(super) fn share_known(&self) {
+        let known = self.open.get().map(|thread| (thread, self.open_known()));
+        *self.known_open.lock().unwrap() = known;
+    }
+
     /// Heads what the agents said with their names, as they are known now.
     pub(super) fn refresh_speakers(&self) {
         let ops = self.view.borrow_mut().set_speakers(self.speakers());
