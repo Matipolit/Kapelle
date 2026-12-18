@@ -99,15 +99,10 @@ fn search_root(args: &Args, ctx: &ToolContext) -> Result<PathBuf, ToolOutput> {
     Ok(root)
 }
 
-struct Found {
-    path: PathBuf,
-    mtime: SystemTime,
-}
-
 /// The files under `root` (just `root` if it is a file), in path order, that `keep` accepts, given
 /// the path from `root`. Hidden and ignored files are left out.
 /// Entries that can't be read are logged and counted in `unreadable`.
-fn walk<'a>(root: &'a Path, keep: &'a mut dyn FnMut(&Path) -> bool, unreadable: &'a Cell<usize>) -> impl Iterator<Item = Found> + 'a {
+fn walk<'a>(root: &'a Path, keep: &'a mut dyn FnMut(&Path) -> bool, unreadable: &'a Cell<usize>) -> impl Iterator<Item = PathBuf> + 'a {
     let mut builder = WalkBuilder::new(root);
     builder.hidden(true).require_git(false).sort_by_file_path(|a, b| a.cmp(b));
     let single = root.is_file();
@@ -130,15 +125,7 @@ fn walk<'a>(root: &'a Path, keep: &'a mut dyn FnMut(&Path) -> bool, unreadable: 
         if !single && !keep(rel) {
             return None;
         }
-        let mtime = match entry.metadata() {
-            Ok(m) => m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            Err(err) => {
-                log::debug!("search: {err}");
-                unreadable.set(unreadable.get() + 1);
-                return None;
-            }
-        };
-        Some(Found { path: entry.into_path(), mtime })
+        Some(entry.into_path())
     })
 }
 
@@ -201,11 +188,10 @@ pub(super) fn glob(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
     let unreadable = Cell::new(0);
     // Newest first needs every match before the first can be named, so the walk can't stop at the
     // cap; only the list is cut.
-    let mut files: Vec<Found> = walk(&root, &mut |rel| matcher.is_match(rel), &unreadable).collect();
+    let mut files = newest_first(walk(&root, &mut |rel| matcher.is_match(rel), &unreadable).collect(), &unreadable);
     if files.is_empty() {
         return Ok(finish("No files found".into(), &unreadable));
     }
-    newest_first(&mut files);
     let truncated = files.len() > GLOB_CAP;
     files.truncate(GLOB_CAP);
     let mut text = lines_of(&files);
@@ -216,13 +202,27 @@ pub(super) fn glob(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
     Ok(finish(text, &unreadable))
 }
 
-fn newest_first(files: &mut [Found]) {
+/// `files` newest first, each looked at once for its time; one that can't be is counted in
+/// `unreadable` and left out. Only the lists sorted so (Glob's, Grep's files) need the times.
+fn newest_first(files: Vec<PathBuf>, unreadable: &Cell<usize>) -> Vec<PathBuf> {
+    let mut dated: Vec<(SystemTime, PathBuf)> = files
+        .into_iter()
+        .filter_map(|path| match std::fs::symlink_metadata(&path) {
+            Ok(meta) => Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path)),
+            Err(err) => {
+                log::debug!("search: {}: {err}", path.display());
+                unreadable.set(unreadable.get() + 1);
+                None
+            }
+        })
+        .collect();
     // Stable: files of one time stay in path order.
-    files.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    dated.sort_by(|a, b| b.0.cmp(&a.0));
+    dated.into_iter().map(|(_, path)| path).collect()
 }
 
-fn lines_of(files: &[Found]) -> String {
-    files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>().join("\n")
+fn lines_of(files: &[PathBuf]) -> String {
+    files.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -315,18 +315,17 @@ pub(super) fn grep(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
     match mode {
         Mode::Files => {
             let mut hits = Vec::new();
-            for f in walk(&root, &mut keep, &unreadable) {
-                let mut sink = new_sink(&f.path, false, usize::MAX);
-                if let Err(e) = searcher.search_path(&matcher, &f.path, &mut sink) {
-                    log::debug!("search: {}: {e}", f.path.display());
+            for path in walk(&root, &mut keep, &unreadable) {
+                let mut sink = new_sink(&path, false, usize::MAX);
+                if let Err(e) = searcher.search_path(&matcher, &path, &mut sink) {
+                    log::debug!("search: {}: {e}", path.display());
                     unreadable.set(unreadable.get() + 1);
                 }
                 if sink.matches > 0 {
-                    hits.push(f);
+                    hits.push(path);
                 }
             }
-            newest_first(&mut hits);
-            let shown: Vec<Found> = hits.into_iter().skip(offset).take(take).collect();
+            let shown: Vec<PathBuf> = newest_first(hits, &unreadable).into_iter().skip(offset).take(take).collect();
             if shown.is_empty() {
                 return Ok(finish("No files found".into(), &unreadable));
             }
@@ -335,14 +334,14 @@ pub(super) fn grep(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
         }
         Mode::Count => {
             let mut entries: Vec<(PathBuf, u64)> = Vec::new();
-            for f in walk(&root, &mut keep, &unreadable) {
-                let mut sink = new_sink(&f.path, false, usize::MAX);
-                if let Err(e) = searcher.search_path(&matcher, &f.path, &mut sink) {
-                    log::debug!("search: {}: {e}", f.path.display());
+            for path in walk(&root, &mut keep, &unreadable) {
+                let mut sink = new_sink(&path, false, usize::MAX);
+                if let Err(e) = searcher.search_path(&matcher, &path, &mut sink) {
+                    log::debug!("search: {}: {e}", path.display());
                     unreadable.set(unreadable.get() + 1);
                 }
                 if sink.matches > 0 {
-                    entries.push((f.path, sink.matches));
+                    entries.push((path, sink.matches));
                     if entries.len() >= want {
                         break;
                     }
@@ -369,10 +368,10 @@ pub(super) fn grep(input: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolO
             let mut out: Vec<String> = Vec::new();
             let mut bytes = 0;
             let context = before > 0 || after > 0;
-            for f in walk(&root, &mut keep, &unreadable) {
-                let mut sink = Collect { out: std::mem::take(&mut out), bytes, ..new_sink(&f.path, context, want) };
-                if let Err(e) = searcher.search_path(&matcher, &f.path, &mut sink) {
-                    log::debug!("search: {}: {e}", f.path.display());
+            for path in walk(&root, &mut keep, &unreadable) {
+                let mut sink = Collect { out: std::mem::take(&mut out), bytes, ..new_sink(&path, context, want) };
+                if let Err(e) = searcher.search_path(&matcher, &path, &mut sink) {
+                    log::debug!("search: {}: {e}", path.display());
                     unreadable.set(unreadable.get() + 1);
                 }
                 let done = sink.done();
