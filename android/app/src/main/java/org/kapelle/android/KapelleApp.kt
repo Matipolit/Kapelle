@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -80,6 +81,8 @@ class KapelleApp : Application() {
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
+    /** What the waiting threads ask: for their notifications' buttons and the watch. */
+    val asks = Asks(scope)
 
     override fun onCreate() {
         super.onCreate()
@@ -161,7 +164,7 @@ class KapelleApp : Application() {
                 .collect { keep -> if (keep) startKeeping() else stopKeeping() }
         }
         scope.launch {
-            _session.flatMapLatest { s -> s?.state?.map { st -> st.threads.count { it.state == "working" } to st.host.name } ?: flowOf(0 to "") }
+            _session.flatMapLatest { s -> s?.state?.map { st -> st.working to st.host.name } ?: flowOf(0 to "") }
                 .distinctUntilChanged()
                 .collect { (count, name) -> notifications.updateKeeping(name, count) }
         }
@@ -223,14 +226,41 @@ class KapelleApp : Application() {
     private fun wentBackground() {
         Log.i("Kapelle", "app: background")
         _foreground.value = false
+        usedAt = SystemClock.elapsedRealtime()
+        letGoLater()
+    }
+
+    /**
+     * The link was used while the app is away (a notification's button, the watch): it is let go
+     * [IDLE_MS] after the last such use, as after the app went away.
+     */
+    private fun usedAway() {
+        if (_foreground.value) return
+        usedAt = SystemClock.elapsedRealtime()
+        if (idleJob?.isActive != true) letGoLater()
+    }
+
+    /** When the app went away, or the link was last used since. */
+    private var usedAt = 0L
+
+    private fun letGoLater() {
         idleJob?.cancel()
         // Staying connected, the app keeps its link while away; it is let go only when asked.
         if (_settings.value.stayConnected) return
         idleJob = scope.launch {
-            delay(IDLE_MS)
-            val s = _session.value ?: return@launch
-            s.state.first { !it.anyWorking || goneTooLong(it.link) }
-            if (!_foreground.value && _session.value === s) s.pause()
+            while (true) {
+                // Each use meanwhile puts it off.
+                val left = usedAt + IDLE_MS - SystemClock.elapsedRealtime()
+                if (left > 0) {
+                    delay(left)
+                    continue
+                }
+                val s = _session.value ?: return@launch
+                s.state.first { !it.anyWorking || goneTooLong(it.link) }
+                if (usedAt + IDLE_MS > SystemClock.elapsedRealtime()) continue
+                if (!_foreground.value && _session.value === s) s.pause()
+                return@launch
+            }
         }
     }
 
@@ -343,6 +373,8 @@ class KapelleApp : Application() {
 
     private fun notified(session: HostSession, event: Event.Notify) {
         if (_session.value !== session) return
+        // It waits anew: what it asked before is no more.
+        if (event.kind == "waiting") asks.forget(session, event.thread)
         // A thread waiting for the user always says so; one whose turn ended only if asked to.
         if (event.kind != "waiting" && event.thread !in (_finishWatched.value[session.host.key] ?: emptySet())) return
         // The user is looking at that thread: nothing to say.
@@ -352,7 +384,7 @@ class KapelleApp : Application() {
         // What it waits on gives the notification its buttons (Allow, Deny, an answer), once known.
         if (event.kind == "waiting") {
             scope.launch {
-                val ask = session.peek(event.thread)?.let(::pendingAsk) ?: return@launch
+                val ask = asks.of(session, event.thread) ?: return@launch
                 if (_session.value === session && notifications.shown(event.thread)) notifications.thread(session.host, event, ask)
             }
         }
@@ -398,7 +430,7 @@ class KapelleApp : Application() {
             threadLines(session, thread)
         } finally {
             // Connected for the watch alone: let go after a while, as when the app goes away.
-            if (!_foreground.value && !_settings.value.stayConnected) wentBackground()
+            usedAway()
         }
     }
 
@@ -429,7 +461,7 @@ class KapelleApp : Application() {
             return if (done) null else "That can't be done from here. Open the thread to see it."
         } finally {
             // Connected for the button alone: let go after a while, as when the app goes away.
-            if (!_foreground.value) wentBackground()
+            usedAway()
         }
     }
 

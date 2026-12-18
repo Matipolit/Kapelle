@@ -26,8 +26,6 @@ private const val CONNECT_TIMEOUT_MS = 5_000
 /** The relay waits up to 10 s for the host to accept; give it a little more. */
 private const val RELAY_ANSWER_MS = 15_000
 private const val HANDSHAKE_TIMEOUT_MS = 15_000
-/** A message at least this long is logged with how long reading it took. */
-private const val BIG_MESSAGE = 256 * 1024
 
 /** The host said no: retrying won't help until something changes. */
 class RefusedException(val reason: String) : IOException(reason)
@@ -157,6 +155,8 @@ class Connection private constructor(
     private val lastReceived = AtomicLong(System.currentTimeMillis())
     private val lastPing = AtomicLong(0)
     private var pings = 0L
+    /** Sends the pings, and closes a connection the host has gone quiet on. */
+    @Volatile private var pinger: Thread? = null
     /** After the welcome, when the host speaks kwire: one encoder and one decoder for the connection. */
     private val encoder = if (welcome.codec == Kwire.NAME) KwireEncoder() else null
     private val decoder = if (welcome.codec == Kwire.NAME) KwireDecoder() else null
@@ -180,14 +180,10 @@ class Connection private constructor(
                 while (!closed.get()) {
                     val bytes = stream.receive()
                     lastReceived.set(System.currentTimeMillis())
-                    val parseStart = System.nanoTime()
                     // A kwire frame that can't be read ends the connection: what follows can't be read either.
                     val element = decoder?.decode(bytes)
                     val message = try {
-                        (if (element != null) Message.from(element) else Message.parse(String(bytes, Charsets.UTF_8))).also {
-                            // A big message's cost, to see where a slow thread's time goes.
-                            if (bytes.size >= BIG_MESSAGE) android.util.Log.i("Kapelle", "connection: ${bytes.size / 1024} KiB read in ${(System.nanoTime() - parseStart) / 1_000_000} ms")
-                        }
+                        if (element != null) Message.from(element) else Message.parse(String(bytes, Charsets.UTF_8))
                     } catch (e: Exception) {
                         // One message this app can't read doesn't end the connection.
                         android.util.Log.w("Kapelle", "A message that couldn't be read: ${e.message}")
@@ -204,21 +200,17 @@ class Connection private constructor(
             } finally {
                 val first = closed.compareAndSet(false, true)
                 runCatching { socket.close() }
+                pinger?.interrupt()
                 if (first) android.util.Log.i("Kapelle", "connection: ended: ${why?.toString() ?: "the host closed it"}")
                 if (first) onClosed(why) else onClosed(null)
             }
         }
-        thread(name = "kapelle-pinger", isDaemon = true) {
+        pinger = thread(name = "kapelle-pinger", isDaemon = true) {
             while (!closed.get()) {
-                try {
-                    Thread.sleep(1_000)
-                } catch (_: InterruptedException) {
-                    break
-                }
                 val now = System.currentTimeMillis()
-                val quiet = now - lastReceived.get()
+                val heard = lastReceived.get()
+                val quiet = now - heard
                 if (quiet >= CLOSE_AFTER_MS) {
-                    android.util.Log.i("Kapelle", "connection: the host was quiet for ${quiet / 1000} s")
                     android.util.Log.w("Kapelle", "Nothing from the host for ${quiet / 1000} s; closing.")
                     runCatching { socket.close() }
                     break
@@ -226,6 +218,14 @@ class Connection private constructor(
                 if (quiet >= PING_AFTER_MS && now - lastPing.get() >= PING_AFTER_MS) {
                     lastPing.set(now)
                     runCatching { sendMessage(Message.ping(++pings)) }
+                }
+                // Asleep until a ping may be due or the host has been quiet too long; what comes
+                // meanwhile only moves those on, seen on waking.
+                val next = minOf(heard + CLOSE_AFTER_MS, maxOf(heard, lastPing.get()) + PING_AFTER_MS)
+                try {
+                    Thread.sleep((next - System.currentTimeMillis()).coerceAtLeast(1))
+                } catch (_: InterruptedException) {
+                    break
                 }
             }
         }
@@ -236,6 +236,7 @@ class Connection private constructor(
         if (!closed.get()) android.util.Log.i("Kapelle", "connection: closed by the app", Throwable("closed here"))
         closed.set(true)
         runCatching { socket.close() }
+        pinger?.interrupt()
     }
 
     val isOpen get() = !closed.get()

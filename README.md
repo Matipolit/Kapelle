@@ -426,7 +426,7 @@ The design, with the protocol, is
 `android/README.md` builds and installs the app. Clients that speak it
 (the app, another Kapelle) switch to kwire after the welcome
 (`docs/kwire.md`): patches against what the other side has, a binary
-encoding and one deflate stream, about 0.5% of the JSON during a turn.
+encoding and one deflate stream, about 0.6% of the JSON during a turn.
 
 ## What it needs
 

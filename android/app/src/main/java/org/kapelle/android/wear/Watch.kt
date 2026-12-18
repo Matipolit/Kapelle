@@ -9,7 +9,6 @@ import com.google.android.gms.wearable.WearableListenerService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -70,7 +69,6 @@ fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long): WatchState
                 title = view.title,
                 project = if (project?.scratch == true) "Chats" else project?.title ?: "",
                 state = threadState,
-                lastActivity = view.lastActivityAt,
                 ask = if (threadState == ThreadState.Waiting) asks[view.id]?.let(::watchAsk) else null,
             )
         }
@@ -103,18 +101,17 @@ fun watchLines(items: List<Item>): List<Line> {
 }
 
 /**
- * Keeps the watch's data item up to date with the open computer's threads. A waiting thread's
- * request is learnt by reading its last rows, once each time it starts waiting.
+ * Keeps the watch's data item up to date with the open computer's threads. What a waiting thread
+ * asks is learnt through [KapelleApp.asks], once each time it starts waiting, and only while a watch
+ * is connected: without one the state is still written (a watch connecting later reads it there),
+ * but no thread is looked at for it.
  */
 class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope) {
-    private val asks = MutableStateFlow<Map<String, Ask>>(emptyMap())
-    private val looking = HashSet<String>()
-
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     fun start() {
         scope.launch {
             app.session.flatMapLatest { s -> s?.state ?: flowOf(null) }
-                .combine(asks) { state, known -> state to known }
+                .combine(app.asks.known) { state, known -> state to known }
                 .debounce(PUBLISH_AFTER_MS)
                 .collect { (state, known) ->
                     learnAsks(state)
@@ -123,23 +120,25 @@ class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope
         }
     }
 
-    /** Reads what newly waiting threads wait on; forgets it for those that don't wait any more. */
+    /** Looks at what waiting threads not looked at yet wait on, when a watch is there to show it. */
     private fun learnAsks(state: HostState?) {
         val session = app.session.value ?: return
-        val waiting = state?.threads?.filter { it.needsUser }?.map { it.id }?.toSet() ?: emptySet()
-        if (asks.value.keys.any { it !in waiting }) asks.value = asks.value.filterKeys { it in waiting }
-        if (state?.link !is Link.Online) return
-        for (thread in waiting) {
-            if (thread in asks.value || !looking.add(thread)) continue
-            scope.launch {
-                try {
-                    val ask = session.peek(thread)?.let(::pendingAsk)
-                    if (ask != null && app.session.value === session) asks.value = asks.value + (thread to ask)
-                } finally {
-                    looking.remove(thread)
-                }
-            }
+        if (state == null || state.host.key != session.host.key) return
+        val waiting = state.threads.filter { it.needsUser }.mapTo(HashSet()) { it.id }
+        app.asks.keep(session, waiting)
+        if (state.link !is Link.Online) return
+        val unknown = waiting.filter { !app.asks.looked(session, it) }
+        if (unknown.isEmpty()) return
+        scope.launch {
+            if (watchConnected()) for (thread in unknown) launch { app.asks.of(session, thread) }
         }
+    }
+
+    /** Whether a watch is connected to the phone now: false without Google Play services. */
+    private suspend fun watchConnected(): Boolean = try {
+        Wearable.getNodeClient(app).connectedNodes.await().isNotEmpty()
+    } catch (e: Exception) {
+        false
     }
 
     private var published: WatchState? = null
