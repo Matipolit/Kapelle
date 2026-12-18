@@ -120,7 +120,11 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             let md = markdown(field(|row| row.source.clone())).size(size).link_for_code(code_link).on_link(move |target| open_link(&opener, target));
             if shape.panel != Panel::None { AnyView::new(column((md, streaming)).opacity(0.85)) } else { AnyView::new(column((md, streaming))) }
         }
-        RowKind::Code => AnyView::new(code_block(field(|row| row.text.clone())).lang(field(|row| row.lang.clone()))),
+        RowKind::Code => {
+            let palette = Palette::of(theme);
+            let spans = move || chat.with(|row| code_spans(&palette, &row.text, &row.lang));
+            AnyView::new(code_block(field(|row| row.text.clone())).lang(field(|row| row.lang.clone())).spans(spans))
+        }
         RowKind::Rule => AnyView::new(column((separator(),)).padding_xy(0.0, space::S)),
         RowKind::Thinking => {
             let toggler = win.clone();
@@ -508,6 +512,54 @@ fn queued(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<
     ))
     .gap(space::XS)
     .opacity(0.8)
+}
+
+/// The colours of code, by what each stretch is (`kapelle_core::highlight`).
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    keyword: Color,
+    kind: Color,
+    string: Color,
+    comment: Color,
+    number: Color,
+}
+
+impl Palette {
+    pub(super) fn of(theme: &Theme) -> Palette {
+        let (l, c) = if theme.dark { (0.78, 0.11) } else { (0.50, 0.15) };
+        Palette { keyword: zax::oklch(l, c, 300.0), kind: zax::oklch(l, c * 0.9, 200.0), string: zax::oklch(l, c, 145.0), comment: theme.text_faint, number: zax::oklch(l, c, 60.0) }
+    }
+}
+
+/// `code` in language `lang` as coloured spans, the whole of it; none for a language the
+/// highlighter doesn't know (the block shows it plain).
+pub(super) fn code_spans(palette: &Palette, code: &str, lang: &str) -> Vec<zax::Span> {
+    use kapelle_core::highlight::{Class, highlight};
+    let stretches = highlight(code, lang);
+    if stretches.is_empty() {
+        return Vec::new();
+    }
+    let mut spans = Vec::with_capacity(stretches.len() * 2 + 1);
+    let mut at = 0;
+    for (range, class) in stretches {
+        if range.start > at {
+            spans.push(span(&code[at..range.start]));
+        }
+        let colour = match class {
+            Class::Keyword => palette.keyword,
+            Class::Type => palette.kind,
+            Class::String => palette.string,
+            Class::Comment => palette.comment,
+            Class::Number | Class::Literal => palette.number,
+        };
+        let piece = span(&code[range.clone()]).color(colour);
+        spans.push(if class == Class::Comment { piece.italic() } else { piece });
+        at = range.end;
+    }
+    if at < code.len() {
+        spans.push(span(&code[at..]));
+    }
+    spans
 }
 
 /// A diff's line tints, from the runs its row's data gives.

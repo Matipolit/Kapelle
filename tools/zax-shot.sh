@@ -16,8 +16,11 @@ items=${2:-40}
 zax=${ZAX:-$root/../zax-kapelle}
 [ -d "$zax" ] || zax=$root/../zax
 cd "$root"
+# Worktrees share the target folder: their own sources first, and the program copied at once.
+find crates -name '*.rs' -exec touch {} +
 cargo build -q -p kapelle
 tmp=$(mktemp -d)
+cp target/debug/kapelle "$tmp/kapelle"
 . "$zax/tools/headless.sh"
 app=
 trap '[ -z "$app" ] || kill $app 2>/dev/null; headless_stop; rm -rf "$tmp"' EXIT
@@ -26,8 +29,8 @@ headless_start "kapelle-zax-shot-$$" "${SHOT_SIZE:-1600x1000}" "${SHOT_SCALE:-1.
 socket="$XDG_RUNTIME_DIR/$HEADLESS_SOCKET"
 export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config"
 export FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json"
-XDG_RUNTIME_DIR="$tmp/run" target/debug/kapelle --seed-demo "$items" > /dev/null
-XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY="$socket" target/debug/kapelle --zax --claude "$root/crates/core/tests/fake_claude.py" --open-newest $SHOT_ARGS &
+XDG_RUNTIME_DIR="$tmp/run" "$tmp/kapelle" --seed-demo "$items" > /dev/null
+XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY="$socket" "$tmp/kapelle" --zax --claude "$root/crates/core/tests/fake_claude.py" --open-newest $SHOT_ARGS &
 app=$!
 sleep "${SHOT_DELAY:-3}"
 if [ -n "$SHOT_POKE" ]; then
