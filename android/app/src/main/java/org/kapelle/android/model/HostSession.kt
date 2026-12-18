@@ -69,17 +69,17 @@ class HostSession(
     private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
     /** How many commands went into the outbox, and how many of them it has handled. */
     private val queued = java.util.concurrent.atomic.AtomicLong()
-    private val handled = java.util.concurrent.atomic.AtomicLong()
+    private val handled = MutableStateFlow(0L)
 
     private fun queue(json: JsonObject) {
         queued.incrementAndGet()
-        if (outbox.trySend(json).isFailure) handled.incrementAndGet()
+        if (outbox.trySend(json).isFailure) handled.update { it + 1 }
     }
 
     /** Waits (at most `timeout`) until what was queued so far has been written. */
     suspend fun flush(timeout: Long = 3_000) {
         val until = queued.get()
-        withTimeoutOrNull(timeout) { while (handled.get() < until) kotlinx.coroutines.delay(20) }
+        withTimeoutOrNull(timeout) { handled.first { it >= until } }
     }
 
     val running get() = job?.isActive == true
@@ -102,7 +102,7 @@ class HostSession(
                 } catch (e: Exception) {
                     conn?.close()
                 } finally {
-                    handled.incrementAndGet()
+                    handled.update { it + 1 }
                 }
             }
         }
