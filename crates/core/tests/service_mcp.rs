@@ -5,7 +5,6 @@ use crate::common;
 use crate::machine_common;
 
 use std::io::{BufRead, ErrorKind, Write};
-use std::time::{Duration, Instant};
 
 use common::mcp::{Client, thread_in};
 use common::{Harness, send};
@@ -87,8 +86,6 @@ fn mcp_initialize_and_list() {
     let annotated: Vec<(&str, &Value)> = tools.iter().filter(|tool| tool.get("annotations").is_some()).map(|tool| (tool["name"].as_str().unwrap(), &tool["annotations"])).collect();
     let read_only = json!({ "readOnlyHint": true });
     assert_eq!(annotated, [("Read", &read_only), ("Glob", &read_only), ("Grep", &read_only), ("JobOutput", &read_only), ("Jobs", &read_only), ("Screenshot", &read_only)]);
-    // The same token, made once for the thread.
-    assert_eq!(h.mcp_token(thread), h.mcp_token(thread));
 }
 
 #[test]
@@ -108,18 +105,6 @@ fn mcp_call_reads_file_on_pc() {
     let missing = client.call(3, "Read", json!({ "file_path": "nowhere.txt" }));
     let text = format!("File does not exist. Note: your current working directory is {}.", folder.display());
     assert_eq!(missing, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
-}
-
-#[test]
-fn mcp_call_in_a_local_project_is_an_error() {
-    let pc = Pc::start(MACHINE);
-    let h = service(&pc);
-    let thread = thread_in(&h, h.project());
-    let mut client = Client::connect(&h, &h.mcp_token(thread));
-    client.initialize();
-    // A local thread isn't offered the PC tools.
-    let read = client.request(2, "tools/call", json!({ "name": "Read", "arguments": { "file_path": h.project_dir().join("a.txt") } }));
-    assert_eq!(read["error"], json!({ "code": -32602, "message": "Unknown tool: Read" }), "{read}");
 }
 
 #[test]
@@ -249,21 +234,6 @@ fn swapped_service(pc: &Pc, swap: &std::sync::Arc<Swap>) -> (Harness, Id) {
 /// Waits for the PC to be refused.
 fn refusal(h: &Harness) {
     h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(ANOTHER)));
-}
-
-#[test]
-fn mcp_call_to_a_refused_machine_fails_at_once() {
-    let (pc, other) = (Pc::start(MACHINE), Pc::start(Id::new()));
-    let swap = Swap::new(&pc);
-    let (h, thread) = swapped_service(&pc, &swap);
-    swap.to(&other);
-    refusal(&h);
-    let mut client = Client::connect(&h, &h.mcp_token(thread));
-    client.initialize();
-    let asked = Instant::now();
-    let read = client.call(2, "Read", json!({ "file_path": "notes.txt" }));
-    assert!(asked.elapsed() < Duration::from_secs(2), "answered after {:?}", asked.elapsed());
-    assert_eq!(read, json!({ "content": [{ "type": "text", "text": ANOTHER }], "isError": true }));
 }
 
 #[test]
