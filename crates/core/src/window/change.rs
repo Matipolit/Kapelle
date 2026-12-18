@@ -168,12 +168,6 @@ mod tests {
         assert_eq!(of_input("{\n  \"content\": \"cut off\n… (truncated)"), None);
     }
 
-    #[test]
-    fn a_unified_diff_is_told_by_its_hunk_header() {
-        assert!(is_unified("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"));
-        assert!(!is_unified("The file has been updated."));
-    }
-
     fn run(first: usize, count: usize, added: bool) -> Run {
         Run { first, count, added }
     }

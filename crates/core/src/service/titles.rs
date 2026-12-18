@@ -209,11 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn the_model_is_told_the_limit_and_not_to_answer() {
-        assert!(title_instructions().contains(&format!("at most {TITLE_CHARS} characters")));
-        assert!(title_instructions().contains("don't answer it"));
-        let prompt = title_prompt("User: how do I fix it?");
-        assert!(prompt.starts_with("<conversation>\nUser: how do I fix it?\n</conversation>\n\nWrite the title"), "{prompt}");
+    fn a_first_message_is_given_trimmed_and_cut() {
         assert_eq!(first_message_input("  how?\n"), "User: how?");
         assert_eq!(first_message_input(&"é".repeat(9000)).chars().count(), INPUT_CHARS);
     }

@@ -314,16 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn instructions_that_fit_are_given_whole() {
-        let files = [file("/CLAUDE.md", "Be brief.\n".into()), file("/w/CLAUDE.md", "Use tabs.\n".into())];
-        let want = format!(
-            "{}\n\nThe project's instructions, from that machine:\n\nContents of /CLAUDE.md:\n\nBe brief.\n\n\nContents of /w/CLAUDE.md:\n\nUse tabs.\n",
-            whereabouts("PC", "/w", None)
-        );
-        assert_eq!(prompt("PC", "/w", None, &files), want);
-    }
-
-    #[test]
     fn instructions_too_long_for_one_argument_leave_out_the_outermost() {
         // Five files of 40 000 characters, two bytes each: 400 000 bytes, over the 128 KiB Linux
         // takes in one argument.

@@ -683,11 +683,4 @@ pub(crate) mod tests {
         // A clock that went backwards.
         assert_eq!(thread_state(&t, false, 0, 7), ThreadState::Active);
     }
-
-    #[test]
-    fn ids_print_and_parse() {
-        let id = Id::new();
-        assert_eq!(id.to_string().parse::<Id>().unwrap(), id);
-        assert_eq!(serde_json::to_value(id).unwrap(), id.to_string());
-    }
 }

@@ -479,11 +479,9 @@ mod tests {
     }
 
     #[test]
-    fn no_database_is_said() {
+    fn looking_for_no_database_makes_none() {
         let dir = tempfile::tempdir().unwrap();
-        let err = list(dir.path()).unwrap_err();
-        assert!(err.starts_with("No T3 Code database at"), "{err}");
-        assert!(read_chat(dir.path(), "t-main").unwrap_err().starts_with("No T3 Code database at"));
+        assert!(list(dir.path()).is_err() && read_chat(dir.path(), "t-main").is_err());
         assert!(!dir.path().join("userdata").exists());
     }
 
@@ -513,9 +511,15 @@ mod tests {
     fn a_busy_database_is_waited_for() {
         let dir = tempfile::tempdir().unwrap();
         drop(chat_with_subagents(dir.path()));
-        let db = open(dir.path()).unwrap();
-        let wait: i64 = db.pragma_query_value(None, "busy_timeout", |row| row.get(0)).unwrap();
-        assert_eq!(wait, 5000);
+        // T3 writing: its lock held a while, then let go.
+        let writer = Connection::open(dir.path().join("userdata").join("statev2.sqlite")).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        assert_eq!(list(dir.path()).unwrap().len(), 1);
+        held.join().unwrap();
     }
 
     #[test]

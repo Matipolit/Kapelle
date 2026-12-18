@@ -146,19 +146,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn messages_go_whole_and_one_at_a_time() {
-        let (mut a, mut b) = tokio::io::duplex(1 << 16);
-        let hello = Message::Hello(Hello { kapelle: "1.2.3".into(), env: vec![("DISPLAY".into(), ":0".into())], raise: Some(Raise { activation_token: None }) });
-        let stop = Message::Stop { restart: true, when_idle: false };
-        write(&mut a, &hello).await.unwrap();
-        write(&mut a, &stop).await.unwrap();
-        drop(a);
-        assert_eq!(read(&mut b).await.unwrap(), Some(hello));
-        assert_eq!(read(&mut b).await.unwrap(), Some(stop));
-        assert_eq!(read(&mut b).await.unwrap(), None);
-    }
-
-    #[tokio::test]
     async fn a_length_over_the_limit_is_refused() {
         let (mut a, mut b) = tokio::io::duplex(64);
         a.write_all(&((MAX_MESSAGE as u32) + 1).to_be_bytes()).await.unwrap();

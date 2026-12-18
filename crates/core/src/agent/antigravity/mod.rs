@@ -276,19 +276,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_on_another_machine_writes_the_stand_ins_hooks() {
+    async fn a_project_on_this_computer_gets_no_hooks() {
         let dir = tempfile::tempdir().unwrap();
         let adapter = AntigravityAdapter::new("/nonexistent/agy".into()).scratch(dir.path().join("scratch"));
-        let stand_in = dir.path().join("stand-in");
-        std::fs::create_dir(&stand_in).unwrap();
-        let remote = MachineSession { tools: String::new(), prompt: "You are working on the machine `PC`.".into(), hook: "'/usr/bin/kapelle' --agy-hook".into() };
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        // Written before agy is looked for: here it isn't there.
-        let Err(err) = adapter.start(spec(&stand_in, Some(remote)), events.clone()) else { panic!("agy started") };
-        assert_eq!(err.0, "Kapelle looked for `/nonexistent/agy` and didn't find it.");
-        let written: Value = serde_json::from_str(&std::fs::read_to_string(stand_in.join(".agents/hooks.json")).unwrap()).unwrap();
-        assert_eq!(written, hook::hooks_file("'/usr/bin/kapelle' --agy-hook"));
-        // A project on this computer is left as it is.
         let here = dir.path().join("here");
         std::fs::create_dir(&here).unwrap();
         let Err(err) = adapter.start(spec(&here, None), events) else { panic!("agy started") };

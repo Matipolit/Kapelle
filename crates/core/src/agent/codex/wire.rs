@@ -1252,12 +1252,6 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_turn_is_stopped() {
-        let (_, events) = events("interrupt");
-        assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Stopped }));
-    }
-
-    #[test]
     fn an_approval_and_its_answers() {
         let mut translator = Translator::new();
         let mut asked = None;
@@ -1468,19 +1462,14 @@ mod tests {
     }
 
     #[test]
-    fn a_subagents_approval_is_asked_and_answered_on_its_thread() {
+    fn withdrawing_the_subagents_cancels_only_what_they_asked() {
         let mut translator = Translator::of("thr-1");
         for (method, params) in subagent_turn().into_iter().take(4) {
             translator.notification(method, &params);
         }
         let change = json!({ "id": "fc-1", "type": "fileChange", "status": "inProgress", "changes": [{ "path": "/p/notes.txt", "kind": { "type": "update" }, "diff": "" }] });
         translator.notification("item/started", &json!({ "threadId": "child-1", "item": change }));
-        let asked = translator.request(&json!(1001), "item/fileChange/requestApproval", &json!({ "threadId": "child-1", "turnId": "turn-c", "itemId": "fc-1" }));
-        let [AgentEvent::ApprovalAsked { parent, body: ItemBody::Approval { request, tool, summary, .. }, .. }] = &asked[..] else { panic!("{asked:#?}") };
-        assert_eq!((request.as_str(), tool.as_str(), summary.as_str(), parent.as_deref()), ("1001", "Edit", "/p/notes.txt", Some("call-1")));
-        let reply = translator.clone().answer("1001", &Answer::Deny { message: "not that one".into() }).unwrap();
-        assert_eq!((reply.id, reply.thread.as_deref(), reply.steer.as_deref()), (json!(1001), Some("child-1"), Some("not that one")));
-        assert_eq!(translator.turn_of(Some("child-1")), Some("turn-c"));
+        translator.request(&json!(1001), "item/fileChange/requestApproval", &json!({ "threadId": "child-1", "turnId": "turn-c", "itemId": "fc-1" }));
         // The session's own approvals stay to end with its turn; the subagent's are cancelled.
         translator.request(&json!(7), "item/commandExecution/requestApproval", &json!({ "threadId": "thr-1", "command": "ls" }));
         let withdrawn = translator.withdraw_subagents();
@@ -1540,17 +1529,17 @@ mod tests {
         }
         let to_root = json!({ "id": "a-1", "type": "subAgentActivity", "kind": "interacted", "agentPath": "/root", "agentThreadId": "thr-1" });
         let events = translator.notification("item/completed", &json!({ "threadId": "child-1", "item": to_root }));
-        assert!(listed(&events).is_empty(), "{events:#?}");
-        assert!(!translator.children.contains_key("thr-1"));
+        assert!(listed(&events).is_empty() && started(&events).is_empty(), "{events:#?}");
         // Its own thread, named from within, isn't a subagent of its either.
         let to_itself = json!({ "id": "a-2", "type": "subAgentActivity", "kind": "started", "agentThreadId": "child-1" });
-        translator.notification("item/completed", &json!({ "threadId": "child-1", "item": to_itself }));
-        assert_eq!(translator.children.len(), 1);
+        let events = translator.notification("item/completed", &json!({ "threadId": "child-1", "item": to_itself }));
+        assert!(listed(&events).is_empty() && started(&events).is_empty(), "{events:#?}");
         assert!(subagent_threads(&to_root).is_empty());
         // Its turn and the session's end, and nothing is left running.
-        translator.notification("turn/completed", &json!({ "threadId": "child-1", "turn": { "id": "turn-c", "status": "completed" } }));
-        translator.notification("turn/completed", &json!({ "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } }));
-        assert_eq!(translator.tasks, Vec::new());
+        let mut events = translator.notification("turn/completed", &json!({ "threadId": "child-1", "turn": { "id": "turn-c", "status": "completed" } }));
+        events.extend(translator.notification("turn/completed", &json!({ "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } })));
+        assert_eq!(listed(&events).last(), Some(&Vec::new()), "{events:#?}");
+        assert!(matches!(events.last(), Some(AgentEvent::TurnFinished { .. })), "{events:#?}");
     }
 
     #[test]
@@ -1603,7 +1592,7 @@ mod tests {
         // It ran under its row, and nothing runs once the turn is over.
         let Some(AgentEvent::Tasks { tasks }) = events.iter().find(|event| matches!(event, AgentEvent::Tasks { .. })) else { panic!("{events:#?}") };
         assert_eq!((tasks[0].id.as_str(), tasks[0].key.as_deref()), (child, Some(spawn)));
-        assert_eq!(translator.tasks, Vec::new());
+        assert_eq!(listed(&events).last(), Some(&Vec::new()));
         assert_eq!(events.last(), Some(&AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
     }
 

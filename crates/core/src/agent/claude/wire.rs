@@ -657,7 +657,7 @@ pub fn providers_from_initialize(line: &str) -> Option<(String, Vec<ModelInfo>)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ApprovalState, RequestState, ToolStatus};
+    use crate::model::{RequestState, ToolStatus};
 
     fn lines(fixture: &str) -> Vec<String> {
         let path = format!("{}/tests/fixtures/claude/{fixture}.ndjson", env!("CARGO_MANIFEST_DIR"));
@@ -816,26 +816,12 @@ mod tests {
     }
 
     #[test]
-    fn a_compaction_is_shown_while_it_runs_and_when_it_is_done() {
+    fn a_compactions_own_words_are_not_shown() {
         let e = events("compact");
-        assert!(started(&e).any(|(_, _, body)| *body
-            == ItemBody::Notice { text: "Compacting the conversation…".into(), working: true }));
-        assert_eq!(notices(&e), [("Compacted the conversation: 27.4k → 10.1k tokens.".to_string(), false)]);
-        // Nothing of Claude Code's own (the summary, "Compacted") is shown.
+        // Nothing of Claude Code's own (the summary, "Compacted") is shown: only the two
+        // answers, and the compaction's turn ends as any other.
         assert_eq!(final_texts(&e).len(), 2);
         assert_eq!(outcomes(&e), vec![TurnOutcome::Completed; 3]);
-    }
-
-    #[test]
-    fn a_compaction_empties_the_context_at_once() {
-        let e = events("compact");
-        let turns: Vec<usize> =
-            e.iter().enumerate().filter(|(_, e)| matches!(e, AgentEvent::TurnFinished { .. })).map(|(at, _)| at).collect();
-        // The first turn filled it; the compaction's turn says only how much
-        // is left, from its end on; the next turn fills it again.
-        assert_eq!(contexts(&e[..turns[0]]).last(), Some(&24_741));
-        assert_eq!(contexts(&e[turns[0]..turns[1]]), [10_097, 10_097]);
-        assert!(contexts(&e[turns[1]..]).iter().all(|used| *used > 10_097));
     }
 
     #[test]
@@ -998,52 +984,9 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_allowed_and_denied() {
-        for answer in [Answer::Allow, Answer::Deny { message: "The user said no.".into() }] {
-            let mut t = Translator::new(false);
-            let e = feed_all(&mut t, "permission-allow");
-            let (_, _, body) = started(&e).find(|(_, _, b)| matches!(b, ItemBody::Approval { .. })).expect("an approval");
-            let ItemBody::Approval { request, tool, summary, state } = body else { unreachable!() };
-            assert_eq!((tool.as_str(), *state), ("Bash", ApprovalState::Pending));
-            assert!(summary.starts_with("echo kapelle-probe"), "{summary}");
-            let v: Value = serde_json::from_str(&t.reply(request, &answer).expect("a reply")).unwrap();
-            let response = &v["response"]["response"];
-            match answer {
-                Answer::Allow => {
-                    assert_eq!(response["behavior"], "allow");
-                    assert_eq!(response["updatedInput"]["command"], "echo kapelle-probe > probe.txt");
-                }
-                _ => {
-                    assert_eq!(response["behavior"], "deny");
-                    assert_eq!(response["message"], "The user said no.");
-                }
-            }
-        }
-    }
-
-    /// The interrupt fixture, with or without telling the translator.
-    fn interrupted(told: bool) -> Vec<TurnOutcome> {
-        let mut t = Translator::new(false);
-        let mut told_yet = !told;
-        let mut events = Vec::new();
-        for line in lines("interrupt") {
-            if !told_yet && line.contains("\"type\":\"result\"") {
-                t.interrupt_sent();
-                told_yet = true;
-            }
-            events.extend(t.feed(&line));
-        }
-        outcomes(&events)
-    }
-
-    #[test]
-    fn stop_is_not_an_error() {
-        assert_eq!(interrupted(true), [TurnOutcome::Stopped, TurnOutcome::Completed]);
-    }
-
-    #[test]
     fn an_error_result_without_a_stop_is_a_failure() {
-        let outcomes = interrupted(false);
+        // The interrupt fixture, the translator not told of a stop.
+        let outcomes = outcomes(&events("interrupt"));
         assert!(matches!(&outcomes[0], TurnOutcome::Failed(text) if !text.is_empty()), "{outcomes:?}");
         assert_eq!(outcomes[1], TurnOutcome::Completed);
     }

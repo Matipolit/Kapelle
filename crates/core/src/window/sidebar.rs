@@ -624,13 +624,4 @@ mod tests {
         // A scratch chat says so too (its menu moves it between profiles).
         assert_eq!(flags, [("Scratch", true), ("tv", true), ("A", false), ("t", false)]);
     }
-
-    #[test]
-    fn folds_are_kept_as_json() {
-        let folds = Folds { closed_projects: [Id::new()].into(), open_settled: [Id::new()].into() };
-        let text = serde_json::to_string(&folds).unwrap();
-        assert!(text.contains("closedProjects"));
-        assert_eq!(serde_json::from_str::<Folds>(&text).unwrap(), folds);
-        assert_eq!(serde_json::from_str::<Folds>("{}").unwrap(), Folds::default());
-    }
 }

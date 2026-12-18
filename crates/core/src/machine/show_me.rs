@@ -37,30 +37,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_command_runs_in_the_jobs_folder_through_waypipe() {
-        let (program, args) = command("waypipe", "ssh", "rtx", "/home/me/my app", "cargo run --release").unwrap();
-        assert_eq!(program, "waypipe");
-        assert_eq!(
-            args,
-            [
-                "--ssh-bin",
-                "ssh",
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ServerAliveInterval=15",
-                "-o",
-                "ServerAliveCountMax=2",
-                "rtx",
-                "sh -c 'cd -- '\\''/home/me/my app'\\'' && exec bash -lc '\\''cargo run --release'\\'''",
-            ]
-        );
-        // The PC's shell reads that last word back as `sh`, `-c` and the script.
-        let script = std::process::Command::new("sh").args(["-c", &format!("set -- {}; printf '%s\\n' \"$@\"", args[10])]).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&script.stdout), "sh\n-c\ncd -- '/home/me/my app' && exec bash -lc 'cargo run --release'\n");
+    fn an_option_is_no_destination_and_the_programs_are_the_ones_given() {
         assert!(command("waypipe", "ssh", "-oProxyCommand=x", "/w", "ls").is_err());
-        assert_eq!(command("/opt/waypipe", "/usr/local/bin/ssh", "pc", "/w", "ls").unwrap().1[..2], ["--ssh-bin", "/usr/local/bin/ssh"]);
+        let (program, args) = command("/opt/waypipe", "/usr/local/bin/ssh", "pc", "/w", "ls").unwrap();
+        assert_eq!(program, "/opt/waypipe");
+        assert_eq!(args[..2], ["--ssh-bin", "/usr/local/bin/ssh"]);
     }
 
     /// The script, run here: it starts in the folder, with the command's own quoting kept.

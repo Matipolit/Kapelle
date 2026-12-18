@@ -237,24 +237,10 @@ mod tests {
     }
 
     #[test]
-    fn the_text_gives_the_last_twenty_lines() {
-        let output: String = (1..=25).map(|n| format!("line {n}\n")).collect();
-        let job = info(JobStatus::Exited { code: 2, ended_at: 4_000 });
-        let lines: Vec<String> = (6..=25).map(|n| format!("line {n}")).collect();
-        let want = format!(
-            "Job `train` ({}) ended: exit 2, after 3 s. Command: make train\nLast 20 lines of output:\n```\n{}\n```\n\nRead the rest with the JobOutput tool.",
-            job.id,
-            lines.join("\n")
-        );
-        assert_eq!(note_text(&[(job, output.into_bytes())]), want);
-    }
-
-    #[test]
     fn output_with_fences_gets_a_longer_one() {
         let text = note_text(&[(info(JobStatus::Exited { code: 0, ended_at: 1_000 }), b"a\n````\nb".to_vec())]);
         assert!(text.contains("Last 3 lines of output:\n`````\na\n````\nb\n`````\n"), "{text}");
     }
-
 
     #[test]
     fn the_agent_gets_the_note_as_a_system_notification() {

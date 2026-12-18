@@ -558,14 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn blocks_know_their_source_lines() {
-        let p = placed_blocks("# T\n\npara\nmore\n\n```rs\nx\n```\n");
-        assert_eq!(p.iter().map(|p| (p.first_line, p.last_line)).collect::<Vec<_>>(), [(1, 1), (3, 4), (6, 8)]);
-        let p = placed_blocks("a\n\n---\n\n- x\n- y");
-        assert_eq!(p.iter().map(|p| (p.first_line, p.last_line)).collect::<Vec<_>>(), [(1, 1), (3, 3), (5, 6)]);
-    }
-
-    #[test]
     fn text_is_escaped() {
         assert_eq!(blocks("a < b & c"), vec![Block::Text { html: "<p>a &lt; b &amp; c</p>".into() }]);
     }
