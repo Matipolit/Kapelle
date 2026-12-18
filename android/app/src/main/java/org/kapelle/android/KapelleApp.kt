@@ -80,6 +80,8 @@ class KapelleApp : Application() {
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
+    /** What the waiting threads ask: for their notifications' buttons and the watch. */
+    val asks = Asks(scope)
 
     override fun onCreate() {
         super.onCreate()
@@ -343,6 +345,8 @@ class KapelleApp : Application() {
 
     private fun notified(session: HostSession, event: Event.Notify) {
         if (_session.value !== session) return
+        // It waits anew: what it asked before is no more.
+        if (event.kind == "waiting") asks.forget(session, event.thread)
         // A thread waiting for the user always says so; one whose turn ended only if asked to.
         if (event.kind != "waiting" && event.thread !in (_finishWatched.value[session.host.key] ?: emptySet())) return
         // The user is looking at that thread: nothing to say.
@@ -352,7 +356,7 @@ class KapelleApp : Application() {
         // What it waits on gives the notification its buttons (Allow, Deny, an answer), once known.
         if (event.kind == "waiting") {
             scope.launch {
-                val ask = session.peek(event.thread)?.let(::pendingAsk) ?: return@launch
+                val ask = asks.of(session, event.thread) ?: return@launch
                 if (_session.value === session && notifications.shown(event.thread)) notifications.thread(session.host, event, ask)
             }
         }
