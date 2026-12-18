@@ -607,6 +607,8 @@ impl Service {
     }
 
     pub(super) fn emit_machines(&self) {
+        // Looked for once, not once a machine.
+        let waypipe_here = self.waypipe_here();
         let machines = self
             .config
             .machines
@@ -627,7 +629,7 @@ impl Service {
                     lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
                     calls_running: self.calls_running_on(&machine.name),
                     other_id_answered: state.is_some_and(|state| state.refused && state.answered.is_some()),
-                    show_me: self.show_me_missing(&machine.name),
+                    show_me: self.show_me_missing(&machine.name, waypipe_here),
                 }
             })
             .collect();
