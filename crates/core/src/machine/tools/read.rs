@@ -107,13 +107,14 @@ fn read_text(path: &Path, offset: Option<u64>, limit: Option<u64>, allow_large: 
             }
         }
         if (start..end).contains(&lines) {
-            let mut line = format!("{}\t{}", lines + 1, String::from_utf8_lossy(&buf));
-            let estimate = (line.len() + 1).div_ceil(4);
+            // Lines after a cut only add to the total: their length is counted, the line isn't made.
+            let estimate = (numbered_len(lines + 1, &buf) + 1).div_ceil(4);
             tokens += estimate;
             if !cut && shown > 0 && kept + estimate > cap {
                 cut = true;
             }
             if !cut {
+                let mut line = format!("{}\t{}", lines + 1, String::from_utf8_lossy(&buf));
                 if shown > 0 {
                     text.push('\n');
                 } else if estimate > cap {
@@ -157,6 +158,13 @@ fn read_text(path: &Path, offset: Option<u64>, limit: Option<u64>, allow_large: 
         );
     }
     Ok(ToolOutput::text(text))
+}
+
+/// How long `{n}\t{line}` is, with `line` read as `String::from_utf8_lossy` reads it (each run of
+/// bytes that aren't UTF-8 becomes one U+FFFD, three bytes), without making it.
+fn numbered_len(n: u64, line: &[u8]) -> usize {
+    let text: usize = line.utf8_chunks().map(|chunk| chunk.valid().len() + if chunk.invalid().is_empty() { 0 } else { char::REPLACEMENT_CHARACTER.len_utf8() }).sum();
+    n.ilog10() as usize + 1 + 1 + text
 }
 
 /// An image block: the file's own bytes when the API takes them, else re-encoded smaller (as
@@ -283,6 +291,16 @@ mod tests {
         assert_eq!(body.len(), 99_998 + 2);
         assert!(body.starts_with("1\tżż") && !body.contains('\n'));
         assert!(note.contains(": showing lines 1-1 of 3 total (") && note.contains("offset=2 limit=1 "), "{note}");
+    }
+
+    #[test]
+    fn a_lines_length_is_that_of_its_numbered_text() {
+        let lines: [&[u8]; 8] = [b"", b"plain", "żółw".as_bytes(), b"\xff", b"a\xffb", b"\xf0\x9f\x98", b"x\xf0\x9fy\xc3", b"\xed\xa0\x80z"];
+        for n in [1, 9, 10, 99, 100, 123_456] {
+            for line in lines {
+                assert_eq!(numbered_len(n, line), format!("{n}\t{}", String::from_utf8_lossy(line)).len(), "{n} {line:?}");
+            }
+        }
     }
 
     #[test]
