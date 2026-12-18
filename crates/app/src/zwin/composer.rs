@@ -143,7 +143,7 @@ pub fn composer(win: Shared) -> impl View + use<> {
     let small = theme.type_scale.small.size;
     let said = when(move || !message.get().is_empty(), move || column((text(move || message.get()).color(negative).size(small),)).padding_xy(space::XS, space::XS));
     let shows_card = move || thread.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
-    column((background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
+    column((super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
         .padding_xy(space::XL, space::M)
         .max_width(1100.0 + 2.0 * space::XL)
 }

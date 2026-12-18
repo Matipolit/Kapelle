@@ -95,7 +95,7 @@ mod tests;
 pub use backend::Backend;
 // What the window drawn with zax (`crate::zwin`) shares with this one.
 pub(crate) use bridge::{UiEvent, opened};
-pub(crate) use state::{Local, NewThreads, asks, id, keep_tail, load_state, local_command, path_from_url};
+pub(crate) use state::{Local, NewThreads, asks, id, keep_tail, load_state, local_command, path_from_url, start_again};
 use bridge::*;
 use models::*;
 use session::*;
