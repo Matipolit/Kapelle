@@ -27,6 +27,8 @@ pub enum Block {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub block: Block,
+    /// The Markdown it was written as, without the blank lines after it.
+    pub source: String,
     pub first_line: u32,
     pub last_line: u32,
 }
@@ -46,6 +48,24 @@ pub const TEXT_EXTENSIONS: &[&str] = &[
 /// of its own, after the text it was in.
 pub fn blocks(source: &str) -> Vec<Block> {
     placed(source, true).into_iter().map(|placed| placed.block).collect()
+}
+
+/// A message's blocks, each with the Markdown it was written as (for a window that draws
+/// Markdown itself).
+pub fn source_blocks(source: &str) -> Vec<(Block, String)> {
+    placed(source, true).into_iter().map(|placed| (placed.block, placed.source)).collect()
+}
+
+/// Where a link in inline code goes: a file's path is opened in the reader (`FILE_SCHEME`);
+/// other code is no link.
+pub fn code_link(code: &str) -> Option<String> {
+    looks_like_a_file(code).then(|| format!("{FILE_SCHEME}{}", percent_encode(code)))
+}
+
+/// Where a link to `target`, as the Markdown wrote it, goes: the web and mail as they are, a
+/// path (or `file:`) to the reader (`FILE_SCHEME`), anything else nowhere.
+pub fn link_target(target: &str) -> Option<String> {
+    href_for(target)
 }
 
 /// A Markdown file's blocks, for the reader: images stay links.
@@ -197,6 +217,7 @@ impl<'a> Lines<'a> {
         let length = self.source.get(span.clone()).map_or(0, |text| text.trim_end().len());
         Placed {
             block,
+            source: self.source.get(span.start..span.start + length).unwrap_or_default().to_string(),
             first_line: self.line(span.start),
             last_line: self.line(span.start + length.saturating_sub(1)),
         }
@@ -459,6 +480,17 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn each_block_keeps_the_markdown_it_was_written_as() {
+        let source = "A **bold** start.\n\n- one\n- two\n\n\n```rs\nfn f() {}\n```\n";
+        let sources: Vec<String> = source_blocks(source).into_iter().map(|(_, source)| source).collect();
+        assert_eq!(sources, ["A **bold** start.", "- one\n- two", "```rs\nfn f() {}\n```"]);
+        assert_eq!(code_link("src/ui.rs:42").as_deref(), Some("kapelle-file:src%2Fui.rs%3A42"));
+        assert_eq!(code_link("let x = 1"), None);
+        assert_eq!(link_target("https://example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(link_target("javascript:alert(1)"), None);
     }
 
     #[test]

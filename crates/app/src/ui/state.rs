@@ -136,7 +136,7 @@ pub(super) const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
 pub(super) const SHOWN_OUTPUT: usize = 64 * 1024;
 
 /// Cuts `text` to its last `max` bytes or a few fewer, between characters.
-pub(super) fn keep_tail(text: &mut String, max: usize) {
+pub(crate) fn keep_tail(text: &mut String, max: usize) {
     if text.len() > max {
         let cut = text.ceil_char_boundary(text.len() - max);
         text.drain(..cut);
@@ -207,7 +207,7 @@ pub(super) fn held_files(files: &[AttachedFile]) -> Value {
 /// `{images, files, problem}`. Those `image` encodes are images, as if
 /// pasted; any other file is read whole, unless it is a folder, too large
 /// or can't be read, which `problem` says, a line each.
-pub(super) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::clipboard::Encoded>) -> Value {
+pub(crate) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::clipboard::Encoded>) -> Value {
     let (mut images, mut files, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -355,7 +355,7 @@ pub(super) fn parent_folder(path: &str) -> String {
 
 /// A command Kapelle carries out itself, so that what it shows stays true.
 #[derive(Debug, PartialEq)]
-pub(super) enum Local {
+pub(crate) enum Local {
     Model(String),
     Effort(String),
     Clear,
@@ -363,7 +363,7 @@ pub(super) enum Local {
 }
 
 /// `text` as one of the commands Kapelle carries out itself, if it is one.
-pub(super) fn local_command(text: &str) -> Option<Local> {
+pub(crate) fn local_command(text: &str) -> Option<Local> {
     let text = text.trim();
     let rest = text.strip_prefix('/')?;
     let (name, argument) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(name, argument)| (name, argument.trim()));
@@ -1267,21 +1267,21 @@ pub(super) fn start_again() {
     }
 }
 
-pub(super) fn load_state(path: &Path) -> UiState {
+pub(crate) fn load_state(path: &Path) -> UiState {
     std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
 }
 
 /// Whether an item asks the user something: a question or an approval.
-pub(super) fn asks(body: &ItemBody) -> bool {
+pub(crate) fn asks(body: &ItemBody) -> bool {
     matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. })
 }
 
-pub(super) fn id(text: &str) -> Option<Id> {
+pub(crate) fn id(text: &str) -> Option<Id> {
     text.parse().ok()
 }
 
 /// A folder as a dialog hands it over (`file:///a%20b`), as a path.
-pub(super) fn path_from_url(url: &str) -> PathBuf {
+pub(crate) fn path_from_url(url: &str) -> PathBuf {
     let Some(rest) = url.strip_prefix("file://") else { return url.into() };
     let mut bytes = Vec::with_capacity(rest.len());
     let mut rest = rest.as_bytes();
@@ -1305,14 +1305,14 @@ pub(super) fn path_from_url(url: &str) -> PathBuf {
 /// profile). "+" on the same project gives the same thread again, so that
 /// what was typed for it before looking elsewhere is still its draft.
 #[derive(Default)]
-pub(super) struct NewThreads {
-    pub(super) by_project: std::collections::HashMap<Id, Id>,
+pub(crate) struct NewThreads {
+    pub(crate) by_project: std::collections::HashMap<Id, Id>,
 }
 
 impl NewThreads {
     /// The thread "+" opens in `project`. `exists`: whether a thread has
     /// been sent to, and so is no longer new.
-    pub(super) fn for_project(&mut self, project: Id, exists: impl Fn(Id) -> bool) -> Id {
+    pub(crate) fn for_project(&mut self, project: Id, exists: impl Fn(Id) -> bool) -> Id {
         match self.by_project.get(&project) {
             Some(thread) if !exists(*thread) => *thread,
             _ => {
