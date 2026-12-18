@@ -817,6 +817,20 @@ fn work_with_no_service_to_reach_is_refused_with_why() {
     view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
 }
 
+#[test]
+fn a_stream_connection_is_refused_not_piped() {
+    use kapelle_core::access::{Purpose, STREAM_REFUSED};
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: false });
+    // A service there would echo what came: the stream's bytes aren't for it.
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    let refused = runtime().block_on(raw_hello(port, &me, Purpose::Stream)).err().expect("refused");
+    assert_eq!(refused, STREAM_REFUSED);
+    view(&h, |view| view.paired.iter().all(|p| p.connected == 0));
+}
+
 /// This computer's machine service for `h`'s data, as `id`, on a thread of its own until the
 /// sender is dropped.
 fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {

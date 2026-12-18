@@ -180,9 +180,13 @@ pub enum Purpose {
     /// The machine link's bytes, to the host's machine service: its files and commands.
     /// Needs "Use files and run commands".
     Work,
-    /// The bytes of one program's window (Show me).
+    /// The bytes of one program's window (Show me). Not carried yet: a host refuses it with
+    /// `STREAM_REFUSED`, and the variant stays so that such a hello still reads.
     Stream,
 }
+
+/// Why a host refuses a `stream` connection.
+pub const STREAM_REFUSED: &str = "This Kapelle can't show a program's window over a connection yet.";
 
 impl Purpose {
     fn is_steer(&self) -> bool {

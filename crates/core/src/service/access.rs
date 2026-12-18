@@ -412,8 +412,9 @@ impl Service {
                 self.sink.clients.insert(client, events);
                 None
             }
+            Purpose::Stream => return Err(crate::access::STREAM_REFUSED.into()),
             // Nothing is sent to it; dropping `events` ends it.
-            Purpose::Work | Purpose::Stream => {
+            Purpose::Work => {
                 self.access.work.insert(client, events);
                 Some(WorkPlace { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() })
             }
