@@ -36,6 +36,11 @@ headless_start "kapelle-zax-shot-$$" "${SHOT_SIZE:-1600x1000}" "${SHOT_SCALE:-1.
 socket="$XDG_RUNTIME_DIR/$HEADLESS_SOCKET"
 export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config"
 export FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json"
+# T3 Code's chats: made-up ones, never the real ones (`--seed-t3`), unless T3CODE_HOME says.
+if [ -z "$T3CODE_HOME" ]; then
+    export T3CODE_HOME="$tmp/t3"
+    "$tmp/kapelle" --seed-t3 "$T3CODE_HOME" > /dev/null
+fi
 case "$SHOT_PC" in
     "") XDG_RUNTIME_DIR="$tmp/run" "$tmp/kapelle" --seed-demo "$items" > /dev/null ;;
     # Never into the default data, even a throwaway one.
