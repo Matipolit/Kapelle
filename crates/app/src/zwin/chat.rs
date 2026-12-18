@@ -36,7 +36,36 @@ pub fn chat(win: Shared) -> impl View + use<> {
         .align_center()
         .padding(space::XXL)
     });
-    scroll(column((list, empty))).follow_end().selection_group().grow(1.0).min_width(0.0)
+    let control = zax::ScrollControl::new();
+    let near_end = control.near_end();
+    let area = scroll(column((list, empty))).follow_end().control(control.clone()).selection_group().grow(1.0).min_width(0.0);
+    // Back to the newest message, once the view is half a screen or more above it.
+    let (raised, accent) = (theme.raised, theme.text);
+    let newest = when(move || !near_end.get(), move || {
+        let control = control.clone();
+        let hovered = signal(false);
+        let border = super::theme_now().border;
+        column((icon(Icon::ChevronDown).size(18.0).color(accent),))
+            .size(36.0, 36.0)
+            .radius(zax::radius::FULL)
+            .align_center()
+            .justify_center()
+            .background(move || if hovered.get() { super::composer_hover(raised) } else { raised })
+            .border(1.0, border)
+            .shadow(super::theme_now().shadow_float)
+            .hovered(hovered)
+            .cursor(zax::CursorShape::Pointer)
+            .on_click(move || {
+                control.to_end();
+            })
+            .tooltip("Go to the newest message")
+    });
+    let newest = row((newest,)).justify_center().layout(|s| {
+        use zax::taffy::{LengthPercentageAuto as L, Position};
+        s.position = Position::Absolute;
+        s.inset = zax::taffy::Rect { left: L::length(0.0), right: L::length(0.0), top: L::auto(), bottom: L::length(space::L) };
+    });
+    column((area, newest)).grow(1.0).min_width(0.0).layout(|s| s.min_size.height = zax::taffy::LengthPercentageAuto::length(0.0))
 }
 
 /// The key a row's view is made again for: what changes its shape.

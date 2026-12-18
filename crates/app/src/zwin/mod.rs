@@ -37,6 +37,11 @@ thread_local! {
     static THEME: std::cell::RefCell<Option<Theme>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A colour a step lighter (darker in light mode), for something under the pointer.
+fn composer_hover(colour: zax::Color) -> zax::Color {
+    zax::theme::over(colour, theme_now().hover)
+}
+
 /// The theme the window is drawn with.
 fn theme_now() -> Theme {
     THEME.with(|theme| theme.borrow().clone().unwrap_or_else(Theme::plasma))
