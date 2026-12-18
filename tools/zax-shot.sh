@@ -5,6 +5,8 @@
 # ZAX=<zax checkout> (default: ../zax-kapelle beside this one, else ../zax); SHOT_SIZE (default
 # 1600x1000, physical) and SHOT_SCALE (1.25); SHOT_DELAY seconds before the picture (3);
 # SHOT_ARGS, more arguments for Kapelle; SHOT_CAPTURE=-f takes the whole screen (popups too).
+# SHOT_POKE="move X Y click type hello key 28 ...": input through zax's `poke` (KWin's fake
+# input) after the delay, then SHOT_AFTER seconds (2) before the picture.
 # The data is thrown away afterwards and the agent is the fake `claude`.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,5 +30,13 @@ XDG_RUNTIME_DIR="$tmp/run" target/debug/kapelle --seed-demo "$items" > /dev/null
 XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY="$socket" target/debug/kapelle --zax --claude "$root/crates/core/tests/fake_claude.py" --open-newest $SHOT_ARGS &
 app=$!
 sleep "${SHOT_DELAY:-3}"
+if [ -n "$SHOT_POKE" ]; then
+    (cd "$zax" && cargo build -q --release --example poke)
+    poke=$(realpath "$zax/target/release/examples/poke")
+    mkdir -p "$HEADLESS_DIR/data/applications"
+    printf '[Desktop Entry]\nType=Application\nName=zax poke\nExec=%s\nNoDisplay=true\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\n' "$poke" > "$HEADLESS_DIR/data/applications/zax-poke.desktop"
+    headless_env "$poke" $SHOT_POKE
+    sleep "${SHOT_AFTER:-2}"
+fi
 headless_env timeout 20 spectacle -b -n "${SHOT_CAPTURE:--a}" -o "$out" 2> /dev/null
 echo "$out"

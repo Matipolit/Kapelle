@@ -104,6 +104,18 @@ pub fn when<C: Fn() -> bool + 'static, V: View + 'static, B: Fn() -> V + 'static
     zax::switch(on, move |on| if on { AnyView::new(build()) } else { nothing() })
 }
 
+/// The head of a page shown in place of the chat: its title, and the way back to the chat.
+pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static) -> impl View {
+    let theme = super::theme_now();
+    row((
+        zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.show_page(super::state::Page::Chat)).tooltip("Back to the chat (Esc)"),
+        rich(move || vec![span(title()).weight(600)]).size(theme.type_scale.title).elide().grow(1.0).min_width(0.0),
+    ))
+    .gap(zax::space::S)
+    .align_center()
+    .padding_xy(zax::space::L, zax::space::S)
+}
+
 /// A view of nothing, taking no space.
 pub fn nothing() -> AnyView {
     AnyView::new(column(()))

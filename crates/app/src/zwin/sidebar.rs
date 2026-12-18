@@ -7,7 +7,7 @@ use zax::reactive::{signal, untrack};
 use zax::{AnyView, Icon, MenuItem, Signal, Status, Theme, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, select, space, span, state_mark, switch, text, text_input};
 
 use super::parts::{COLOUR_NAMES, MORE, confirm, letter_tile, nothing, rename_field, tinted};
-use super::state::Shared;
+use super::state::{Page, Shared};
 use crate::ui::id;
 
 /// The sidebar's width, logical pixels.
@@ -79,7 +79,35 @@ fn footer(win: Shared) -> impl View + use<> {
         (0, waiting) => format!("{waiting} waiting for you"),
         (working, waiting) => format!("{working} working · {waiting} waiting for you"),
     };
-    row((text(said).dim().size(12.0).grow(1.0), super::top::usage_meter(win.clone()))).gap(space::S).align_center().padding_xy(space::M, space::S)
+    let adding = signal(false);
+    let add = {
+        let win = win.clone();
+        let items = move || {
+            let mut items = Vec::new();
+            let here = win.clone();
+            items.push(item("On this computer…").on_select(move || here.pick_local_folder()));
+            for machine in win.shown.machines.get_untracked() {
+                let there = win.clone();
+                let name = machine.name.clone();
+                items.push(item(format!("On {}…", machine.name)).on_select(move || there.show_page(Page::RemoteFolder { machine: name.clone() })));
+            }
+            items.push(MenuItem::separator());
+            let import = win.clone();
+            items.push(item("Import from T3 Code…").on_select(move || import.show_page(Page::Import)));
+            items
+        };
+        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || adding.set(true)).menu(adding, items)
+    };
+    let settings = {
+        let win = win.clone();
+        icon_button(Icon::Settings).small().on_click(move || win.show_page(Page::Settings)).tooltip("Settings (Ctrl+,)")
+    };
+    column((
+        row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center(),
+        row((text(said).dim().size(12.0).grow(1.0).min_width(0.0), super::top::usage_meter(win.clone()))).gap(space::S).align_center(),
+    ))
+    .gap(space::XS)
+    .padding_xy(space::S, space::S)
 }
 
 /// One row of the sidebar: a header, a project, or a thread.

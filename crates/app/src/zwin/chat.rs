@@ -543,7 +543,7 @@ fn diff_spans(text: &str, positive: Color, negative: Color) -> Vec<zax::Span> {
 fn open_link(win: &Shared, target: &str) {
     let Some(target) = link_target(target).or_else(|| target.starts_with(FILE_SCHEME).then(|| target.to_string())) else { return };
     match target.strip_prefix(FILE_SCHEME) {
-        Some(path) => open_path(win, &percent_decode(path)),
+        Some(path) => win.read_file(percent_decode(path)),
         None => xdg_open(&target),
     }
 }

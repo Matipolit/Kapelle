@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::model::{BackgroundTask, Id, ItemBody, ModelChoice, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, MachineView, SecretAsk, SettingsView, ThreadView, UsageView};
+use kapelle_core::protocol::{Command, Event, FileBody, MachineCheck, MachineView, RemoteAccessView, SecretAsk, SettingsView, ThreadView, UsageView};
+use kapelle_core::t3::ChatInfo;
+use kapelle_core::window::reader::ReaderRow;
 use kapelle_core::protocol as places;
 use kapelle_core::service::Handle;
 use kapelle_core::window::UiState;
@@ -42,6 +44,73 @@ pub struct ThreadShown {
     /// The project's machine, when it is another computer: its name, and whether it is away.
     pub machine: String,
     pub machine_away: bool,
+}
+
+/// What the window shows in place of the chat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Page {
+    /// The open thread (or none).
+    #[default]
+    Chat,
+    /// Settings: general, the chat, profiles.
+    Settings,
+    /// Settings → Computers: this computer's service, other machines, remote access.
+    Computers,
+    /// A file the chat named (`Shown::reader`).
+    Reader,
+    /// Importing T3 Code's chats.
+    Import,
+    /// Adding a project on another machine: its folders, from `path` on.
+    RemoteFolder { machine: String },
+}
+
+/// A file read for the reader, as the service said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReaderShown {
+    /// The path as the chat wrote it, and as found.
+    pub display: String,
+    pub path: PathBuf,
+    /// The line it was asked at, if any.
+    pub line: Option<u32>,
+    pub markdown: bool,
+    pub body: FileBody,
+    /// A Markdown file's blocks.
+    pub rows: Vec<ReaderRow>,
+    /// The file is on another machine.
+    pub remote: bool,
+}
+
+/// The folders a `ListFolders` asked for, as the service said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FoldersShown {
+    pub request: Option<Id>,
+    pub machine: String,
+    pub path: String,
+    pub folders: Vec<String>,
+    /// Why they couldn't be listed; empty when they were.
+    pub problem: String,
+    /// Asked, not answered yet.
+    pub waiting: bool,
+}
+
+/// T3 Code's chats, for importing them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct T3Shown {
+    pub chats: Vec<ChatInfo>,
+    /// Why they can't be listed; empty when they can.
+    pub problem: String,
+    pub importing: bool,
+    /// `Importing 3 of 10…` while it runs.
+    pub progress: String,
+    /// How the last import went (`ui::state::import_done`'s words).
+    pub done: String,
+}
+
+/// What a machine's Test found: a line each, or why it couldn't be asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tested {
+    pub lines: Vec<String>,
+    pub problem: String,
 }
 
 /// A profile as the window lists it.
@@ -89,6 +158,25 @@ pub struct Shown {
     pub text_size: Signal<u32>,
     /// The model picker is asked to open (`/model` alone); the number tells one ask from the next.
     pub picker_asked: Signal<u64>,
+    /// What shows in place of the chat.
+    pub page: Signal<Page>,
+    /// The settings, as the service last said.
+    pub settings: Signal<Option<SettingsView>>,
+    /// The other machines, as the service last said.
+    pub machines: Signal<Vec<MachineView>>,
+    /// Each machine's last Test, by its name: `None` while it runs.
+    pub tests: Signal<HashMap<String, Option<Tested>>>,
+    /// The folders last asked for (`Win::list_folders`).
+    pub folders: Signal<FoldersShown>,
+    pub t3: Signal<T3Shown>,
+    /// Remote access and the paired devices and computers.
+    pub remote_access: Signal<Option<RemoteAccessView>>,
+    /// The file the reader shows.
+    pub reader: Signal<Option<ReaderShown>>,
+    /// The output shown of the open thread's jobs on another machine, by job (`Win::watch_job`).
+    pub job_outputs: Signal<HashMap<Id, String>>,
+    /// This window is onto this computer's service, running without a window.
+    pub onto_service: Signal<bool>,
 }
 
 /// A place in the window going back from a subagent's view returns to.
@@ -130,6 +218,13 @@ pub struct Win {
     task_tools: RefCell<HashMap<Id, String>>,
     machines: RefCell<Vec<MachineView>>,
     restarting: Cell<bool>,
+    /// The file the reader asked for last, and in which project: an answer to an earlier asking
+    /// is dropped.
+    reading: RefCell<Option<(Id, Id)>>,
+    /// Where a folder picked for a new project goes (`pick_local_folder`).
+    pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
+    /// Open this file in the reader once a thread is open (`--open-file`).
+    pub open_file: RefCell<Option<String>>,
     /// What was typed for each thread and not sent, kept while Kapelle runs.
     drafts: RefCell<HashMap<Id, String>>,
     refills: Cell<u64>,
@@ -167,6 +262,9 @@ impl Win {
             task_tools: RefCell::default(),
             machines: RefCell::default(),
             restarting: Cell::new(false),
+            reading: RefCell::default(),
+            folder_picked: RefCell::default(),
+            open_file: RefCell::default(),
             drafts: RefCell::default(),
             refills: Cell::new(0),
         }
@@ -205,8 +303,12 @@ impl Win {
                 }
                 self.refresh_background();
             }
-            // The reader comes later.
-            UiEvent::File { .. } => {}
+            UiEvent::File { request, path, display, line, markdown, body, rows } => {
+                let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _)| *asked == request).map(|(_, project)| *project) else { return };
+                let remote = self.on_another_machine(project);
+                self.shown.reader.set(Some(ReaderShown { display, path, line, markdown, body, rows, remote }));
+                self.shown.page.set(Page::Reader);
+            }
             UiEvent::Instance(request) => {
                 let token = match request {
                     crate::instance::Request::Show { activation_token } => activation_token,
@@ -252,6 +354,9 @@ impl Win {
                     let newest = self.threads.borrow().iter().filter(|view| !view.is_task()).max_by_key(|view| view.thread.last_activity_at).map(|view| view.thread.clone());
                     if let Some(newest) = newest {
                         self.open_thread(newest.id);
+                        if let Some(target) = self.open_file.take() {
+                            self.read_file(target);
+                        }
                         if let Some(text) = self.send_first.take() {
                             self.send(Command::Send {
                                 thread: newest.id,
@@ -309,6 +414,7 @@ impl Win {
             }
             Event::Settings { settings } => {
                 self.shown.text_size.set(settings.text_size.unwrap_or(0));
+                self.shown.settings.set(Some(settings.clone()));
                 *self.settings.borrow_mut() = Some(settings);
                 self.refresh_thread();
                 self.refresh_sidebar();
@@ -345,13 +451,66 @@ impl Win {
                     self.refresh_background();
                 }
             }
-            Event::T3Chats { .. } | Event::T3Unavailable { .. } | Event::T3ImportProgress { .. } | Event::T3ImportDone { .. } => {}
+            Event::T3Chats { chats } => self.shown.t3.update(|t3| {
+                t3.chats = chats;
+                t3.problem.clear();
+            }),
+            Event::T3Unavailable { message } => self.shown.t3.update(|t3| {
+                t3.chats.clear();
+                t3.problem = message;
+            }),
+            Event::T3ImportProgress { done, total } => self.shown.t3.update(|t3| {
+                t3.importing = true;
+                t3.progress = format!("Importing {done} of {total}…");
+            }),
+            Event::T3ImportDone { imported, failed } => {
+                self.shown.t3.update(|t3| {
+                    let mut said = format!("Imported {imported} {}", if imported == 1 { "chat" } else { "chats" });
+                    for failure in &failed {
+                        let title = t3.chats.iter().find(|chat| chat.id == failure.title).map_or(&failure.title, |chat| &chat.title);
+                        said.push_str(&format!("\n{title}: {}", failure.message));
+                    }
+                    t3.importing = false;
+                    t3.progress.clear();
+                    t3.done = said;
+                });
+                self.send(Command::ListT3Chats);
+            }
             Event::Machines { machines } => {
-                *self.machines.borrow_mut() = machines;
+                // A Test that was running and whose machine is gone is forgotten.
+                self.shown.tests.update(|tests| tests.retain(|name, _| machines.iter().any(|machine| machine.name == *name)));
+                *self.machines.borrow_mut() = machines.clone();
+                self.shown.machines.set(machines);
                 self.refresh_sidebar();
                 self.refresh_thread();
             }
-            Event::MachineTested { .. } | Event::Folders { .. } | Event::JobOutput { .. } | Event::RemoteAccess { .. } => {}
+            Event::MachineTested { name, check, problem } => {
+                let tested = match check {
+                    Some(check) => Tested { lines: test_lines(&name, &check), problem: String::new() },
+                    None => Tested { lines: Vec::new(), problem: problem.unwrap_or_default() },
+                };
+                self.shown.tests.update(|tests| {
+                    tests.insert(name, Some(tested));
+                });
+            }
+            Event::Folders { request, machine, path, folders, problem } => {
+                if self.shown.folders.with_untracked(|shown| shown.request == Some(request)) {
+                    self.shown.folders.set(FoldersShown { request: Some(request), machine, path, folders, problem: problem.unwrap_or_default(), waiting: false });
+                }
+            }
+            Event::JobOutput { thread, job, text } if Some(thread) == open => {
+                // Only while it is shown: what was sent before it was hidden may still come.
+                if self.shown.job_outputs.with_untracked(|shown| shown.contains_key(&job)) {
+                    self.shown.job_outputs.update(|shown| {
+                        if let Some(held) = shown.get_mut(&job) {
+                            held.push_str(&text);
+                            crate::ui::keep_tail(held, 64 * 1024);
+                        }
+                    });
+                }
+            }
+            Event::JobOutput { .. } => {}
+            Event::RemoteAccess { view } => self.shown.remote_access.set(Some(view)),
             Event::Notify { thread, kind, title, body } => crate::zwin::notify::notify(self, thread, kind, title, body),
             Event::Stopping { restart: true } => {
                 self.restarting.set(true);
@@ -433,6 +592,22 @@ impl Win {
         }
         let scratch = self.scratch.get()?;
         self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
+    }
+
+    /// Whether `project` is on another machine than this computer.
+    pub fn on_another_machine(&self, project: Id) -> bool {
+        let Some(machine) = self.project(project).map(|project| project.machine) else { return false };
+        places::place(machine, self.here(), &self.other_machines()) != places::Place::Here
+    }
+
+    /// The projects, as the service last said.
+    pub fn projects(&self) -> Vec<Project> {
+        self.projects.borrow().clone()
+    }
+
+    /// The threads, as the service last said.
+    pub fn threads(&self) -> Vec<ThreadView> {
+        self.threads.borrow().clone()
     }
 
     fn other_machines(&self) -> Vec<MachineView> {
@@ -979,6 +1154,86 @@ impl Win {
         }
     }
 
+    // ---- Files, machines, jobs
+
+    /// Asks for a file for the reader: the one `target` means in the open thread's project. The
+    /// reader shows once it is read.
+    pub fn read_file(&self, target: String) {
+        let Some(project) = self.open_project() else { return };
+        let open = self.open.get();
+        let own = open.is_some_and(|open| self.thread(open).is_some_and(|view| view.thread.folder.is_some()));
+        let request = Id::new();
+        *self.reading.borrow_mut() = Some((request, project));
+        self.send(Command::ReadFile { request, project, thread: open.filter(|_| own), target });
+    }
+
+    /// Asks for the folders in `path` on `machine` (`Shown::folders` has them once they come).
+    pub fn list_folders(&self, machine: String, path: String) {
+        let request = Id::new();
+        self.shown.folders.set(FoldersShown { request: Some(request), machine: machine.clone(), path: path.clone(), folders: Vec::new(), problem: String::new(), waiting: true });
+        self.send(Command::ListFolders { request, machine, path });
+    }
+
+    /// Runs a machine's Test (`Shown::tests` has what it found).
+    pub fn test_machine(&self, name: String) {
+        self.shown.tests.update(|tests| {
+            tests.insert(name.clone(), None);
+        });
+        self.send(Command::TestMachine { name });
+    }
+
+    /// Shows the output of the open thread's job `job` (`Shown::job_outputs`), or stops showing it.
+    pub fn watch_job(&self, job: Id, watch: bool) {
+        let Some(thread) = self.open.get() else { return };
+        self.shown.job_outputs.update(|shown| {
+            if watch {
+                shown.insert(job, String::new());
+            } else {
+                shown.remove(&job);
+            }
+        });
+        self.send(Command::WatchJob { thread, job, watch });
+    }
+
+    /// Asks for a folder on this computer (Plasma's dialog, else GTK's) and adds it as a project
+    /// to the profile shown.
+    pub fn pick_local_folder(&self) {
+        let Some(sender) = self.folder_picked.borrow().clone() else { return };
+        std::thread::spawn(move || {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+            let asked = std::process::Command::new("kdialog")
+                .args(["--title", "Add a project", "--getexistingdirectory", &home])
+                .output()
+                .or_else(|_| std::process::Command::new("zenity").args(["--file-selection", "--directory", "--title=Add a project"]).output());
+            match asked {
+                Ok(out) if out.status.success() => {
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !path.is_empty() {
+                        sender.send(PathBuf::from(path));
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => log::warn!("couldn't ask for a folder (neither kdialog nor zenity ran): {err}"),
+            }
+        });
+    }
+
+    /// A folder picked on this computer: it becomes a project of the profile shown.
+    pub fn add_local_project(&self, path: PathBuf) {
+        self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None });
+    }
+
+    /// The window shows `page` in place of the chat.
+    pub fn show_page(&self, page: Page) {
+        if page == Page::Import && self.shown.t3.with_untracked(|t3| t3.chats.is_empty()) {
+            self.send(Command::ListT3Chats);
+        }
+        if page == Page::Computers {
+            self.send(Command::CheckComputers);
+        }
+        self.shown.page.set(page);
+    }
+
     // ---- The sidebar
 
     /// Folds or unfolds a project (`project:<id>`) or a project's "Settled" group
@@ -1041,6 +1296,27 @@ impl Win {
             log::warn!("couldn't save {}: {err}", self.ui_file.display());
         }
     }
+}
+
+/// What a Test of the machine named `name` found, a line each (as the Qt window says it).
+fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
+    let gpus = if check.gpus.is_empty() { "no GPU found".to_owned() } else { check.gpus.join(", ") };
+    let lingering = if check.lingering { "Lingering: on" } else { "Lingering: off — work there stops when you log out of it" };
+    let waypipe = match (check.waypipe_here, check.waypipe_there) {
+        (_, None) => format!("waypipe on {name}: unknown (its Kapelle is older)"),
+        (true, Some(true)) => "waypipe: on both".to_owned(),
+        (true, Some(false)) => "waypipe: only on this computer".to_owned(),
+        (false, Some(true)) => format!("waypipe: only on {name}"),
+        (false, Some(false)) => "waypipe: on neither".to_owned(),
+    };
+    vec![
+        format!("Kapelle {}", check.kapelle),
+        format!("{}, {} CPUs, {gpus}", check.os, check.cpus),
+        format!("Machine id {}", check.id),
+        lingering.to_owned(),
+        waypipe,
+        kapelle_core::machine::screen_report(name, check.screen_there, &check.screen_missing),
+    ]
 }
 
 /// Makes `rows` hold `new` with the fewest changes: what is the same at both ends stays.

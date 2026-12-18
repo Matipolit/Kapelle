@@ -10,20 +10,24 @@ use std::sync::Arc;
 
 use kapelle_core::protocol::{Event, FileBody};
 use kapelle_core::service::{self, EventSink};
-use kapelle_core::window::reader;
+use kapelle_core::window::reader::reader_rows;
 use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, row, switch};
 
 use crate::ui::{self, Backing, UiEvent, opened};
 
 mod chat;
 mod composer;
+mod import;
+mod machines;
 pub(crate) mod notify;
 mod parts;
+mod reader;
+mod settings;
 mod sidebar;
 mod state;
 mod top;
 
-use state::{Shared, Shown, ThreadShown, Win};
+use state::{Page, Shared, Shown, ThreadShown, Win};
 
 thread_local! {
     /// The window's state, for taking down the service once the loop ends.
@@ -79,8 +83,27 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         usage: cx.signal(None),
         text_size: cx.signal(0),
         picker_asked: cx.signal(0),
+        page: cx.signal(Page::Chat),
+        settings: cx.signal(None),
+        machines: cx.signal(Vec::new()),
+        tests: cx.signal(Default::default()),
+        folders: cx.signal(Default::default()),
+        t3: cx.signal(Default::default()),
+        remote_access: cx.signal(None),
+        reader: cx.signal(None),
+        job_outputs: cx.signal(Default::default()),
+        onto_service: cx.signal(false),
     };
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
+    *win.open_file.borrow_mut() = start.open_file.clone();
+    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>.
+    match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
+        "settings" => win.show_page(Page::Settings),
+        "computers" => win.show_page(Page::Computers),
+        "import" => win.show_page(Page::Import),
+        other if other.starts_with("remote:") => win.show_page(Page::RemoteFolder { machine: other["remote:".len()..].to_string() }),
+        _ => {}
+    }
     WIN.with(|kept| *kept.borrow_mut() = Some(win.clone()));
     notify::start(cx, &win);
 
@@ -95,7 +118,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
                 Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
                 Event::FileOpened { request, path, display, line, markdown, body } => {
                     let rows = match &body {
-                        FileBody::Text { text } if markdown => reader::reader_rows(text),
+                        FileBody::Text { text } if markdown => reader_rows(text),
                         _ => Vec::new(),
                     };
                     UiEvent::File { request, path, display, line, markdown, body, rows }
@@ -111,7 +134,10 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             win.shown.service.set(format!("Connecting to {}…", host.name));
             kapelle_core::access::client::spawn(host, identity, name, sink)
         }
-        Backing::Service { socket } => kapelle_core::local::client::spawn(socket, sink),
+        Backing::Service { socket } => {
+            win.shown.onto_service.set(true);
+            kapelle_core::local::client::spawn(socket, sink)
+        }
     };
     if let Some(problem) = start.problem {
         win.set_problem(problem);
@@ -126,6 +152,10 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             sender.send(UiEvent::Instance(request));
         });
     }
+    {
+        let adder = win.clone();
+        *win.folder_picked.borrow_mut() = Some(cx.channel(move |path: std::path::PathBuf| adder.add_local_project(path)));
+    }
     keys(cx, &win);
 
     let theme = cx.theme().clone();
@@ -137,7 +167,28 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             view
         })
     };
-    let main = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone()))).grow(1.0).background(theme.canvas);
+    let main = {
+        let win = win.clone();
+        let page = win.shown.page;
+        // The chat stays built while a page shows over it: its rows and scroll are kept.
+        let chat = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone())))
+            .grow(1.0)
+            .min_width(0.0)
+            .visible(move || page.with(|page| *page == Page::Chat));
+        let pages = switch(move || page.get(), move |shown| match shown {
+            Page::Chat => zax::AnyView::new(column(())),
+            Page::Settings => zax::AnyView::new(settings::page(win.clone())),
+            Page::Computers => zax::AnyView::new(machines::page(win.clone())),
+            Page::Reader => zax::AnyView::new(reader::page(win.clone())),
+            Page::Import => zax::AnyView::new(import::page(win.clone())),
+            Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine)),
+        });
+        let pages = pages.layout(|s| {
+            s.position = zax::taffy::Position::Absolute;
+            s.inset = zax::taffy::Rect { left: zax::taffy::LengthPercentageAuto::length(0.0), right: zax::taffy::LengthPercentageAuto::length(0.0), top: zax::taffy::LengthPercentageAuto::length(0.0), bottom: zax::taffy::LengthPercentageAuto::length(0.0) };
+        });
+        column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas)
+    };
     row((side, main)).grow(1.0).background(theme.canvas)
 }
 
@@ -170,8 +221,16 @@ fn keys(cx: &mut Cx, win: &Shared) {
                 window.quit();
                 true
             }
+            (Key::Escape, m) if m == Mods::NONE && win.shown.page.with_untracked(|page| *page != Page::Chat) => {
+                win.show_page(Page::Chat);
+                true
+            }
             (Key::Escape, m) if m == Mods::NONE && win.can_go_back() => {
                 win.go_back();
+                true
+            }
+            (Key::Char(','), m) if m == ctrl => {
+                win.show_page(Page::Settings);
                 true
             }
             _ => false,
