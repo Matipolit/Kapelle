@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, PastedImage, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
+use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, PastedImage, PcJob, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
 use kapelle_core::profiles::{self, Profile};
 use kapelle_core::protocol::{Command, Event, FileBody, MachineCheck, MachineView, RemoteAccessView, SecretAsk, SettingsView, ThreadView, UsageView};
 use kapelle_core::t3::ChatInfo;
@@ -46,6 +46,9 @@ pub struct ThreadShown {
     /// The project's machine, when it is another computer: its name, and whether it is away.
     pub machine: String,
     pub machine_away: bool,
+    /// Its jobs on that machine that haven't ended, and how many of its jobs run there.
+    pub jobs: Vec<PcJob>,
+    pub jobs_running: u32,
 }
 
 /// What the window shows in place of the chat.
@@ -789,6 +792,8 @@ impl Win {
                 };
                 shown.project = Some(view.thread.project);
                 shown.needs_user = view.needs_user;
+                shown.jobs = view.thread.pc_jobs.iter().filter(|job| !job.ended).cloned().collect();
+                shown.jobs_running = view.jobs_running;
                 Some((view.thread.model.clone(), view.thread.permission_mode))
             }
             (None, Some(id)) => {
