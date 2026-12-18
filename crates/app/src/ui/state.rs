@@ -648,6 +648,8 @@ impl Ui {
                 self.apply(ops);
             }
             Event::ItemAdded { .. } | Event::ItemChanged { .. } | Event::TextAppended { .. } | Event::QueueChanged { .. } => {}
+            // The same again: nothing to show anew.
+            Event::Providers { providers } if *self.providers.borrow() == providers => {}
             Event::Providers { providers } => {
                 {
                     let mut session = self.session.borrow_mut();
@@ -663,12 +665,25 @@ impl Ui {
             Event::Settings { settings } => {
                 {
                     let mut session = self.session.borrow_mut();
-                    session.title_model = serde_json::to_value(&settings.title_model).unwrap_or_default();
-                    session.text_size = settings.text_size.map_or(0, |size| size as i32);
-                    session.show_claude_usage = settings.show_claude_usage;
-                    session.show_codex_usage = settings.show_codex_usage;
-                    session.show_antigravity_usage = settings.show_antigravity_usage;
-                    session.settings_changed();
+                    // Each chat row binds the text size: said only when something changed.
+                    let shown = (
+                        serde_json::to_value(&settings.title_model).unwrap_or_default(),
+                        settings.text_size.map_or(0, |size| size as i32),
+                        settings.show_claude_usage,
+                        settings.show_codex_usage,
+                        settings.show_antigravity_usage,
+                    );
+                    let held = (
+                        session.title_model.clone(),
+                        session.text_size,
+                        session.show_claude_usage,
+                        session.show_codex_usage,
+                        session.show_antigravity_usage,
+                    );
+                    if held != shown {
+                        (session.title_model, session.text_size, session.show_claude_usage, session.show_codex_usage, session.show_antigravity_usage) = shown;
+                        session.settings_changed();
+                    }
                     let listed = serde_json::to_value(&settings.profiles).unwrap_or_default();
                     if session.profile_settings != listed {
                         session.profile_settings = listed;
