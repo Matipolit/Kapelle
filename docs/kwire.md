@@ -11,8 +11,8 @@ after the welcome, when both speak it. The messages are the same JSON values as 
    by their number after; numbers are varints; times are the change since the last time.
 3. **One deflate stream** for the connection, flushed after each message.
 
-On a turn replayed from a real thread (`tools/kwire-corpus.py`), 37.8 MB of JSON became 188 KB:
-0.5%.
+On a turn replayed from a real thread (`tools/kwire-corpus.py`), 39.4 MB of JSON became 246 KB:
+0.6%.
 
 Both sides keep the same tables and states, changed the same way by each message, in order. A
 frame can only be read after every frame before it, and one that can't be read ends the
