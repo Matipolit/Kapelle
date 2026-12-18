@@ -39,7 +39,7 @@ ColumnLayout {
             addMenu.open()
     }
 
-    function rename(rowId, kind, target, title) {
+    function rename(kind, target, title) {
         root.renaming = ""
         if (kind === "project")
             Backend.renameProject(target, title)
@@ -300,7 +300,7 @@ ColumnLayout {
                                 Layout.fillWidth: true
                                 visible: root.renaming === projectRow.row_id
                                 was: projectRow.title
-                                onDone: title => root.rename(projectRow.row_id, "project", projectRow.project, title)
+                                onDone: title => root.rename("project", projectRow.project, title)
                                 onCancelled: root.renaming = ""
                             }
 
@@ -474,7 +474,7 @@ ColumnLayout {
                                 Layout.fillWidth: true
                                 visible: root.renaming === threadRow.row_id
                                 was: threadRow.title
-                                onDone: title => root.rename(threadRow.row_id, "thread", threadRow.thread, title)
+                                onDone: title => root.rename("thread", threadRow.thread, title)
                                 onCancelled: root.renaming = ""
                             }
 

@@ -13,7 +13,6 @@ Item {
 
         width: 600
         index: 0
-        row_id: "i:f"
         item: "i"
         kind: "attached"
         text: ""

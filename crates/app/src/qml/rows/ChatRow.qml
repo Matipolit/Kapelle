@@ -11,7 +11,6 @@ Item {
     id: row
 
     required property int index
-    required property string row_id
     required property string item
     required property string kind
     required property string text

@@ -246,8 +246,9 @@ ColumnLayout {
     Connections {
         target: root.session
 
-        // `/model` or `/effort` with nothing after them: the picker opens.
-        function onPickerRequested(which) {
+        // `/model` or `/effort` with nothing after them: the picker opens
+        // (the models', the one there is).
+        function onPickerRequested() {
             Qt.callLater(picker.openModels)
         }
 
