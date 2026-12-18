@@ -203,13 +203,8 @@ impl Jobs {
     /// end (`u64::MAX` asks for the size alone), no bytes.
     pub fn read(&self, job: JobId, from: u64, max: u32) -> io::Result<(Vec<u8>, bool, u64)> {
         let ended = !self.live.get(&job).is_some_and(|live| !*live.done.borrow());
-        let file = File::open(log_path(&self.logs, job))?;
-        let left = file.metadata()?.len().saturating_sub(from);
-        let mut bytes = vec![0; (max as usize).min(MAX_READ).min(usize::try_from(left).unwrap_or(usize::MAX))];
-        let n = read_at(&file, &mut bytes, from)?;
-        bytes.truncate(n);
-        let size = file.metadata()?.len();
-        let at_end = ended && from.saturating_add(n as u64) >= size;
+        let (bytes, size) = read_log(&log_path(&self.logs, job), from, max)?;
+        let at_end = ended && from.saturating_add(bytes.len() as u64) >= size;
         Ok((bytes, at_end, size))
     }
 
@@ -478,6 +473,17 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// At most `min(max, MAX_READ)` bytes of the log at `path` from `from`, and how long the log is.
+/// Touches nothing but the file, so it can run on any thread.
+pub(super) fn read_log(path: &Path, from: u64, max: u32) -> io::Result<(Vec<u8>, u64)> {
+    let file = File::open(path)?;
+    let left = file.metadata()?.len().saturating_sub(from);
+    let mut bytes = vec![0; (max as usize).min(MAX_READ).min(usize::try_from(left).unwrap_or(usize::MAX))];
+    let n = read_at(&file, &mut bytes, from)?;
+    bytes.truncate(n);
+    Ok((bytes, file.metadata()?.len()))
 }
 
 /// Fills `buffer` from `offset` as far as the file goes.

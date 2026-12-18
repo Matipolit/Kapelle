@@ -150,10 +150,7 @@ impl Server {
             CallRecord { job: Some(job), result: None, .. } => match self.store.job(job) {
                 Some(info) if !matches!(info.status, JobStatus::Running | JobStatus::Lost { .. }) => match bash {
                     Some((session, _)) => self.answer_bash(call, session, info),
-                    None => {
-                        let outcome = self.finished(info);
-                        self.deliver(call, outcome);
-                    }
+                    None => self.answer_finished(call, info),
                 },
                 _ => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
             },
@@ -227,11 +224,10 @@ impl Server {
             let _ = client.out.send(Out::Ended(info.clone()));
         }
         if let Some(call) = self.foreground.remove(&info.id) {
-            let outcome = match info.status {
-                JobStatus::Lost { .. } => Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() },
-                _ => self.finished(info),
-            };
-            self.deliver(call, outcome);
+            match info.status {
+                JobStatus::Lost { .. } => self.deliver(call, Outcome::Failed { message: STOPPED_WHILE_RUNNING.into() }),
+                _ => self.answer_finished(call, info),
+            }
         }
         // Jobs end often, one per command; sweeping after each would read every log's size each time.
         if self.sweep_at.is_none() {
@@ -240,15 +236,19 @@ impl Server {
         }
     }
 
-    /// A foreground call's result: how its job ended, and the end of its output.
-    pub(super) fn finished(&self, job: JobInfo) -> Outcome {
-        let tail = match self.jobs.read(job.id, job.output_bytes.saturating_sub(TAIL), TAIL as u32) {
-            Ok((bytes, ..)) => bytes,
-            Err(err) => {
-                log::warn!("remote: no output of job {} to send with its end: {err}", job.id);
-                Vec::new()
-            }
-        };
-        Outcome::Done(Reply::JobFinished { job, tail: tail.into() })
+    /// Answers a foreground call with how its job ended and the end of its output, read off the
+    /// service's task.
+    pub(super) fn answer_finished(&mut self, call: CallId, job: JobInfo) {
+        let log = self.log_of(job.id);
+        self.off_task(call, move || {
+            let tail = match jobs::read_log(&log, job.output_bytes.saturating_sub(TAIL), TAIL as u32) {
+                Ok((bytes, _)) => bytes,
+                Err(err) => {
+                    log::warn!("remote: no output of job {} to send with its end: {err}", job.id);
+                    Vec::new()
+                }
+            };
+            (Outcome::Done(Reply::JobFinished { job, tail: tail.into() }), None)
+        });
     }
 }
