@@ -11,9 +11,6 @@ impl Service {
         self.sink.view(client, Some(thread));
         self.thread_shown();
         let mut items = self.items_now(thread);
-        if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
-            session.pending.clear();
-        }
         // What looks unfinished and has no process behind it was left that
         // way by a Kapelle that ended without the chance to tidy up (a
         // crash, a logout): nothing more will come for it.

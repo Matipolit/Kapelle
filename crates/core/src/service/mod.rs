@@ -306,7 +306,7 @@ pub(crate) struct Service {
     projects: Vec<Project>,
     threads: HashMap<Id, Thread>,
     providers: Vec<ProviderInfo>,
-    /// What each thread with something going on is doing.
+    /// What each thread that had something going on is doing (`Live`).
     live: HashMap<Id, Live>,
     /// The commands the agent takes in each project, once asked for.
     commands: HashMap<Id, Vec<SlashCommand>>,

@@ -25,7 +25,9 @@ mod answers;
 mod send;
 mod viewers;
 
-/// What a thread is doing right now. Threads with nothing going on have none.
+/// What a thread is doing right now, and what outlives its agent's process: how its last turn
+/// ended, its task's last tool and since when it runs. A thread has one from the first time
+/// anything goes on in it until it is deleted.
 #[derive(Default)]
 pub(super) struct Live {
     pub session: Option<Session>,
