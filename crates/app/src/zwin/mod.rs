@@ -26,6 +26,7 @@ mod settings;
 mod sidebar;
 mod state;
 mod top;
+mod usage;
 
 use state::{Page, Shared, Shown, ThreadShown, Win};
 
@@ -93,6 +94,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         reader: cx.signal(None),
         job_outputs: cx.signal(Default::default()),
         onto_service: cx.signal(false),
+        folded_usage: cx.signal(Default::default()),
     };
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
     *win.open_file.borrow_mut() = start.open_file.clone();
@@ -174,6 +176,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         let chat = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone())))
             .grow(1.0)
             .min_width(0.0)
+            .layout(|s| s.min_size.height = zax::taffy::LengthPercentageAuto::length(0.0))
             .visible(move || page.with(|page| *page == Page::Chat));
         let pages = switch(move || page.get(), move |shown| match shown {
             Page::Chat => zax::AnyView::new(column(())),

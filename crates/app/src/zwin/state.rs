@@ -177,6 +177,8 @@ pub struct Shown {
     pub job_outputs: Signal<HashMap<Id, String>>,
     /// This window is onto this computer's service, running without a window.
     pub onto_service: Signal<bool>,
+    /// The agents whose limits are folded to one line in the usage meter.
+    pub folded_usage: Signal<std::collections::BTreeSet<String>>,
 }
 
 /// A place in the window going back from a subagent's view returns to.
@@ -234,6 +236,7 @@ impl Win {
     pub fn new(shown: Shown, window: WindowControl, ui_file: PathBuf, open_newest: bool, send_first: Option<String>) -> Win {
         let state = load_state(&ui_file);
         shown.sidebar_hidden.set(state.sidebar_hidden);
+        shown.folded_usage.set(state.folded_usage.clone());
         Win {
             shown,
             window,
@@ -1261,6 +1264,20 @@ impl Win {
     pub fn set_filter(&self, text: String) {
         self.shown.filter.set(text);
         self.refresh_sidebar();
+    }
+
+    /// Folds an agent's limits in the usage meter to one line, or opens them.
+    pub fn fold_usage(&self, provider: &str, folded: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            if folded {
+                state.folded_usage.insert(provider.to_string());
+            } else {
+                state.folded_usage.remove(provider);
+            }
+            self.shown.folded_usage.set(state.folded_usage.clone());
+        }
+        self.save_state();
     }
 
     pub fn set_sidebar_hidden(&self, hidden: bool) {

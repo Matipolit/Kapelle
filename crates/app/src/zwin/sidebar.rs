@@ -104,7 +104,8 @@ fn footer(win: Shared) -> impl View + use<> {
     };
     column((
         row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center(),
-        row((text(said).dim().size(12.0).grow(1.0).min_width(0.0), super::top::usage_meter(win.clone()))).gap(space::S).align_center(),
+        super::usage::meter(win.clone()),
+        text(said).dim().size(12.0),
     ))
     .gap(space::XS)
     .padding_xy(space::S, space::S)
