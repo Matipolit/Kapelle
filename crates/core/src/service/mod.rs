@@ -488,7 +488,6 @@ impl Service {
         self.watch_usage();
         loop {
             // After each thing handled, as before the first.
-            self.follow_links();
             self.want_limits();
             let deadline = self.next_deadline();
             tokio::select! {
@@ -557,7 +556,7 @@ impl Service {
         self.give_up_asks(now);
         self.withdraw_late_secrets(now);
         self.close_idle(now);
-        self.close_unused_links(now);
+        self.follow_links(now);
         // Waits that time out, and what a wait dropped unanswered leaves untold.
         self.settle_tasks();
         self.show_newly_settled();

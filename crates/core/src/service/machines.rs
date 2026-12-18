@@ -9,7 +9,8 @@
 //!
 //! A link is closed `Timings::link_grace` after nothing of its machine is left: no session or
 //! session starting, job, note, question, tool call or output watched. Whether anything is left is
-//! worked out after each thing the service's loop handles; the close is a deadline.
+//! looked at `LINK_LOOKS` times a grace, on a deadline, rather than after everything the service's
+//! loop handles: a link closes up to a look later than a grace after the last of it went.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +30,10 @@ use crate::machine::status::MachineStatus;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 use super::{Internal, Service, secrets};
+
+/// How many times within `Timings::link_grace` the links are looked at for what is left of their
+/// machines.
+const LINK_LOOKS: u32 = 4;
 
 /// How a machine is reached, given it and the program that runs ssh.
 pub type Dialer = Arc<dyn Fn(&MachineConfig, &str) -> Result<Arc<dyn Dial>, String> + Send + Sync>;
@@ -122,11 +127,13 @@ pub(crate) struct Machines {
     asked: Vec<Waiting>,
     /// When the service started: machines not heard from are disconnected since then.
     started_at: Ts,
+    /// When the links are next looked at (`follow_links`); `None` while there are none.
+    look_at: Option<Instant>,
 }
 
 impl Machines {
     pub fn new(started_at: Ts) -> Machines {
-        Machines { links: Vec::new(), next_key: 0, states: Vec::new(), asked: Vec::new(), started_at }
+        Machines { links: Vec::new(), next_key: 0, states: Vec::new(), asked: Vec::new(), started_at, look_at: None }
     }
 
     fn link(&self, name: &str) -> Option<&LinkHandle> {
@@ -197,8 +204,10 @@ impl Service {
     /// The link to the machine named `name`, started the first time. It dials at once, and its
     /// events come to the service's loop as `Internal::Link`.
     pub(super) fn link_named(&mut self, name: &str) -> Result<LinkHandle, String> {
-        if let Some(link) = self.machines.link(name) {
-            return Ok(link.clone());
+        if let Some(linked) = self.machines.links.iter_mut().find(|known| known.name == name) {
+            // Used now: its grace starts again from the next look that finds nothing left.
+            linked.unused_since = None;
+            return Ok(linked.handle.clone());
         }
         let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?.clone();
         let dial = self.dial_for(&machine)?;
@@ -218,6 +227,7 @@ impl Service {
         });
         let link = spawn_link(config, dial, events);
         self.machines.links.push(Linked { key, name: name.to_owned(), handle: link.clone(), unused_since: None });
+        self.machines.look_at.get_or_insert_with(|| Instant::now() + self.timings.link_grace / LINK_LOOKS);
         // Not connected since the link opened, until it is; on its first try, with no reason yet
         // why not (a refusal stays: nothing is sent to it until it is reached again).
         let now = self.clock.now();
@@ -232,13 +242,14 @@ impl Service {
         Ok(link)
     }
 
-    /// Notes, for each link, whether anything of its machine is left, and since when nothing is.
-    pub(super) fn follow_links(&mut self) {
-        if self.machines.links.is_empty() {
+    /// When it is time to (`link_deadline`): notes, for each link, whether anything of its
+    /// machine is left, and since when nothing is; and closes those nothing has been left of for
+    /// `link_grace`.
+    pub(super) fn follow_links(&mut self, now: Instant) {
+        if self.machines.look_at.is_none_or(|at| at > now) {
             return;
         }
         let used: Vec<bool> = self.machines.links.iter().map(|linked| self.machine_in_use(&linked.name)).collect();
-        let now = Instant::now();
         for (linked, used) in self.machines.links.iter_mut().zip(used) {
             if used {
                 linked.unused_since = None;
@@ -246,6 +257,8 @@ impl Service {
                 linked.unused_since.get_or_insert(now);
             }
         }
+        self.close_unused_links(now);
+        self.machines.look_at = (!self.machines.links.is_empty()).then(|| now + self.timings.link_grace / LINK_LOOKS);
     }
 
     /// Whether anything of the machine named `machine` is left: a session of a thread there, or
@@ -262,15 +275,15 @@ impl Service {
         session || asked || self.jobs_use(machine)
     }
 
-    /// When the first link nothing is left of is closed.
+    /// When the links are next looked at, which is when one is closed.
     pub(super) fn link_deadline(&self) -> Option<Instant> {
-        self.machines.links.iter().filter_map(|linked| linked.unused_since).min().map(|since| since + self.timings.link_grace)
+        self.machines.look_at
     }
 
     /// Closes the links nothing has been left of for `link_grace` until `now`: not connected from
     /// then on, and not tried again until something of their machine is wanted. Why a try failed
     /// is forgotten with the link; a refusal is kept.
-    pub(super) fn close_unused_links(&mut self, now: Instant) {
+    fn close_unused_links(&mut self, now: Instant) {
         let grace = self.timings.link_grace;
         let (closed, kept): (Vec<Linked>, Vec<Linked>) =
             std::mem::take(&mut self.machines.links).into_iter().partition(|linked| linked.unused_since.is_some_and(|since| since + grace <= now));
