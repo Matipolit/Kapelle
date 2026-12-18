@@ -29,6 +29,8 @@ Kirigami.Page {
     readonly property bool asking: pane.item?.asking ?? false
     // The window's width, not the page's: that is 0 while the page is made.
     readonly property bool narrow: (applicationWindow()?.width ?? 0) < Kirigami.Units.gridUnit * 34
+    // The category opened over the list in a narrow window, while it is.
+    property Item categoryLayer: null
 
     // Shows the category `id`: beside the list, or over it in a narrow window.
     function show(id) {
@@ -37,14 +39,24 @@ Kirigami.Page {
             return
         category = id
         if (narrow)
-            applicationWindow().pageStack.layers.push(Qt.resolvedUrl(categories[at].page), { session: page.session })
+            categoryLayer = applicationWindow().pageStack.layers.push(Qt.resolvedUrl(categories[at].page), { session: page.session })
     }
+    // The pane's category, made only while the pane shows: in a narrow
+    // window it is the layer's alone.
     function load() {
         const at = Math.max(0, categories.findIndex(category => category.id === page.category))
         pane.setSource(Qt.resolvedUrl(categories[at].page), { session: page.session })
     }
     onCategoryChanged: load()
     Component.onCompleted: load()
+    // Wide enough again: the category opened as a layer goes back into the
+    // pane, if it is in front and asks nothing. (Narrow again, the list
+    // shows alone, as it opens in a narrow window.)
+    onNarrowChanged: {
+        const layers = applicationWindow().pageStack.layers
+        if (!narrow && categoryLayer !== null && layers.currentItem === categoryLayer && !(categoryLayer.asking ?? false))
+            layers.pop()
+    }
 
     title: "Settings"
     padding: 0
@@ -91,7 +103,8 @@ Kirigami.Page {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !page.narrow
+            active: !page.narrow
+            visible: active
         }
     }
 }
