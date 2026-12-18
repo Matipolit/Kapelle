@@ -8,7 +8,7 @@ use std::time::Duration;
 use kapelle_core::model::Id;
 use kapelle_core::machine::PROTOCOL_VERSION;
 use kapelle_core::machine::frame::{read_frame, write_frame};
-use kapelle_core::machine::serve::{DirectStarter, Starter, SystemdStarter, relay};
+use kapelle_core::machine::serve::{DirectStarter, Starter, SystemdStarter, connect_to, relay};
 use kapelle_core::machine::server::serve;
 use kapelle_core::machine::wire::{CallId, Decoded, Hello, Outcome, Reply, Request, ToLaptop, ToPc, decode, encode};
 use machine_common::*;
@@ -132,6 +132,39 @@ async fn ends_with_its_connection() {
         service.abort();
     })
     .await;
+}
+
+/// A host's work connection starts the service while its runtime serves other connections.
+#[tokio::test]
+async fn a_start_for_a_work_connection_waits_off_the_runtime() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("service.sock");
+    let listening = Arc::new(Mutex::new(None));
+    let starter: Arc<dyn Starter> = Arc::new(DirectStarter(Box::new({
+        let (socket, listening) = (socket.clone(), listening.clone());
+        move || {
+            // As systemd-run waits for its unit.
+            std::thread::sleep(Duration::from_millis(300));
+            *listening.lock().unwrap() = Some(std::os::unix::net::UnixListener::bind(&socket)?);
+            Ok(())
+        }
+    })));
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticker = tokio::spawn({
+        let ticks = ticks.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                ticks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    connect_to(&socket, Some(starter)).await.expect("connected once it started");
+    ticker.abort();
+    let ticks = ticks.load(Ordering::SeqCst);
+    assert!(ticks >= 10, "the runtime was held while the service started: {ticks} ticks");
 }
 
 #[test]

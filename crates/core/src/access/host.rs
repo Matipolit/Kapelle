@@ -269,7 +269,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
     // A work connection reaches the machine service before it is welcomed: if it can't, the
     // client is told why, not just let go.
     let service = match &admitted.work {
-        Some(place) => match crate::machine::serve::connect_to(&place.socket, place.starter.as_deref()).await {
+        Some(place) => match crate::machine::serve::connect_to(&place.socket, place.starter.clone()).await {
             Ok(stream) => Some(stream),
             Err(err) => {
                 log::info!("remote access: work connection {client} ({}) refused: {err}", peer.short());
