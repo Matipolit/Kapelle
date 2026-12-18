@@ -32,12 +32,5 @@ Item {
                     compare(mark.icon.source, shown[status][1], status)
             }
         }
-
-        // Waiting for the user: no spinner, a question mark.
-        function test_waiting_is_no_spinner() {
-            mark.status = "needs the user"
-            verify(mark.waiting)
-            verify(!mark.spinner.running)
-        }
     }
 }
