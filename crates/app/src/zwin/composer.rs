@@ -290,7 +290,9 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         let win = win.clone();
         icon_button(Icon::Paperclip).small().on_click(move || pick_files(&win)).tooltip("Attach files (or drop them on the chat)")
     };
-    let bar = row((attach, picker(win.clone(), &theme, models_open, tight), column(()).grow(1.0), context_meter(win.clone(), &theme, tight), stop_button, send_button)).gap(space::XS).align_center();
+    // Short of room, the picker gives way (its labels cut short); the meter, Stop and Send keep
+    // their size.
+    let bar = row((attach, picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button)).gap(space::XS).align_center();
     let card = column((held(images, files), field, bar)).gap(space::XS).padding(space::S).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_rest).border(1.0, theme.border).measure(size);
 
     let read_only = move || thread.with(|shown| shown.read_only.clone());
@@ -743,10 +745,8 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
             }
         };
         let label = model.as_ref().map_or_else(|| choice.model.clone(), |m| m.name.clone());
-        // Narrow, the model's name is cut.
-        let label = if compact && label.chars().count() > 14 { format!("{}…", label.chars().take(13).collect::<String>()) } else { label };
         let about = model.as_ref().map(|m| m.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "The model".to_string());
-        parts.push(AnyView::new(menu_button(&theme, label, models_open, model_items).tooltip(about)));
+        parts.push(AnyView::new(menu_button(&theme, label, true, models_open, model_items).tooltip(about)));
 
         // The model's options, each by its value.
         if let Some(model) = &model {
@@ -756,7 +756,7 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
                 let label = if now.is_empty() { option.name.clone() } else { now.clone() };
                 let name = option.name.clone();
                 parts.push(AnyView::new(
-                    menu_button(&theme, label, signal(false), move || {
+                    menu_button(&theme, label, false, signal(false), move || {
                         option
                             .values
                             .iter()
@@ -780,7 +780,7 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
             let open = signal(false);
             let shield = if mode == PermissionMode::FullAccess { Icon::ShieldAlert } else { Icon::ShieldCheck };
             // Narrow, the mode is its icon alone.
-            let mode_button = if compact { button("").small().ghost().icon(shield) } else { button(mode_name(mode)).small().ghost().icon(shield).icon_end(Icon::ChevronDown) };
+            let mode_button = if compact { button("").small().ghost().icon(shield) } else { button(mode_name(mode)).small().ghost().icon(shield).icon_end(Icon::ChevronDown).elide() };
             parts.push(AnyView::new(
                 mode_button
                     .on_click(move || open.set(true))
@@ -796,7 +796,7 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
                     .tooltip("What the agent may do without asking"),
             ));
         }
-        AnyView::new(row(parts).gap(space::XS).align_center())
+        AnyView::new(row(parts).gap(space::XS).align_center().min_width(0.0))
     })
 }
 
@@ -846,9 +846,13 @@ fn mode_name(mode: PermissionMode) -> &'static str {
 }
 
 /// A quiet button that opens a menu of what `items` makes, while `open` holds.
-fn menu_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, label: String, open: Signal<bool>, items: I) -> impl View + use<I> {
+/// A button opening a menu of `items`, `label` and a chevron; `elide`: short of room, it gives
+/// way, its label cut short (a model's long name).
+fn menu_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, label: String, elide: bool, open: Signal<bool>, items: I) -> impl View + use<I> {
     let _ = theme;
-    button(label).small().ghost().icon_end(Icon::ChevronDown).on_click(move || open.set(true)).menu(open, items)
+    let button = button(label).small().ghost().icon_end(Icon::ChevronDown);
+    let button = if elide { button.elide() } else { button };
+    button.on_click(move || open.set(true)).menu(open, items)
 }
 
 #[cfg(test)]
