@@ -462,7 +462,7 @@ fn decoded_size(data: &str) -> u64 {
 
 /// Files read for a message (`ui::attach_paths`'s rules): images as if pasted, other files
 /// whole; and what couldn't be, a line each.
-fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, String) {
+pub fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, String) {
     let mut read = crate::ui::attach_paths(paths, crate::clipboard::image_file);
     let problem = read["problem"].as_str().unwrap_or_default().to_string();
     (crate::ui::pasted_images(read["images"].take()), crate::ui::attached_files(read["files"].take()), problem)

@@ -12,7 +12,9 @@ use std::sync::Arc;
 use kapelle_core::protocol::{Event, FileBody};
 use kapelle_core::service::{self, EventSink};
 use kapelle_core::window::reader::reader_rows;
-use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, row, switch};
+use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, rich, row, span, switch};
+
+use parts::when;
 
 use crate::ui::{self, Backing, UiEvent, opened};
 
@@ -54,7 +56,7 @@ fn theme_now() -> Theme {
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 pub fn run() -> ! {
     let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
-    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size: (1180, 760), theme: Theme::plasma() };
+    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size: (1100, 720), theme: Theme::plasma() };
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
@@ -106,6 +108,13 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         folded_usage: cx.signal(Default::default()),
         pictures: cx.signal(0),
         scroll_to: cx.signal((0, 0, 0.0)),
+        adding_project: cx.signal(false),
+        remote_host: cx.signal(String::new()),
+        remote_state: cx.signal(String::new()),
+        service_note: cx.signal(false),
+        sidebar_width: cx.signal(sidebar::WIDTH),
+        drawer_open: cx.signal(false),
+        ask: cx.signal(None),
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),
     };
@@ -152,6 +161,10 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         }
         Backing::Service { socket } => {
             win.shown.onto_service.set(true);
+            // Said once, then never again.
+            if !win.state.borrow().service_note_seen {
+                win.shown.service_note.set(true);
+            }
             kapelle_core::local::client::spawn(socket, sink)
         }
     };
@@ -181,16 +194,143 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
 
     let theme = cx.theme().clone();
     let hidden = win.shown.sidebar_hidden;
-    let side = {
+    let width = win.shown.sidebar_width;
+    let drawer = win.shown.drawer_open;
+    // The window's size: below 40 grid units the sidebar is a drawer over the chat, as the Qt
+    // window's is.
+    let window_size = cx.signal((0.0f32, 0.0f32));
+    let narrow = move || window_size.with(|size| size.0 > 0.0 && size.0 < 40.0 * parts::GRID);
+    *win.narrow.borrow_mut() = Some(Rc::new(narrow));
+    {
+        // Going narrow or wide puts the drawer away; so does opening a thread or a page.
+        let mut was = (false, None, Page::Chat);
+        let (thread, page) = (win.shown.thread, win.shown.page);
+        zax::reactive::effect(move || {
+            let now = (narrow(), thread.with(|shown| shown.id), page.get());
+            if now != was {
+                was = now;
+                zax::reactive::untrack(|| drawer.set(false));
+            }
+        });
+    }
+    // The window's title: the thread's, then Kapelle (on its host, for a window on another one).
+    {
+        let window = cx.window();
+        let (thread, host) = (win.shown.thread, win.shown.remote_host);
+        zax::reactive::effect(move || {
+            let title = thread.with(|shown| if shown.id.is_some() && !shown.title.is_empty() { format!("{} — ", shown.title) } else { String::new() });
+            let kapelle = host.with(|host| if host.is_empty() { "Kapelle".to_string() } else { format!("Kapelle on {host}") });
+            window.set_title(format!("{title}{kapelle}"));
+        });
+    }
+    // How wide the sidebar is now: dragged in a wide window (none while hidden); in a narrow one,
+    // the drawer's, out of the flow, at most 85% of the window.
+    let in_flow = move || if narrow() || hidden.get() { 0.0 } else { width.get() };
+    let shown_width = move || {
+        if narrow() {
+            if drawer.get() { width.get().min(window_size.with(|size| size.0) * 0.85) } else { 0.0 }
+        } else {
+            in_flow()
+        }
+    };
+    // Built once and kept: its filter and where its list is scrolled to stay, hidden or not.
+    let side = column((sidebar::sidebar(win.clone()).width(move || width.get().max(sidebar::NARROWEST)),))
+        .width(shown_width)
+        .clip()
+        .border(1.0, theme.border)
+        .layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+            s.position = Position::Absolute;
+            s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(0.0), bottom: L::length(0.0) };
+        });
+    let spacer = column(()).width(in_flow).layout(|s| s.flex_shrink = 0.0);
+    // The splitter: dragged, the sidebar follows; let go, its width is kept for next time.
+    let splitter = {
         let win = win.clone();
-        switch(move || hidden.get(), move |hidden| {
-            let view: zax::AnyView = if hidden { zax::AnyView::new(column(())) } else { zax::AnyView::new(sidebar::sidebar(win.clone())) };
-            view
+        let mut from = 0.0f32;
+        when(move || !narrow() && !hidden.get(), move || {
+            let win = win.clone();
+            column(())
+                .width(6.0)
+                .cursor(zax::CursorShape::ColResize)
+                .on_drag(move |drag: zax::Drag| {
+                    let most = (window_size.with(|size| size.0) * 0.6).max(sidebar::NARROWEST);
+                    match drag.phase {
+                        zax::DragPhase::Start => from = width.get_untracked(),
+                        zax::DragPhase::Move => width.set((from + drag.total().0).clamp(sidebar::NARROWEST, most)),
+                        zax::DragPhase::End => win.set_sidebar_width(width.get_untracked()),
+                    }
+                })
+                .layout(move |s| {
+                    use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+                    s.position = Position::Absolute;
+                    s.inset = Rect { left: L::auto(), right: L::auto(), top: L::length(0.0), bottom: L::length(0.0) };
+                })
+                .offset(move || (width.get() - 3.0, 0.0))
         })
     };
+    // Narrow: a dimmed chat under the open drawer (a press puts it away), and an edge to swipe
+    // it out from.
+    let backdrop = when(move || narrow() && drawer.get(), move || {
+        column(()).background([0.0, 0.0, 0.0, 0.4]).on_click(move || drawer.set(false)).layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+            s.position = Position::Absolute;
+            s.inset = Rect { left: L::length(0.0), right: L::length(0.0), top: L::length(0.0), bottom: L::length(0.0) };
+        })
+    });
+    let edge = when(move || narrow() && !drawer.get(), move || {
+        column(())
+            .width(12.0)
+            .on_drag(move |drag: zax::Drag| {
+                if drag.total().0 > 40.0 {
+                    drawer.set(true);
+                }
+            })
+            .layout(|s| {
+                use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+                s.position = Position::Absolute;
+                s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(0.0), bottom: L::length(0.0) };
+            })
+    });
     let page = win.shown.page;
+    // Files dropped on the chat or the composer join the message.
+    let dropping = cx.signal(false);
+    let thread_shown = win.shown.thread;
+    let attachable = move || thread_shown.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
+    let drop_note = {
+        let theme = theme.clone();
+        when(move || dropping.get() && attachable(), move || {
+            let [r, g, b, _] = theme.accent;
+            column((rich(vec![span("Drop to attach").weight(600)]).size(theme.type_scale.title).color(theme.accent),))
+                .align_center()
+                .justify_center()
+                .background([r, g, b, 0.12])
+                .border(2.0, theme.accent)
+                .radius(zax::radius::LARGE)
+                .layout(|s| {
+                    use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+                    s.position = Position::Absolute;
+                    s.inset = Rect { left: L::length(8.0), right: L::length(8.0), top: L::length(8.0), bottom: L::length(8.0) };
+                })
+        })
+    };
     // The chat stays built while a page shows over the window: its rows and scroll are kept.
-    let main = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone(), cx.text_focus()))).grow(1.0).background(theme.canvas);
+    let main = {
+        let win = win.clone();
+        column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone(), cx.text_focus()), drop_note))
+            .grow(1.0)
+            .min_width(0.0)
+            .background(theme.canvas)
+            .drop_hover(dropping)
+            .on_drop(move |dropped: zax::Dropped| {
+                if !attachable() || dropped.paths.is_empty() {
+                    return;
+                }
+                let Some(sender) = win.files_picked.borrow().clone() else { return };
+                let paths = dropped.paths;
+                std::thread::spawn(move || sender.send(composer::read_paths(paths)));
+            })
+    };
     // A page (settings, the reader, …) is a layer over the whole window, the sidebar too, as the
     // Qt window's are; its head leads back to the chat.
     let pages = {
@@ -211,7 +351,8 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             s.inset = Rect { left: L::length(0.0), right: L::length(0.0), top: L::length(0.0), bottom: L::length(0.0) };
         })
     };
-    row((side, main, pages, asking)).grow(1.0).background(theme.canvas)
+    let questions = dialogs::modal(win.shown.ask);
+    row((spacer, main, backdrop, edge, side, splitter, pages, asking, questions)).grow(1.0).background(theme.canvas).measure(window_size)
 }
 
 /// The window's shortcuts.
@@ -222,38 +363,47 @@ fn keys(cx: &mut Cx, win: &Shared) {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         let ctrl_shift = Mods { ctrl: true, shift: true, ..Mods::NONE };
         match (&ev.key, ev.mods) {
-            (Key::Char('n'), m) if m == ctrl => {
-                match win.open_project() {
-                    Some(project) => win.new_thread(project),
-                    None => win.new_scratch_chat(),
+            // A new thread in the open thread's project, when it has one.
+            (Key::Char('n'), m) if m == ctrl => match win.open_project() {
+                Some(project) => {
+                    win.new_thread(project);
+                    true
                 }
-                true
-            }
+                None => false,
+            },
             (Key::Char('N'), m) | (Key::Char('n'), m) if m == ctrl_shift => {
                 win.new_scratch_chat();
                 true
             }
-            (Key::Char('b'), m) if m == ctrl => {
-                let hidden = win.shown.sidebar_hidden.get_untracked();
-                win.set_sidebar_hidden(!hidden);
+            // F9 (as Dolphin and the Qt window toggle their sidebars), and Ctrl+B: the drawer in a
+            // narrow window.
+            (Key::Other(0xffc6), m) | (Key::Char('b'), m) if m == Mods::NONE && ev.key == Key::Other(0xffc6) || m == ctrl && ev.key == Key::Char('b') => {
+                if win.is_narrow() {
+                    win.shown.drawer_open.update(|open| *open = !*open);
+                } else {
+                    let hidden = win.shown.sidebar_hidden.get_untracked();
+                    win.set_sidebar_hidden(!hidden);
+                }
                 true
             }
-            // F9, as Dolphin and the Qt window toggle their sidebars.
-            (Key::Other(0xffc6), m) if m == Mods::NONE => {
-                let hidden = win.shown.sidebar_hidden.get_untracked();
-                win.set_sidebar_hidden(!hidden);
+            // F11 (and the system's full-screen key): full screen, or back.
+            (Key::Other(0xffc8), m) if m == Mods::NONE => {
+                win.window.toggle_fullscreen();
                 true
             }
             // The sidebar brought out, for filtering its threads.
             (Key::Char('k'), m) if m == ctrl => {
-                if win.shown.sidebar_hidden.get_untracked() {
+                if win.is_narrow() {
+                    win.shown.drawer_open.set(true);
+                } else if win.shown.sidebar_hidden.get_untracked() {
                     win.set_sidebar_hidden(false);
                 }
                 win.shown.filter_asked.update(|n| *n += 1);
                 true
             }
+            // Back from a page, unless it says otherwise (a running import).
             (Key::Escape, m) if m == Mods::NONE && win.shown.page.with_untracked(|page| *page != Page::Chat) => {
-                win.show_page(Page::Chat);
+                win.leave_page();
                 true
             }
             (Key::Escape, m) if m == Mods::NONE && win.can_go_back() => {

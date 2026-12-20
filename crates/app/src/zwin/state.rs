@@ -238,6 +238,19 @@ pub struct Shown {
     /// A row the chat is asked to bring into view: a count (each ask is new), its index, and
     /// where (0 the top, 0.5 the middle).
     pub scroll_to: Signal<(u64, usize, f32)>,
+    /// The footer's Add project menu (on which machine) is open.
+    pub adding_project: Signal<bool>,
+    /// A window on another Kapelle: its host's name, and why it can't reach it.
+    pub remote_host: Signal<String>,
+    pub remote_state: Signal<String>,
+    /// "Kapelle keeps running here without its window": said once, in a window onto the service.
+    pub service_note: Signal<bool>,
+    /// The sidebar's width as dragged, logical pixels.
+    pub sidebar_width: Signal<f32>,
+    /// The sidebar's drawer is out (a narrow window).
+    pub drawer_open: Signal<bool>,
+    /// A question asked before doing something (the Qt window's `ConfirmDialog`).
+    pub ask: Signal<Option<Rc<super::dialogs::Ask>>>,
     /// The service this window is onto is older: its version, and how many threads work.
     pub outdated: Signal<Option<(String, u32)>>,
 }
@@ -268,7 +281,9 @@ pub struct Win {
     new_threads: RefCell<NewThreads>,
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
-    state: RefCell<UiState>,
+    pub(super) state: RefCell<UiState>,
+    /// Says whether the window is narrow (set when the window is built).
+    pub narrow: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     ui_file: PathBuf,
     settings: RefCell<Option<SettingsView>>,
     picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
@@ -314,6 +329,9 @@ impl Win {
     pub fn new(shown: Shown, window: WindowControl, ui_file: PathBuf, open_newest: bool, send_first: Option<String>) -> Win {
         let state = load_state(&ui_file);
         shown.sidebar_hidden.set(state.sidebar_hidden);
+        if let Some(width) = state.sidebar_width.filter(|&width| width > 0) {
+            shown.sidebar_width.set(width as f32);
+        }
         shown.folded_usage.set(state.folded_usage.clone());
         Win {
             shown,
@@ -331,6 +349,7 @@ impl Win {
             projects: RefCell::default(),
             threads: RefCell::default(),
             state: RefCell::new(state),
+            narrow: RefCell::default(),
             ui_file,
             settings: RefCell::default(),
             picked: RefCell::default(),
@@ -644,7 +663,8 @@ impl Win {
             }
             Event::ServiceOutdated { kapelle, working } => self.shown.outdated.set(Some((kapelle, working))),
             Event::RemoteHost { name, connected, reason } => {
-                self.shown.service.set(if connected { String::new() } else { format!("Not connected to {name}: {}. Trying again…", reason.unwrap_or_default().trim_end_matches('.')) });
+                self.shown.remote_state.set(if connected { String::new() } else { format!("Not connected to {name}: {}. Trying again…", reason.unwrap_or_default().trim_end_matches('.')) });
+                self.shown.remote_host.set(name);
             }
             Event::Secrets { thread, asks } => {
                 if asks.is_empty() {
@@ -1026,6 +1046,12 @@ impl Win {
         self.refresh_thread();
     }
 
+    /// How many threads a project has, for the question before removing it: those the sidebar
+    /// shows, its tasks going with their parents.
+    pub fn threads_in(&self, project: Id) -> usize {
+        self.threads.borrow().iter().filter(|view| view.thread.project == project && !view.is_task()).count()
+    }
+
     pub fn new_scratch_chat(&self) {
         if let Some(scratch) = self.scratch.get() {
             self.new_thread(scratch);
@@ -1093,6 +1119,11 @@ impl Win {
                 self.scroll_chat_to(sub, 0.5);
             }
         }
+    }
+
+    /// Asks `question` in a dialog over the window before doing what it says.
+    pub fn ask(&self, question: super::dialogs::Ask) {
+        self.shown.ask.set(Some(Rc::new(question)));
     }
 
     /// Asks the chat to bring `item`'s row into view, `align` saying where.
@@ -1552,6 +1583,28 @@ impl Win {
             self.shown.folded_usage.set(state.folded_usage.clone());
         }
         self.save_state();
+    }
+
+    /// Whether the window is narrow: the sidebar is a drawer.
+    pub fn is_narrow(&self) -> bool {
+        self.narrow.borrow().as_ref().is_some_and(|narrow| zax::reactive::untrack(|| narrow()))
+    }
+
+    /// The line saying the service keeps running was put away: for good.
+    pub fn service_note_seen(&self) {
+        self.shown.service_note.set(false);
+        self.state.borrow_mut().service_note_seen = true;
+        self.save_state();
+    }
+
+    /// The sidebar was dragged to `width` (logical pixels): kept for the next start.
+    pub fn set_sidebar_width(&self, width: f32) {
+        let width = width.round().max(1.0);
+        self.shown.sidebar_width.set(width);
+        if self.state.borrow().sidebar_width != Some(width as u32) {
+            self.state.borrow_mut().sidebar_width = Some(width as u32);
+            self.save_state();
+        }
     }
 
     pub fn set_sidebar_hidden(&self, hidden: bool) {

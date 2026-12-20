@@ -7,18 +7,36 @@ use zax::reactive::signal;
 use zax::{AnyView, Color, Icon, Key, Mods, Popup, Signal, Theme, View, ViewExt, button, column, oklch, rich, row, span, text, text_input};
 
 /// The hues of a project's tile colours, as Kapelle's settings number them (0 to 7).
-const HUES: [f32; 8] = [25.0, 55.0, 90.0, 145.0, 190.0, 250.0, 300.0, 350.0];
+const HUES: [f32; 8] = [0.0, 25.0, 48.0, 110.0, 172.0, 212.0, 272.0, 328.0];
 
 /// The names of the tile colours, in their order.
 pub const COLOUR_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
 
 /// The colour of a tile with colour `index`; -1 (or any other) for none.
 pub fn tile_colour(theme: &Theme, index: i32) -> Color {
+    // The Qt window's `LetterTile`: these hues, in HSL, lighter on a dark theme.
     match HUES.get(usize::try_from(index).unwrap_or(usize::MAX)) {
-        Some(&hue) if theme.dark => oklch(0.74, 0.12, hue),
-        Some(&hue) => oklch(0.56, 0.14, hue),
+        Some(&hue) if theme.dark => hsl(hue, 0.62, 0.62),
+        Some(&hue) => hsl(hue, 0.55, 0.42),
         None => theme.text_faint,
     }
+}
+
+/// A colour from its hue (degrees), saturation and lightness, as Qt's `hsla` makes it.
+fn hsl(hue: f32, s: f32, l: f32) -> Color {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h = (hue / 60.0).rem_euclid(6.0);
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    [r + m, g + m, b + m, 1.0]
 }
 
 /// A project's tile: the first letter of its title on a square of its colour.

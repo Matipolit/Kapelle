@@ -120,9 +120,16 @@ pub fn top(win: Shared) -> impl View + use<> {
 fn banners(win: Shared) -> impl View + use<> {
     let problem = win.shown.problem;
     let service = win.shown.service;
+    let (note, remote) = (win.shown.service_note, win.shown.remote_state);
+    let seen = win.clone();
     column((
         banner(move || problem.get()).tone(Tone::Negative).action("Dismiss", move || problem.set(String::new())).shown(move || !problem.get().is_empty()),
+        // Once, in a window onto the service running without one; put away for good.
+        banner("Kapelle keeps running here without its window.").tone(Tone::Accent).action("Close", move || seen.service_note_seen()).shown(move || note.get()),
+        // A window onto the service that lost it, or that it restarts.
         banner(move || service.get()).tone(Tone::Warning).shown(move || !service.get().is_empty()),
+        // A window on another Kapelle that can't reach it.
+        banner(move || remote.get()).tone(Tone::Warning).shown(move || !remote.get().is_empty()),
     ))
     .gap(space::XS)
     .padding_xy(space::L, 0.0)

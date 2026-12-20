@@ -1,24 +1,30 @@
-//! The sidebar: what is working, then the projects with their threads, each project's settled
-//! ones folded away; a field narrowing them, and a profile picker when there are several.
+//! The sidebar, as the Qt window's: the profile shown (and chats waiting in the others) when
+//! there are several, a field narrowing the threads, what is working, then the projects with
+//! their threads, each project's settled ones folded away; at its foot the usage meter, Add
+//! project and Settings. A row's menu opens on its ⋯ button or a right press.
 
-use kapelle_core::protocol::Command;
+use kapelle_core::model::Id;
+use kapelle_core::protocol::{Command, UNKNOWN_MACHINE_PROBLEM};
 use kapelle_core::window::sidebar::{SideKind, SideRow};
-use zax::reactive::{signal, untrack};
-use zax::{AnyView, Icon, MenuItem, Signal, Status, Theme, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, select, space, span, state_mark, switch, text, text_input};
+use zax::reactive::{effect, signal, untrack};
+use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, space, span, spinner, switch, text, text_input};
 
-use super::parts::{COLOUR_NAMES, MORE, confirm, letter_tile, nothing, rename_field, tinted, when};
+use super::dialogs::Ask;
+use super::parts::{COLOUR_NAMES, GRID, MORE, letter_tile, nothing, rename_field, tile_colour, tinted, when};
 use super::state::{Page, Shared};
 use crate::ui::id;
 
-/// The sidebar's width, logical pixels.
-const WIDTH: f32 = 288.0;
+/// The sidebar's width at first, logical pixels (16 grid units, as the Qt window's).
+pub const WIDTH: f32 = 16.0 * GRID;
+/// The narrowest it is dragged to (10 grid units).
+pub const NARROWEST: f32 = 10.0 * GRID;
 
 pub fn sidebar(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     let filter = win.shown.filter;
     {
         let win = win.clone();
-        zax::reactive::effect(move || {
+        effect(move || {
             filter.with(|_| ());
             untrack(|| win.refresh_sidebar());
         });
@@ -27,13 +33,46 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         let win = win.clone();
         icon_button(Icon::Plus).small().on_click(move || win.new_scratch_chat()).tooltip("New scratch chat (Ctrl+Shift+N)")
     };
-    let hide = {
-        let win = win.clone();
-        icon_button(Icon::PanelLeft).small().on_click(move || win.set_sidebar_hidden(true)).tooltip("Hide the sidebar (Ctrl+B)")
-    };
-    let asked = win.shown.filter_asked;
-    let search = text_input().value(filter).placeholder("Filter threads (Ctrl+K)").autofocus(move || asked.get() > 0).grow(1.0).min_width(0.0);
-    let head = row((search, new_chat, hide)).gap(space::XS).align_center().padding_xy(space::S, space::S);
+    // Ctrl+K: the field takes the keyboard, what was typed before selected.
+    let control = FieldControl::new();
+    {
+        let asked = win.shown.filter_asked;
+        let control = control.clone();
+        let mut seen = asked.get_untracked();
+        effect(move || {
+            let now = asked.get();
+            if now != seen {
+                seen = now;
+                untrack(|| {
+                    control.focus();
+                    control.select_all();
+                });
+            }
+        });
+    }
+    let search = row((
+        icon(Icon::Search).size(16.0).color(theme.text_faint),
+        text_input()
+            .value(filter)
+            .placeholder("Filter threads…")
+            .control(control)
+            // Escape clears it, and goes no further.
+            .on_key(move |ev| {
+                if ev.key == zax::Key::Escape && ev.mods == zax::Mods::NONE && !filter.with_untracked(String::is_empty) {
+                    filter.set(String::new());
+                    return true;
+                }
+                false
+            })
+            .grow(1.0)
+            .min_width(0.0),
+        when(move || !filter.get().is_empty(), move || icon_button(Icon::X).small().on_click(move || filter.set(String::new())).tooltip("Clear")),
+    ))
+    .gap(space::XS)
+    .align_center()
+    .grow(1.0)
+    .min_width(0.0);
+    let head = row((search, new_chat)).gap(space::XS).align_center().padding_xy(space::S, space::S);
     let rows = win.shown.sidebar;
     let list = {
         let win = win.clone();
@@ -42,84 +81,143 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
     };
     // Only while the list is empty: hidden, it would keep its room above the footer.
     let empty = {
-        let filter = win.shown.filter;
+        let win = win.clone();
         when(move || rows.len() == 0, move || {
-            column((text(move || if filter.get().trim().is_empty() { "No projects yet: add one below." } else { "No threads match" }).dim(),)).padding(space::L)
+            let win = win.clone();
+            switch(move || filter.get().trim().is_empty(), move |unfiltered| {
+                if !unfiltered {
+                    return AnyView::new(column((text("No threads match").dim(),)).padding(space::L).align_center());
+                }
+                let (add, import) = (win.clone(), win.clone());
+                let theme = super::theme_now();
+                AnyView::new(
+                    column((
+                        rich(vec![span("No projects yet").weight(600)]).size(theme.type_scale.title),
+                        text("A project is a folder your agents work in.").dim(),
+                        button("Add project").icon(Icon::Plus).primary().on_click(move || add_project(&add)),
+                        button("Import from T3 Code…").ghost().icon(Icon::Download).on_click(move || import.show_page(Page::Import)),
+                    ))
+                    .gap(space::M)
+                    .align_center()
+                    .padding(space::L),
+                )
+            })
         })
     };
-    column((head, profiles(win.clone()), list, empty, footer(win.clone()))).width(WIDTH).grow(1.0).background(theme.surface).border(1.0, theme.border)
+    column((profiles(win.clone()), head, list, empty, footer(win.clone()))).grow(1.0).min_width(0.0).background(theme.surface)
 }
 
-/// The profile shown, picked from those there are: only with two or more.
+/// The profile shown, with two or more: its name, a menu of them all (how many chats wait in
+/// each), and a button saying how many wait in the others.
 fn profiles(win: Shared) -> impl View + use<> {
     let listed = win.shown.profiles;
-    let names = move || listed.with(|profiles| profiles.iter().map(|profile| if profile.waiting > 0 { format!("{} · {} waiting", profile.name, profile.waiting) } else { profile.name.clone() }).collect::<Vec<_>>());
-    switch(names, move |names| {
-        if names.len() < 2 {
+    let shown = win.shown.profile;
+    switch(move || (listed.get(), shown.get()), move |(profiles, now)| {
+        if profiles.len() < 2 {
             return nothing();
         }
-        let shown = win.shown.profile.get_untracked();
-        let at = listed.with_untracked(|profiles| profiles.iter().position(|profile| Some(profile.id) == shown)).unwrap_or(0);
-        let index = signal(at);
-        let win = win.clone();
-        zax::reactive::effect(move || {
-            let at = index.get();
-            let wanted = listed.with_untracked(|profiles| profiles.get(at).map(|profile| profile.id));
-            if let Some(profile) = wanted {
-                untrack(|| win.show_profile(profile));
+        let theme = super::theme_now();
+        let open = signal(false);
+        let items = {
+            let (win, profiles) = (win.clone(), profiles.clone());
+            let warning = theme.warning;
+            move || {
+                profiles
+                    .iter()
+                    .map(|profile| {
+                        let (win, id) = (win.clone(), profile.id);
+                        let mut entry = item(profile.name.clone()).checked(Some(profile.id) == now);
+                        if Some(profile.id) == now {
+                            entry = entry.bold();
+                        }
+                        if profile.waiting > 0 {
+                            entry = entry.detail_colored(format!("{} waiting", profile.waiting), warning);
+                        }
+                        entry.on_select(move || win.show_profile(id))
+                    })
+                    .collect()
             }
-        });
-        AnyView::new(column((select(names, index).small(),)).padding_xy(space::S, 0.0))
+        };
+        let name = profiles.iter().find(|profile| Some(profile.id) == now).map(|profile| profile.name.clone()).unwrap_or_default();
+        let picker = row((icon(Icon::Layers).size(16.0).color(theme.text_dim), rich(vec![span(name).weight(600)]).elide().grow(1.0).min_width(0.0), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim)))
+            .gap(space::S)
+            .align_center()
+            .padding_xy(space::S, space::XS)
+            .radius(radius::SMALL)
+            .cursor(zax::CursorShape::Pointer)
+            .on_click(move || open.set(true))
+            .menu(open, items)
+            .tooltip("The profile shown; it follows the Plasma activity it is tied to (Settings)")
+            .grow(1.0)
+            .min_width(0.0);
+        // Chats waiting in the other profiles: one profile, by its name; more, together.
+        let elsewhere: Vec<_> = profiles.iter().filter(|profile| Some(profile.id) != now && profile.waiting > 0).collect();
+        let count: u32 = elsewhere.iter().map(|profile| profile.waiting).sum();
+        let waiting: AnyView = if count == 0 {
+            nothing()
+        } else {
+            let said = if elsewhere.len() == 1 { format!("{} · {count}", elsewhere[0].name) } else { format!("{count} elsewhere") };
+            let tip = if count == 1 { "A chat in another profile waits for your answer".to_string() } else { format!("{count} chats in other profiles wait for your answer") };
+            AnyView::new(
+                row((text(said).color(theme.warning).size(theme.type_scale.small.size), icon(Icon::CircleHelp).size(16.0).color(theme.warning)))
+                    .gap(space::XS)
+                    .align_center()
+                    .padding_xy(space::S, space::XS)
+                    .cursor(zax::CursorShape::Pointer)
+                    .on_click(move || open.set(true))
+                    .tooltip(tip),
+            )
+        };
+        AnyView::new(row((picker, waiting)).gap(space::XS).align_center().padding_xy(space::S, space::XS))
     })
 }
 
+/// A folder picked for a new project: on this computer straight away, or, with other machines,
+/// which one first (a menu).
+fn add_project(win: &Shared) {
+    if win.shown.machines.with_untracked(Vec::is_empty) {
+        win.pick_local_folder();
+    } else {
+        win.shown.adding_project.set(true);
+    }
+}
+
 fn footer(win: Shared) -> impl View + use<> {
-    let counts = win.shown.counts;
-    let said = move || match counts.get() {
-        (0, 0) => String::new(),
-        (working, 0) => format!("{working} working"),
-        (0, waiting) => format!("{waiting} waiting for you"),
-        (working, waiting) => format!("{working} working · {waiting} waiting for you"),
-    };
-    let adding = signal(false);
+    let adding = win.shown.adding_project;
     let add = {
-        let win = win.clone();
+        let menu_win = win.clone();
         let items = move || {
+            let win = menu_win.clone();
             let mut items = Vec::new();
             let here = win.clone();
-            items.push(item("On this computer…").on_select(move || here.pick_local_folder()));
+            items.push(item("On this computer…").icon(Icon::Monitor).on_select(move || here.pick_local_folder()));
             for machine in win.shown.machines.get_untracked() {
                 let there = win.clone();
                 let name = machine.name.clone();
-                items.push(item(format!("On {}…", machine.name)).on_select(move || there.show_page(Page::RemoteFolder { machine: name.clone() })));
+                items.push(item(format!("On {}…", machine.name)).icon(Icon::Globe).on_select(move || there.show_page(Page::RemoteFolder { machine: name.clone() })));
             }
-            items.push(MenuItem::separator());
-            let import = win.clone();
-            items.push(item("Import from T3 Code…").on_select(move || import.show_page(Page::Import)));
             items
         };
-        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || adding.set(true)).menu(adding, items)
+        let opener = win.clone();
+        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || add_project(&opener)).menu(adding, items)
     };
     let settings = {
         let win = win.clone();
         icon_button(Icon::Settings).small().on_click(move || win.show_page(Page::Settings)).tooltip("Settings (Ctrl+,)")
     };
-    column((
-        row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center(),
-        super::usage::meter(win.clone()),
-        text(said).dim().size(12.0),
-    ))
-    .gap(space::XS)
-    .padding_xy(space::S, space::S)
+    // The usage meter above the buttons, a hairline either side, as the Qt window has them.
+    column((zax::separator(), super::usage::meter(win.clone()), zax::separator(), row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().padding_xy(space::S, space::S)))
 }
 
 /// One row of the sidebar: a header, a project, or a thread.
 fn side_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
     let theme = theme.clone();
+    // The first row of the list has no room above it.
+    let first = win.shown.sidebar.len_untracked() > 0 && side.with_untracked(|row| row.id == win.shown.sidebar.get_untracked(0).id);
     switch(move || side.with(|row| row.kind), move |kind| match kind {
         SideKind::WorkingHeader => AnyView::new(header("Working", &theme)),
         SideKind::SettledHeader => AnyView::new(settled_header(win.clone(), &theme, side)),
-        SideKind::Project => AnyView::new(project_row(win.clone(), &theme, side)),
+        SideKind::Project => AnyView::new(project_row(win.clone(), &theme, side, first)),
         SideKind::Working | SideKind::Thread | SideKind::Settled => AnyView::new(thread_row(win.clone(), &theme, side, kind)),
     })
 }
@@ -137,18 +235,51 @@ fn settled_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vie
     ))
     .gap(space::XS)
     .align_center()
-    .padding_xy(space::L + space::S, space::XS)
+    .padding_xy(1.5 * GRID, space::XS)
     .on_click(move || win.toggle_fold(&side.with_untracked(|row| row.id.clone())));
     tinted(theme, inner, || false, hovered)
 }
 
-fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
+/// The text's colour at `share`, laid over the surface: a project's band.
+fn band(theme: &Theme, share: f32) -> Color {
+    let [r, g, b, _] = theme.text;
+    [r, g, b, share]
+}
+
+/// Why a project's machine is marked: disconnected, or not in the settings; empty when it isn't.
+fn away_reason(row: &SideRow) -> String {
+    match (row.away, row.unknown_machine) {
+        (_, true) => UNKNOWN_MACHINE_PROBLEM.to_owned(),
+        (true, false) => format!("{} is disconnected", row.machine),
+        (false, false) => String::new(),
+    }
+}
+
+/// "Move to <profile>" for each profile other than the one shown, with two or more.
+fn move_items(win: &Shared, what: impl Fn(Id) -> Option<Command> + Clone + 'static) -> Vec<MenuItem> {
+    let shown = win.shown.profile.get_untracked();
+    let others: Vec<(Id, String)> = win.shown.profiles.with_untracked(|profiles| if profiles.len() < 2 { Vec::new() } else { profiles.iter().filter(|profile| Some(profile.id) != shown).map(|profile| (profile.id, profile.name.clone())).collect() });
+    others
+        .into_iter()
+        .map(|(profile, name)| {
+            let (win, what) = (win.clone(), what.clone());
+            item(format!("Move to {name}")).icon(Icon::FolderInput).on_select(move || {
+                if let Some(command) = what(profile) {
+                    win.send(command);
+                }
+            })
+        })
+        .collect()
+}
+
+fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -> impl View + use<> {
     let hovered = signal(false);
+    let pressed = signal(false);
     let menu_open = signal(false);
     let renaming = signal(false);
-    let removing = signal(false);
+    let scratch = side.with_untracked(|row| row.scratch);
     let open = move || side.with(|row| row.open);
-    let tile = letter_tile(theme, move || side.with(|row| row.title.clone()), move || side.with(|row| row.color), 18.0);
+    let tile = letter_tile(theme, move || side.with(|row| row.title.clone()), move || side.with(|row| row.color), 16.0);
     let title = {
         let win = win.clone();
         switch(move || renaming.get(), move |editing| {
@@ -168,69 +299,114 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
         .grow(1.0)
         .min_width(0.0)
     };
-    let machine = text(move || side.with(|row| if row.machine.is_empty() { String::new() } else if row.away { format!("{} · away", row.machine) } else { row.machine.clone() }))
-        .dim()
-        .size(theme.type_scale.caption.size);
+    // The other machine it is on: in red with a disconnected mark while it is away (hovered, why),
+    // else dim; a long title gives way to it, and a long name of its own is cut.
+    let machine = {
+        let theme = theme.clone();
+        switch(move || side.with(|row| (row.machine.clone(), away_reason(row))), move |(name, away)| {
+            if name.is_empty() {
+                return nothing();
+            }
+            let size = theme.type_scale.small.size;
+            if away.is_empty() {
+                return AnyView::new(text(name).dim().size(size).elide().max_width(6.0 * GRID));
+            }
+            AnyView::new(row((icon(Icon::Unplug).size(14.0).color(theme.negative), text(name).color(theme.negative).size(size).elide().max_width(6.0 * GRID))).gap(space::XS).align_center().tooltip(away))
+        })
+    };
     let new_thread = {
         let win = win.clone();
+        let tip = if scratch { "New scratch chat" } else { "New thread" };
         icon_button(Icon::Plus)
             .small()
             .on_click(move || {
-                if let Some(project) = id(&side.with_untracked(|row| row.project.clone())) {
+                if scratch {
+                    win.new_scratch_chat();
+                } else if let Some(project) = id(&side.with_untracked(|row| row.project.clone())) {
                     win.new_thread(project);
                 }
             })
-            .tooltip("New thread")
-            .visible(move || hovered.get() || menu_open.get())
+            .tooltip(tip)
     };
-    let more = {
-        let menu_win = win.clone();
-        let items = move || {
-            let win = menu_win.clone();
-            let project = id(&side.with_untracked(|row| row.project.clone()));
-            let colour_now = side.with_untracked(|row| row.color);
-            let mut items: Vec<MenuItem> = Vec::new();
-            let w = win.clone();
-            items.push(item("New thread").icon(Icon::Plus).on_select(move || {
-                if let Some(project) = project {
-                    w.new_thread(project);
-                }
-            }));
-            items.push(item("Rename").on_select(move || renaming.set(true)));
-            items.push(MenuItem::separator());
-            for (index, name) in COLOUR_NAMES.iter().enumerate() {
-                let w = win.clone();
-                items.push(item(*name).checked(colour_now == index as i32).on_select(move || {
-                    if let Some(project) = project {
-                        w.send(Command::SetProjectColor { project, color: index as u8 });
-                    }
-                }));
-            }
-            items.push(MenuItem::separator());
-            items.push(item("Remove…").on_select(move || removing.set(true)));
-            items
-        };
-        let button = icon_button(MORE).small().on_click(move || menu_open.set(true)).menu(menu_open, items).visible(move || hovered.get() || menu_open.get() || removing.get());
+    let items = {
         let win = win.clone();
-        let question = move || side.with(|row| format!("Remove {} from Kapelle? Its threads go with it; nothing in its folder is touched.", row.title));
-        confirm(button, removing, question, "Remove", move || {
-            if let Some(project) = id(&side.with_untracked(|row| row.project.clone())) {
-                win.send(Command::RemoveProject { project });
-            }
-        })
+        move || project_menu(&win, side, renaming)
     };
+    let more = icon_button(MORE).small().on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).visible(move || hovered.get() || menu_open.get()).tooltip("More");
     let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if open() { 90.0f32 } else { 0.0f32 });
-    let inner = row((chevron, tile, title, machine, new_thread, more)).gap(space::S).align_center().padding_xy(space::XS, 2.0).height(32.0);
     let toggle = win.clone();
-    let inner = inner.on_click(move || toggle.toggle_fold(&side.with_untracked(|row| row.id.clone())));
-    column((tinted(theme, inner, || false, hovered),)).padding_xy(0.0, 0.0)
+    // A band of its own, always there: a heading over its threads.
+    let (rest, over, down) = (band(theme, 0.07), band(theme, 0.13), band(theme, 0.18));
+    let inner = row((chevron, tile, title, machine, new_thread, more))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::XS, 2.0)
+        .height(32.0)
+        .radius(radius::SMALL)
+        .background(move || if pressed.get() { down } else if hovered.get() { over } else { rest })
+        .hovered(hovered)
+        .pressed(pressed)
+        .on_click(move || toggle.toggle_fold(&side.with_untracked(|row| row.id.clone())))
+        .context_menu(items);
+    // Room above every project but the first row, which sets it off from the threads before.
+    column((inner,)).layout(move |s| s.padding.top = zax::taffy::LengthPercentage::length(if first { 0.0 } else { space::S }))
 }
+
+/// A project's menu: Scratch has only "New scratch chat".
+fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> Vec<MenuItem> {
+    let (scratch, project, colour_now, title) = side.with_untracked(|row| (row.scratch, id(&row.project), row.color, row.title.clone()));
+    let mut items: Vec<MenuItem> = Vec::new();
+    if scratch {
+        let w = win.clone();
+        items.push(item("New scratch chat").icon(Icon::Plus).on_select(move || w.new_scratch_chat()));
+        return items;
+    }
+    let w = win.clone();
+    items.push(item("New thread").icon(Icon::Plus).on_select(move || {
+        if let Some(project) = project {
+            w.new_thread(project);
+        }
+    }));
+    items.push(item("Rename").icon(Icon::Pencil).on_select(move || renaming.set(true)));
+    items.push(MenuItem::separator());
+    // Its colours, each a swatch; the one it has checked.
+    let theme = super::theme_now();
+    for (index, name) in COLOUR_NAMES.iter().enumerate() {
+        let w = win.clone();
+        let mut entry = item(*name).icon_colored(zax::filled(SWATCH), tile_colour(&theme, index as i32)).checked(colour_now == index as i32);
+        if colour_now == index as i32 {
+            entry = entry.bold();
+        }
+        items.push(entry.on_select(move || {
+            if let Some(project) = project {
+                w.send(Command::SetProjectColor { project, color: index as u8 });
+            }
+        }));
+    }
+    let moves = move_items(win, move |profile| project.map(|project| Command::MoveProject { project, profile }));
+    if !moves.is_empty() {
+        items.push(MenuItem::separator());
+        items.extend(moves);
+    }
+    items.push(MenuItem::separator());
+    let w = win.clone();
+    items.push(item("Remove").icon(Icon::Trash).on_select(move || {
+        let Some(project) = project else { return };
+        let threads = w.threads_in(project);
+        let what = if threads == 1 { "its thread".to_string() } else { format!("its {threads} threads") };
+        let doer = w.clone();
+        w.ask(Ask::new(format!("Remove \u{201c}{title}\u{201d}?"), format!("This project and {what} are removed from Kapelle. Nothing in the folder is touched."), "Remove", move || doer.send(Command::RemoveProject { project })));
+    }));
+    items
+}
+
+/// A colour's swatch in a menu: a rounded square.
+const SWATCH: &str = "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z";
 
 fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind) -> impl View + use<> {
     let hovered = signal(false);
     let menu_open = signal(false);
     let renaming = signal(false);
-    let deleting = signal(false);
     let selected = {
         let thread = win.shown.thread;
         move || {
@@ -238,16 +414,8 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             side.with(|row| open.is_some_and(|open| open.to_string() == row.thread))
         }
     };
-    let status = move || {
-        side.with(|row| match (row.kind, row.needs_user, row.failed) {
-            (_, true, _) => Status::NeedsYou,
-            (_, _, true) => Status::Failed,
-            (SideKind::Working, ..) => Status::Running,
-            _ => Status::Done,
-        })
-    };
-    let shows_mark = move || side.with(|row| row.kind == SideKind::Working || row.needs_user || row.failed);
-    let mark = column((state_mark(status),)).width(16.0).visible(shows_mark).align_center();
+    // A working row shows its project's tile.
+    let tile: AnyView = if kind == SideKind::Working { AnyView::new(letter_tile(theme, move || side.with(|row| row.project_title.clone()), move || side.with(|row| row.color), 16.0)) } else { nothing() };
     let title = {
         let win = win.clone();
         let dim = theme.text_dim;
@@ -264,6 +432,9 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 }))
             } else {
                 let line = rich(move || vec![span(side.with(|row| row.title.clone()))]).elide().color(move || if kind == SideKind::Settled { dim } else { body });
+                if kind != SideKind::Working {
+                    return AnyView::new(column((line,)).min_width(0.0));
+                }
                 let under = rich(move || {
                     side.with(|row| {
                         let said = if row.detail.is_empty() { row.project_title.clone() } else { format!("{} · {}", row.project_title, row.detail) };
@@ -272,62 +443,99 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 })
                 .elide()
                 .size(zax::TypeSize { size: 12.0, line: 16.0 })
-                .color(dim)
-                .visible(move || kind == SideKind::Working);
-                if kind == SideKind::Working { AnyView::new(column((line, under)).min_width(0.0)) } else { AnyView::new(column((line,)).min_width(0.0)) }
+                .color(dim);
+                AnyView::new(column((line, under)).min_width(0.0))
             }
         })
         .grow(1.0)
         .min_width(0.0)
     };
-    let more = {
-        let menu_win = win.clone();
-        let items = move || {
-            let win = menu_win.clone();
-            let thread = id(&side.with_untracked(|row| row.thread.clone()));
-            let settled = side.with_untracked(|row| row.kind == SideKind::Settled);
-            let (w1, w2) = (win.clone(), win.clone());
-            vec![
-                item("Rename").on_select(move || renaming.set(true)),
-                item("Regenerate title").icon(Icon::Sparkles).on_select(move || {
-                    if let Some(thread) = thread {
-                        w1.send(Command::RegenerateTitle { thread });
-                    }
-                }),
-                item(if settled { "Un-settle" } else { "Settle" }).on_select(move || {
-                    if let Some(thread) = thread {
-                        w2.send(if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
-                    }
-                }),
-                MenuItem::separator(),
-                item("Delete…").on_select(move || deleting.set(true)),
-            ]
-        };
-        let button = icon_button(MORE).small().on_click(move || menu_open.set(true)).menu(menu_open, items).visible(move || hovered.get() || menu_open.get() || deleting.get());
-        let win = win.clone();
-        let question = move || side.with(|row| format!("Delete “{}”? Its conversation is gone for good.", row.title));
-        confirm(button, deleting, question, "Delete", move || {
-            if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
-                win.delete_thread(thread);
+    // On the right, as the Qt window's: waiting (a question in the neutral colour), failed (a
+    // warning), a working row's machine away (red, why on hover), and a spinner while it works.
+    let marks = {
+        let theme = theme.clone();
+        switch(move || side.with(|row| (row.needs_user, row.failed, away_reason(row))), move |(waiting, failed, away)| {
+            let mut parts: Vec<AnyView> = Vec::new();
+            if waiting {
+                parts.push(AnyView::new(icon(Icon::CircleHelp).size(16.0).color(theme.warning).tooltip("Waiting for you")));
             }
+            if failed {
+                parts.push(AnyView::new(icon(Icon::TriangleAlert).size(16.0).color(theme.text)));
+            }
+            if kind == SideKind::Working && !away.is_empty() {
+                parts.push(AnyView::new(icon(Icon::Unplug).size(16.0).color(theme.negative).tooltip(away)));
+            }
+            if kind == SideKind::Working && !waiting {
+                parts.push(AnyView::new(spinner().size(16.0, 16.0)));
+            }
+            AnyView::new(row(parts).gap(space::XS).align_center())
         })
     };
-    let indent = if kind == SideKind::Working { space::XS } else { space::L + space::S };
+    let items = {
+        let win = win.clone();
+        move || thread_menu(&win, side, renaming)
+    };
+    let more = icon_button(MORE).small().on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).visible(move || hovered.get() || menu_open.get()).tooltip("More");
+    // Working rows near the edge, threads under their project, settled ones further in.
+    let indent = match kind {
+        SideKind::Working => space::L,
+        SideKind::Settled => 2.5 * GRID,
+        _ => 1.5 * GRID,
+    };
     let opener = win.clone();
-    let inner = row((mark, title, more))
+    let inner = row((tile, title, marks, more))
         .gap(space::S)
         .align_center()
-        .padding_xy(indent, space::XS)
+        .pad_left(indent)
         .on_click(move || {
             if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
                 opener.pick_thread(thread);
             }
-        });
+        })
+        .context_menu(items);
     tinted(theme, inner, selected, hovered).radius(radius::SMALL)
 }
 
-/// A button that does nothing yet, saying where the Qt window has it.
-#[allow(dead_code)]
-fn later(label: &'static str) -> impl View {
-    button(label).ghost().small().enabled(false)
+/// A thread's menu.
+fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> Vec<MenuItem> {
+    let (thread, settled, working, scratch, title) = side.with_untracked(|row| (id(&row.thread), row.kind == SideKind::Settled, row.kind == SideKind::Working, row.scratch, row.title.clone()));
+    let (w1, w2, w3) = (win.clone(), win.clone(), win.clone());
+    let mut items = vec![
+        item("Rename").icon(Icon::Pencil).on_select(move || renaming.set(true)),
+        item("Regenerate title").icon(Icon::Sparkles).on_select(move || {
+            if let Some(thread) = thread {
+                w1.send(Command::RegenerateTitle { thread });
+            }
+        }),
+        // A working thread isn't settled.
+        item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(settled || !working).on_select(move || {
+            if let Some(thread) = thread {
+                w2.send(if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
+            }
+        }),
+    ];
+    if scratch {
+        let moves = move_items(win, move |profile| thread.map(|thread| Command::MoveThread { thread, profile }));
+        if !moves.is_empty() {
+            items.push(MenuItem::separator());
+            items.extend(moves);
+        }
+    }
+    items.push(MenuItem::separator());
+    items.push(item("Delete").icon(Icon::Trash).on_select(move || {
+        let Some(thread) = thread else { return };
+        let doer = w3.clone();
+        w3.ask(Ask::new(format!("Delete \u{201c}{title}\u{201d}?"), "Its conversation is gone for good.", "Delete", move || doer.delete_thread(thread)));
+    }));
+    items
 }
+
+/// Room on the left, for any view.
+trait PadLeft: ViewExt {
+    fn pad_left(self, left: f32) -> zax::Styled<Self> {
+        let l = |v: f32| zax::taffy::LengthPercentage::length(v);
+        self.layout(move |s| s.padding = zax::taffy::Rect { left: l(left), right: l(space::XS), top: l(space::XS), bottom: l(space::XS) })
+    }
+}
+
+impl<V: ViewExt> PadLeft for V {}
