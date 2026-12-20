@@ -120,8 +120,9 @@ fn category(win: Shared, at: usize) -> AnyView {
         2 => AnyView::new(profiles(win.clone())),
         _ => return AnyView::new(super::machines::computers(win)),
     };
-    let body = column((content,)).grow(1.0).max_width(WIDTH);
-    AnyView::new(scroll(column((body,)).align_center().padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0))
+    // As wide as there is room for, up to `WIDTH`, centred (no wider than given, whatever its text).
+    let body = row((column((content,)).max_width(WIDTH).grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),)).justify_center();
+    AnyView::new(scroll(body.padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0))
 }
 
 /// A group of settings under its title.
