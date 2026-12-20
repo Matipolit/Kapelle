@@ -1528,6 +1528,18 @@ From the reviews of both, small and not fixed there.
     its files, and the focus while the window is in the background.
   - Not seen live: clicking Give in a real window, and the log of the
     `kapelle --mcp-bridge` process.
+  - **Gone too soon (seen 2026-12-20):** a secret lasts only as long as the
+    Kapelle that took it, not as long as its thread. Installing 0.9.0
+    meant restarting Kapelle (23:14), and the two sudo passwords given at
+    23:09 went with it (the secrets folder was made anew at the restart);
+    the agent, still in the same thread, had to ask for both again to
+    install 0.9.1. Quitting deletes them all on purpose, but a restart
+    (an update, "Kapelle was updated", `--after`) isn't the user leaving
+    the thread. To keep them across a restart while the thread isn't
+    settled: leave the files at a restart that will come back (the window
+    knows it starts again), and at start keep those of threads that are
+    still unsettled and sweep the rest (which is also the crash sweep
+    above).
 
 ## Attachments (2026-12-15)
 
