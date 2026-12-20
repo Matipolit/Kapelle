@@ -256,3 +256,30 @@ Kept as it is:
   thread. Opening only a thread's end (`OpenThreadEnd`, as remote clients
   do) and reading earlier rows as the view nears them would cut that for
   long threads; the window would need to ask for them.
+
+## Build time, 2026-12-20 (measured, not acted on)
+
+command: a one-line edit inside a function body (the chat's "Go to the newest
+  message" tooltip in `zwin/chat.rs`, or `ItemBody::notice` in core's
+  `model.rs`), then the build, timed; the shared `target/` warm.
+machine: the laptop of the baseline, on AC, nothing else building.
+
+| build | after an edit in the window (`zwin`) | after an edit in `kapelle-core` |
+|---|---|---|
+| `cargo build -p kapelle` (debug) | 1.6 s | 3.2 s |
+| `cargo test --workspace --no-run` | 2.5 s | 15–17 s |
+| `cargo build --release -p kapelle` | 109 s | 158 s |
+
+A clean release build into a target folder of its own: 312 s; the binary
+22.5 MB.
+
+The release builds are the cost: `lto = "fat"` with `codegen-units = 1`
+optimises the whole program, every dependency with it, again after any edit,
+on one thread. Its comment says it was chosen for a smaller binary, not for
+speed. Not done: comparing ThinLTO with 16 units and no cross-crate LTO with
+16 units (each into its own target folder), for build time and for runtime
+(`zwin::bench`, interleaved); a setting would be kept only if it ran as fast.
+The 15 s test build after a core edit might shrink as zax's did (line
+tables only for dependencies, split debug info). Also seen: `cxx_build`
+watches `src/main.rs` as a bridge file, so an edit to it reruns the build
+script (moc, the C++, qmlcachegen over all the QML).
