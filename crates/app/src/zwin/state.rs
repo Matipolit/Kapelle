@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use kapelle_core::model::{AttachedFile, BackgroundTask, Id, ItemBody, ModelChoice, PastedImage, PcJob, PermissionMode, Project, ProviderInfo, SlashCommand, TaskEnd, ThreadState};
 use kapelle_core::profiles::{self, Profile};
-use kapelle_core::protocol::{Command, Event, FileBody, MachineCheck, MachineView, RemoteAccessView, SecretAsk, SettingsView, ThreadView, UsageView};
+use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, MachineView, RemoteAccessView, SecretAsk, SettingsView, ThreadView, UsageView};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::window::reader::ReaderRow;
 use kapelle_core::protocol as places;
@@ -45,6 +45,8 @@ pub struct ThreadShown {
     pub subagent_of: String,
     /// And the subagent's agent, as the user knows it (`Codex`).
     pub subagent_agent: String,
+    /// A Kapelle task's thread: shown as a subagent, but its own thread (renamable).
+    pub is_task: bool,
     /// The project's machine, when it is another computer: its name, and whether it is away.
     pub machine: String,
     pub machine_away: bool,
@@ -113,6 +115,23 @@ pub struct T3Shown {
     pub done: String,
     /// The service has answered with the chats (or why it can't) once.
     pub listed: bool,
+}
+
+/// A picture of the chat: asked for, ready to draw, or why it can't be shown.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picture {
+    Asked,
+    Ready(zax::ImageData),
+    Problem(String),
+}
+
+/// A `data:<type>;base64,…` URL's picture, decoded as Qt reads it (at most 2048 pixels a side:
+/// the chat shows it smaller, the reader at most that).
+pub fn decode_url(url: &str) -> Option<zax::ImageData> {
+    let (_, data) = url.split_once(";base64,")?;
+    let bytes = kapelle_core::files::base64_decode(data)?;
+    let (w, h, pixels) = crate::clipboard::decode(&bytes, 2048)?;
+    Some(zax::ImageData::from_premultiplied(w, h, pixels))
 }
 
 /// What a machine's Test found: a line each, or why it couldn't be asked.
@@ -214,6 +233,11 @@ pub struct Shown {
     pub folded_usage: Signal<std::collections::BTreeSet<String>>,
     /// Images and files for the composer's message (`Win::attach`).
     pub attached: Signal<Attached>,
+    /// Counts the pictures read (`Win::picture`): a picture's view looks again when it moves.
+    pub pictures: Signal<u64>,
+    /// A row the chat is asked to bring into view: a count (each ask is new), its index, and
+    /// where (0 the top, 0.5 the middle).
+    pub scroll_to: Signal<(u64, usize, f32)>,
     /// The service this window is onto is older: its version, and how many threads work.
     pub outdated: Signal<Option<(String, u32)>>,
 }
@@ -260,6 +284,9 @@ pub struct Win {
     /// The file the reader asked for last, in which project, and as written (for reading it
     /// again): an answer to an earlier asking is dropped.
     reading: RefCell<Option<(Id, Id, String)>>,
+    /// The chat's pictures, by where they were read (project, a thread's own folder) and the
+    /// path the Markdown wrote: asked, decoded, or why they can't be shown.
+    images: RefCell<HashMap<((Id, Option<Id>), String), Picture>>,
     /// Where a folder picked for a new project goes (`pick_local_folder`).
     pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
     /// Where files picked for a message go, read (`composer::pick_files`).
@@ -317,6 +344,7 @@ impl Win {
             machines: RefCell::default(),
             restarting: Cell::new(false),
             reading: RefCell::default(),
+            images: RefCell::default(),
             folder_picked: RefCell::default(),
             files_picked: RefCell::default(),
             attach_first: RefCell::default(),
@@ -489,7 +517,20 @@ impl Win {
                 }
             }
             Event::Problem { message } => self.set_problem(message),
-            Event::ImageRead { .. } => {}
+            Event::ImageRead { project, thread, target, body } => {
+                let picture = match body {
+                    ImageBody::Image { url } => decode_url(&url).map_or_else(|| Picture::Problem("isn't an image Kapelle can show".into()), Picture::Ready),
+                    other => Picture::Problem(crate::ui::image_problem(&other)),
+                };
+                let key = ((project, thread), target);
+                // Another machine's picture may be read once it is back: a failure isn't kept.
+                if matches!(picture, Picture::Problem(_)) && self.on_another_machine(project) {
+                    self.images.borrow_mut().remove(&key);
+                } else {
+                    self.images.borrow_mut().insert(key, picture);
+                }
+                self.shown.pictures.update(|n| *n += 1);
+            }
             Event::Commands { project, commands } => {
                 self.slash.borrow_mut().insert(project, commands);
                 self.refresh_commands();
@@ -865,6 +906,7 @@ impl Win {
                 if let Some(task) = &thread.thread.task {
                     shown.subagent_of = threads.iter().find(|known| known.thread.id == task.parent).map(|parent| parent.thread.title.clone()).unwrap_or_default();
                     shown.subagent_agent = self.provider_name(&thread.thread.provider);
+                    shown.is_task = true;
                 }
                 if read_only_provider {
                     shown.read_only = "Imported from T3 Code; Kapelle can't carry on Codex chats yet".into();
@@ -1046,7 +1088,23 @@ impl Win {
         }
         if self.view.borrow_mut().set_focus(back.focus) {
             self.focus_changed();
+            // Back from a subagent's view: its row, in the middle.
+            if let Some(sub) = here.focus {
+                self.scroll_chat_to(sub, 0.5);
+            }
         }
+    }
+
+    /// Asks the chat to bring `item`'s row into view, `align` saying where.
+    pub fn scroll_chat_to(&self, item: Id, align: f32) {
+        let Some(at) = self.view.borrow().row_of(item) else { return };
+        let n = self.shown.scroll_to.get_untracked().0 + 1;
+        self.shown.scroll_to.set((n, at, align));
+    }
+
+    /// A message's Markdown, for copying; none for anything else.
+    pub fn message_markdown(&self, item: &str) -> Option<String> {
+        self.view.borrow().markdown_of(id(item)?)
     }
 
     fn focus_changed(&self) {
@@ -1228,6 +1286,7 @@ impl Win {
         }
         let ops = self.view.borrow_mut().expand(item);
         self.apply(ops);
+        self.scroll_chat_to(item, 0.5);
     }
 
     /// Stops a Kapelle task of the open thread's (its thread `task`).
@@ -1318,6 +1377,28 @@ impl Win {
         let request = Id::new();
         *self.reading.borrow_mut() = Some((request, project, target.clone()));
         self.send(Command::ReadFile { request, project, thread: open.filter(|_| own), target });
+    }
+
+    /// Where the open thread's pictures are read: its project, and the thread if it has a folder
+    /// of its own.
+    fn picture_place(&self) -> Option<(Id, Option<Id>)> {
+        let project = self.open_project()?;
+        let open = self.open.get();
+        let own = open.is_some_and(|open| self.thread(open).is_some_and(|view| view.thread.folder.is_some()));
+        Some((project, open.filter(|_| own)))
+    }
+
+    /// The open thread's picture `target` (as its Markdown wrote it): asked for the first time
+    /// it is wanted, `Shown::pictures` telling when it comes.
+    pub fn picture(&self, target: &str) -> Picture {
+        let Some(place) = self.picture_place() else { return Picture::Problem("has no project".into()) };
+        let key = (place, target.to_string());
+        if let Some(known) = self.images.borrow().get(&key) {
+            return known.clone();
+        }
+        self.images.borrow_mut().insert(key, Picture::Asked);
+        self.send(Command::ReadImage { project: place.0, thread: place.1, target: target.to_string() });
+        Picture::Asked
     }
 
     /// Reads the reader's file again.

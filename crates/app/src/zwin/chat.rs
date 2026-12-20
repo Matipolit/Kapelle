@@ -9,11 +9,11 @@ use std::rc::Rc;
 use kapelle_core::markdown::{FILE_SCHEME, code_link, link_target};
 use kapelle_core::window::chat::{ChatRow, Panel, RowKind, Stripe};
 use serde_json::Value;
-use zax::reactive::signal;
-use zax::{AnyView, Color, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, markdown, rich, row, scroll, separator, space, span, spinner, state_mark, switch, text, text_input};
+use zax::reactive::{effect, signal, untrack};
+use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
-use super::parts::{tinted, when};
-use super::state::Shared;
+use super::parts::{tinted, when, with_cx};
+use super::state::{Picture, Shared};
 
 pub fn chat(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
@@ -24,21 +24,54 @@ pub fn chat(win: Shared) -> impl View + use<> {
         for_rows(rows, move |row| chat_row(win.clone(), &theme, row)).padding_xy(0.0, space::L)
     };
     let thread = win.shown.thread;
-    let empty = when(move || rows.len() == 0, move || {
-        column((text(move || {
-            thread.with(|shown| match (shown.id, shown.is_new) {
-                (None, _) => "Pick a thread, or start one with Ctrl+N.".to_string(),
-                (Some(_), true) => "Write the first message below.".to_string(),
-                _ => String::new(),
-            })
+    // No rows: what the chat is, as the Qt window's placeholder says it.
+    let empty = {
+        let theme = theme.clone();
+        when(move || rows.len() == 0, move || {
+            let (heading, explanation, glyph) = thread.with_untracked(|shown| match (shown.id, shown.is_new) {
+                (None, _) => ("No thread open".to_string(), "Pick a thread on the left, or start one: a project's + for a thread there, \u{201c}New scratch chat\u{201d} for one in no project.".to_string(), Icon::MessageSquare),
+                (Some(_), true) => ("A new thread".to_string(), "It starts with your first message.".to_string(), Icon::Pencil),
+                _ => (shown.title.clone(), String::new(), Icon::Pencil),
+            });
+            column((
+                icon(glyph).size(48.0).color(theme.text_faint),
+                rich(vec![span(heading).weight(600)]).size(theme.type_scale.title),
+                when({
+                    let explanation = explanation.clone();
+                    move || !explanation.is_empty()
+                }, move || text(explanation.clone()).dim().max_width(480.0)),
+            ))
+            .gap(space::M)
+            .align_center()
+            .padding(space::XXL)
         })
-        .dim(),))
-        .align_center()
-        .padding(space::XXL)
-    });
+    };
     let control = zax::ScrollControl::new();
     let near_end = control.near_end();
-    let area = scroll(column((list, empty))).follow_end().control(control.clone()).selection_group().grow(1.0).min_width(0.0);
+    // A thread opened starts at its newest row, wherever the one before was scrolled to.
+    {
+        let control = control.clone();
+        let mut was = None;
+        effect(move || {
+            let now = thread.with(|shown| shown.id);
+            if now != was {
+                was = now;
+                untrack(|| control.to_end());
+            }
+        });
+    }
+    // A row asked for (a command's in the strip of running work, a subagent's on the way back).
+    {
+        let control = control.clone();
+        let asked = win.shown.scroll_to;
+        effect(move || {
+            let (n, at, align) = asked.get();
+            if n > 0 {
+                untrack(|| control.to_row(at, align));
+            }
+        });
+    }
+    let area = scroll(column((list, empty))).follow_end().tracked().control(control.clone()).selection_group().grow(1.0).min_width(0.0);
     // Back to the newest message, once the view is half a screen or more above it.
     let (raised, accent) = (theme.raised, theme.text);
     let newest = when(move || !near_end.get(), move || {
@@ -65,7 +98,17 @@ pub fn chat(win: Shared) -> impl View + use<> {
         s.position = Position::Absolute;
         s.inset = zax::taffy::Rect { left: L::length(0.0), right: L::length(0.0), top: L::auto(), bottom: L::length(space::L) };
     });
-    column((area, newest)).grow(1.0)
+    // Under the button, the rows fade into the page, so that it doesn't sit on text.
+    let canvas = theme.canvas;
+    let [r, g, b, _] = canvas;
+    let fade = when(move || !near_end.get(), move || {
+        column(()).height(72.0).background_gradient(([r, g, b, 0.0], canvas)).layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Position};
+            s.position = Position::Absolute;
+            s.inset = zax::taffy::Rect { left: L::length(0.0), right: L::length(12.0), top: L::auto(), bottom: L::length(0.0) };
+        })
+    });
+    column((area, fade, newest)).grow(1.0)
 }
 
 /// The key a row's view is made again for: what changes its shape.
@@ -145,8 +188,9 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
     let field = move |f: fn(&ChatRow) -> String| move || chat.with(f);
     match shape.kind {
         RowKind::Speaker => {
-            let colour = if shape.stripe == Stripe::Agent { theme.accent } else { theme.text_dim };
-            AnyView::new(rich(move || vec![span(chat.with(|row| row.text.clone())).weight(600)]).size(theme.type_scale.small).color(colour))
+            // Bold at the body's size: the user in the text's colour, the agent in the accent.
+            let colour = if shape.stripe == Stripe::Agent { theme.accent } else { theme.text };
+            AnyView::new(rich(move || vec![span(chat.with(|row| row.text.clone())).weight(600)]).size(size).color(colour))
         }
         RowKind::Text => {
             let opener = win.clone();
@@ -156,40 +200,45 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
                 .size(size)
                 .link_for_code(code_link)
                 .highlight(move |code, lang| code_spans(&palette, code, lang))
-                .on_link(move |target| open_link(&opener, target));
-            if shape.panel != Panel::None { AnyView::new(column((md, streaming)).opacity(0.85)) } else { AnyView::new(column((md, streaming))) }
+                .on_link(move |target| open_link(&opener, target))
+                // A reply still coming in ends in an accent bar.
+                .end_mark(move || chat.with(|row| row.streaming));
+            // The agent's work in a panel: italic, dim, a step smaller.
+            let md = if shape.panel != Panel::None { md.italic().dim() } else { md };
+            AnyView::new(copy_menu(win.clone(), chat, column((md, streaming))))
         }
         RowKind::Code => {
             let palette = Palette::of(theme);
             let spans = move || chat.with(|row| code_spans(&palette, &row.text, &row.lang));
-            AnyView::new(code_block(field(|row| row.text.clone())).lang(field(|row| row.lang.clone())).spans(spans))
+            AnyView::new(code_block(field(|row| row.text.clone())).lang(field(|row| row.lang.clone())).spans(spans).size(code_size(size)))
         }
         RowKind::Rule => AnyView::new(column((separator(),)).padding_xy(0.0, space::S)),
         RowKind::Thinking => {
             let toggler = win.clone();
             let hovered = signal(false);
-            let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if chat.with(|row| row.open) { 90.0f32 } else { 0.0f32 }).opacity(move || if chat.with(|row| row.openable) { 1.0f32 } else { 0.0f32 });
-            let label = text(move || chat.with(|row| if row.streaming { "Thinking…".to_string() } else if row.title.is_empty() { "Thought".to_string() } else { row.title.clone() })).dim().size(size.size);
-            let inner = row((chevron, icon(Icon::Sparkles).size(14.0).color(theme.text_faint), label))
-                .gap(space::S)
-                .align_center()
-                .padding_xy(space::XS, space::XS)
-                .on_click(move || {
-                    let (item, openable) = chat.with_untracked(|row| (row.item.clone(), row.openable));
-                    if openable {
-                        toggler.toggle_row(&item);
-                    }
-                });
-            AnyView::new(tinted(theme, inner, || false, hovered))
+            let faint = theme.text_faint;
+            // Only one that can be opened takes the pointer, and tints under it.
+            AnyView::new(switch(move || chat.with(|row| row.openable), move |openable| {
+                let chevron = icon(Icon::ChevronRight).size(14.0).color(faint).rotation(move || if chat.with(|row| row.open) { 90.0f32 } else { 0.0f32 }).opacity(if openable { 1.0f32 } else { 0.0f32 });
+                let label = text(move || chat.with(|row| if row.streaming { "Thinking…" } else { "Thinking" }.to_string())).dim().size(size.size);
+                let inner = row((chevron, label)).gap(space::S).align_center().padding_xy(space::XS, space::XS);
+                if !openable {
+                    return AnyView::new(inner);
+                }
+                let toggler = toggler.clone();
+                AnyView::new(tinted(&super::theme_now(), inner.on_click(move || toggler.toggle_row(&chat.with_untracked(|row| row.item.clone()))), || false, hovered))
+            }))
         }
         RowKind::Tool => AnyView::new(tool_row(win, theme, chat, size)),
         RowKind::JobNote => {
             let toggler = win.clone();
             let hovered = signal(false);
             let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if chat.with(|row| row.open) { 90.0f32 } else { 0.0f32 }).opacity(move || if chat.with(|row| row.openable) { 1.0f32 } else { 0.0f32 });
-            let inner = row((chevron, icon(Icon::Terminal).size(16.0).color(theme.text_dim), text(field(|row| row.text.clone())).size(size.size).elide().grow(1.0).min_width(0.0)))
+            // The note wraps over as many lines as it needs, italic and dim.
+            let note = rich(move || vec![span(chat.with(|row| row.text.clone())).italic()]).size(size).color(theme.text_dim).grow(1.0).min_width(0.0);
+            let inner = row((chevron, icon(Icon::Terminal).size(16.0).color(theme.text_dim), note))
                 .gap(space::S)
-                .align_center()
+                .align_start()
                 .padding_xy(space::XS, space::XS)
                 .on_click(move || {
                     let (item, openable) = chat.with_untracked(|row| (row.item.clone(), row.openable));
@@ -204,7 +253,7 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             AnyView::new(
                 column((
                     text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
-                    code_block(field(|row| row.text.clone())).wrap(),
+                    code_block(field(|row| row.text.clone())).wrap().bare().size(code_size(size)),
                     more,
                 ))
                 .gap(space::XS)
@@ -213,14 +262,14 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             )
         }
         RowKind::Diff => {
-            let (positive, negative) = (theme.positive, theme.negative);
+            let (positive, negative, accent, dim) = (theme.positive, theme.negative, theme.accent, theme.text_dim);
             let tints = move || chat.with(|row| diff_tints(&row.data, positive, negative));
-            let spans = move || chat.with(|row| diff_spans(&row.text, positive, negative));
+            let spans = move || chat.with(|row| diff_spans(&row.text, accent, dim));
             let more = show_all(win.clone(), chat);
             AnyView::new(
                 column((
                     text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
-                    code_block(field(|row| row.text.clone())).spans(spans).tints(tints).lang("diff"),
+                    code_block(field(|row| row.text.clone())).spans(spans).tints(tints).bare().size(code_size(size)),
                     more,
                 ))
                 .gap(space::XS)
@@ -235,7 +284,15 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
                 .gap(space::S)
                 .align_start(),
         ),
-        RowKind::Notice => AnyView::new(text(field(|row| row.text.clone())).dim().size(theme.type_scale.small.size).selectable()),
+        // A notice (compacting): italic and dim, a spinner while it is under way.
+        RowKind::Notice => AnyView::new(
+            row((
+                when(move || chat.with(|row| row.streaming), || spinner().size(16.0, 16.0)),
+                rich(move || vec![span(chat.with(|row| row.text.clone())).italic()]).size(size).color(theme.text_dim).grow(1.0).min_width(0.0),
+            ))
+            .gap(space::S)
+            .align_start(),
+        ),
         RowKind::Queued => AnyView::new(queued(win, theme, chat)),
         RowKind::Turn => AnyView::new(
             row((
@@ -246,23 +303,7 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             .gap(space::M)
             .align_center(),
         ),
-        RowKind::Image => {
-            let opener = win.clone();
-            AnyView::new(
-                row((
-                    icon(Icon::File).size(16.0).color(theme.text_dim),
-                    rich(move || {
-                        chat.with(|row| {
-                            let name = if row.title.is_empty() { row.text.clone() } else { format!("{} ({})", row.title, row.text) };
-                            vec![span(name).link(row.text.clone())]
-                        })
-                    })
-                    .on_link(move |target| open_path(&opener, target)),
-                ))
-                .gap(space::S)
-                .align_center(),
-            )
-        }
+        RowKind::Image => AnyView::new(picture_row(win, theme, chat)),
         RowKind::Attached => {
             let files = move || chat.with(|row| row.data["files"].as_array().map(|files| files.iter().map(|file| (file["name"].as_str().unwrap_or_default().to_string(), file["size"].as_str().unwrap_or_default().to_string(), file["path"].as_str().unwrap_or_default().to_string())).collect::<Vec<_>>()).unwrap_or_default());
             let opener = win.clone();
@@ -271,10 +312,11 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
                     .into_iter()
                     .map(|(name, size, path)| {
                         let opener = opener.clone();
-                        AnyView::new(chip(if size.is_empty() { name } else { format!("{name} · {size}") }).icon(Icon::Paperclip).on_click(move || open_path(&opener, &path)))
+                        let tip = path.clone();
+                        AnyView::new(chip(if size.is_empty() { name } else { format!("{name} · {size}") }).icon(Icon::Paperclip).on_click(move || open_path(&opener, &path)).tooltip(tip))
                     })
                     .collect();
-                row(chips).gap(space::S)
+                row(chips).gap(space::S).wrap()
             }))
         }
     }
@@ -292,7 +334,7 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
         "search" => Icon::Search,
         "web" => Icon::Globe,
         "subagent" => Icon::Users,
-        _ => Icon::Settings,
+        _ => Icon::LayoutGrid,
     };
     let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if chat.with(|row| row.open) { 90.0f32 } else { 0.0f32 }).opacity(move || if chat.with(|row| row.openable) && !subagent() { 1.0f32 } else { 0.0f32 });
     let kind = switch(move || chat.with(|row| row.tool.clone()), {
@@ -301,17 +343,18 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
     });
     let mono = TypeSize { size: (size.size * 0.9).round(), line: size.line };
     let (link, plain) = (theme.link, theme.text);
-    let title = rich(move || {
-        chat.with(|row| {
-            let words = span(row.title.clone());
-            vec![if row.tool == "command" || row.tool == "search" { words.mono() } else { words }]
+    let is_file = move || chat.with(|row| row.tool == "fileRead" || row.tool == "fileChange");
+    // A file's name opens the file; the rest of the row opens the row.
+    let title = {
+        let opener = win.clone();
+        switch(is_file, move |file| {
+            if !file {
+                return AnyView::new(row((title_view(chat, mono, link, plain),)).grow(1.0).min_width(0.0));
+            }
+            let opener = opener.clone();
+            AnyView::new(row((title_view(chat, mono, link, plain).cursor(zax::CursorShape::Pointer).on_click(move || opener.read_file(chat.with_untracked(|row| row.title.clone()))),)).grow(1.0).min_width(0.0))
         })
-    })
-    .size(mono)
-    .color(move || if chat.with(|row| row.tool == "fileRead" || row.tool == "fileChange") { link } else { plain })
-    .elide()
-    .min_width(0.0)
-    .grow(1.0);
+    };
     let detail = text(move || {
         chat.with(|row| {
             if row.data["subagent"].as_bool() != Some(true) {
@@ -324,12 +367,13 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
     .size(theme.type_scale.small.size)
     .elide()
     .min_width(0.0);
+    let positive = theme.positive;
     let counts = rich(move || {
         chat.with(|row| {
             if row.added < 0 || row.removed < 0 {
                 return Vec::new();
             }
-            vec![span(format!("+{}", row.added)).mono().color(zax::rgb(0x3fb950)), span(" "), span(format!("−{}", row.removed)).mono()]
+            vec![span(format!("+{}", row.added)).mono().color(positive), span(" "), span(format!("−{}", row.removed)).mono()]
         })
     })
     .size(mono)
@@ -341,7 +385,8 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
         })
     };
     let next = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).visible(subagent);
-    let inner = row((chevron, kind, title, detail, counts, state_mark(status), next))
+    let mark = mark(theme, status);
+    let inner = row((chevron, kind, title, detail, counts, mark, next))
         .gap(space::S)
         .align_center()
         .padding_xy(space::XS, space::XS)
@@ -354,6 +399,22 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
             }
         });
     tinted(theme, inner, || false, hovered).tooltip(move || if subagent() { "Show what the subagent did".to_string() } else { String::new() })
+}
+
+/// A tool's title: cut in the middle, so a path keeps its file name; at most three quarters of
+/// the row. A file's in the link colour.
+fn title_view(chat: Signal<ChatRow>, size: TypeSize, link: Color, plain: Color) -> impl View + use<> {
+    rich(move || {
+        chat.with(|row| {
+            let words = span(row.title.clone());
+            vec![if row.tool == "command" || row.tool == "search" { words.mono() } else { words }]
+        })
+    })
+    .size(size)
+    .color(move || if chat.with(|row| row.tool == "fileRead" || row.tool == "fileChange") { link } else { plain })
+    .elide_middle()
+    .min_width(0.0)
+    .layout(move |s| s.max_size.width = zax::taffy::LengthPercentageAuto::percent(0.75))
 }
 
 /// "Show all (12 more lines)" under a tool's cut output, while it is cut; nothing (no room)
@@ -430,7 +491,6 @@ fn question(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                             let label = label.clone();
                             move || chosen.with(|chosen| chosen[at].contains(&label))
                         };
-                        let shown = if description.is_empty() { label.clone() } else { format!("{label} — {description}") };
                         let choose = {
                             let label = label.clone();
                             move || {
@@ -448,10 +508,16 @@ fn question(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                                 })
                             }
                         };
-                        AnyView::new(choice(&theme, shown, picked, choose))
+                        AnyView::new(choice(&theme, label, description, picked, choose))
                     })
                     .collect();
-                lines.push(AnyView::new(column(choices).gap(space::XS).align_start()));
+                // Choices with no description side by side; with them, a row each, full width.
+                let described = options.iter().any(|option| !option["description"].as_str().unwrap_or_default().is_empty());
+                if described {
+                    lines.push(AnyView::new(column(choices).gap(space::XS)));
+                } else {
+                    lines.push(AnyView::new(row(choices).gap(space::XS).wrap()));
+                }
                 let value = signal(String::new());
                 zax::reactive::effect(move || {
                     let now = value.get();
@@ -484,12 +550,18 @@ fn question(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
 }
 
 /// One of a question's choices: a button that stays down while chosen.
-fn choice<P: Fn() -> bool + Clone + 'static, C: FnMut() + 'static>(theme: &Theme, label: String, picked: P, choose: C) -> impl View + use<P, C> {
+fn choice<P: Fn() -> bool + Clone + 'static, C: FnMut() + 'static>(theme: &Theme, label: String, description: String, picked: P, choose: C) -> impl View + use<P, C> {
     let (on, off, accent) = (theme.accent_soft, theme.surface, theme.accent);
     let border = theme.border;
     let picked2 = picked.clone();
     let hovered = signal(false);
-    row((icon(Icon::Check).size(14.0).color(accent).opacity(move || if picked2() { 1.0f32 } else { 0.0f32 }), text(label)))
+    // A description under its label, smaller and dim.
+    let words: AnyView = if description.is_empty() {
+        AnyView::new(text(label))
+    } else {
+        AnyView::new(column((text(label), text(description).dim().size(theme.type_scale.small.size))).gap(2.0).align_start().grow(1.0).min_width(0.0))
+    };
+    row((icon(Icon::Check).size(14.0).color(accent).opacity(move || if picked2() { 1.0f32 } else { 0.0f32 }), words))
         .gap(space::S)
         .align_center()
         .padding_xy(space::M, space::S)
@@ -513,6 +585,7 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         ))
         .gap(space::S)
     });
+    let (positive, negative, dim) = (theme.positive, theme.negative, theme.text_dim);
     let outcome = text(move || {
         chat.with(|row| match row.status.as_str() {
             "allowed" => "Allowed",
@@ -522,7 +595,13 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         })
         .to_string()
     })
-    .dim();
+    .color(move || {
+        chat.with(|row| match row.status.as_str() {
+            "allowed" => positive,
+            "denied" => negative,
+            _ => dim,
+        })
+    });
     column((
         rich(move || vec![span(chat.with(|row| format!("{} wants to run:", row.title))).weight(600)]),
         code_block(move || chat.with(|row| row.text.clone())).wrap(),
@@ -539,17 +618,26 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
 fn queued(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<> {
     let (now, edit, remove) = (win.clone(), win.clone(), win);
     let item = move || chat.with_untracked(|row| row.item.clone());
+    let held = move || chat.with(|row| row.status == "held");
+    let (warning, faint) = (theme.warning, theme.text_dim);
     column((
         row((
             icon(Icon::Clock).size(14.0).color(theme.text_faint),
-            text(move || if chat.with(|row| row.status == "held") { "Held" } else { "Queued" }).dim().size(theme.type_scale.small.size).grow(1.0),
-            button("Send now").small().ghost().on_click(move || now.send_queued_now(&item())),
-            button("Edit").small().ghost().on_click(move || {
-                // Its text goes after what the composer holds, to be sent again.
-                let text = edit.take_queued(&item());
-                edit.append(text);
+            text(move || if held() { "Held" } else { "Queued" }).color(move || if held() { warning } else { faint }).size(theme.type_scale.small.size).grow(1.0),
+            // Send now, Edit and Remove only on a held message: one simply waiting goes by itself.
+            when(held, move || {
+                let (now, edit, remove) = (now.clone(), edit.clone(), remove.clone());
+                row((
+                    button("Send now").small().ghost().icon(Icon::Send).on_click(move || now.send_queued_now(&item())),
+                    button("Edit").small().ghost().icon(Icon::Pencil).on_click(move || {
+                        // Its text goes after what the composer holds, to be sent again.
+                        let text = edit.take_queued(&item());
+                        edit.append(text);
+                    }),
+                    button("Remove").small().ghost().icon(Icon::Trash).on_click(move || remove.remove_queued(&item())),
+                ))
+                .gap(space::XS)
             }),
-            button("Remove").small().ghost().on_click(move || remove.remove_queued(&item())),
         ))
         .gap(space::XS)
         .align_center(),
@@ -609,7 +697,8 @@ pub(super) fn code_spans(palette: &Palette, code: &str, lang: &str) -> Vec<zax::
 
 /// A diff's line tints, from the runs its row's data gives.
 fn diff_tints(data: &Value, positive: Color, negative: Color) -> Vec<LineTint> {
-    let soft = |[r, g, b, _]: Color| [r, g, b, 0.14];
+    // The positive and negative colours, faint: Breeze's backgrounds for them.
+    let soft = |[r, g, b, _]: Color| [r, g, b, 0.2];
     data.as_array()
         .map(|runs| {
             runs.iter()
@@ -624,15 +713,82 @@ fn diff_tints(data: &Value, positive: Color, negative: Color) -> Vec<LineTint> {
         .unwrap_or_default()
 }
 
-/// A diff's text coloured by its lines' marks.
-fn diff_spans(text: &str, positive: Color, negative: Color) -> Vec<zax::Span> {
+/// A diff's headers coloured as KSyntaxHighlighting's diff does: a hunk's `@@` line, the files'
+/// `---`/`+++` and `diff` lines; the lines themselves are tinted, not coloured.
+fn diff_spans(text: &str, hunk: Color, file: Color) -> Vec<zax::Span> {
     text.split_inclusive('\n')
-        .map(|line| match line.as_bytes().first() {
-            Some(b'+') => span(line).color(positive),
-            Some(b'-') => span(line).color(negative),
-            _ => span(line),
+        .map(|line| {
+            if line.starts_with("@@") {
+                span(line).color(hunk)
+            } else if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+                span(line).color(file).bold()
+            } else {
+                span(line)
+            }
         })
         .collect()
+}
+
+/// Code's size in a row of `size`: a step smaller, as the Qt window's 0.9.
+fn code_size(size: TypeSize) -> f32 {
+    (size.size * 0.9).round()
+}
+
+/// How a tool, a subagent or a question is, as the Qt window's mark shows it: a spinner while it
+/// runs; else an icon in the text's colour, a question in the neutral colour while it waits.
+fn mark<S: Fn() -> Status + 'static>(theme: &Theme, status: S) -> impl View + use<S> {
+    let (text_colour, neutral) = (theme.text, theme.warning);
+    switch(status, move |status| {
+        let glyph = match status {
+            Status::Running => return AnyView::new(spinner().size(16.0, 16.0)),
+            Status::NeedsYou => return AnyView::new(icon(Icon::CircleHelp).size(16.0).color(neutral).tooltip("Waiting for you")),
+            Status::Failed => Icon::CircleAlert,
+            Status::Stopped => Icon::Square,
+            _ => Icon::Check,
+        };
+        AnyView::new(icon(glyph).size(16.0).color(text_colour))
+    })
+}
+
+/// A picture the agent's Markdown shows: read through the service (from the project's machine),
+/// at most the row's width and 24 grid units high, never enlarged; a click opens it in the reader.
+fn picture_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<> {
+    let pictures = win.shown.pictures;
+    let target = move || chat.with(|row| row.text.clone());
+    let small = theme.type_scale.small.size;
+    let reader = win.clone();
+    switch(move || (target(), pictures.get()), move |(target, _)| {
+        match win.picture(&target) {
+            Picture::Ready(data) => {
+                let tip = chat.with_untracked(|row| if row.title.is_empty() { row.text.clone() } else { row.title.clone() });
+                let reader = reader.clone();
+                let path = target.clone();
+                AnyView::new(image(data).fit(Fit::Contain).max_height(24.0 * super::parts::GRID).radius(zax::radius::SMALL).cursor(zax::CursorShape::Pointer).on_click(move || reader.read_file(path.clone())).tooltip(tip))
+            }
+            Picture::Asked => AnyView::new(text(format!("Loading {target}…")).dim().size(small)),
+            Picture::Problem(problem) => AnyView::new(text(format!("{target} {problem}.")).dim().size(small)),
+        }
+    })
+}
+
+/// A text row's menu on a right press: Copy (what is selected, across rows) and Copy message (its
+/// Markdown).
+fn copy_menu(win: Shared, chat: Signal<ChatRow>, content: impl View + 'static) -> impl View {
+    with_cx(move |cx| {
+        let clipboard = cx.clipboard();
+        content.context_menu(move || {
+            let (copy, whole) = (clipboard.clone(), clipboard.clone());
+            let item_id = chat.with_untracked(|row| row.item.clone());
+            let markdown = win.message_markdown(&item_id);
+            let mut items = vec![item("Copy").icon(Icon::Copy).on_select(move || {
+                copy.copy_selection();
+            })];
+            if let Some(markdown) = markdown {
+                items.push(item("Copy message").icon(Icon::FileText).on_select(move || whole.copy(markdown.clone())));
+            }
+            items
+        })
+    })
 }
 
 /// Opens what a link in the chat leads to: the web and mail in the browser, a file with the

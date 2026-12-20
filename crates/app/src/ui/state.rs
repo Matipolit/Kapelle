@@ -237,7 +237,7 @@ pub(super) fn pasted_image(encoded: crate::clipboard::Encoded) -> Value {
 }
 
 /// What an image that can't be shown says instead.
-pub(super) fn image_problem(body: &ImageBody) -> String {
+pub(crate) fn image_problem(body: &ImageBody) -> String {
     match body {
         ImageBody::Image { .. } => String::new(),
         ImageBody::NotImage => "isn't an image Kapelle can show".into(),

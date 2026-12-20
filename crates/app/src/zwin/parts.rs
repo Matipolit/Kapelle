@@ -116,6 +116,20 @@ pub fn nothing() -> AnyView {
     AnyView::new(column(()))
 }
 
+/// A view built by `build` with the `Cx` (its clipboard, its window), where a view function has
+/// none at hand.
+pub fn with_cx<V: View + 'static, F: FnOnce(&mut zax::Cx) -> V + 'static>(build: F) -> WithCx<F> {
+    WithCx(build)
+}
+
+pub struct WithCx<F>(F);
+
+impl<V: View + 'static, F: FnOnce(&mut zax::Cx) -> V + 'static> View for WithCx<F> {
+    fn build(self, cx: &mut zax::Cx) -> zax::NodeId {
+        (self.0)(cx).build(cx)
+    }
+}
+
 /// An icon for a button that opens a menu.
 pub const MORE: Icon = Icon::Ellipsis;
 

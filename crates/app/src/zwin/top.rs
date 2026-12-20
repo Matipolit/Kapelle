@@ -28,7 +28,7 @@ pub fn top(win: Shared) -> impl View + use<> {
     // Clicked, the title is a field to rename the thread; an agent's own subagent's title is its
     // call's, and a thread not sent to yet has none to rename.
     let renaming = signal(false);
-    let renamable = move || thread.with(|shown| !shown.is_new && shown.id.is_some() && shown.subagent_of.is_empty());
+    let renamable = move || thread.with(|shown| !shown.is_new && shown.id.is_some() && (shown.subagent_of.is_empty() || shown.is_task));
     let title = {
         let win = win.clone();
         let size = theme.type_scale.title;
@@ -91,18 +91,28 @@ pub fn top(win: Shared) -> impl View + use<> {
             }
         })
     };
+    // Always there; with the sidebar hidden, a badge says how many chats wait for you.
     let sidebar_button = {
         let win = win.clone();
-        when(move || hidden.get(), move || {
-            let win = win.clone();
-            icon_button(Icon::PanelLeft).small().on_click(move || win.set_sidebar_hidden(false)).tooltip("Show the sidebar (Ctrl+B)")
-        })
+        let counts = win.shown.counts;
+        let (badge_bg, on_badge) = (theme.warning, theme.canvas);
+        let badge = when(move || hidden.get() && counts.get().1 > 0, move || {
+            column((text(move || counts.get().1.to_string()).size(10.0).color(on_badge),)).padding_xy(4.0, 0.0).height(14.0).radius(7.0).align_center().justify_center().background(badge_bg).layout(|s| {
+                use zax::taffy::{LengthPercentageAuto as L, Position};
+                s.position = Position::Absolute;
+                s.inset = zax::taffy::Rect { left: L::auto(), right: L::length(-4.0), top: L::length(-4.0), bottom: L::auto() };
+            })
+        });
+        column((
+            icon_button(Icon::PanelLeft).small().on_click(move || win.set_sidebar_hidden(!hidden.get_untracked())).tooltip(move || if hidden.get() { "Show the sidebar (F9)".to_string() } else { "Hide the sidebar (F9)".to_string() }),
+            badge,
+        ))
     };
     let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions))
         .gap(space::S)
         .align_center()
         .padding_xy(space::L, space::S)
-        .visible(move || thread.with(|shown| shown.id.is_some()) || hidden.get());
+        ;
     column((bar, banners(win)))
 }
 

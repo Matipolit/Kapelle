@@ -104,6 +104,8 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         job_outputs: cx.signal(Default::default()),
         onto_service: cx.signal(false),
         folded_usage: cx.signal(Default::default()),
+        pictures: cx.signal(0),
+        scroll_to: cx.signal((0, 0, 0.0)),
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),
     };
