@@ -52,10 +52,14 @@ importing T3 Code's chats, notifications (through `notify-send`), profiles
 that follow Plasma's activity (through `gdbus`), and the questions before
 quitting or restarting the service.
 
-Not yet: pictures (zax draws none: an image row or file says so and opens
-in another app), pasting an image, dropping files on the window, the
-middle-button selection, resizing the sidebar, and the sidebar over the
-chat in a narrow window.
+Pasting a picture (Ctrl+V) attaches it as the Qt window does: scaled to
+2000 pixels at most, a PNG, or a JPEG when that's too heavy; a clipboard
+with text as well pastes its text.
+
+Not yet: showing pictures (zax draws none: an image row or file says so and
+opens in another app), dropping files on the window, the middle-button
+selection, resizing the sidebar, and the sidebar over the chat in a narrow
+window.
 
 `tools/zax-shot.sh OUT.png` takes a picture of it with made-up threads,
 in a KWin with no monitor (zax's `tools/headless.sh`); `SHOT_POKE` drives

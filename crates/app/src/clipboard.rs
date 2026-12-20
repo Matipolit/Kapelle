@@ -19,6 +19,9 @@ mod ffi {
         /// The image file at `path`, encoded as `clipboard_image` encodes;
         /// empty when Qt can't read it as an image.
         fn image_file(path: &str, media_type: &mut String) -> Vec<u8>;
+        /// An image file's bytes (an image pasted in a window that reads the clipboard itself),
+        /// encoded as `clipboard_image` encodes; empty when Qt can't read them as an image.
+        fn image_bytes(bytes: &[u8], media_type: &mut String) -> Vec<u8>;
         /// `pixels` (RGBA, `width` × `height`) encoded as `clipboard_image`
         /// encodes.
         fn encode_rgba(width: u32, height: u32, pixels: &[u8], media_type: &mut String) -> Vec<u8>;
@@ -60,6 +63,14 @@ pub fn image_file(path: &std::path::Path) -> Option<Encoded> {
     let mut media_type = String::new();
     let bytes = ffi::image_file(path.to_str()?, &mut media_type);
     (!bytes.is_empty()).then_some(Encoded { media_type, bytes })
+}
+
+/// An image's bytes (PNG, JPEG, …) encoded as a pasted image, if Qt reads them as one. Needs no
+/// Qt application: the zax window pastes with it.
+pub fn image_bytes(bytes: &[u8]) -> Option<Encoded> {
+    let mut media_type = String::new();
+    let encoded = ffi::image_bytes(bytes, &mut media_type);
+    (!encoded.is_empty()).then_some(Encoded { media_type, bytes: encoded })
 }
 
 /// Text selected with the mouse, for the middle button to paste. Needs
@@ -116,6 +127,14 @@ mod tests {
         let renamed = dir.path().join("shot.txt");
         std::fs::copy(&png, &renamed).unwrap();
         assert!(image_file(&renamed).is_none());
+    }
+
+    #[test]
+    fn pasted_bytes_are_encoded_as_files_are() {
+        let png = encode(4000, 1000, &[90; 4000 * 1000 * 4]).bytes;
+        let encoded = image_bytes(&png).expect("an image");
+        assert_eq!((encoded.media_type.as_str(), png_size(&encoded.bytes)), ("image/png", (MAX_EDGE, 500)));
+        assert!(image_bytes(b"not an image").is_none());
     }
 
     #[test]

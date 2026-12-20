@@ -193,6 +193,10 @@ pub fn composer(win: Shared) -> impl View + use<> {
             }
             false
         })
+        .on_paste_image({
+            let win = win.clone();
+            move |_, bytes| paste_image(&win, bytes)
+        })
         .min_width(0.0);
 
     let working = move || thread.with(|shown| shown.state == "working");
@@ -366,6 +370,20 @@ fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, Stri
 
 /// Asks for files on this computer (Plasma's dialog, else GTK's) and reads them, away from the
 /// window's thread; they join the message (`Win::attach`).
+/// An image pasted (Ctrl+V on a clipboard holding a screenshot, say) joins the message, encoded
+/// as an attached image file is: scaled to 2000 pixels at most, a PNG, or a JPEG when that's too
+/// heavy. Encoding a large one takes a moment, so it is done on a thread of its own.
+fn paste_image(win: &Shared, bytes: Vec<u8>) {
+    let Some(sender) = win.files_picked.borrow().clone() else { return };
+    std::thread::spawn(move || {
+        let held = match crate::clipboard::image_bytes(&bytes) {
+            Some(encoded) => (vec![PastedImage { media_type: encoded.media_type, data: kapelle_core::files::base64(&encoded.bytes) }], Vec::new(), String::new()),
+            None => (Vec::new(), Vec::new(), "Kapelle couldn't read the image pasted.".to_string()),
+        };
+        sender.send(held);
+    });
+}
+
 fn pick_files(win: &Shared) {
     let Some(sender) = win.files_picked.borrow().clone() else { return };
     std::thread::spawn(move || {

@@ -100,6 +100,13 @@ rust::Vec<std::uint8_t> image_file(rust::Str path, rust::String &media_type)
     return encode(reader.read(), media_type);
 }
 
+rust::Vec<std::uint8_t> image_bytes(rust::Slice<const std::uint8_t> bytes, rust::String &media_type)
+{
+    QImage image;
+    image.loadFromData(bytes.data(), int(bytes.size()));
+    return encode(image, media_type);
+}
+
 rust::Vec<std::uint8_t> encode_rgba(std::uint32_t width, std::uint32_t height, rust::Slice<const std::uint8_t> pixels, rust::String &media_type)
 {
     if (pixels.size() != std::size_t(width) * height * 4)
