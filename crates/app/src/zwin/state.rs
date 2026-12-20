@@ -416,6 +416,7 @@ impl Win {
                     self.refresh_thread();
                 }
                 self.refresh_background();
+                super::timing("a thread's rows taken in");
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
                 let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
@@ -447,6 +448,9 @@ impl Win {
         let open = self.open.get();
         match event {
             Event::Sidebar { projects, threads, scratch, here } => {
+                if self.threads.borrow().is_empty() {
+                    super::timing("the sidebar taken in");
+                }
                 let parent = open.and_then(|open| self.threads.borrow().iter().find(|view| view.thread.id == open)?.thread.task.as_ref().map(|task| task.parent));
                 self.scratch.set(scratch);
                 self.here.set(here);

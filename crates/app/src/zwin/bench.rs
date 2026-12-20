@@ -269,6 +269,9 @@ fn run(name: &str, d: &mut Driver, n: usize, mut step: impl FnMut(&mut Driver, u
         d.update();
         d.paint();
         samples.push(start.elapsed());
+        if std::env::var_os("ZWIN_BENCH_SLOW").is_some() && start.elapsed() > Duration::from_millis(10) {
+            eprintln!("{name}: step {i} took {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     Timing { name: name.into(), samples }.print();
 }
@@ -293,10 +296,21 @@ fn driver(dir: &std::path::Path) -> (Driver, Shared) {
     (d, kept.unwrap())
 }
 
-fn open(win: &Shared, thread: Id, items: &[Item]) {
+/// Opens `thread` as a click in the sidebar does, timed: the window asks, the service's thread
+/// builds the rows (with what the window knows, as `ui::opened` does; not timed, it is off the
+/// window's thread), and the window takes them in. Each time is pushed to `samples`.
+fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut Vec<Duration>) {
+    let start = Instant::now();
     win.open_thread(thread);
-    let view = ChatView::open_with(Known::default(), items.to_vec(), Vec::new());
-    win.handle(UiEvent::Opened { thread, view: Box::new(view) });
+    d.update();
+    d.paint();
+    let asked = start.elapsed();
+    let event = crate::ui::opened(&win.known_open, thread, items.to_vec(), Vec::new());
+    let start = Instant::now();
+    win.handle(event);
+    d.update();
+    d.paint();
+    samples.push(asked + start.elapsed());
 }
 
 #[test]
@@ -310,6 +324,61 @@ fn bench() {
     let long_items = items(&rng, long, LONG);
     let medium_items = items(&rng, medium, MEDIUM);
     let side = Event::Sidebar { projects: projects.clone(), threads: threads.clone(), scratch: None, here: None };
+
+    // `ZWIN_BENCH_ONLY=<stage>`: that stage alone, many times over, for a profiler.
+    if let Ok(only) = std::env::var("ZWIN_BENCH_ONLY") {
+        let (mut d, win) = driver(dir.path());
+        d.update();
+        d.paint();
+        match only.as_str() {
+            "start" => run("start", &mut d, 40, |_, _| drop(driver(dir.path()))),
+            "sidebar" => {
+                let mut changed = threads.clone();
+                run("sidebar", &mut d, 400, |_, i| {
+                    changed[5].thread.last_activity_at += 1 + i as Ts;
+                    changed[5].state = if i % 2 == 0 { ThreadState::Working } else { ThreadState::Active };
+                    win.handle(UiEvent::Service(Event::Sidebar { projects: projects.clone(), threads: changed.clone(), scratch: None, here: None }));
+                });
+            }
+            "switch" => {
+                win.handle(UiEvent::Service(side.clone()));
+                let mut samples = Vec::new();
+                for i in 0..60 {
+                    if i % 2 == 0 { open(&mut d, &win, medium, &medium_items, &mut samples) } else { open(&mut d, &win, long, &long_items, &mut samples) }
+                }
+                Timing { name: "switch".into(), samples }.print();
+            }
+            // A reply's first word, the reply added just before (a new one each time).
+            "first-word" => {
+                win.handle(UiEvent::Service(side.clone()));
+                open(&mut d, &win, long, &long_items, &mut Vec::new());
+                // `ZWIN_BENCH_WARM=1`: as the run loop does once the window shows.
+                if std::env::var_os("ZWIN_BENCH_WARM").is_some() {
+                    let theme = super::theme_now();
+                    d.warm_fallbacks(vec![theme.ui_font.clone(), theme.mono_font.clone()]);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                let mut handle = Vec::new();
+                let mut whole = Vec::new();
+                for i in 0..40 {
+                    let reply = item(long, None, 1_800_000_000_000 + i, ItemBody::AssistantMessage { text: String::new(), streaming: true });
+                    win.handle(UiEvent::Service(Event::ItemAdded { item: reply.clone() }));
+                    d.update();
+                    d.paint();
+                    let start = Instant::now();
+                    win.handle(UiEvent::Service(Event::TextAppended { thread: long, item: reply.id, delta: "The ".into() }));
+                    handle.push(start.elapsed());
+                    d.update();
+                    d.paint();
+                    whole.push(start.elapsed());
+                }
+                Timing { name: "first word: the window's logic".into(), samples: handle }.print();
+                Timing { name: "first word: all of it".into(), samples: whole }.print();
+            }
+            _ => panic!("ZWIN_BENCH_ONLY: start, sidebar, switch or first-word"),
+        }
+        return;
+    }
 
     println!("\n| stage | p50 ms | p90 ms | max ms | n |");
     println!("|---|---|---|---|---|");
@@ -348,14 +417,18 @@ fn bench() {
     Timing { name: format!("service: rows of {LONG} items (off the window)"), samples }.print();
     let rows = ChatView::open_with(Known::default(), long_items.clone(), Vec::new()).rows().len();
 
-    run(&format!("open a thread of {LONG} items ({rows} rows)"), &mut d, 1, |_, _| open(&win, long, &long_items));
+    let mut samples = Vec::new();
+    open(&mut d, &win, long, &long_items, &mut samples);
+    Timing { name: format!("open a thread of {LONG} items ({rows} rows)"), samples }.print();
     let nodes = d.ui.borrow().node_count();
     println!("\n{nodes} nodes; resident memory {} kB\n", rss_kb());
     println!("| stage | p50 ms | p90 ms | max ms | n |");
     println!("|---|---|---|---|---|");
-    run(&format!("switch threads ({MEDIUM} and {LONG} items)"), &mut d, 10, |_, i| {
-        if i % 2 == 0 { open(&win, medium, &medium_items) } else { open(&win, long, &long_items) }
-    });
+    let mut samples = Vec::new();
+    for i in 0..10 {
+        if i % 2 == 0 { open(&mut d, &win, medium, &medium_items, &mut samples) } else { open(&mut d, &win, long, &long_items, &mut samples) }
+    }
+    Timing { name: format!("switch threads ({MEDIUM} and {LONG} items)"), samples }.print();
     run("idle iteration", &mut d, 200, |_, _| {});
 
     // A reply streams in at the end, followed.

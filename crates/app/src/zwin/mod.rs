@@ -38,6 +38,18 @@ mod usage;
 
 use state::{Page, Shared, Shown, ThreadShown, Win};
 
+/// When Kapelle started: `KAPELLE_ZAX_TIMING=1` says how long after it the steps of starting came.
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// With `KAPELLE_ZAX_TIMING=1`: how long after starting `what` happened.
+pub fn timing(what: &str) {
+    if std::env::var_os("KAPELLE_ZAX_TIMING").is_some()
+        && let Some(started) = STARTED.get()
+    {
+        eprintln!("kapelle: {what} {:.1} ms after starting", started.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 thread_local! {
     /// The window's state, for taking down the service once the loop ends.
     static WIN: std::cell::RefCell<Option<Shared>> = const { std::cell::RefCell::new(None) };
@@ -64,6 +76,7 @@ fn argument(name: &str) -> Option<String> {
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 pub fn run() -> ! {
     let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
+    timing("the window starts");
     // `KAPELLE_ZAX_SIZE=WxH`, or `--shot-width` and `--shot-height` as the Qt window takes them:
     // another size to open at (a narrow window, for pictures).
     let size = std::env::var("KAPELLE_ZAX_SIZE").ok().and_then(|size| {

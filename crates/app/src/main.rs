@@ -257,6 +257,7 @@ fn instance_name(data_dir: &std::path::Path) -> String {
 }
 
 fn main() {
+    zwin::STARTED.get_or_init(std::time::Instant::now);
     let args = match parse_args() {
         Ok(args) => args,
         Err(err) => {
