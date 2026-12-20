@@ -119,7 +119,12 @@ fn category(win: Shared, at: usize) -> AnyView {
         .gap(space::XL)),
         1 => AnyView::new(panel((title_model(win.clone()), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import)))),
         2 => AnyView::new(profiles(win.clone())),
-        _ => return AnyView::new(super::machines::computers(win)),
+        // What each paired computer lets this one do is asked again whenever it shows, as on
+        // the Computers page: a switch turned on there since is heard here.
+        _ => {
+            win.send(kapelle_core::protocol::Command::CheckComputers);
+            return AnyView::new(super::machines::computers(win));
+        }
     };
     // As wide as there is room for, up to `WIDTH`, centred (no wider than given, whatever its text).
     let body = row((column((content,)).max_width(WIDTH).grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),)).justify_center();
