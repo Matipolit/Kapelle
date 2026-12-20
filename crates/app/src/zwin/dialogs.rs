@@ -121,6 +121,13 @@ pub struct Ask {
     pub act: Rc<dyn Fn()>,
 }
 
+/// The same question, not one that says the same.
+impl PartialEq for Ask {
+    fn eq(&self, other: &Ask) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 impl Ask {
     /// Asks `title`, `subtitle` under it, before `act`, which `action` runs.
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>, action: impl Into<String>, act: impl Fn() + 'static) -> Ask {

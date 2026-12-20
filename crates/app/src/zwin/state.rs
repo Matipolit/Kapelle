@@ -1396,6 +1396,9 @@ impl Win {
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
+        if page == Page::Computers {
+            self.send(Command::CheckComputers);
+        }
         let before = self.shown.page.get_untracked();
         if before != page {
             *self.page_back.borrow_mut() = None;
