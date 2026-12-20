@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.1 — 2026-12-20
+
+- Fix: a window onto another Kapelle (Open on a paired computer's row,
+  `--remote`) no longer closes at once.
+
 ## 0.9.0 — 2026-12-20
 
 - The window is drawn with zax (0.2) by default: the same window without
