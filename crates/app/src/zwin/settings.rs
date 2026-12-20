@@ -1,16 +1,18 @@
-//! Settings: the general ones (the chat's text size, the model new threads start on, the usage
-//! meter), the chats' (the model that writes titles, importing T3 Code's), profiles (each tied to a
-//! Plasma activity or none), and the way to the computers. Every change applies at once.
+//! Settings, as the Qt window's: a list of categories (General, Chats, Profiles, Computers) with
+//! the one picked beside it; in a narrow window the list alone, a category opening over it. The
+//! general ones (the chat's text size, the usage meter), the chats' (the model that writes titles,
+//! importing T3 Code's), profiles (each tied to a Plasma activity or none), and the computers.
+//! Every change applies at once.
 
 use std::rc::Rc;
 
-use kapelle_core::model::{ModelChoice, PermissionMode, ProviderInfo};
+use kapelle_core::model::ModelChoice;
 use kapelle_core::profiles::Profile;
 use kapelle_core::protocol::{Command, SettingsView};
 use zax::reactive::{effect, signal, untrack};
-use zax::{AnyView, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon_button, panel, rich, row, scroll, select, space, span, switch, text, text_input, toggle};
+use zax::{AnyView, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon, icon_button, panel, rich, row, scroll, select, space, span, switch, text, text_input, toggle};
 
-use super::parts::{confirm, page_head, when};
+use super::parts::{page_head, when};
 use super::state::{Page, Shared};
 
 /// How wide the settings grow, logical pixels.
@@ -18,19 +20,108 @@ const WIDTH: f32 = 720.0;
 /// How wide a profile's activity picker is, so their names line up.
 const ACTIVITY: f32 = 200.0;
 
+/// The categories: their names and icons.
+const CATEGORIES: [(&str, Icon); 4] = [("General", Icon::Settings), ("Chats", Icon::MessageSquare), ("Profiles", Icon::Users), ("Computers", Icon::Monitor)];
+
+/// Below this width the list of categories shows alone (34 grid units, as the Qt window's).
+const NARROW: f32 = 34.0 * super::parts::GRID;
+
 pub fn page(win: Shared) -> impl View + use<> {
-    let body = column((
-        section("General", panel((text_size(win.clone()), new_threads(win.clone())))),
-        section("Usage meter", panel((usage(win.clone(), "Claude", "claude", |s| s.show_claude_usage), usage(win.clone(), "Codex", "codex", |s| s.show_codex_usage), usage(win.clone(), "Antigravity", "antigravity", |s| s.show_antigravity_usage)))),
-        section("Chats", panel((title_model(win.clone()), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import)))),
-        section("Profiles", profiles(win.clone())),
-        section("Computers", panel((link_row("Other computers, this one's service, remote access and pairing", "Computers…", win.clone(), Page::Computers),))),
-    ))
-    .gap(space::XL)
-    .grow(1.0)
-    .max_width(WIDTH);
-    let content = column((body,)).align_center().padding_xy(space::XL, space::L);
-    column((page_head(win, || "Settings".to_string()), scroll(content).grow(1.0))).grow(1.0).min_width(0.0)
+    let size = win.shown.window_size;
+    let narrow = move || size.with(|size| size.0 > 0.0 && size.0 < NARROW);
+    // The category picked; in a narrow window, whether it is open over the list.
+    let picked = signal(0usize);
+    let opened = signal(false);
+    // Back from a category opened over the list goes to the list.
+    *win.page_back.borrow_mut() = Some(Rc::new(move || {
+        if narrow() && opened.get_untracked() {
+            opened.set(false);
+            return true;
+        }
+        false
+    }));
+    let theme = super::theme_now();
+    let list = {
+        let theme = theme.clone();
+        let entries: Vec<AnyView> = CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(at, (name, glyph))| {
+                let hovered = signal(false);
+                let (accent_soft, hover) = (theme.accent_soft, theme.hover);
+                AnyView::new(
+                    row((icon(*glyph).size(16.0).color(theme.text_dim), text(*name)))
+                        .gap(space::S)
+                        .align_center()
+                        .padding_xy(space::M, space::S)
+                        .radius(zax::radius::SMALL)
+                        .background(move || if picked.get() == at && !narrow() { accent_soft } else if hovered.get() { hover } else { [0.0; 4] })
+                        .hovered(hovered)
+                        .cursor(zax::CursorShape::Pointer)
+                        .on_click(move || {
+                            picked.set(at);
+                            opened.set(true);
+                        }),
+                )
+            })
+            .collect();
+        column(entries).gap(2.0).padding(space::S)
+    };
+    let category = {
+        let win = win.clone();
+        switch(move || picked.get(), move |at| category(win.clone(), at))
+    };
+    let title = move || if narrow() && opened.get() { CATEGORIES[picked.get()].0.to_string() } else { "Settings".to_string() };
+    let list_column = column((list,)).width(12.0 * super::parts::GRID).border(1.0, theme.border).visible(move || !narrow());
+    let narrow_list = when(move || narrow() && !opened.get(), {
+        let theme = theme.clone();
+        move || list_clone(picked, opened, &theme)
+    });
+    let shown = column((category,)).grow(1.0).min_width(0.0).visible(move || !narrow() || opened.get());
+    column((page_head(win, title), row((list_column, narrow_list, shown)).grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
+}
+
+/// The list of categories alone, in a narrow window: full width, a chevron each.
+fn list_clone(picked: Signal<usize>, opened: Signal<bool>, theme: &zax::Theme) -> impl View + use<> {
+    let entries: Vec<AnyView> = CATEGORIES
+        .iter()
+        .enumerate()
+        .map(|(at, (name, glyph))| {
+            let hovered = signal(false);
+            let hover = theme.hover;
+            AnyView::new(
+                row((icon(*glyph).size(16.0).color(theme.text_dim), text(*name).grow(1.0), icon(Icon::ChevronRight).size(14.0).color(theme.text_faint)))
+                    .gap(space::S)
+                    .align_center()
+                    .padding_xy(space::M, space::M)
+                    .radius(zax::radius::SMALL)
+                    .background(move || if hovered.get() { hover } else { [0.0; 4] })
+                    .hovered(hovered)
+                    .cursor(zax::CursorShape::Pointer)
+                    .on_click(move || {
+                        picked.set(at);
+                        opened.set(true);
+                    }),
+            )
+        })
+        .collect();
+    column(entries).gap(2.0).padding(space::S).grow(1.0)
+}
+
+/// What a category holds.
+fn category(win: Shared, at: usize) -> AnyView {
+    let content = match at {
+        0 => AnyView::new(column((
+            panel((text_size(win.clone()),)),
+            section("Usage meter", panel((usage(win.clone(), "Claude", "claude", |s| s.show_claude_usage), usage(win.clone(), "Codex", "codex", |s| s.show_codex_usage), usage(win.clone(), "Antigravity", "antigravity", |s| s.show_antigravity_usage)))),
+        ))
+        .gap(space::XL)),
+        1 => AnyView::new(panel((title_model(win.clone()), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import)))),
+        2 => AnyView::new(profiles(win.clone())),
+        _ => return AnyView::new(super::machines::computers(win)),
+    };
+    let body = column((content,)).grow(1.0).max_width(WIDTH);
+    AnyView::new(scroll(column((body,)).align_center().padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0))
 }
 
 /// A group of settings under its title.
@@ -92,7 +183,8 @@ fn sizes() -> Vec<u32> {
 /// The chat's text size (the chat, the composer and the reader).
 fn text_size(win: Shared) -> impl View + use<> {
     let shown = win.shown.text_size;
-    let names: Vec<String> = sizes().into_iter().map(|size| if size == 0 { "System".to_string() } else { format!("{size} pt") }).collect();
+    let system = system_size();
+    let names: Vec<String> = sizes().into_iter().map(|size| if size > 0 { format!("{size} pt") } else if let Some(system) = system { format!("System ({system} pt)") } else { "System".to_string() }).collect();
     let index = bound(
         move || sizes().iter().position(|&size| size == shown.get()).unwrap_or(0),
         move |at| win.send(Command::SetTextSize { size: sizes().get(at).copied().filter(|&size| size > 0) }),
@@ -100,43 +192,32 @@ fn text_size(win: Shared) -> impl View + use<> {
     setting("Text size", select(names, index))
 }
 
-/// The model and mode new threads start on: read only, as nothing sets them but the config file.
-fn new_threads(win: Shared) -> impl View + use<> {
-    let settings = settings_now(&win);
-    let providers = win.shown.providers;
-    let said = move || match settings() {
-        Some(settings) => format!("{} · {}", choice_name(&providers.get(), &settings.default_model), mode_name(settings.default_permission_mode)),
-        None => String::new(),
-    };
-    let theme = super::theme_now();
-    setting("New threads start on", column((text(said), text("Set in Kapelle's config.json").dim().size(theme.type_scale.caption.size))).layout(|s| s.align_items = zax::taffy::AlignItems::END))
-}
-
-/// What `choice` is called: its provider's name and its model's, and the options picked.
-fn choice_name(providers: &[ProviderInfo], choice: &ModelChoice) -> String {
-    let provider = providers.iter().find(|p| p.id == choice.provider);
-    let model = provider.and_then(|p| p.models.iter().find(|m| m.id == choice.model));
-    let mut said = format!("{} · {}", provider.map_or(choice.provider.as_str(), |p| p.name.as_str()), model.map_or(choice.model.as_str(), |m| m.name.as_str()));
-    for (option, value) in &choice.options {
-        let name = model.and_then(|m| m.options.iter().find(|o| o.id == *option)).map_or(option.as_str(), |o| o.name.as_str());
-        said.push_str(&format!(" · {name} {value}"));
+/// Plasma's font size, in points (`kdeglobals`' `[General] font`), as the Qt window's System
+/// size says it.
+fn system_size() -> Option<u32> {
+    let home = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
+    let text = std::fs::read_to_string(home.join("kdeglobals")).ok()?;
+    let mut general = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            general = line == "[General]";
+        } else if general && let Some(font) = line.strip_prefix("font=") {
+            return font.split(',').nth(1)?.trim().parse::<f32>().ok().map(|points| points.round() as u32);
+        }
     }
-    said
+    None
 }
 
-fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::FullAccess => "Full access",
-        PermissionMode::AcceptEdits => "Accept edits",
-        PermissionMode::Ask => "Ask",
-    }
-}
-
-/// Whether the usage meter shows `provider`'s limits.
+/// Whether the usage meter shows `provider`'s limits: the agent's logo, its name, a switch.
 fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&SettingsView) -> bool) -> impl View + use<> {
     let settings = settings_now(&win);
     let on = bound(move || settings().as_ref().is_none_or(shows), move |shown| win.send(Command::SetUsageShown { provider: provider.to_string(), shown }));
-    setting(name, toggle(on))
+    let logo: AnyView = match super::logos::logo(provider) {
+        Some((glyph, tint)) => AnyView::new(icon(glyph).size(16.0).color(tint)),
+        None => AnyView::new(column(())),
+    };
+    row((logo, text(name).grow(1.0).min_width(0.0), toggle(on))).gap(space::S).align_center().padding_xy(space::XS, 0.0)
 }
 
 // ---- Chats
@@ -256,9 +337,12 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
         })
     };
     let on_enter = rename.clone();
+    let on_blur = rename.clone();
     let back = start.clone();
+    // Renamed on Enter, and on leaving the field, as the Qt window's.
     let field = text_input()
         .value(name)
+        .on_blur(move || on_blur())
         .on_key(move |ev| match (&ev.key, ev.mods) {
             (Key::Enter, m) if m == Mods::NONE => {
                 on_enter();
@@ -307,17 +391,16 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
 
     // Where its projects go: the first other profile.
     let heir = all.iter().find(|other| other.id != id).map(|other| other.name.clone());
-    let question = format!(
-        "Remove the profile “{}”? {}",
-        profile.name,
-        match heir {
-            Some(heir) => format!("Its projects and scratch chats go to “{heir}”. Nothing is deleted."),
-            None => "Nothing is deleted; with no profiles, the sidebar shows every project.".to_string(),
-        }
-    );
-    let removing = signal(false);
-    let remove = icon_button(Icon::X).on_click(move || removing.set(true)).tooltip("Remove");
-    let remove = confirm(remove, removing, move || question.clone(), "Remove", move || win.send(Command::RemoveProfile { profile: id }));
+    let title = format!("Remove the profile \u{201c}{}\u{201d}?", profile.name);
+    let subtitle = match heir {
+        Some(heir) => format!("Its projects and scratch chats go to \u{201c}{heir}\u{201d}. Nothing is deleted."),
+        None => "Nothing is deleted; with no profiles, the sidebar shows every project.".to_string(),
+    };
+    let remove = icon_button(Icon::Trash).on_click(move || {
+        let doer = win.clone();
+        win.ask(super::dialogs::Ask::new(title.clone(), subtitle.clone(), "Remove", move || doer.send(Command::RemoveProfile { profile: id })));
+    })
+    .tooltip("Remove");
     row((row((field, save)).gap(space::XS).align_center().grow(1.0).min_width(0.0), activity, remove)).gap(space::S).align_center().padding_xy(space::XS, 0.0)
 }
 

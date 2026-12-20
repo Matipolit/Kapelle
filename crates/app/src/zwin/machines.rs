@@ -26,6 +26,11 @@ const WIDTH: f32 = 760.0;
 
 pub fn page(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
+    page_frame(column((page_head(win.clone(), || "Computers".to_string()), computers(win)))).background(theme.canvas)
+}
+
+/// The computers' settings, scrolling: the page's, and Settings' Computers category.
+pub fn computers(win: Shared) -> impl View + use<> {
     let access = win.shown.remote_access;
     let problem = win.shown.problem;
     let refused = move || access.with(|access| access.as_ref().and_then(|access| access.problem.clone()).unwrap_or_default());
@@ -44,7 +49,7 @@ pub fn page(win: Shared) -> impl View + use<> {
         over_ssh(win.clone()),
     ))
     .gap(space::M);
-    page_frame(column((page_head(win, || "Computers".to_string()), page_body(body)))).background(theme.canvas)
+    page_body(body)
 }
 
 // ---- This computer

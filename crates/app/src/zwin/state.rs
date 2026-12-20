@@ -249,6 +249,8 @@ pub struct Shown {
     pub sidebar_width: Signal<f32>,
     /// How many quotes of a file the message being written holds (the reader's Mention says).
     pub quotes: Signal<usize>,
+    /// The window's size, logical pixels.
+    pub window_size: Signal<(f32, f32)>,
     /// The sidebar's drawer is out (a narrow window).
     pub drawer_open: Signal<bool>,
     /// A question asked before doing something (the Qt window's `ConfirmDialog`).

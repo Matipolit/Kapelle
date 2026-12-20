@@ -119,6 +119,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         service_note: cx.signal(false),
         sidebar_width: cx.signal(sidebar::WIDTH),
         drawer_open: cx.signal(false),
+        window_size: cx.signal((0.0, 0.0)),
         quotes: cx.signal(0),
         ask: cx.signal(None),
         attached: cx.signal(Default::default()),
@@ -204,7 +205,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     let drawer = win.shown.drawer_open;
     // The window's size: below 40 grid units the sidebar is a drawer over the chat, as the Qt
     // window's is.
-    let window_size = cx.signal((0.0f32, 0.0f32));
+    let window_size = win.shown.window_size;
     let narrow = move || window_size.with(|size| size.0 > 0.0 && size.0 < 40.0 * parts::GRID);
     *win.narrow.borrow_mut() = Some(Rc::new(narrow));
     {
