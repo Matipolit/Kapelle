@@ -117,9 +117,9 @@ pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static
     .padding_xy(zax::space::L, zax::space::S)
 }
 
-/// A view of nothing, taking no space.
+/// A view of nothing, taking no space and no gap.
 pub fn nothing() -> AnyView {
-    AnyView::new(column(()))
+    AnyView::new(zax::empty())
 }
 
 /// A view built by `build` with the `Cx` (its clipboard, its window), where a view function has

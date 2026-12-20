@@ -216,7 +216,7 @@ fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&Set
     let on = bound(move || settings().as_ref().is_none_or(shows), move |shown| win.send(Command::SetUsageShown { provider: provider.to_string(), shown }));
     let logo: AnyView = match super::logos::logo(provider) {
         Some((glyph, tint)) => AnyView::new(icon(glyph).size(16.0).color(tint)),
-        None => AnyView::new(column(())),
+        None => super::parts::nothing(),
     };
     row((logo, text(name).grow(1.0).min_width(0.0), toggle(on))).gap(space::S).align_center().padding_xy(space::XS, 0.0)
 }
@@ -388,7 +388,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
         });
     }
     // Picking needs a list, or one tied to take away.
-    let activity: AnyView = if choices.len() > 1 { AnyView::new(column((select(choices.into_iter().map(|(_, name)| name), index),)).width(ACTIVITY)) } else { AnyView::new(column(())) };
+    let activity: AnyView = if choices.len() > 1 { AnyView::new(column((select(choices.into_iter().map(|(_, name)| name), index),)).width(ACTIVITY)) } else { super::parts::nothing() };
 
     // Where its projects go: the first other profile.
     let heir = all.iter().find(|other| other.id != id).map(|other| other.name.clone());

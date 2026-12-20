@@ -131,7 +131,7 @@ fn page_in(cx: &mut zax::Cx, win: Shared) -> impl View + use<> {
         let clipboard = clipboard.clone();
         switch(move || (reader.get(), source.get()), move |(shown, source)| match shown {
             Some(shown) => body(win.clone(), &clipboard, shown, source, Viewer { look, picture_size, page_size, scale, zoom_at: Rc::new(zoom_at) }),
-            None => AnyView::new(column(())),
+            None => super::parts::nothing(),
         })
     };
     // Its keys: Ctrl+M mentions; a picture's Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0.
@@ -384,7 +384,7 @@ fn says(theme: &Theme, what: &str, explanation: String, elsewhere: Option<String
     let what = what.to_string();
     let open = match elsewhere {
         Some(path) => AnyView::new(button("Open in another app").on_click(move || xdg_open(&path))),
-        None => AnyView::new(column(())),
+        None => super::parts::nothing(),
     };
     AnyView::new(
         column((

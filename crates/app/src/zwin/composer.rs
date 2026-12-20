@@ -296,12 +296,12 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     let read_only = move || thread.with(|shown| shown.read_only.clone());
     let body = switch(move || (thread.with(|shown| shown.id.is_some()), read_only()), move |(open, reason)| {
         if !open {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         if !reason.is_empty() {
             return AnyView::new(column((text(reason).dim(),)).padding(space::M).background(super::theme_now().sunken).radius(radius::MEDIUM));
         }
-        AnyView::new(column(()))
+        super::parts::nothing()
     });
     // Why a message wasn't sent or a file wasn't attached: an error line, closed with its button.
     let said = {
@@ -340,7 +340,7 @@ fn context_meter<T: Fn() -> bool + Copy + 'static>(win: Shared, theme: &Theme, t
     let theme = theme.clone();
     // Narrow, the bar goes; the numbers say it too.
     switch(move || (thread.with(|shown| shown.context), tight()), move |(context, tight)| {
-        let Some((used, window)) = context else { return AnyView::new(column(())) };
+        let Some((used, window)) = context else { return super::parts::nothing() };
         let share = (used as f32 / window as f32).min(1.0);
         let tint = if share >= 0.9 { theme.negative } else if share >= 0.7 { theme.warning } else { theme.text_faint };
         let [r, g, b, _] = theme.text_faint;
@@ -415,7 +415,7 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
     let decoded: Rc<RefCell<HashMap<String, Option<ImageData>>>> = Rc::default();
     let thumbnails = switch(move || images.get(), move |held| {
         if held.is_empty() {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         let theme = super::theme_now();
         let mut cache = decoded.borrow_mut();
@@ -450,7 +450,7 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
     };
     let file_chips = switch(names, move |chips| {
         if chips.is_empty() {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         let chips: Vec<AnyView> = chips
             .into_iter()
@@ -554,7 +554,7 @@ fn secrets<F: Fn() -> bool + 'static>(win: Shared, draft: Signal<String>, first:
             focus
         };
         if asks.is_empty() {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         let theme = super::theme_now();
         let cards: Vec<AnyView> = asks.into_iter().enumerate().map(|(n, ask)| AnyView::new(secret_card(&win, &theme, ask, focus == Some(n), (n == 0).then(|| first.clone())))).collect();
@@ -639,13 +639,13 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 }
                 words.push(span(said));
                 let label = rich(words).size(small).elide().grow(1.0).min_width(0.0);
-                let tool: AnyView = if task.last_tool.is_empty() { AnyView::new(column(())) } else { AnyView::new(rich(vec![span(task.last_tool.clone()).mono()]).size(small).color(theme.text_dim).elide()) };
+                let tool: AnyView = if task.last_tool.is_empty() { super::parts::nothing() } else { AnyView::new(rich(vec![span(task.last_tool.clone()).mono()]).size(small).color(theme.text_dim).elide()) };
                 let since = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(task.started_at).unwrap_or(0));
                 let stop: AnyView = if task.kind == "task" {
                     let (win, id) = (win.clone(), task.id.clone());
                     AnyView::new(icon_button(Icon::Square).small().on_click(move || win.stop_task(&id)).tooltip("Stop the task"))
                 } else {
-                    AnyView::new(column(()))
+                    super::parts::nothing()
                 };
                 let win = win.clone();
                 let (kind_name, id, item) = (task.kind.clone(), task.id.clone(), task.item);
@@ -669,7 +669,7 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
             })
             .collect();
         if tasks.is_empty() {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         AnyView::new(column((column(lines).gap(2.0).background(theme.sunken).radius(radius::MEDIUM),)).padding_xy(0.0, space::XS))
     })
@@ -685,7 +685,7 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
     // The model last picked per agent, while the window is open.
     let last: Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Rc::default();
     switch(move || (picked.get(), providers.get(), tight()), move |(choice, providers, compact)| {
-        let Some((choice, mode)) = choice else { return AnyView::new(column(())) };
+        let Some((choice, mode)) = choice else { return super::parts::nothing() };
         let provider = providers.iter().find(|p| p.id == choice.provider).cloned();
         let model = provider.as_ref().and_then(|p| p.models.iter().find(|m| m.id == choice.model).cloned());
         let mut parts: Vec<AnyView> = Vec::new();
@@ -823,7 +823,7 @@ fn agent_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, provider: &st
     };
     let (hover, clear) = (theme.hover, [0.0; 4]);
     // Narrow, the agent is its logo alone.
-    let name: AnyView = if compact { AnyView::new(column(())) } else { AnyView::new(row((text(name).size(theme.type_scale.small.size), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim))).gap(space::S).align_center()) };
+    let name: AnyView = if compact { super::parts::nothing() } else { AnyView::new(row((text(name).size(theme.type_scale.small.size), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim))).gap(space::S).align_center()) };
     row((logo, name))
         .gap(space::S)
         .align_center()

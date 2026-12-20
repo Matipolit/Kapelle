@@ -30,10 +30,10 @@ pub fn meter(win: Shared) -> impl View + use<> {
         (usage.get(), shows, folded.get(), now.get() / 60)
     };
     switch(shape, move |(usage, shows, folded, minute)| {
-        let Some(usage) = usage else { return AnyView::new(column(())) };
+        let Some(usage) = usage else { return super::parts::nothing() };
         let sections = sections(&usage, shows);
         if sections.is_empty() {
-            return AnyView::new(column(()));
+            return super::parts::nothing();
         }
         let now = minute * 60;
         let stale = usage.fetched_at.is_none_or(|at| now - at > 1200);
@@ -53,7 +53,7 @@ pub fn meter(win: Shared) -> impl View + use<> {
             let hovered = signal(false);
             let logo: AnyView = match super::logos::logo(section.id) {
                 Some((glyph, tint)) => AnyView::new(icon(glyph).size(12.0).color(tint)),
-                None => AnyView::new(column(())),
+                None => super::parts::nothing(),
             };
             let head = row((
                 logo,

@@ -1080,9 +1080,12 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
             jobs.set(now);
         }
     });
-    let rows = for_each(jobs, |job: &PcJob| job.id, move |job: Signal<PcJob>| job_row(win.clone(), job.get_untracked()));
-    // Empty, it takes no room: no padding of its own.
-    column((rows,)).gap(2.0).background(theme.sunken).radius(radius::MEDIUM)
+    // No jobs, it is nothing: no room, and no gap in the composer's column.
+    when(move || jobs.with(|jobs| !jobs.is_empty()), move || {
+        let win = win.clone();
+        let rows = for_each(jobs, |job: &PcJob| job.id, move |job: Signal<PcJob>| job_row(win.clone(), job.get_untracked()));
+        column((rows,)).gap(2.0).background(theme.sunken).radius(radius::MEDIUM)
+    })
 }
 
 /// The open thread's machine away, under the thread's toolbar (as the Qt window has it).
