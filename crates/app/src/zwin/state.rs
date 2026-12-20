@@ -872,7 +872,7 @@ impl Win {
             let (projects, threads) = profiles::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
             self.shown.filter.with_untracked(|filter| sidebar::sidebar(&projects, &threads, self.here(), &self.other_machines(), &self.state.borrow().folds, filter))
         };
-        sync_rows(self.shown.sidebar, rows);
+        sync_rows(self.shown.sidebar, rows, |row| row.id.clone());
         let waiting = profiles::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
         let listed = profiles.iter().map(|profile| ProfileShown { id: profile.id, name: profile.name.clone(), waiting: waiting.get(&profile.id).copied().unwrap_or(0) }).collect();
         self.shown.profiles.set(listed);
@@ -1750,24 +1750,44 @@ fn follow_tests(before: &[MachineView], now: &[MachineView], tests: HashMap<Stri
     followed
 }
 
-/// Makes `rows` hold `new` with the fewest changes: what is the same at both ends stays.
-pub fn sync_rows<T: PartialEq + Clone + 'static>(rows: Rows<T>, new: Vec<T>) {
-    let old_len = rows.len_untracked();
-    let same_start = (0..old_len.min(new.len())).take_while(|&i| rows.row(i).with_untracked(|row| *row == new[i])).count();
-    let room = old_len.min(new.len()) - same_start;
-    let same_end = (1..=room).take_while(|&k| rows.row(old_len - k).with_untracked(|row| *row == new[new.len() - k])).count();
-    let (old_mid, new_mid) = (old_len - same_end - same_start, new.len() - same_end - same_start);
-    let shared = old_mid.min(new_mid);
-    for (n, row) in new[same_start..same_start + shared].iter().enumerate() {
-        rows.set(same_start + n, row.clone());
+/// Makes `rows` hold `new`, a row kept wherever its `key` is still found: one that moved is moved
+/// with its view, and the rows it passes keep theirs (a thread going to the top of the sidebar
+/// changes one row, not every row between).
+pub fn sync_rows<T: PartialEq + Clone + 'static, K: PartialEq>(rows: Rows<T>, new: Vec<T>, key: impl Fn(&T) -> K) {
+    let n = new.len();
+    for (i, row) in new.into_iter().enumerate() {
+        let k = key(&row);
+        let found = (i..rows.len_untracked()).find(|&j| rows.row(j).with_untracked(|old| key(old) == k));
+        match found {
+            Some(j) => {
+                rows.move_row(j, i);
+                rows.set(i, row);
+            }
+            None => rows.insert(i, row),
+        }
     }
-    for (n, row) in new[same_start + shared..same_start + new_mid].iter().enumerate() {
-        rows.insert(same_start + shared + n, row.clone());
-    }
-    for _ in shared..old_mid {
-        rows.remove(same_start + shared);
+    // What is left after them is no longer there.
+    while rows.len_untracked() > n {
+        rows.remove(n);
     }
 }
 
 /// An `Rc<Win>` the views share.
 pub type Shared = Rc<Win>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syncing_rows_moves_a_row_that_moved_and_keeps_the_others() {
+        let rows = Rows::new(["a", "b", "c", "d"].map(|k| (k, 0)));
+        let signal = |k: &str| (0..rows.len_untracked()).map(|i| rows.row(i)).find(|row| row.with_untracked(|r| r.0 == k)).unwrap();
+        let (b, c) = (signal("b"), signal("c"));
+        // `c` goes up and changes, `b` stays as it was, `d` goes, `e` comes.
+        sync_rows(rows, vec![("c", 1), ("a", 0), ("b", 0), ("e", 0)], |row| row.0);
+        let now: Vec<(&str, i32)> = (0..rows.len_untracked()).map(|i| rows.get_untracked(i)).collect();
+        assert_eq!(now, [("c", 1), ("a", 0), ("b", 0), ("e", 0)]);
+        assert!(signal("b") == b && signal("c") == c, "moved, not made again");
+    }
+}
