@@ -1259,12 +1259,12 @@ pub(super) fn program_to_start(argv0: Option<std::ffi::OsString>, exe: PathBuf) 
 }
 
 /// Starts Kapelle again on this data once this process has ended (`--after`), with the same
-/// window (`--zax`).
+/// window (`--qt`).
 pub(crate) fn start_again() {
     let program = program_to_start(std::env::args_os().next(), std::env::current_exe().unwrap_or_else(|_| "kapelle".into()));
     let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
-    let zax = crate::ZAX.load(std::sync::atomic::Ordering::Relaxed).then_some("--zax");
-    if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).args(zax).spawn() {
+    let qt = (!crate::ZAX.load(std::sync::atomic::Ordering::Relaxed)).then_some("--qt");
+    if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).args(qt).spawn() {
         log::error!("couldn't start Kapelle again as {}: {err}", program.display());
     }
 }

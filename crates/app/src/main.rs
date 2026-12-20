@@ -83,8 +83,8 @@ Options:
                      command> into its config.json; only into new data,
                      never the default (--data <new name>), for pictures
                      and tests
-  --zax              The window drawn with zax instead of Qt (or
-                     KAPELLE_ZAX=1); not every page is there yet
+  --qt               The window drawn with Qt, as before 0.9, instead of
+                     zax (or KAPELLE_QT=1)
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -141,12 +141,12 @@ struct Args {
     after: Option<i32>,
     /// `--from-unit`: started by the user unit; the login shell's environment is taken first.
     from_unit: bool,
-    /// `--zax` (or `KAPELLE_ZAX=1`): the window drawn with zax instead of Qt (`zwin`).
-    zax: bool,
+    /// `--qt` (or `KAPELLE_QT=1`): the window drawn with Qt (`ui`) instead of zax (`zwin`).
+    qt: bool,
 }
 
-/// Whether the window is drawn with zax (`--zax`).
-static ZAX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the window is drawn with zax: unless `--qt`.
+static ZAX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args { data: "default".into(), ..Args::default() };
@@ -163,7 +163,9 @@ fn parse_args() -> Result<Args, String> {
                     return Err("a data folder's name is letters, digits, - and _".into());
                 }
             }
-            "--zax" => args.zax = true,
+            "--qt" => args.qt = true,
+            // The default since 0.9; still taken, as an older Kapelle restarting passes it.
+            "--zax" => {}
             "--claude" => args.claude = Some(value("--claude")?.into()),
             "--codex" => args.codex = Some(value("--codex")?.into()),
             "--antigravity" => args.antigravity = Some(value("--antigravity")?.into()),
@@ -271,8 +273,8 @@ fn main() {
     if args.from_unit {
         login_env::take();
     }
-    if args.zax || std::env::var_os("KAPELLE_ZAX").is_some_and(|on| on == "1") {
-        ZAX.store(true, std::sync::atomic::Ordering::Relaxed);
+    if args.qt || std::env::var_os("KAPELLE_QT").is_some_and(|on| on == "1") {
+        ZAX.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(pid) = args.after {
         wait_for_exit(pid, std::time::Duration::from_secs(30));

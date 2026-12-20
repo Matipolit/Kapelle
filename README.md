@@ -29,13 +29,13 @@ cargo run -p kapelle -- --help        # all options
   until Ctrl+C. Starting Kapelle again on the same data opens a window
   onto it (see "Without a window"); it also takes a project to add
   (`--add-project`, under "Another machine").
-- `--zax` (or `KAPELLE_ZAX=1`) draws the window with zax instead of Qt
-  (see "The window drawn with zax").
+- The window is drawn with zax (see "The window drawn with zax"); `--qt`
+  (or `KAPELLE_QT=1`) draws the Qt window instead, as before 0.9.
 
 ### The window drawn with zax
 
-The same window without Qt: drawn with
-[zax](../zax), a Wayland and Vulkan toolkit that does no work while
+Kapelle's window since 0.9 (the Qt one is `--qt`): the same window without
+Qt, drawn with [zax](../zax), a Wayland and Vulkan toolkit that does no work while
 nothing changes (measured: no CPU time and no wake-ups at all in 8 s of
 a window at rest). It is a second client of the same service, so it
 opens onto everything the Qt window does, and the two can be switched
@@ -524,7 +524,7 @@ crates/app/src/             the window and the command line (kapelle)
                             backend.rs (one line a slot that sends a command),
                             state.rs (what the window knows), models.rs, bridge.rs
   qml/                      the window itself
-  zwin/                     the window drawn with zax (`--zax`): state.rs (what it
+  zwin/                     the window drawn with zax (the default): state.rs (what it
                             knows, in signals: `Shown`), then a file a part
                             (sidebar, chat, composer, top, reader, settings, …)
 crates/relay/               kapelle-relay, the relay for remote access

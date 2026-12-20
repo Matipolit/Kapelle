@@ -416,7 +416,7 @@ fn detail(paired: &PairedView) -> String {
 fn open_remote_host(win: &Shared, name: &str) {
     let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
     let data = crate::ui::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
-    let started = std::process::Command::new(program).args(["--data", &data, "--remote", name, "--zax"]).stdin(std::process::Stdio::null()).spawn();
+    let started = std::process::Command::new(program).args(["--data", &data, "--remote", name]).stdin(std::process::Stdio::null()).spawn();
     match started {
         // Waited for, so it leaves nothing behind when it closes.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),

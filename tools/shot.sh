@@ -57,4 +57,4 @@ case "$SHOT_PC" in
     *) echo "SHOT_PC is away or here" >&2; exit 2 ;;
 esac
 # SHOT_ARGS: more arguments for Kapelle, such as --settings.
-timeout 30 target/debug/kapelle --claude "$root/crates/core/tests/fake_claude.py" --shot "$out" --shot-delay "${SHOT_DELAY:-2500}" $SHOT_ARGS
+timeout 30 target/debug/kapelle --qt --claude "$root/crates/core/tests/fake_claude.py" --shot "$out" --shot-delay "${SHOT_DELAY:-2500}" $SHOT_ARGS

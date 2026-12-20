@@ -27,7 +27,7 @@ shoot() {
     shift
     out+=$'\n'$(env XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" QT_QPA_PLATFORM=offscreen \
         FAKE_CLAUDE_SCENARIO="$root/crates/core/tests/scenarios/oneoff.json" "${vars[@]}" \
-        timeout "$seconds" "$kapelle" --claude "$root/crates/core/tests/fake_claude.py" "$@" 2>&1)
+        timeout "$seconds" "$kapelle" --qt --claude "$root/crates/core/tests/fake_claude.py" "$@" 2>&1)
 }
 
 shoot 6 -- "$@"

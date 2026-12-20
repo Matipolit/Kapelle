@@ -1,5 +1,5 @@
 #!/bin/sh
-# A picture of the window drawn with zax (`--zax`), showing made-up threads, in a KWin with no
+# A picture of the window drawn with zax (the default), showing made-up threads, in a KWin with no
 # monitor (zax's tools/headless.sh): tools/zax-shot.sh OUT.png [ITEMS]
 #
 # ZAX=<zax checkout> (default: ../zax beside this one); SHOT_SIZE (default
@@ -58,7 +58,7 @@ if [ -n "$SHOT_CONFIG" ]; then
     mkdir -p "$tmp/config/kapelle"
     sed "s|@SSH@|$root/crates/app/tests/fake_ssh.sh|g" "$SHOT_CONFIG" > "$tmp/config/kapelle/config.json"
 fi
-XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY="$socket" "$tmp/kapelle" --zax --claude "$root/crates/core/tests/fake_claude.py" --open-newest $SHOT_ARGS &
+XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY="$socket" "$tmp/kapelle" --claude "$root/crates/core/tests/fake_claude.py" --open-newest $SHOT_ARGS &
 app=$!
 sleep "${SHOT_DELAY:-3}"
 if [ -n "$SHOT_POKE" ]; then
