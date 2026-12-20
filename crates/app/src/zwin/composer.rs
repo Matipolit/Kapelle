@@ -339,7 +339,7 @@ fn context_meter<T: Fn() -> bool + Copy + 'static>(win: Shared, theme: &Theme, t
         let said = format!("Context: {} of {} tokens ({}%)", thousands(used), thousands(window), (share * 100.0).round());
         let numbers = text(format!("{} / {}", tokens(used), tokens(window))).size(theme.type_scale.small.size).color(tint);
         let parts: AnyView = if tight { AnyView::new(row((numbers,))) } else { AnyView::new(row((bar, numbers)).gap(space::S).align_center()) };
-        AnyView::new(row((parts,)).align_center().padding_xy(space::S, 0.0).tooltip(said))
+        AnyView::new(row((parts,)).align_center().padding_xy(space::S, 0.0).layout(|s| s.flex_shrink = 0.0).tooltip(said))
     })
 }
 

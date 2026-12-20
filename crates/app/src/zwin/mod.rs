@@ -56,7 +56,12 @@ fn theme_now() -> Theme {
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 pub fn run() -> ! {
     let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
-    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size: (1100, 720), theme: Theme::plasma() };
+    // `KAPELLE_ZAX_SIZE=WxH`: another size to open at (tools/zax-shot.sh's narrow window).
+    let size = std::env::var("KAPELLE_ZAX_SIZE").ok().and_then(|size| {
+        let (w, h) = size.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size: size.unwrap_or((1100, 720)), theme: Theme::plasma() };
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {

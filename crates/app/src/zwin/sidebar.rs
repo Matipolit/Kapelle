@@ -206,7 +206,7 @@ fn footer(win: Shared) -> impl View + use<> {
         icon_button(Icon::Settings).small().on_click(move || win.show_page(Page::Settings)).tooltip("Settings (Ctrl+,)")
     };
     // The usage meter above the buttons, a hairline either side, as the Qt window has them.
-    column((zax::separator(), super::usage::meter(win.clone()), zax::separator(), row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().padding_xy(space::S, space::S)))
+    column((zax::separator(), column((super::usage::meter(win.clone()),)).padding_xy(space::S, space::XS), zax::separator(), row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().padding_xy(space::S, space::S)))
 }
 
 /// One row of the sidebar: a header, a project, or a thread.
