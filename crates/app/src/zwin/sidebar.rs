@@ -6,7 +6,7 @@ use kapelle_core::window::sidebar::{SideKind, SideRow};
 use zax::reactive::{signal, untrack};
 use zax::{AnyView, Icon, MenuItem, Signal, Status, Theme, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, select, space, span, state_mark, switch, text, text_input};
 
-use super::parts::{COLOUR_NAMES, MORE, confirm, letter_tile, nothing, rename_field, tinted};
+use super::parts::{COLOUR_NAMES, MORE, confirm, letter_tile, nothing, rename_field, tinted, when};
 use super::state::{Page, Shared};
 use crate::ui::id;
 
@@ -40,11 +40,12 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         let theme = theme.clone();
         scroll(for_rows(rows, move |row| side_row(win.clone(), &theme, row)).padding_xy(space::S, space::XS).gap(2.0)).grow(1.0)
     };
+    // Only while the list is empty: hidden, it would keep its room above the footer.
     let empty = {
         let filter = win.shown.filter;
-        column((text(move || if filter.get().trim().is_empty() { "No projects yet. Add one with kapelle --add-project, or in the Qt window for now." } else { "No threads match" }).dim(),))
-            .padding(space::L)
-            .visible(move || rows.len() == 0)
+        when(move || rows.len() == 0, move || {
+            column((text(move || if filter.get().trim().is_empty() { "No projects yet: add one below." } else { "No threads match" }).dim(),)).padding(space::L)
+        })
     };
     column((head, profiles(win.clone()), list, empty, footer(win.clone()))).width(WIDTH).grow(1.0).background(theme.surface).border(1.0, theme.border)
 }

@@ -145,7 +145,7 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
         }
         RowKind::Text => {
             let opener = win.clone();
-            let streaming = column((spinner(),)).visible(move || chat.with(|row| row.streaming && row.source.is_empty()));
+            let streaming = when(move || chat.with(|row| row.streaming && row.source.is_empty()), spinner);
             let palette = Palette::of(theme);
             let md = markdown(field(|row| row.source.clone()))
                 .size(size)
@@ -195,16 +195,12 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             AnyView::new(tinted(theme, inner, || false, hovered))
         }
         RowKind::Detail => {
-            let shower = win.clone();
-            let more = button(move || chat.with(|row| format!("Show all ({} more {})", row.hidden_lines, if row.hidden_lines == 1 { "line" } else { "lines" })))
-                .small()
-                .ghost()
-                .on_click(move || shower.show_all(&chat.with_untracked(|row| row.item.clone())));
+            let more = show_all(win.clone(), chat);
             AnyView::new(
                 column((
                     text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
                     code_block(field(|row| row.text.clone())).wrap(),
-                    column((more,)).visible(move || chat.with(|row| row.hidden_lines > 0)),
+                    more,
                 ))
                 .gap(space::XS)
                 .align_start()
@@ -215,16 +211,12 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             let (positive, negative) = (theme.positive, theme.negative);
             let tints = move || chat.with(|row| diff_tints(&row.data, positive, negative));
             let spans = move || chat.with(|row| diff_spans(&row.text, positive, negative));
-            let shower = win.clone();
-            let more = button(move || chat.with(|row| format!("Show all ({} more {})", row.hidden_lines, if row.hidden_lines == 1 { "line" } else { "lines" })))
-                .small()
-                .ghost()
-                .on_click(move || shower.show_all(&chat.with_untracked(|row| row.item.clone())));
+            let more = show_all(win.clone(), chat);
             AnyView::new(
                 column((
                     text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
                     code_block(field(|row| row.text.clone())).spans(spans).tints(tints).lang("diff"),
-                    column((more,)).visible(move || chat.with(|row| row.hidden_lines > 0)),
+                    more,
                 ))
                 .gap(space::XS)
                 .align_start()
@@ -357,6 +349,18 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
             }
         });
     tinted(theme, inner, || false, hovered).tooltip(move || if subagent() { "Show what the subagent did".to_string() } else { String::new() })
+}
+
+/// "Show all (12 more lines)" under a tool's cut output, while it is cut; nothing (no room)
+/// once it isn't.
+fn show_all(win: Shared, chat: Signal<ChatRow>) -> impl View + use<> {
+    when(move || chat.with(|row| row.hidden_lines > 0), move || {
+        let win = win.clone();
+        button(move || chat.with(|row| format!("Show all ({} more {})", row.hidden_lines, if row.hidden_lines == 1 { "line" } else { "lines" })))
+            .small()
+            .ghost()
+            .on_click(move || win.show_all(&chat.with_untracked(|row| row.item.clone())))
+    })
 }
 
 /// How a tool, a subagent or a question is, as a state mark shows it.
@@ -496,12 +500,14 @@ fn choice<P: Fn() -> bool + Clone + 'static, C: FnMut() + 'static>(theme: &Theme
 fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<> {
     let pending = move || chat.with(|row| row.status == "pending");
     let (deny, allow) = (win.clone(), win);
-    let buttons = row((
-        button("Deny").on_click(move || deny.answer_approval(&chat.with_untracked(|row| row.item.clone()), false)),
-        button("Allow").primary().on_click(move || allow.answer_approval(&chat.with_untracked(|row| row.item.clone()), true)),
-    ))
-    .gap(space::S)
-    .visible(pending);
+    let buttons = when(pending, move || {
+        let (deny, allow) = (deny.clone(), allow.clone());
+        row((
+            button("Deny").on_click(move || deny.answer_approval(&chat.with_untracked(|row| row.item.clone()), false)),
+            button("Allow").primary().on_click(move || allow.answer_approval(&chat.with_untracked(|row| row.item.clone()), true)),
+        ))
+        .gap(space::S)
+    });
     let outcome = text(move || {
         chat.with(|row| match row.status.as_str() {
             "allowed" => "Allowed",
@@ -511,8 +517,7 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         })
         .to_string()
     })
-    .dim()
-    .visible(move || !pending());
+    .dim();
     column((
         rich(move || vec![span(chat.with(|row| format!("{} wants to run:", row.title))).weight(600)]),
         code_block(move || chat.with(|row| row.text.clone())).wrap(),
