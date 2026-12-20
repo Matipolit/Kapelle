@@ -66,31 +66,6 @@ pub fn tinted<V: View, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selec
     inner.hovered(hovered).background(tint).radius(zax::radius::SMALL)
 }
 
-/// A popup below `anchor`'s view asking whether to go on: `question`, then Cancel and the
-/// action, `label`, which runs `act`.
-pub fn confirm<V: View + 'static, Q: Fn() -> String + 'static, A: Fn() + 'static>(anchor: V, open: Signal<bool>, question: Q, label: &'static str, act: A) -> impl View + use<V, Q, A> {
-    let question = Rc::new(question);
-    let act = Rc::new(act);
-    anchor.popup(open, Popup::below().grab(), move || {
-        let act = act.clone();
-        let question = question.clone();
-        column((
-            text(move || question()).max_width(320.0),
-            row((
-                button("Cancel").small().ghost().on_click(move || open.set(false)),
-                button(label).small().danger().on_click(move || {
-                    open.set(false);
-                    act();
-                }),
-            ))
-            .gap(zax::space::S),
-        ))
-        .gap(zax::space::M)
-        .padding(zax::space::M)
-        .align_start()
-    })
-}
-
 /// A field holding `start`, focused: Enter gives its text to `done`, Escape gives up (`None`).
 pub fn rename_field(start: String, done: impl Fn(Option<String>) + 'static) -> impl View {
     let value = signal(start);

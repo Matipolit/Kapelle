@@ -119,6 +119,8 @@ pub struct Ask {
     /// It can't be undone: the button says so in red.
     pub danger: bool,
     pub act: Rc<dyn Fn()>,
+    /// The button that leaves things as they are.
+    pub keep: String,
 }
 
 /// The same question, not one that says the same.
@@ -131,7 +133,13 @@ impl PartialEq for Ask {
 impl Ask {
     /// Asks `title`, `subtitle` under it, before `act`, which `action` runs.
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>, action: impl Into<String>, act: impl Fn() + 'static) -> Ask {
-        Ask { title: title.into(), subtitle: subtitle.into(), action: action.into(), icon: Icon::Trash, danger: true, act: Rc::new(act) }
+        Ask { title: title.into(), subtitle: subtitle.into(), action: action.into(), icon: Icon::Trash, danger: true, act: Rc::new(act), keep: "Cancel".into() }
+    }
+
+    /// The button that leaves things as they are says `keep` ("Keep it running").
+    pub fn keeping(mut self, keep: impl Into<String>) -> Ask {
+        self.keep = keep.into();
+        self
     }
 
     /// An action that is no harm: its own icon, the button in the usual colours.
@@ -156,7 +164,7 @@ pub fn modal(asking: Signal<Option<Rc<Ask>>>) -> impl View {
             asking.set(None);
             act();
         });
-        let card = column((head(&ask.title, ask.subtitle.clone()), buttons(vec![AnyView::new(action), AnyView::new(button("Cancel").ghost().on_click(put_away))]))).gap(space::L);
+        let card = column((head(&ask.title, ask.subtitle.clone()), buttons(vec![AnyView::new(action), AnyView::new(button(ask.keep.clone()).ghost().on_click(put_away))]))).gap(space::L);
         AnyView::new(backdrop(AnyView::new(card), put_away))
     }))
 }

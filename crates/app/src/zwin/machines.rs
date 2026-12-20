@@ -16,9 +16,9 @@ use kapelle_core::secrets::Secret;
 use zax::components::describe;
 use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
-use zax::{AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, ViewSeq, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input, toggle};
+use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, ViewSeq, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input, toggle};
 
-use super::parts::{MORE, confirm, nothing, page_head, tinted, when};
+use super::parts::{MORE, nothing, page_head, tinted, when};
 use super::state::{Page, Shared};
 
 /// How wide a page's content grows, logical pixels.
@@ -1071,16 +1071,18 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
             }
         });
     }
-    let ids = move || thread.with(|shown| shown.jobs.iter().map(|job| job.id).collect::<Vec<_>>());
-    let jobs = switch(ids, move |ids| {
-        if ids.is_empty() {
-            return nothing();
+    // A row a job, kept by its id: another job starting or ending leaves the others as they are
+    // (their output, what is selected in it, where it is scrolled to).
+    let jobs = signal(Vec::<PcJob>::new());
+    effect(move || {
+        let now = thread.with(|shown| shown.jobs.clone());
+        if jobs.with_untracked(|jobs| *jobs != now) {
+            jobs.set(now);
         }
-        let jobs = thread.with_untracked(|shown| shown.jobs.clone());
-        let rows: Vec<AnyView> = jobs.into_iter().map(|job| AnyView::new(job_row(win.clone(), job))).collect();
-        AnyView::new(column((column(rows).gap(2.0).padding_xy(0.0, space::XS).background(theme.sunken).radius(radius::MEDIUM),)).padding_xy(0.0, space::XS))
     });
-    column((jobs,))
+    let rows = for_each(jobs, |job: &PcJob| job.id, move |job: Signal<PcJob>| job_row(win.clone(), job.get_untracked()));
+    // Empty, it takes no room: no padding of its own.
+    column((rows,)).gap(2.0).background(theme.sunken).radius(radius::MEDIUM)
 }
 
 /// The open thread's machine away, under the thread's toolbar (as the Qt window has it).
@@ -1161,13 +1163,14 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
         let win = win.clone();
         switch(shown, move |on| {
             let win = win.clone();
-            let tip = if on { "Hide output" } else { "Show output" };
             AnyView::new(
-                icon_button(if on { Icon::ChevronDown } else { Icon::ChevronRight })
+                button(if on { "Hide output" } else { "Show output" })
                     .small()
+                    .ghost()
+                    .icon(if on { Icon::ChevronDown } else { Icon::ChevronRight })
                     .enabled(move || !away())
                     .on_click(move || win.watch_job(id, !on))
-                    .tooltip(move || if away() { format!("{} is disconnected", machine()) } else { tip.to_string() }),
+                    .tooltip(move || if away() { format!("{} is disconnected", machine()) } else { String::new() }),
             )
         })
     };
@@ -1182,24 +1185,26 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
                     win.send(Command::ShowJob { thread, job: id });
                 }
             })
-            .tooltip(move || if show_me().is_empty() { format!("Start this command again on {}, with its window here", machine()) } else { format!("Show me: {}", show_me()) })
+            .tooltip(move || if away() { format!("{} is disconnected", machine()) } else if show_me().is_empty() { format!("Start this command again on {}, with its window here", machine()) } else { format!("Show me: {}", show_me()) })
     };
-    let stopping = signal(false);
-    // Nothing is stopped there while it is away.
-    effect(move || {
-        if away() {
-            untrack(|| stopping.set(false));
-        }
-    });
+    // Asked in a dialog, as the Qt window's: stop it, or keep it running.
     let stop = {
         let win = win.clone();
         let label = job.label.clone();
-        let anchor = icon_button(Icon::Square).small().enabled(move || !away()).on_click(move || stopping.set(true)).tooltip("Stop job");
-        confirm(anchor, stopping, move || format!("Stop job `{label}` on {}? It is stopped there, and the agent is told.", machine()), "Stop job", move || {
-            if let Some(thread) = win.open() {
-                win.send(Command::StopJob { thread, job: id });
-            }
-        })
+        icon_button(Icon::Square)
+            .small()
+            .enabled(move || !away())
+            .on_click(move || {
+                let doer = win.clone();
+                let ask = super::dialogs::Ask::new(format!("Stop job `{label}`?"), format!("It is stopped on {}, and the agent is told.", machine()), "Stop job", move || {
+                    if let Some(thread) = doer.open() {
+                        doer.send(Command::StopJob { thread, job: id });
+                    }
+                })
+                .keeping("Keep it running");
+                win.ask(ask);
+            })
+            .tooltip(move || if away() { format!("{} is disconnected", machine()) } else { "Stop job".to_string() })
     };
     let head = row((
         icon(Icon::Terminal).size(14.0).color(theme.text_dim),
