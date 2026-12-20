@@ -50,7 +50,7 @@ pub fn page(win: Shared) -> impl View + use<> {
             None => AnyView::new(column(())),
         })
     };
-    column((row((page_head(win, title).grow(1.0).min_width(0.0), actions)).align_center(), body.grow(1.0).min_height0().min_width(0.0))).grow(1.0).min_width(0.0)
+    column((row((page_head(win, title).grow(1.0).min_width(0.0), actions)).align_center(), body.grow(1.0))).grow(1.0).min_width(0.0)
 }
 
 /// The file in the desktop's app for it.
@@ -188,11 +188,3 @@ fn says(theme: &Theme, what: &str, explanation: String, elsewhere: Option<String
     )
 }
 
-trait MinHeight: ViewExt {
-    /// Lets it be shorter than its content in a column, for a scroll area inside to scroll.
-    fn min_height0(self) -> zax::Styled<Self> {
-        self.layout(|s| s.min_size.height = LengthPercentageAuto::length(0.0))
-    }
-}
-
-impl<V: ViewExt> MinHeight for V {}

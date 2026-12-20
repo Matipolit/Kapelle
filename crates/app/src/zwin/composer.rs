@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use kapelle_core::attachments::attached;
-use kapelle_core::model::{AttachedFile, Id, ModelChoice, PastedImage, PermissionMode, ProviderInfo};
+use kapelle_core::model::{AttachedFile, Id, ModelChoice, PastedImage, PermissionMode};
 use kapelle_core::protocol::SecretAsk;
 use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
@@ -249,7 +249,6 @@ pub fn composer(win: Shared) -> impl View + use<> {
     let shows_card = move || thread.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
     column((secrets(win.clone(), draft), super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
         .padding_xy(space::XL, space::M)
-        .max_width(1100.0 + 2.0 * space::XL)
 }
 
 /// How much of the model's context the thread fills: a bar and `62k / 200k`, amber from 70%,
@@ -531,101 +530,158 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
     })
 }
 
-/// The model picker: the agent and its model, each of the model's options, and how much it may
-/// do without asking, each a button opening a menu. `models_open` opens the models' menu.
+/// The model picker, as the Qt window's: the agent (its logo and name), then its model, each of
+/// the model's options (its effort), and how much it may do without asking, each a button
+/// opening a menu. Another agent picked takes the model last picked for it here, else its first.
 fn picker(win: Shared, theme: &Theme, models_open: Signal<bool>) -> impl View + use<> {
     let picked = win.shown.picked;
     let providers = win.shown.providers;
     let theme = theme.clone();
-    let shape = move || {
-        let choice = picked.get();
-        let providers = providers.get();
-        (choice, providers)
-    };
-    switch(shape, move |(choice, providers)| {
+    // The model last picked per agent, while the window is open.
+    let last: Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Rc::default();
+    switch(move || (picked.get(), providers.get()), move |(choice, providers)| {
         let Some((choice, mode)) = choice else { return AnyView::new(column(())) };
-        let mut parts: Vec<AnyView> = Vec::new();
+        last.borrow_mut().insert(choice.provider.clone(), choice.model.clone());
         let provider = providers.iter().find(|p| p.id == choice.provider).cloned();
         let model = provider.as_ref().and_then(|p| p.models.iter().find(|m| m.id == choice.model).cloned());
-        let label = match (&provider, &model) {
-            (Some(p), Some(m)) => format!("{} · {}", p.name, m.name),
-            (Some(p), None) => format!("{} · {}", p.name, choice.model),
-            _ => choice.model.clone(),
+        let mut parts: Vec<AnyView> = Vec::new();
+
+        // The agent.
+        let agent_items = {
+            let (win, providers, choice, last) = (win.clone(), providers.clone(), choice.clone(), last.clone());
+            move || {
+                providers
+                    .iter()
+                    .map(|each| {
+                        let label = if each.available { each.name.clone() } else { format!("{} (not available)", each.name) };
+                        let mut entry = item(label).checked(each.id == choice.provider).enabled(each.available && !each.models.is_empty());
+                        if let Some((glyph, colour)) = super::logos::logo(&each.id) {
+                            entry = entry.icon_colored(glyph, colour);
+                        }
+                        let (win, each, choice, last) = (win.clone(), each.clone(), choice.clone(), last.clone());
+                        entry.on_select(move || {
+                            if each.id == choice.provider {
+                                return;
+                            }
+                            let remembered = last.borrow().get(&each.id).cloned();
+                            let Some(next) = remembered.and_then(|id| each.models.iter().find(|m| m.id == id)).or(each.models.first()) else { return };
+                            let mode = if each.permission_modes.contains(&mode) { mode } else { each.permission_modes.first().copied().unwrap_or(mode) };
+                            win.pick(ModelChoice { provider: each.id.clone(), model: next.id.clone(), options: options_for(next, &choice) }, mode);
+                        })
+                    })
+                    .collect()
+            }
         };
+        let name = provider.as_ref().map_or_else(|| choice.provider.clone(), |p| p.name.clone());
+        let account = provider.as_ref().filter(|p| !p.account.is_empty()).map_or_else(|| "The agent".to_string(), |p| format!("{} · {}", p.name, p.account));
+        parts.push(AnyView::new(agent_button(&theme, &choice.provider, name, agent_items).tooltip(account)));
+
+        // Its model.
         let model_items = {
-            let win = win.clone();
-            let (choice, providers) = (choice.clone(), providers.clone());
-            move || model_menu(&win, &providers, &choice, mode)
+            let (win, provider, choice) = (win.clone(), provider.clone(), choice.clone());
+            move || {
+                let Some(provider) = &provider else { return Vec::new() };
+                provider
+                    .models
+                    .iter()
+                    .map(|each| {
+                        let next = ModelChoice { provider: provider.id.clone(), model: each.id.clone(), options: options_for(each, &choice) };
+                        let win = win.clone();
+                        item(each.name.clone()).checked(each.id == choice.model).enabled(provider.available).on_select(move || win.pick(next.clone(), mode))
+                    })
+                    .collect()
+            }
         };
-        parts.push(AnyView::new(menu_button(&theme, label, models_open, model_items)));
+        let label = model.as_ref().map_or_else(|| choice.model.clone(), |m| m.name.clone());
+        let about = model.as_ref().map(|m| m.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "The model".to_string());
+        parts.push(AnyView::new(menu_button(&theme, label, models_open, model_items).tooltip(about)));
+
+        // The model's options, each by its value.
         if let Some(model) = &model {
             for option in &model.options {
                 let now = choice.options.get(&option.id).cloned().or_else(|| option.default.clone()).unwrap_or_default();
-                let win = win.clone();
-                let (choice, option) = (choice.clone(), option.clone());
-                let label = format!("{} {}", option.name, now);
-                parts.push(AnyView::new(menu_button(&theme, label, signal(false), move || {
-                    option
-                        .values
-                        .iter()
-                        .map(|value| {
-                            let win = win.clone();
-                            let mut next = choice.clone();
-                            next.options.insert(option.id.clone(), value.clone());
-                            item(value.clone()).checked(*value == now).on_select(move || win.pick(next.clone(), mode))
-                        })
-                        .collect()
-                })));
+                let (win, choice, option) = (win.clone(), choice.clone(), option.clone());
+                let label = if now.is_empty() { option.name.clone() } else { now.clone() };
+                let name = option.name.clone();
+                parts.push(AnyView::new(
+                    menu_button(&theme, label, signal(false), move || {
+                        option
+                            .values
+                            .iter()
+                            .map(|value| {
+                                let win = win.clone();
+                                let mut next = choice.clone();
+                                next.options.insert(option.id.clone(), value.clone());
+                                item(value.clone()).checked(*value == now).on_select(move || win.pick(next.clone(), mode))
+                            })
+                            .collect()
+                    })
+                    .tooltip(name),
+                ));
             }
         }
+
+        // What it may do without asking.
         let modes = provider.as_ref().map(|p| p.permission_modes.clone()).unwrap_or_default();
         if !modes.is_empty() {
-            let win = win.clone();
-            let choice = choice.clone();
-            parts.push(AnyView::new(menu_button(&theme, mode_name(mode).to_string(), signal(false), move || {
-                modes
-                    .iter()
-                    .map(|&each| {
-                        let win = win.clone();
-                        let choice = choice.clone();
-                        item(mode_name(each)).icon(Icon::Shield).checked(each == mode).on_select(move || win.pick(choice.clone(), each))
+            let (win, choice) = (win.clone(), choice.clone());
+            let open = signal(false);
+            parts.push(AnyView::new(
+                button(mode_name(mode))
+                    .small()
+                    .ghost()
+                    .icon(Icon::Shield)
+                    .icon_end(Icon::ChevronDown)
+                    .on_click(move || open.set(true))
+                    .menu(open, move || {
+                        modes
+                            .iter()
+                            .map(|&each| {
+                                let (win, choice) = (win.clone(), choice.clone());
+                                item(mode_name(each)).checked(each == mode).on_select(move || win.pick(choice.clone(), each))
+                            })
+                            .collect()
                     })
-                    .collect()
-            })));
+                    .tooltip("What the agent may do without asking"),
+            ));
         }
         AnyView::new(row(parts).gap(space::XS).align_center())
     })
 }
 
-/// The menu of every agent's models, the one picked checked.
-fn model_menu(win: &Shared, providers: &[ProviderInfo], choice: &ModelChoice, mode: PermissionMode) -> Vec<MenuItem> {
-    let mut items = Vec::new();
-    for provider in providers {
-        if !items.is_empty() {
-            items.push(MenuItem::separator());
-        }
-        if !provider.available {
-            items.push(item(format!("{} — {}", provider.name, provider.problem)).enabled(false));
-            continue;
-        }
-        items.push(item(provider.name.clone()).enabled(false));
-        for model in &provider.models {
-            let win = win.clone();
-            let options = model
-                .options
-                .iter()
-                .filter_map(|option| {
-                    let now = choice.options.get(&option.id).filter(|value| option.values.contains(value));
-                    now.or(option.default.as_ref()).or(option.values.first()).map(|value| (option.id.clone(), value.clone()))
-                })
-                .collect();
-            let next = ModelChoice { provider: provider.id.clone(), model: model.id.clone(), options };
-            let mode = if provider.permission_modes.contains(&mode) { mode } else { provider.permission_modes.first().copied().unwrap_or(mode) };
-            let checked = provider.id == choice.provider && model.id == choice.model;
-            items.push(item(model.name.clone()).checked(checked).on_select(move || win.pick(next.clone(), mode)));
-        }
-    }
-    items
+/// The options a model is picked with: what is picked now where the model has it, else its
+/// default or first value.
+fn options_for(model: &kapelle_core::model::ModelInfo, now: &ModelChoice) -> std::collections::BTreeMap<String, String> {
+    model
+        .options
+        .iter()
+        .filter_map(|option| {
+            let kept = now.options.get(&option.id).filter(|value| option.values.contains(value));
+            kept.or(option.default.as_ref()).or(option.values.first()).map(|value| (option.id.clone(), value.clone()))
+        })
+        .collect()
+}
+
+/// The agent's button: its logo in its colour, its name, and a chevron; a menu of the agents.
+fn agent_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, provider: &str, name: String, items: I) -> impl View + use<I> {
+    let open = signal(false);
+    let hovered = signal(false);
+    let logo: AnyView = match super::logos::logo(provider) {
+        Some((glyph, colour)) => AnyView::new(icon(glyph).size(16.0).color(colour)),
+        None => AnyView::new(icon(Icon::Sparkles).size(16.0).color(theme.text_dim)),
+    };
+    let (hover, clear) = (theme.hover, [0.0; 4]);
+    row((logo, text(name).size(theme.type_scale.small.size), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim)))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::S, space::XS)
+        .height(28.0)
+        .radius(radius::SMALL)
+        .background(move || if hovered.get() || open.get() { hover } else { clear })
+        .hovered(hovered)
+        .cursor(zax::CursorShape::Pointer)
+        .on_click(move || open.set(true))
+        .menu(open, items)
 }
 
 fn mode_name(mode: PermissionMode) -> &'static str {

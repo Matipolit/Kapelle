@@ -21,6 +21,7 @@ mod chat;
 mod composer;
 mod dialogs;
 mod import;
+mod logos;
 mod machines;
 pub(crate) mod notify;
 mod parts;
@@ -186,39 +187,30 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
             view
         })
     };
-    let main = {
+    let page = win.shown.page;
+    // The chat stays built while a page shows over the window: its rows and scroll are kept.
+    let main = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone()))).grow(1.0).background(theme.canvas);
+    // A page (settings, the reader, …) is a layer over the whole window, the sidebar too, as the
+    // Qt window's are; its head leads back to the chat.
+    let pages = {
         let win = win.clone();
-        let page = win.shown.page;
-        // The chat stays built while a page shows over it: its rows and scroll are kept.
-        let chat = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone())))
-            .grow(1.0)
-            .min_width(0.0)
-            .layout(|s| s.min_size.height = zax::taffy::LengthPercentageAuto::length(0.0))
-            .visible(move || page.with(|page| *page == Page::Chat));
-        let pages = switch(move || page.get(), move |shown| match shown {
+        switch(move || page.get(), move |shown| match shown {
             Page::Chat => zax::AnyView::new(column(())),
-            Page::Settings => zax::AnyView::new(fill(settings::page(win.clone()))),
-            Page::Computers => zax::AnyView::new(fill(machines::page(win.clone()))),
-            Page::Reader => zax::AnyView::new(fill(reader::page(win.clone()))),
-            Page::Import => zax::AnyView::new(fill(import::page(win.clone()))),
-            Page::RemoteFolder { machine } => zax::AnyView::new(fill(machines::remote_folder(win.clone(), machine))),
-        });
-        let pages = pages.layout(|s| {
-            s.position = zax::taffy::Position::Absolute;
-            s.inset = zax::taffy::Rect { left: zax::taffy::LengthPercentageAuto::length(0.0), right: zax::taffy::LengthPercentageAuto::length(0.0), top: zax::taffy::LengthPercentageAuto::length(0.0), bottom: zax::taffy::LengthPercentageAuto::length(0.0) };
-        });
-        column((chat, pages)).grow(1.0).min_width(0.0).background(theme.canvas)
+            Page::Settings => zax::AnyView::new(settings::page(win.clone()).grow(1.0)),
+            Page::Computers => zax::AnyView::new(machines::page(win.clone()).grow(1.0)),
+            Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
+            Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
+            Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine).grow(1.0)),
+        })
+        .background(move || if page.with(|page| *page == Page::Chat) { [0.0; 4] } else { theme.canvas })
+        .visible(move || page.with(|page| *page != Page::Chat))
+        .layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+            s.position = Position::Absolute;
+            s.inset = Rect { left: L::length(0.0), right: L::length(0.0), top: L::length(0.0), bottom: L::length(0.0) };
+        })
     };
-    row((side, main, asking)).grow(1.0).background(theme.canvas)
-}
-
-/// A page as tall as the place it is shown in, never taller: what scrolls in it scrolls (a box
-/// in a column is otherwise at least as tall as what it holds).
-fn fill<V: View>(page: V) -> impl View + use<V> {
-    page.layout(|s| {
-        s.flex_grow = 1.0;
-        s.min_size = zax::taffy::Size { width: zax::taffy::LengthPercentageAuto::length(0.0), height: zax::taffy::LengthPercentageAuto::length(0.0) };
-    })
+    row((side, main, pages, asking)).grow(1.0).background(theme.canvas)
 }
 
 /// The window's shortcuts.

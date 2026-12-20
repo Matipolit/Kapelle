@@ -65,7 +65,7 @@ pub fn chat(win: Shared) -> impl View + use<> {
         s.position = Position::Absolute;
         s.inset = zax::taffy::Rect { left: L::length(0.0), right: L::length(0.0), top: L::auto(), bottom: L::length(space::L) };
     });
-    column((area, newest)).grow(1.0).min_width(0.0).layout(|s| s.min_size.height = zax::taffy::LengthPercentageAuto::length(0.0))
+    column((area, newest)).grow(1.0)
 }
 
 /// The key a row's view is made again for: what changes its shape.
@@ -116,7 +116,7 @@ fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
         None => AnyView::new(column((content,)).pad(0.0, 0.0, vertical, vertical)),
     };
     let striped = column((inner,)).pad(3.0 + space::M, 0.0, 0.0, 0.0).stripe(stripe);
-    column((striped,)).padding_xy(space::XL, 0.0).max_width(1100.0)
+    column((striped,)).padding_xy(space::XL, 0.0)
 }
 
 /// Padding on each side, for any view.

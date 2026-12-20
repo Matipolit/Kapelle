@@ -1244,7 +1244,7 @@ fn at(ms: Ts) -> SystemTime {
 
 /// A page filling the room it is given, and no more: its scroll area takes what is left.
 fn page_frame(page: impl View + 'static) -> impl View {
-    page.grow(1.0).min_width(0.0).layout(|s| s.min_size.height = LengthPercentageAuto::length(0.0))
+    page.grow(1.0)
 }
 
 /// A page's content under its head, scrolling, at most `WIDTH` wide and centred.
