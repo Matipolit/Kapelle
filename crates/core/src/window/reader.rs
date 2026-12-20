@@ -10,6 +10,8 @@ pub struct ReaderRow {
     pub kind: RowKind,
     /// Text: HTML. Code: plain text.
     pub text: String,
+    /// Text: the block's Markdown, for a window that draws Markdown itself.
+    pub source: String,
     pub lang: String,
     pub first_line: u32,
     pub last_line: u32,
@@ -27,7 +29,8 @@ pub fn reader_rows(source: &str) -> Vec<ReaderRow> {
                 // Not made by `placed_blocks`.
                 Block::Image { src, .. } => (RowKind::Text, src, String::new()),
             };
-            ReaderRow { kind, text, lang, first_line: placed.first_line, last_line: placed.last_line }
+            let source = if kind == RowKind::Text { placed.source } else { String::new() };
+            ReaderRow { kind, text, source, lang, first_line: placed.first_line, last_line: placed.last_line }
         })
         .collect()
 }

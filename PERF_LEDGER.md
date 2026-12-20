@@ -180,3 +180,106 @@ RSS counts the shared libraries in every process; Xwayland's PSS was a
 third of its RSS. A running screen still costs a desktop's compositor,
 which is why KWin starts only when an app connects and not with the
 project's first command.
+
+## The window drawn with zax, 2026-12-20
+
+target: the `--zax` window (`crates/app/src/zwin`) and the zax it is drawn
+  with (branch `kapelle-window`).
+command: `cargo test --release -p kapelle --bin kapelle zwin::bench --
+  --ignored --nocapture`, release with `CARGO_PROFILE_RELEASE_STRIP=none
+  CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, pinned to an E-core
+  (`taskset -c 9`). It builds the window's views around a `Win` with no
+  service and says what the service would; each stage is timed from the
+  change to what would be drawn (`Driver::update`, `Driver::paint`).
+  `ZWIN_BENCH_ONLY=start|sidebar|switch|first-word` runs one stage alone,
+  for `perf record --call-graph lbr`.
+workload: a sidebar of 18 projects and 180 threads; a thread of 5,000 items
+  (4,295 rows: the longest 1% of the real threads here) and one of 1,260
+  (the longest 10%), made up in the proportions of the real ones (54% tool
+  calls, 36% reasoning, 8% replies; a quarter a subagent's); a reply
+  streamed into the long one.
+startup: `KAPELLE_ZAX_TIMING=1 ZAX_STATS=1 kapelle --zax --open-newest` in
+  headless KWin, a seeded thread of 5,000 items newest, all cores, median of
+  5 to 8 starts.
+machine: the laptop of the baseline (i7-1365U), powersave.
+noise: ±5% between runs at p50.
+
+| stage (E-core, p50 ms) | before | after |
+|---|---|---|
+| open a thread of 5,000 items | 110.2 | 17.7 |
+| switch between the two threads | 81.9 | 11.1 |
+| the sidebar after one thread's activity | 3.21 | 0.37 |
+| the sidebar's first arrival (one sample) | 9.4 | 6.7 |
+| a tool call starts and ends | 0.528 | 0.502 |
+| stream a word, following the end | 0.222 | 0.187 |
+| stream a word, end out of view | 0.020 | 0.007 |
+| a reply's first word, at worst (once a run) | 94 | 2.6 |
+| nodes with the long thread open | 59,607 | 5,255 |
+| resident memory with the long thread open | 230 MB | 102 MB |
+| startup: first frame | 76.7 | 61.1 |
+| startup: the thread's rows taken in | 134 | 131 |
+
+What it was, and what changed:
+
+1. Disposing a list's rows one by one scanned their parent scope's
+   children each time, and each effect scanned the subscribers of every
+   signal it read (a text size read by every row): O(n²) in rows. Both are
+   counted now and dropped lazily, once half are stale (zax `reactive.rs`).
+   Switching 100.5 → 80.0 ms.
+2. Every row's views were built when a thread opened, though a screen shows
+   about 30 of 4,295. `for_rows` now makes a row when it first comes within
+   a viewport of what shows, stacked at the list's estimate until then, as
+   rows not laid out already were. Ctrl+A in a selection group makes the
+   rest first, so a copy still takes the whole thread. A few rows inserted
+   where rows are near the view (a reply, a tool call) are made at once, or
+   a tool call cost a second layout pass (0.616 ms).
+3. Loading the system's fonts took ~20 ms of the main thread before the
+   first frame; it now runs on a thread while the window connects and the
+   GPU starts. The first text needing a fallback font (the streaming end
+   mark `▍`, a symbol, an emoji) waited ~95 ms on fontconfig's `FcFontSort`;
+   once the window shows, a thread finds those fonts through the
+   collection's shared system fonts.
+4. The sidebar was synced by keeping its ends: a thread going to the top
+   set every row it passed, each title shaped and elided again. It is synced
+   by row id now, a moved row moved with its view (`Rows::move_row`).
+
+Kept as it is:
+
+- Opening is ~12 ms on an E-core, about half of it shaping and laying out
+  the rows near the view; the rest is a placeholder, a scope and a signal
+  per row. Within 2.5× of what it must cost.
+- Startup's first frame is mostly the GPU starting (30–40 ms, the Vulkan
+  driver). Building the views while it starts would save up to ~15 ms;
+  not done.
+- The thread's rows come ~45 ms after the sidebar: the service reads 5,000
+  items (16–21 ms) and builds their rows (20–30 ms), both off the window's
+  thread. Opening only a thread's end (`OpenThreadEnd`, as remote clients
+  do) and reading earlier rows as the view nears them would cut that for
+  long threads; the window would need to ask for them.
+
+## Build time, 2026-12-20 (measured, not acted on)
+
+command: a one-line edit inside a function body (the chat's "Go to the newest
+  message" tooltip in `zwin/chat.rs`, or `ItemBody::notice` in core's
+  `model.rs`), then the build, timed; the shared `target/` warm.
+machine: the laptop of the baseline, on AC, nothing else building.
+
+| build | after an edit in the window (`zwin`) | after an edit in `kapelle-core` |
+|---|---|---|
+| `cargo build -p kapelle` (debug) | 1.6 s | 3.2 s |
+| `cargo test --workspace --no-run` | 2.5 s | 15–17 s |
+| `cargo build --release -p kapelle` | 109 s | 158 s |
+
+A clean release build into a target folder of its own: 312 s; the binary
+22.5 MB.
+
+The release builds are the cost: `lto = "fat"` with `codegen-units = 1`
+optimises the whole program, every dependency with it, again after any edit,
+on one thread. Its comment says it was chosen for a smaller binary, not for
+speed. Not done: comparing ThinLTO with 16 units and no cross-crate LTO with
+16 units (each into its own target folder), for build time and for runtime
+(`zwin::bench`, interleaved); a setting would be kept only if it ran as fast.
+The 15 s test build after a core edit might shrink as zax's did (line
+tables only for dependencies, split debug info). Also seen: `cxx_build`
+watches `src/main.rs` as a bridge file, so an edit to it reruns the build
+script (moc, the C++, qmlcachegen over all the QML).

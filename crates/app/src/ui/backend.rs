@@ -223,7 +223,7 @@ backend! {
         let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
         let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
         let started = std::process::Command::new(program)
-            .args(["--data", &data, "--remote", &name])
+            .args(["--data", &data, "--remote", &name, "--qt"])
             .stdin(std::process::Stdio::null())
             .spawn();
         match started {

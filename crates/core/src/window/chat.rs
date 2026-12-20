@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::attachments::attached;
 use crate::window::change;
-use crate::markdown::{Block, blocks};
+use crate::markdown::{Block, source_blocks};
 use crate::model::{ApprovalState, Id, Item, ItemBody, QueuedMessage, RequestState, Thread, ToolKind, ToolStatus, Ts};
 
 /// A tool's output is shown up to this many lines until asked for all.
@@ -152,6 +152,8 @@ pub struct ChatRow {
     /// Tool: lines added and removed; -1 when not known.
     pub added: i32,
     pub removed: i32,
+    /// Text: the block's Markdown, for a window that draws Markdown itself.
+    pub source: String,
     /// Thinking, Tool and JobNote: whether there is anything to open, and
     /// whether it is.
     pub openable: bool,
@@ -1228,10 +1230,10 @@ fn is_agents(body: &ItemBody) -> bool {
 /// for the cursor to stand in.
 fn markdown_rows(text: &str, streaming: bool, row: &impl Fn(&str, RowKind) -> ChatRow, rows: &mut Vec<ChatRow>) {
     let first = rows.len();
-    for (n, block) in blocks(text).into_iter().enumerate() {
+    for (n, (block, source)) in source_blocks(text).into_iter().enumerate() {
         let part = n.to_string();
         rows.push(match block {
-            Block::Text { html } => ChatRow { text: html, ..row(&part, RowKind::Text) },
+            Block::Text { html } => ChatRow { text: html, source, ..row(&part, RowKind::Text) },
             Block::Code { lang, text } => ChatRow { text, lang, ..row(&part, RowKind::Code) },
             Block::Rule => row(&part, RowKind::Rule),
             Block::Image { src, alt } => ChatRow { text: src, title: alt, ..row(&part, RowKind::Image) },

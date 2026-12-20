@@ -5,7 +5,7 @@ use kapelle_core::model::{Item, QueuedMessage};
 
 // ---- From the service's thread to Qt's
 
-pub(super) enum UiEvent {
+pub(crate) enum UiEvent {
     Service(Event),
     /// A thread was read: its rows, built where they were read.
     Opened { thread: Id, view: Box<ChatView> },
@@ -29,7 +29,7 @@ pub(super) enum UiEvent {
 /// knows of it (`Ui::share_known`), so that they needn't be built again on
 /// the Qt thread. Should that have changed by the time they are taken in,
 /// what changed is rendered anew there.
-pub(super) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
+pub(crate) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
     let known = match &*known_open.lock().unwrap() {
         Some((open, known)) if *open == thread => known.clone(),
         _ => Known::default(),
@@ -40,7 +40,7 @@ pub(super) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items:
 /// Adds `event` to what waits for the Qt thread. A job's output joins the
 /// piece of the same job still waiting, when only other jobs' output came
 /// after it: the window takes it in at once rather than a piece at a time.
-pub(super) fn enqueue(queue: &mut Vec<UiEvent>, event: UiEvent) {
+pub(crate) fn enqueue(queue: &mut Vec<UiEvent>, event: UiEvent) {
     if let UiEvent::Service(Event::JobOutput { thread, job, text }) = &event {
         for waiting in queue.iter_mut().rev() {
             match waiting {

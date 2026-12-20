@@ -185,7 +185,7 @@ pub fn base64(bytes: &[u8]) -> String {
 
 /// Standard base64 back to its bytes; `None` if it isn't that. Padding
 /// is required, line breaks are not taken.
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let value = |byte: u8| match byte {
         b'A'..=b'Z' => Some(byte - b'A'),
         b'a'..=b'z' => Some(byte - b'a' + 26),

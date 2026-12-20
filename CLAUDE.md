@@ -65,6 +65,12 @@ that way:
   command is one line in `ui/backend.rs`'s `commands`. The test
   `what_qml_uses_exists` fails if the QML uses a slot or property the Rust
   side doesn't have.
+- The window drawn with zax (`crates/app/src/zwin/`, the default; the Qt
+  window is `--qt`) keeps what
+  its views read in `state.rs`'s `Shown` (a signal each, set only when it
+  changed) and what only its logic reads in `Win`. Its rules are the Qt
+  window's (`ui::state`): a change to one belongs in the other too, until
+  the Qt window goes.
 - "machine" names projects on another computer over ssh
   (`core::machine`, `service/machine_*`); "remote" names remote access
   only (`core::access`). Keep new names to that.

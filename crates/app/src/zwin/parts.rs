@@ -1,0 +1,208 @@
+//! Small parts the window's views share: a project's letter tile, a row that tints under the
+//! pointer, a question before something that can't be undone, a field to rename in place.
+
+use std::rc::Rc;
+
+use zax::reactive::signal;
+use zax::{AnyView, Color, Icon, Key, Mods, Signal, Theme, View, ViewExt, column, rich, row, span, text_input};
+
+/// The hues of a project's tile colours, as Kapelle's settings number them (0 to 7).
+const HUES: [f32; 8] = [0.0, 25.0, 48.0, 110.0, 172.0, 212.0, 272.0, 328.0];
+
+/// The names of the tile colours, in their order.
+pub const COLOUR_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
+
+/// The colour of a tile with colour `index`; -1 (or any other) for none.
+pub fn tile_colour(theme: &Theme, index: i32) -> Color {
+    // The Qt window's `LetterTile`: these hues, in HSL, lighter on a dark theme.
+    match HUES.get(usize::try_from(index).unwrap_or(usize::MAX)) {
+        Some(&hue) if theme.dark => hsl(hue, 0.62, 0.62),
+        Some(&hue) => hsl(hue, 0.55, 0.42),
+        None => theme.text_faint,
+    }
+}
+
+/// A colour from its hue (degrees), saturation and lightness, as Qt's `hsla` makes it.
+fn hsl(hue: f32, s: f32, l: f32) -> Color {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h = (hue / 60.0).rem_euclid(6.0);
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    [r + m, g + m, b + m, 1.0]
+}
+
+/// A project's tile: the first letter of its title on a square of its colour.
+pub fn letter_tile<T: Fn() -> String + 'static, C: Fn() -> i32 + 'static>(theme: &Theme, title: T, colour: C, size: f32) -> impl View + use<T, C> {
+    let theme2 = theme.clone();
+    let letter = move || title().trim().chars().next().map_or("?".to_string(), |c| c.to_uppercase().collect());
+    let ink: Color = if theme.dark { [0.0, 0.0, 0.0, 0.82] } else { [1.0, 1.0, 1.0, 1.0] };
+    let small = zax::TypeSize { size: (size * 0.62).round(), line: size };
+    column((rich(move || vec![span(letter()).weight(700)]).size(small).color(ink),))
+        .size(size, size)
+        .radius((size / 5.0).max(2.0))
+        .background(move || tile_colour(&theme2, colour()))
+        .align_center()
+        .justify_center()
+}
+
+/// A row that tints under the pointer and while `selected` holds, easing between them; `hovered`
+/// says whether the pointer is over it (for showing its buttons).
+pub fn tinted<V: View, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selected: S, hovered: Signal<bool>) -> impl View + use<V, S> {
+    let (hover, picked) = (theme.hover, theme.accent_soft);
+    let clear: Color = [hover[0], hover[1], hover[2], 0.0];
+    let quick = theme.motion.quick;
+    let tint = zax::motion::animated(
+        zax::Prop::Dyn(Rc::new(move || if selected() { picked } else if hovered.get() { hover } else { clear })),
+        quick,
+    );
+    inner.hovered(hovered).background(tint).radius(zax::radius::SMALL)
+}
+
+/// A field holding `start`, focused: Enter gives its text to `done`, Escape gives up (`None`).
+pub fn rename_field(start: String, done: impl Fn(Option<String>) + 'static) -> impl View {
+    let value = signal(start);
+    // Said once: Enter, Escape, or the keyboard going elsewhere (a click away cancels, as the Qt
+    // window's `RenameField`).
+    let said = Rc::new(std::cell::Cell::new(false));
+    let done: Rc<dyn Fn(Option<String>)> = {
+        let said = said.clone();
+        Rc::new(move |title| {
+            if !said.replace(true) {
+                done(title);
+            }
+        })
+    };
+    let (on_key, on_blur) = (done.clone(), done);
+    text_input()
+        .value(value)
+        .autofocus(true)
+        // The old title selected, to type over.
+        .select_on_focus()
+        .on_blur(move || on_blur(None))
+        .on_key(move |ev| match (&ev.key, ev.mods) {
+            (Key::Enter, m) if m == Mods::NONE => {
+                on_key(Some(value.get_untracked()));
+                true
+            }
+            (Key::Escape, _) => {
+                on_key(None);
+                true
+            }
+            _ => false,
+        })
+}
+
+/// What `build` makes while `on` holds, and nothing (no space) otherwise.
+pub fn when<C: Fn() -> bool + 'static, V: View + 'static, B: Fn() -> V + 'static>(on: C, build: B) -> impl View + use<C, V, B> {
+    zax::switch(on, move |on| if on { AnyView::new(build()) } else { nothing() })
+}
+
+/// The head of a page shown in place of the chat: its title, and the way back to the chat.
+pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static) -> impl View {
+    let theme = super::theme_now();
+    row((
+        zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)"),
+        rich(move || vec![span(title()).weight(600)]).size(theme.type_scale.title).elide().grow(1.0).min_width(0.0),
+    ))
+    .gap(zax::space::S)
+    .align_center()
+    .padding_xy(zax::space::L, zax::space::S)
+}
+
+/// A view of nothing, taking no space and no gap.
+pub fn nothing() -> AnyView {
+    AnyView::new(zax::empty())
+}
+
+/// A view built by `build` with the `Cx` (its clipboard, its window), where a view function has
+/// none at hand.
+pub fn with_cx<V: View + 'static, F: FnOnce(&mut zax::Cx) -> V + 'static>(build: F) -> WithCx<F> {
+    WithCx(build)
+}
+
+pub struct WithCx<F>(F);
+
+impl<V: View + 'static, F: FnOnce(&mut zax::Cx) -> V + 'static> View for WithCx<F> {
+    fn build(self, cx: &mut zax::Cx) -> zax::NodeId {
+        (self.0)(cx).build(cx)
+    }
+}
+
+/// An icon for a button that opens a menu.
+pub const MORE: Icon = Icon::Ellipsis;
+
+/// Kirigami's grid unit, logical pixels: the Qt window measures widths in it.
+pub const GRID: f32 = 18.0;
+
+/// `n` with its thousands apart, as this computer's locale writes numbers (`62,400`).
+pub fn thousands(n: u64) -> String {
+    let separator = locale_item(libc::LC_NUMERIC_MASK, libc::THOUSEP).filter(|sep| !sep.is_empty()).unwrap_or_else(|| ",".into());
+    grouped(n, &separator)
+}
+
+fn grouped(n: u64, separator: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push_str(separator);
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A day, from unix seconds, as this computer's locale writes a short date (`18.12.2026`,
+/// `12/18/2026`), in its time zone.
+pub fn short_date(secs: i64) -> String {
+    let at = secs as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`; the locale is made, used and freed here, and
+    // strftime_l writes at most `out.len()` bytes.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&at, &mut tm);
+        let locale = libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut());
+        if !locale.is_null() {
+            let mut out = [0u8; 64];
+            let n = libc::strftime_l(out.as_mut_ptr().cast(), out.len(), c"%x".as_ptr(), &tm, locale);
+            libc::freelocale(locale);
+            if n > 0 {
+                return String::from_utf8_lossy(&out[..n]).into_owned();
+            }
+        }
+        format!("{}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    }
+}
+
+/// What the locale of the categories `mask` (from the environment) says for `item`.
+fn locale_item(mask: libc::c_int, item: libc::nl_item) -> Option<String> {
+    // SAFETY: the locale is made, read and freed here; nl_langinfo_l's string is copied before.
+    unsafe {
+        let locale = libc::newlocale(mask, c"".as_ptr(), std::ptr::null_mut());
+        if locale.is_null() {
+            return None;
+        }
+        let said = libc::nl_langinfo_l(item, locale);
+        let out = (!said.is_null()).then(|| std::ffi::CStr::from_ptr(said).to_string_lossy().into_owned());
+        libc::freelocale(locale);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thousands_are_grouped_by_three() {
+        assert_eq!(super::grouped(950, ","), "950");
+        assert_eq!(super::grouped(62_400, ","), "62,400");
+        assert_eq!(super::grouped(1_234_567, "."), "1.234.567");
+    }
+}

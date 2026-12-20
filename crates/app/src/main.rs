@@ -7,6 +7,7 @@ mod login_env;
 mod qml_cache;
 mod windowless;
 mod ui;
+mod zwin;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -82,6 +83,8 @@ Options:
                      command> into its config.json; only into new data,
                      never the default (--data <new name>), for pictures
                      and tests
+  --qt               The window drawn with Qt, as before 0.9, instead of
+                     zax (or KAPELLE_QT=1)
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -138,7 +141,12 @@ struct Args {
     after: Option<i32>,
     /// `--from-unit`: started by the user unit; the login shell's environment is taken first.
     from_unit: bool,
+    /// `--qt` (or `KAPELLE_QT=1`): the window drawn with Qt (`ui`) instead of zax (`zwin`).
+    qt: bool,
 }
+
+/// Whether the window is drawn with zax: unless `--qt`.
+static ZAX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args { data: "default".into(), ..Args::default() };
@@ -155,6 +163,9 @@ fn parse_args() -> Result<Args, String> {
                     return Err("a data folder's name is letters, digits, - and _".into());
                 }
             }
+            "--qt" => args.qt = true,
+            // The default since 0.9; still taken, as an older Kapelle restarting passes it.
+            "--zax" => {}
             "--claude" => args.claude = Some(value("--claude")?.into()),
             "--codex" => args.codex = Some(value("--codex")?.into()),
             "--antigravity" => args.antigravity = Some(value("--antigravity")?.into()),
@@ -248,6 +259,7 @@ fn instance_name(data_dir: &std::path::Path) -> String {
 }
 
 fn main() {
+    zwin::STARTED.get_or_init(std::time::Instant::now);
     let args = match parse_args() {
         Ok(args) => args,
         Err(err) => {
@@ -260,6 +272,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
     if args.from_unit {
         login_env::take();
+    }
+    if args.qt || std::env::var_os("KAPELLE_QT").is_some_and(|on| on == "1") {
+        ZAX.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(pid) = args.after {
         wait_for_exit(pid, std::time::Duration::from_secs(30));
@@ -519,6 +534,9 @@ fn wait_for_exit(pid: i32, limit: std::time::Duration) {
 
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 fn run_window() -> ! {
+    if ZAX.load(std::sync::atomic::Ordering::Relaxed) {
+        zwin::run();
+    }
     // No Qt Quick Controls style is picked here or in the QML: the
     // platform's wins, which on Plasma is Breeze.
     let mut app = QApp::new();
