@@ -53,15 +53,24 @@ fn theme_now() -> Theme {
     THEME.with(|theme| theme.borrow().clone().unwrap_or_else(Theme::plasma))
 }
 
+/// The value after `name` on the command line, if any.
+fn argument(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned()
+}
+
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 pub fn run() -> ! {
     let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
-    // `KAPELLE_ZAX_SIZE=WxH`: another size to open at (tools/zax-shot.sh's narrow window).
+    // `KAPELLE_ZAX_SIZE=WxH`, or `--shot-width` and `--shot-height` as the Qt window takes them:
+    // another size to open at (a narrow window, for pictures).
     let size = std::env::var("KAPELLE_ZAX_SIZE").ok().and_then(|size| {
         let (w, h) = size.split_once('x')?;
         Some((w.parse().ok()?, h.parse().ok()?))
     });
-    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size: size.unwrap_or((1100, 720)), theme: Theme::plasma() };
+    let shot_size = |name: &str, default: u32| argument(name).and_then(|value| value.parse().ok()).unwrap_or(default);
+    let size = size.unwrap_or((shot_size("--shot-width", 1100), shot_size("--shot-height", 720)));
+    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size, theme: Theme::plasma() };
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
@@ -128,13 +137,40 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
-    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>.
+    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>; and the
+    // Qt window's flags: `--settings`, `--machines`, `--import-t3`, `--add-on <machine>`.
+    let flag = |name: &str| std::env::args().any(|arg| arg == name);
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
         "computers" => win.show_page(Page::Computers),
         "import" => win.show_page(Page::Import),
         other if other.starts_with("remote:") => win.show_page(Page::RemoteFolder { machine: other["remote:".len()..].to_string() }),
-        _ => {}
+        _ if flag("--settings") => win.show_page(Page::Settings),
+        _ if flag("--machines") => win.show_page(Page::Computers),
+        _ if flag("--import-t3") => win.show_page(Page::Import),
+        _ => {
+            if let Some(machine) = argument("--add-on") {
+                win.show_page(Page::RemoteFolder { machine });
+            }
+        }
+    }
+    if flag("--shot-drawer") {
+        win.shown.drawer_open.set(true);
+    }
+    // `--shot <file.png>`: a picture of the window after `--shot-delay <ms>` (3 s unless given),
+    // then Kapelle quits (tools/shot.sh).
+    if let Some(path) = argument("--shot") {
+        let delay = argument("--shot-delay").and_then(|ms| ms.parse().ok()).unwrap_or(3000);
+        let window = cx.window();
+        let timer = zax::reactive::timeout(std::time::Duration::from_millis(delay), move || {
+            window.screenshot(path.clone(), |done| {
+                if let Err(err) = done {
+                    eprintln!("kapelle: couldn't save the picture: {err}");
+                }
+                std::process::exit(0);
+            });
+        });
+        let _ = timer;
     }
     WIN.with(|kept| *kept.borrow_mut() = Some(win.clone()));
     notify::start(cx, &win);
