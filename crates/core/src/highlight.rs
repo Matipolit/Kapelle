@@ -127,6 +127,57 @@ const CSS: Lang = Lang {
     dashes_in_words: true,
 };
 
+const LUA: Lang = Lang {
+    line_comments: &["--"],
+    block_comment: Some(("--[[", "]]")),
+    quotes: &['"', '\''],
+    keywords: &["and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while"],
+    types: &[],
+    literals: &["nil", "true", "false", "self"],
+    capitals_are_types: false,
+    dashes_in_words: false,
+};
+
+const RUBY: Lang = Lang {
+    line_comments: &["#"],
+    block_comment: Some(("=begin", "=end")),
+    quotes: &['"', '\''],
+    keywords: &[
+        "alias", "and", "begin", "break", "case", "class", "def", "defined?", "do", "else", "elsif", "end", "ensure", "for", "if", "in", "module", "next", "not", "or", "redo", "rescue", "retry", "return", "then",
+        "undef", "unless", "until", "when", "while", "yield", "require", "attr_reader", "attr_accessor", "puts",
+    ],
+    types: &[],
+    literals: &["nil", "true", "false", "self", "super"],
+    capitals_are_types: true,
+    dashes_in_words: false,
+};
+
+const PHP: Lang = Lang {
+    line_comments: &["//", "#"],
+    block_comment: Some(("/*", "*/")),
+    quotes: &['"', '\''],
+    keywords: &[
+        "abstract", "and", "as", "break", "case", "catch", "class", "const", "continue", "default", "do", "echo", "else", "elseif", "extends", "final", "finally", "fn", "for", "foreach", "function", "global", "if",
+        "implements", "include", "interface", "match", "namespace", "new", "or", "private", "protected", "public", "require", "return", "static", "switch", "throw", "trait", "try", "use", "var", "while", "yield",
+    ],
+    types: &["int", "float", "string", "bool", "array", "void", "mixed", "object"],
+    literals: &["null", "true", "false", "NULL", "TRUE", "FALSE", "self", "parent", "this"],
+    capitals_are_types: true,
+    dashes_in_words: false,
+};
+
+/// Markup (HTML, XML, SVG): its comments and its attributes' values.
+const MARKUP: Lang = Lang {
+    line_comments: &[],
+    block_comment: Some(("<!--", "-->")),
+    quotes: &['"', '\''],
+    keywords: &[],
+    types: &[],
+    literals: &[],
+    capitals_are_types: false,
+    dashes_in_words: true,
+};
+
 /// How a fence's language is read; `None` for one this doesn't know (shown plain).
 fn lang(name: &str) -> Option<&'static Lang> {
     Some(match name {
@@ -138,8 +189,36 @@ fn lang(name: &str) -> Option<&'static Lang> {
         "json" | "jsonc" | "json5" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "env" | "dockerfile" | "make" | "makefile" | "cmake" | "nix" => &DATA,
         "sql" | "sqlite" | "postgres" | "postgresql" | "mysql" => &SQL,
         "css" | "scss" | "less" => &CSS,
+        "lua" => &LUA,
+        "ruby" | "rb" | "gemfile" | "rake" => &RUBY,
+        "php" => &PHP,
+        "html" | "htm" | "xml" | "svg" | "xhtml" | "vue" | "plist" | "ui" | "qrc" | "xsd" | "kcfg" => &MARKUP,
+        "perl" | "pl" | "r" | "awk" | "tcl" | "properties" => &SHELL,
         _ => return None,
     })
+}
+
+/// The language a file is in, as `highlight` names it, by its name as KSyntaxHighlighting goes by
+/// it: a few whole names (`Makefile`, `Dockerfile`, `.bashrc`), else its extension, lower-cased.
+pub fn language_of(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let whole = match name {
+        "Makefile" | "makefile" | "GNUmakefile" => Some("make"),
+        "Dockerfile" | "Containerfile" => Some("dockerfile"),
+        "CMakeLists.txt" => Some("cmake"),
+        ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | "PKGBUILD" | ".envrc" => Some("sh"),
+        "Gemfile" | "Rakefile" => Some("ruby"),
+        "Cargo.lock" | "Pipfile" => Some("toml"),
+        ".gitconfig" | ".editorconfig" => Some("ini"),
+        _ => None,
+    };
+    if let Some(lang) = whole {
+        return lang.to_string();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
+        _ => String::new(),
+    }
 }
 
 /// The coloured stretches of `code` in language `name` (a fence's, lower-cased): sorted, apart,
@@ -281,5 +360,15 @@ mod tests {
         for (range, _) in highlight(code, "rust") {
             assert!(code.is_char_boundary(range.start) && code.is_char_boundary(range.end));
         }
+    }
+
+    #[test]
+    fn a_file_name_says_its_language() {
+        assert_eq!(language_of("/src/Makefile"), "make");
+        assert_eq!(language_of("~/.bashrc"), "sh");
+        assert_eq!(language_of("a/b/page.HTML"), "html");
+        assert_eq!(language_of("README"), "");
+        assert!(!highlight("<!-- note --><a href=\"x\">", "html").is_empty());
+        assert!(!highlight("local x = nil -- a comment", "lua").is_empty());
     }
 }

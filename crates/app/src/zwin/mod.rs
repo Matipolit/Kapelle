@@ -119,6 +119,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         service_note: cx.signal(false),
         sidebar_width: cx.signal(sidebar::WIDTH),
         drawer_open: cx.signal(false),
+        quotes: cx.signal(0),
         ask: cx.signal(None),
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),

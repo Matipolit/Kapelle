@@ -94,11 +94,24 @@ pub fn confirm<V: View + 'static, Q: Fn() -> String + 'static, A: Fn() + 'static
 /// A field holding `start`, focused: Enter gives its text to `done`, Escape gives up (`None`).
 pub fn rename_field(start: String, done: impl Fn(Option<String>) + 'static) -> impl View {
     let value = signal(start);
-    let done = Rc::new(done);
-    let on_key = done.clone();
+    // Said once: Enter, Escape, or the keyboard going elsewhere (a click away cancels, as the Qt
+    // window's `RenameField`).
+    let said = Rc::new(std::cell::Cell::new(false));
+    let done: Rc<dyn Fn(Option<String>)> = {
+        let said = said.clone();
+        Rc::new(move |title| {
+            if !said.replace(true) {
+                done(title);
+            }
+        })
+    };
+    let (on_key, on_blur) = (done.clone(), done);
     text_input()
         .value(value)
         .autofocus(true)
+        // The old title selected, to type over.
+        .select_on_focus()
+        .on_blur(move || on_blur(None))
         .on_key(move |ev| match (&ev.key, ev.mods) {
             (Key::Enter, m) if m == Mods::NONE => {
                 on_key(Some(value.get_untracked()));

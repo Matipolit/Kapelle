@@ -219,6 +219,16 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
             });
         });
     }
+    // How many quotes of a file the draft holds: their first lines, "> path, lines a–b".
+    {
+        let quotes = win.shown.quotes;
+        effect(move || {
+            let n = draft.with(|text| text.lines().filter(|line| is_quote_head(line)).count());
+            if quotes.get_untracked() != n {
+                quotes.set(n);
+            }
+        });
+    }
     let size_now = win.shown.text_size;
     let field_size = move || super::chat::body_size(&super::theme_now(), size_now.get_untracked());
     let field = text_area()
@@ -341,6 +351,15 @@ fn context_meter<T: Fn() -> bool + Copy + 'static>(win: Shared, theme: &Theme, t
         let parts: AnyView = if tight { AnyView::new(row((numbers,))) } else { AnyView::new(row((bar, numbers)).gap(space::S).align_center()) };
         AnyView::new(row((parts,)).align_center().padding_xy(space::S, 0.0).layout(|s| s.flex_shrink = 0.0).tooltip(said))
     })
+}
+
+/// Whether a line is a quote's first, as the reader's Mention writes it: `> path, line 4` or
+/// `> path, lines 4–9`.
+fn is_quote_head(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("> ") else { return false };
+    let Some((path, lines)) = rest.rsplit_once(", ") else { return false };
+    let numbers = lines.strip_prefix("lines ").or_else(|| lines.strip_prefix("line "));
+    !path.is_empty() && numbers.is_some_and(|numbers| !numbers.is_empty() && numbers.split('–').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// A count of tokens, short: `950`, `62k`, `1.2M`.
