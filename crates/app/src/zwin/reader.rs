@@ -123,6 +123,8 @@ fn page_in(cx: &mut zax::Cx, win: Shared) -> impl View + use<> {
         .gap(space::XS)
         .align_center()
         .padding_xy(space::L, 0.0)
+        // The title gives way: the buttons keep their words on one line.
+        .layout(|s| s.flex_shrink = 0.0)
     };
     let body = {
         let win = win.clone();
@@ -150,7 +152,7 @@ fn page_in(cx: &mut zax::Cx, win: Shared) -> impl View + use<> {
         }
     };
     cx.on_key(keys);
-    column((row((page_head(win, title).grow(1.0).min_width(0.0), actions)).align_center(), body.grow(1.0))).grow(1.0).min_width(0.0)
+    column((row((page_head(win, title).grow(1.0).min_width(0.0), actions)).align_center(), body.grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
 }
 
 /// What the picture's view needs.
@@ -248,9 +250,15 @@ fn picture(data: ImageData, viewer: Viewer) -> AnyView {
         look.set(Look { fitted: false, zoom: k, center: moved });
     };
     AnyView::new(
-        column((image(data).fit(fit).grow(1.0).min_width(0.0).min_height(0.0),))
+        // The picture's box is the page's: its zoom places it in there.
+        column((image(data).fit(fit).layout(|s| {
+            s.position = Position::Absolute;
+            s.inset = Rect { left: LengthPercentageAuto::length(0.0), right: LengthPercentageAuto::length(0.0), top: LengthPercentageAuto::length(0.0), bottom: LengthPercentageAuto::length(0.0) };
+            s.size = zax::taffy::Size { width: Dimension::percent(1.0), height: Dimension::percent(1.0) };
+        }),))
             .grow(1.0)
             .min_width(0.0)
+            .min_height(0.0)
             .clip()
             .measure(page_size)
             .cursor(zax::CursorShape::Grab)
