@@ -111,6 +111,8 @@ pub struct T3Shown {
     pub progress: String,
     /// How the last import went (`ui::state::import_done`'s words).
     pub done: String,
+    /// The service has answered with the chats (or why it can't) once.
+    pub listed: bool,
 }
 
 /// What a machine's Test found: a line each, or why it couldn't be asked.
@@ -137,6 +139,19 @@ pub struct Attached {
     pub images: Vec<PastedImage>,
     pub files: Vec<AttachedFile>,
     pub problem: String,
+}
+
+/// What comes to the composer from elsewhere in the window (`Win::to_composer`).
+pub enum ToComposer {
+    /// A message the service didn't take: its text goes back before what is written now, its
+    /// images and files before those held now, and why is said.
+    Refused { text: String, message: String, images: Vec<PastedImage>, files: Vec<AttachedFile> },
+    /// Text put at the end of what is written, on a line of its own (a held message to edit).
+    Append(String),
+    /// A passage quoted from a file, after what is written and a blank line.
+    Quote(String),
+    /// The keyboard to the first secret the open thread's agent asks for, if it asks one.
+    AnswerSecret,
 }
 
 /// What the views read. Each is set only when what it says changed.
@@ -261,6 +276,14 @@ pub struct Win {
     /// What was typed for each thread and not sent, kept while Kapelle runs.
     drafts: RefCell<HashMap<Id, String>>,
     refills: Cell<u64>,
+    /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
+    pub to_composer: RefCell<Option<Rc<dyn Fn(ToComposer)>>>,
+    /// What going back from the page shown does, when the page has a say (a category open in a
+    /// narrow window, an import running): true when it took care of it. A page sets it when it
+    /// is built; showing another page forgets it.
+    pub page_back: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    /// The page shown before this one, for a page that leads back to where it was opened from.
+    came_from: RefCell<Page>,
 }
 
 impl Win {
@@ -305,6 +328,9 @@ impl Win {
             activity_applied: Cell::new(false),
             drafts: RefCell::default(),
             refills: Cell::new(0),
+            to_composer: RefCell::default(),
+            page_back: RefCell::default(),
+            came_from: RefCell::default(),
         }
     }
 
@@ -461,10 +487,7 @@ impl Win {
             }
             Event::SendFailed { thread, text, message, images, files } => {
                 if Some(thread) == open {
-                    self.refill(text, message);
-                    if !images.is_empty() || !files.is_empty() {
-                        self.attach(images, files, String::new());
-                    }
+                    self.fill_composer(ToComposer::Refused { text, message, images, files });
                 } else {
                     self.set_problem(message);
                 }
@@ -497,10 +520,12 @@ impl Win {
             Event::T3Chats { chats } => self.shown.t3.update(|t3| {
                 t3.chats = chats;
                 t3.problem.clear();
+                t3.listed = true;
             }),
             Event::T3Unavailable { message } => self.shown.t3.update(|t3| {
                 t3.chats.clear();
                 t3.problem = message;
+                t3.listed = true;
             }),
             Event::T3ImportProgress { done, total } => self.shown.t3.update(|t3| {
                 t3.importing = true;
@@ -520,8 +545,11 @@ impl Win {
                 self.send(Command::ListT3Chats);
             }
             Event::Machines { machines } => {
-                // A Test that was running and whose machine is gone is forgotten.
-                self.shown.tests.update(|tests| tests.retain(|name, _| machines.iter().any(|machine| machine.name == *name)));
+                // A machine renamed (the same id) takes its Test along; one removed lets go of it.
+                let followed = follow_tests(&self.machines.borrow(), &machines, self.shown.tests.get_untracked());
+                if !self.shown.tests.with_untracked(|tests| *tests == followed) {
+                    self.shown.tests.set(followed);
+                }
                 *self.machines.borrow_mut() = machines.clone();
                 self.shown.machines.set(machines);
                 self.refresh_sidebar();
@@ -627,6 +655,11 @@ impl Win {
 
     pub fn shown_profile(&self) -> Option<Id> {
         profiles::resolve(&self.profiles(), self.state.borrow().profile)
+    }
+
+    /// This computer's machine id, if known.
+    pub fn this_computer(&self) -> Option<Id> {
+        self.here()
     }
 
     fn here(&self) -> Option<Id> {
@@ -1034,6 +1067,32 @@ impl Win {
         self.shown.refill.set((self.refills.get(), text, message));
     }
 
+    /// Hands `what` to the composer.
+    fn fill_composer(&self, what: ToComposer) {
+        let handler = self.to_composer.borrow().clone();
+        if let Some(handler) = handler {
+            handler(what);
+        }
+    }
+
+    /// Puts `text` at the end of what the composer holds, on a line of its own.
+    pub fn append(&self, text: String) {
+        self.fill_composer(ToComposer::Append(text));
+    }
+
+    /// Puts a passage quoted from a file after what the composer holds, a blank line before it.
+    pub fn append_quote(&self, quote: String) {
+        self.fill_composer(ToComposer::Quote(quote));
+    }
+
+    /// `thread`'s notification was clicked: if it is the one shown, the keyboard goes to the first
+    /// secret it asks for, if it does, even over a draft; the user comes to answer it.
+    pub fn answer_notified(&self, thread: Id) {
+        if self.open.get() == Some(thread) {
+            self.fill_composer(ToComposer::AnswerSecret);
+        }
+    }
+
     /// Images and files join the composer's message; `problem` says what couldn't.
     pub fn attach(&self, images: Vec<PastedImage>, files: Vec<AttachedFile>, problem: String) {
         let n = self.shown.attached.with_untracked(|attached| attached.n) + 1;
@@ -1151,6 +1210,34 @@ impl Win {
         if let Some(thread) = self.open.get() {
             self.send(Command::Stop { thread });
         }
+    }
+
+    /// Shows the open thread's task `task` (its thread); back leads to what is shown now.
+    pub fn open_task(&self, task: &str) {
+        let Some(task) = id(task) else { return };
+        let Some(here) = self.shown_place() else { return };
+        let ours = self.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread));
+        if ours {
+            self.open_thread(task);
+            self.back.set(Some(here));
+        }
+    }
+
+    /// Shows `item`'s row, opened: in the thread's view or a subagent's of it, wherever it is (a
+    /// command in the strip of running work may be a subagent's); back leads to what is shown
+    /// now. (Scrolling the chat to it is the chat's.)
+    pub fn reveal(&self, item: &str) {
+        let Some(item) = id(item) else { return };
+        let place = if self.view.borrow().row_of(item).is_some() { None } else { self.view.borrow().focus_of(item) };
+        if let Some(place) = place {
+            let here = self.shown_place();
+            if self.view.borrow_mut().set_focus(place) {
+                self.back.set(if place.is_some() { here } else { None });
+                self.focus_changed();
+            }
+        }
+        let ops = self.view.borrow_mut().expand(item);
+        self.apply(ops);
     }
 
     /// Stops a Kapelle task of the open thread's (its thread `task`).
@@ -1309,10 +1396,26 @@ impl Win {
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
-        if page == Page::Computers {
-            self.send(Command::CheckComputers);
+        let before = self.shown.page.get_untracked();
+        if before != page {
+            *self.page_back.borrow_mut() = None;
+            *self.came_from.borrow_mut() = before;
         }
         self.shown.page.set(page);
+    }
+
+    /// The page shown before this one.
+    pub fn came_from(&self) -> Page {
+        self.came_from.borrow().clone()
+    }
+
+    /// Back from the page shown (Esc, its head's button): what the page says, else the chat.
+    pub fn leave_page(&self) {
+        let hook = self.page_back.borrow().clone();
+        if hook.is_some_and(|hook| hook()) {
+            return;
+        }
+        self.show_page(Page::Chat);
     }
 
     // ---- The sidebar
@@ -1431,6 +1534,21 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
         waypipe,
         kapelle_core::machine::screen_report(name, check.screen_there, &check.screen_missing),
     ]
+}
+
+/// The Tests kept by machine name, after the machines went from `before` to `now`: a machine
+/// renamed (the same id) takes its Test along, one removed lets go of it (`ui::machines`'s
+/// `follow_tests`).
+fn follow_tests(before: &[MachineView], now: &[MachineView], tests: HashMap<String, Option<Tested>>) -> HashMap<String, Option<Tested>> {
+    let mut followed = HashMap::new();
+    for (name, test) in tests {
+        let id = before.iter().find(|machine| machine.name == name).and_then(|machine| machine.id);
+        let found = now.iter().find(|machine| machine.name == name).or_else(|| now.iter().find(|machine| id.is_some() && machine.id == id));
+        if let Some(machine) = found {
+            followed.insert(machine.name.clone(), test);
+        }
+    }
+    followed
 }
 
 /// Makes `rows` hold `new` with the fewest changes: what is the same at both ends stays.

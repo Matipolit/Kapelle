@@ -103,7 +103,7 @@ pub fn when<C: Fn() -> bool + 'static, V: View + 'static, B: Fn() -> V + 'static
 pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static) -> impl View {
     let theme = super::theme_now();
     row((
-        zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.show_page(super::state::Page::Chat)).tooltip("Back to the chat (Esc)"),
+        zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)"),
         rich(move || vec![span(title()).weight(600)]).size(theme.type_scale.title).elide().grow(1.0).min_width(0.0),
     ))
     .gap(zax::space::S)
@@ -118,3 +118,71 @@ pub fn nothing() -> AnyView {
 
 /// An icon for a button that opens a menu.
 pub const MORE: Icon = Icon::Ellipsis;
+
+/// Kirigami's grid unit, logical pixels: the Qt window measures widths in it.
+pub const GRID: f32 = 18.0;
+
+/// `n` with its thousands apart, as this computer's locale writes numbers (`62,400`).
+pub fn thousands(n: u64) -> String {
+    let separator = locale_item(libc::LC_NUMERIC_MASK, libc::THOUSEP).filter(|sep| !sep.is_empty()).unwrap_or_else(|| ",".into());
+    grouped(n, &separator)
+}
+
+fn grouped(n: u64, separator: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push_str(separator);
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A day, from unix seconds, as this computer's locale writes a short date (`18.12.2026`,
+/// `12/18/2026`), in its time zone.
+pub fn short_date(secs: i64) -> String {
+    let at = secs as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`; the locale is made, used and freed here, and
+    // strftime_l writes at most `out.len()` bytes.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&at, &mut tm);
+        let locale = libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut());
+        if !locale.is_null() {
+            let mut out = [0u8; 64];
+            let n = libc::strftime_l(out.as_mut_ptr().cast(), out.len(), c"%x".as_ptr(), &tm, locale);
+            libc::freelocale(locale);
+            if n > 0 {
+                return String::from_utf8_lossy(&out[..n]).into_owned();
+            }
+        }
+        format!("{}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    }
+}
+
+/// What the locale of the categories `mask` (from the environment) says for `item`.
+fn locale_item(mask: libc::c_int, item: libc::nl_item) -> Option<String> {
+    // SAFETY: the locale is made, read and freed here; nl_langinfo_l's string is copied before.
+    unsafe {
+        let locale = libc::newlocale(mask, c"".as_ptr(), std::ptr::null_mut());
+        if locale.is_null() {
+            return None;
+        }
+        let said = libc::nl_langinfo_l(item, locale);
+        let out = (!said.is_null()).then(|| std::ffi::CStr::from_ptr(said).to_string_lossy().into_owned());
+        libc::freelocale(locale);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thousands_are_grouped_by_three() {
+        assert_eq!(super::grouped(950, ","), "950");
+        assert_eq!(super::grouped(62_400, ","), "62,400");
+        assert_eq!(super::grouped(1_234_567, "."), "1.234.567");
+    }
+}

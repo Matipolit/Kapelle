@@ -4,11 +4,16 @@
 //!
 //! Each is a card on a dimmed backdrop over the whole window. A press on the backdrop puts the
 //! question away (not the restart's, which waits for an answer), and so does Escape.
+//!
+//! `modal` is the same card for a page's questions (the Qt window's `ConfirmDialog`): a title,
+//! what it means, the action and Cancel.
+
+use std::rc::Rc;
 
 use kapelle_core::protocol::Command;
 use kapelle_core::window::sidebar;
 use zax::reactive::signal;
-use zax::{AnyView, Cx, Key, Mods, Signal, View, ViewExt, button, column, radius, rich, row, space, span, switch, text, text_input};
+use zax::{AnyView, Cx, Icon, Key, Mods, Signal, View, ViewExt, button, column, radius, rich, row, space, span, switch, text, text_input};
 
 use super::parts::nothing;
 use super::state::Shared;
@@ -66,29 +71,87 @@ pub fn dialogs(cx: &mut Cx, win: Shared) -> impl View + use<> {
             (None, Asking::Stop) => (AnyView::new(stop_card(&win, asking)), true),
             (None, Asking::Nothing) => return nothing(),
         };
-        let theme = super::theme_now();
-        let dim: zax::Color = if theme.dark { [0.0, 0.0, 0.0, 0.55] } else { [0.0, 0.0, 0.0, 0.32] };
-        let card = column((card, key_sink(asking, !dismiss)))
-            .gap(space::M)
-            .padding(space::L)
-            .max_width(480.0)
-            .background(theme.raised)
-            .radius(radius::LARGE)
-            .shadow(theme.shadow_float)
-            .border(1.0, theme.border)
-            // A press on the card is the card's, not the backdrop's.
-            .on_click(|| {});
-        AnyView::new(column((card,)).grow(1.0).align_center().justify_center().background(dim).on_click(move || {
+        let put_away = move || {
             if dismiss {
                 asking.set(Asking::Nothing);
             }
-        }))
+        };
+        AnyView::new(backdrop(card, put_away))
     });
-    layer.layout(|s| {
+    over_all(layer)
+}
+
+/// `card` on a dimmed backdrop filling its place; a press on the backdrop, and Escape, run
+/// `put_away`. The card takes the keyboard from the field that had it while it shows.
+fn backdrop(card: AnyView, put_away: impl Fn() + Clone + 'static) -> impl View {
+    let theme = super::theme_now();
+    let dim: zax::Color = if theme.dark { [0.0, 0.0, 0.0, 0.55] } else { [0.0, 0.0, 0.0, 0.32] };
+    let card = column((card, key_sink(put_away.clone())))
+        .gap(space::M)
+        .padding(space::L)
+        .max_width(480.0)
+        .background(theme.raised)
+        .radius(radius::LARGE)
+        .shadow(theme.shadow_float)
+        .border(1.0, theme.border)
+        // A press on the card is the card's, not the backdrop's.
+        .on_click(|| {});
+    column((card,)).grow(1.0).align_center().justify_center().background(dim).on_click(move || put_away())
+}
+
+/// `view` laid over the whole of its parent.
+fn over_all(view: impl View) -> impl View {
+    view.layout(|s| {
         use zax::taffy::{LengthPercentageAuto, Position, Rect};
         s.position = Position::Absolute;
         s.inset = Rect { left: LengthPercentageAuto::length(0.0), right: LengthPercentageAuto::length(0.0), top: LengthPercentageAuto::length(0.0), bottom: LengthPercentageAuto::length(0.0) };
     })
+}
+
+/// A question a page asks before doing something (the Qt window's `ConfirmDialog`).
+pub struct Ask {
+    pub title: String,
+    /// What it means, under the title.
+    pub subtitle: String,
+    /// The button that does it, and its icon.
+    pub action: String,
+    pub icon: Icon,
+    /// It can't be undone: the button says so in red.
+    pub danger: bool,
+    pub act: Rc<dyn Fn()>,
+}
+
+impl Ask {
+    /// Asks `title`, `subtitle` under it, before `act`, which `action` runs.
+    pub fn new(title: impl Into<String>, subtitle: impl Into<String>, action: impl Into<String>, act: impl Fn() + 'static) -> Ask {
+        Ask { title: title.into(), subtitle: subtitle.into(), action: action.into(), icon: Icon::Trash, danger: true, act: Rc::new(act) }
+    }
+
+    /// An action that is no harm: its own icon, the button in the usual colours.
+    pub fn harmless(mut self, icon: Icon) -> Ask {
+        self.icon = icon;
+        self.danger = false;
+        self
+    }
+}
+
+/// A page's questions, laid over the page (which covers the window): the one `asking` holds,
+/// until it is answered, put away (Escape, a press beside it) or another takes its place. While
+/// it shows, nothing under it hears a key.
+pub fn modal(asking: Signal<Option<Rc<Ask>>>) -> impl View {
+    let key = move || asking.with(|ask| ask.as_ref().map(|ask| Rc::as_ptr(ask) as *const () as usize));
+    over_all(switch(key, move |shown| {
+        let Some(ask) = shown.and_then(|_| asking.get_untracked()) else { return nothing() };
+        let put_away = move || asking.set(None);
+        let act = ask.act.clone();
+        let action = button(ask.action.clone()).icon(ask.icon);
+        let action = if ask.danger { action.danger() } else { action.primary() }.on_click(move || {
+            asking.set(None);
+            act();
+        });
+        let card = column((head(&ask.title, ask.subtitle.clone()), buttons(vec![AnyView::new(action), AnyView::new(button("Cancel").ghost().on_click(put_away))]))).gap(space::L);
+        AnyView::new(backdrop(AnyView::new(card), put_away))
+    }))
 }
 
 /// Quit, as Ctrl+Q asks it: onto the service, whether to stop it; else, if quitting would stop
@@ -171,14 +234,14 @@ fn restart_card(win: &Shared, kapelle: &str, working: u32) -> impl View + use<> 
 }
 
 /// Takes the keyboard from the field that had it (the composer, where Enter would send) while
-/// the card shows: zax gives the focus to fields only. Escape puts the question away, unless
-/// `stays`; no other key does anything.
-fn key_sink(asking: Signal<Asking>, stays: bool) -> impl View {
+/// the card shows: zax gives the focus to fields only. Escape runs `put_away`; no other key does
+/// anything.
+fn key_sink(put_away: impl Fn() + 'static) -> impl View {
     text_input()
         .autofocus(true)
         .on_key(move |ev| {
-            if ev.key == Key::Escape && ev.mods == Mods::NONE && !stays {
-                asking.set(Asking::Nothing);
+            if ev.key == Key::Escape && ev.mods == Mods::NONE {
+                put_away();
             }
             true
         })
