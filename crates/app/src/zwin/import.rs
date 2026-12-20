@@ -17,8 +17,26 @@ use super::state::{Page, Shared, T3Shown};
 pub fn page(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     let t3 = win.shown.t3;
-    // Asked each time it opens: what was imported since shows so.
+    // Asked each time it opens: what was imported since shows so. The last import's result and
+    // problem go, and the list says it is loading until the service answers.
+    t3.update(|t3| {
+        t3.done.clear();
+        t3.problem.clear();
+        t3.listed = false;
+    });
     win.send(Command::ListT3Chats);
+    // Esc and the way back are held while an import runs; else back to Settings, where it was
+    // opened from.
+    {
+        let leaver = win.clone();
+        *win.page_back.borrow_mut() = Some(std::rc::Rc::new(move || {
+            if t3.with_untracked(|t3| t3.importing) {
+                return true;
+            }
+            leaver.show_page(back_to(&leaver));
+            true
+        }));
+    }
     // The chats picked, by id; the groups folded, by title.
     let picked = signal(BTreeSet::<String>::new());
     let folded = signal(BTreeSet::<String>::new());
@@ -40,10 +58,13 @@ pub fn page(win: Shared) -> impl View + use<> {
 
     let list = {
         let theme = theme.clone();
-        let key = move || (t3.with(|t3| t3.problem.clone()), shown(), folded.get(), filter.with(|filter| !filter.trim().is_empty()));
-        switch(key, move |(problem, chats, folded_now, filtering)| {
+        let key = move || (t3.with(|t3| (t3.problem.clone(), t3.listed)), shown(), folded.get(), filter.with(|filter| !filter.trim().is_empty()));
+        switch(key, move |((problem, _), chats, folded_now, filtering)| {
             if !problem.is_empty() {
                 return says(&theme, "T3 Code's chats can't be read", problem);
+            }
+            if !t3.with_untracked(|t3| t3.listed) {
+                return AnyView::new(column((spinner(), text("Loading T3 Code's chats…").dim())).gap(space::M).align_center().justify_center().padding(space::XXL).grow(1.0));
             }
             if chats.is_empty() {
                 return says(&theme, if filtering { "No chats match" } else { "T3 Code has no chats" }, String::new());
@@ -268,7 +289,7 @@ fn footer(win: Shared, theme: &Theme, picked: Signal<BTreeSet<String>>) -> impl 
                     text(first).grow(1.0).min_width(0.0),
                     button("OK").small().on_click(move || {
                         t3.update(|t3| t3.done.clear());
-                        win.show_page(Page::Chat);
+                        win.show_page(back_to(&win));
                     }),
                 ))
                 .gap(space::S)
@@ -291,7 +312,7 @@ fn footer(win: Shared, theme: &Theme, picked: Signal<BTreeSet<String>>) -> impl 
         text(said).dim(),
         button("Cancel").enabled(move || !importing()).on_click(move || {
             if !importing() {
-                cancel.show_page(Page::Chat);
+                cancel.show_page(back_to(&cancel));
             }
         }),
         button("Import").primary().enabled(move || !importing() && !ticked().is_empty()).on_click(move || {
@@ -323,4 +344,10 @@ fn says(theme: &Theme, what: &str, why: String) -> AnyView {
             .align_center()
             .padding(space::XXL),
     )
+}
+
+/// Where the page leads back to: Settings, where it is opened from, or the chat (opened from the
+/// sidebar's empty list).
+fn back_to(win: &Shared) -> Page {
+    if win.came_from() == Page::Settings { Page::Settings } else { Page::Chat }
 }

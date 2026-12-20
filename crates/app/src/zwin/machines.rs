@@ -35,7 +35,8 @@ pub fn computers(win: Shared) -> impl View + use<> {
     let problem = win.shown.problem;
     let refused = move || access.with(|access| access.as_ref().and_then(|access| access.problem.clone()).unwrap_or_default());
     let body = column((
-        banner(move || problem.get()).tone(Tone::Negative).action("Dismiss", move || problem.set(String::new())).shown(move || !problem.get().is_empty()),
+        // What went wrong, as the Qt window's page says it: no Dismiss here.
+        banner(move || problem.get()).tone(Tone::Negative).shown(move || !problem.get().is_empty()),
         banner(refused).tone(Tone::Negative).shown(move || !refused().is_empty()),
         heading("This computer"),
         keep_running(win.clone()),
@@ -168,16 +169,13 @@ fn let_in(win: Shared) -> impl View + use<> {
                 }
             };
             let enter2 = enter.clone();
-            let apply = enter.clone();
+            let (left, left2) = (enter.clone(), enter.clone());
             let password = relay_password(win.clone(), relay);
             let key = move || kept(|access| access.key.clone());
             below(column((
-                field("Listen for direct connections on", text_input().value(listen).placeholder("0.0.0.0:47100 (empty: none)").on_key(on_enter(enter))),
-                field("Relay", text_input().value(relay).placeholder("relay.example.org:47101 (empty: none)").on_key(on_enter(enter2))),
-                when(changed, move || {
-                    let apply = apply.clone();
-                    row((column(()).grow(1.0), button("Save").small().primary().on_click(move || apply()))).align_center()
-                }),
+                // Saved on Enter, and on leaving the field, as the Qt window's.
+                field("Listen for direct connections on", text_input().value(listen).placeholder("0.0.0.0:47100 (empty: none)").on_blur(move || left()).on_key(on_enter(enter))),
+                field("Relay", text_input().value(relay).placeholder("relay.example.org:47101 (empty: none)").on_blur(move || left2()).on_key(on_enter(enter2))),
                 password,
                 when(move || !key().is_empty(), move || said("This computer's key", key)),
             ))
@@ -230,6 +228,10 @@ fn relay_password(win: Shared, relay: Signal<String>) -> impl View + use<> {
             .password()
             .value(typed)
             .placeholder(move || if set() { "Kept; type a new one to change it" } else { "Only if the relay wants one" })
+            .on_blur({
+                let keep = keep.clone();
+                move || keep()
+            })
             .on_key(on_enter(keep));
         column((field("Relay password", input), forget)).gap(space::XS)
     })
@@ -312,16 +314,17 @@ fn paired_card(win: Shared, key: String) -> impl View + use<> {
             button("Open").small().on_click(move || open_remote_host(&win, &name()))
         })
     };
-    let removing = signal(false);
     let remove = {
         let (win, get, name) = (win.clone(), get.clone(), name.clone());
-        let question = move || format!("Remove “{}”? It can't come in or be opened from here any more; pairing again takes a new link. Nothing on it is deleted.", name());
-        confirm(button("Remove").small().ghost().on_click(move || removing.set(true)), removing, question, "Remove", move || {
-            let Some(paired) = get() else { return };
-            if paired.host {
-                win.send(Command::RemoveRemoteHost { name: paired.name.clone() });
-            }
-            win.send(Command::RemoveDevice { key: paired.key });
+        button("Remove").small().ghost().on_click(move || {
+            let (doer, get) = (win.clone(), get.clone());
+            win.ask(super::dialogs::Ask::new(format!("Remove \u{201c}{}\u{201d}?", name()), "It can't come in or be opened from here any more; pairing again takes a new link. Nothing on it is deleted.", "Remove", move || {
+                let Some(paired) = get() else { return };
+                if paired.host {
+                    doer.send(Command::RemoveRemoteHost { name: paired.name.clone() });
+                }
+                doer.send(Command::RemoveDevice { key: paired.key });
+            }));
         })
     };
     let head = row((column((dot,)).padding_xy(0.0, 6.0), words, open, remove)).gap(space::M).align_start();
@@ -402,22 +405,12 @@ fn detail(paired: &PairedView) -> String {
         parts.push(if paired.direct.is_empty() { "through the relay".into() } else { "directly".into() });
     }
     if paired.paired > 0 {
-        parts.push(format!("paired {}", date(paired.paired)));
+        parts.push(format!("paired {}", super::parts::short_date(paired.paired)));
     }
     parts.join(" · ")
 }
 
-/// A day, from unix seconds: `2026-12-18`, in this computer's time zone.
-fn date(secs: i64) -> String {
-    let secs = secs as libc::time_t;
-    // SAFETY: localtime_r writes only into `tm`.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
-    };
-    format!("{}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
-}
+
 
 /// Opens a window onto the other Kapelle named `name`, as another process.
 fn open_remote_host(win: &Shared, name: &str) {
@@ -622,6 +615,10 @@ fn link(machine: &MachineView) -> Link {
 
 /// The titles of the projects on `machine`.
 fn projects_on(win: &Shared, machine: &MachineView) -> Vec<String> {
+    // A machine that is this computer has none: they are this computer's.
+    if machine.id.is_some() && machine.id == win.this_computer() {
+        return Vec::new();
+    }
     win.projects().into_iter().filter(|project| Some(project.machine) == machine.id).map(|project| project.title).collect()
 }
 
@@ -654,11 +651,16 @@ fn machine_card(win: Shared, name: String) -> impl View + use<> {
         let get = get.clone();
         when(move || get().is_some_and(|machine| machine.other_id_answered), move || {
             let (win, name) = (win.clone(), name.clone());
-            let asking = signal(false);
-            let question = format!("Use the computer that answers as “{name}” now? Its projects are run on that computer from now on. The jobs Kapelle followed on the computer before are no longer followed.");
-            let use_it = confirm(button("Use this computer").small().on_click(move || asking.set(true)), asking, move || question.clone(), "Use this computer", move || {
-                win.set_problem(String::new());
-                win.send(Command::AcceptMachine { name: name.clone() });
+            let use_it = button("Use this computer").small().icon(Icon::Monitor).on_click(move || {
+                let (doer, name) = (win.clone(), name.clone());
+                let ask = super::dialogs::Ask::new(
+                    format!("Use the computer that answers as \u{201c}{name}\u{201d} now?"),
+                    "Its projects are run on that computer from now on. The jobs Kapelle followed on the computer before are no longer followed.",
+                    "Use this computer",
+                    move || doer.send(Command::AcceptMachine { name: name.clone() }),
+                )
+                .harmless(Icon::Monitor);
+                win.ask(ask);
             });
             below(column((separator(), line(said("Another computer answers there", "If it is the same PC with its Kapelle set up again: its projects are run on the computer that answers now."), use_it))).gap(space::M))
         })
@@ -748,7 +750,6 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         when(away, move || {
             let (win, name) = (win.clone(), name.clone());
             button("Reconnect").small().on_click(move || {
-                win.set_problem(String::new());
                 win.send(Command::ReconnectMachine { name: name.clone() });
             })
         })
@@ -761,7 +762,6 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         let (win, name) = (win.clone(), name.clone());
         let testing2 = testing.clone();
         button(move || if testing() { "Testing…" } else { "Test" }).small().enabled(move || !testing2()).on_click(move || {
-            win.set_problem(String::new());
             win.test_machine(name.clone());
         })
     };
@@ -779,11 +779,17 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         };
         let anchor = icon_button(MORE).small().on_click(move || menu_open.set(true)).tooltip("More").menu(menu_open, items);
         let (win, name) = (win.clone(), name.clone());
-        let question = format!("Remove the computer “{name}” over ssh? Kapelle stops reaching it. Nothing on it is deleted.");
-        confirm(anchor, removing, move || question.clone(), "Remove", move || {
-            win.set_problem(String::new());
-            win.send(Command::RemoveMachine { name: name.clone() });
-        })
+        // Asked in a dialog when Remove is picked.
+        effect(move || {
+            if removing.get() {
+                untrack(|| {
+                    removing.set(false);
+                    let (doer, name) = (win.clone(), name.clone());
+                    win.ask(super::dialogs::Ask::new(format!("Remove the computer \u{201c}{name}\u{201d} over ssh?"), "Kapelle stops reaching it. Nothing on it is deleted.", "Remove", move || doer.send(Command::RemoveMachine { name: name.clone() })));
+                });
+            }
+        });
+        anchor
     };
     row((column((dot,)).padding_xy(0.0, 6.0), words, reconnect, test, more)).gap(space::M).align_start()
 }
@@ -819,7 +825,6 @@ fn machine_fields(win: Shared, machine: MachineView, editing: Signal<bool>) -> i
             return;
         }
         if new_name != machine.name || new_ssh != machine.ssh || new_data != machine.data.clone().unwrap_or_default() {
-            win.set_problem(String::new());
             win.send(Command::EditMachine { name: machine.name.clone(), new_name, ssh: new_ssh, data: given(&new_data) });
         }
         editing.set(false);
@@ -874,7 +879,6 @@ fn add_machine<N: Fn() -> bool + 'static>(win: Shared, none: N) -> impl View + u
         if new_name.is_empty() || new_ssh.is_empty() {
             return;
         }
-        win.set_problem(String::new());
         *adding.borrow_mut() = new_name.clone();
         win.send(Command::AddMachine { name: new_name, ssh: new_ssh, data: given(&data.get_untracked()) });
     });
@@ -1007,7 +1011,7 @@ pub fn remote_folder(win: Shared, machine: String) -> impl View + use<> {
                     let list = list.clone();
                     let into = if at.ends_with('/') { format!("{at}{name}") } else { format!("{at}/{name}") };
                     let hovered = signal(false);
-                    let inner = row((text(name).elide().grow(1.0).min_width(0.0), icon(Icon::ChevronRight).size(14.0).color(theme.text_faint)))
+                    let inner = row((icon(Icon::Folder).size(16.0).color(theme.text_dim), text(name).elide().grow(1.0).min_width(0.0)))
                         .gap(space::S)
                         .align_center()
                         .padding_xy(space::M, space::S);
@@ -1067,10 +1071,6 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
             }
         });
     }
-    let away = {
-        let win = win.clone();
-        when(move || thread.with(|shown| shown.id.is_some() && shown.machine_away), move || column((away_line(win.clone()),)).padding_xy(0.0, space::XS))
-    };
     let ids = move || thread.with(|shown| shown.jobs.iter().map(|job| job.id).collect::<Vec<_>>());
     let jobs = switch(ids, move |ids| {
         if ids.is_empty() {
@@ -1080,7 +1080,13 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
         let rows: Vec<AnyView> = jobs.into_iter().map(|job| AnyView::new(job_row(win.clone(), job))).collect();
         AnyView::new(column((column(rows).gap(2.0).padding_xy(0.0, space::XS).background(theme.sunken).radius(radius::MEDIUM),)).padding_xy(0.0, space::XS))
     });
-    column((away, jobs))
+    column((jobs,))
+}
+
+/// The open thread's machine away, under the thread's toolbar (as the Qt window has it).
+pub fn away(win: Shared) -> impl View + use<> {
+    let thread = win.shown.thread;
+    when(move || thread.with(|shown| shown.id.is_some() && shown.machine_away), move || column((away_line(win.clone()),)).padding_xy(space::L, space::XS))
 }
 
 /// The open thread's machine is away: since when, and how many of its jobs run there; or it was

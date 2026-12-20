@@ -324,7 +324,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     // The chat stays built while a page shows over the window: its rows and scroll are kept.
     let main = {
         let win = win.clone();
-        column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone(), cx.text_focus()), drop_note))
+        column((top::top(win.clone()), machines::away(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone(), cx.text_focus()), drop_note))
             .grow(1.0)
             .min_width(0.0)
             .background(theme.canvas)
