@@ -129,9 +129,14 @@ trait Pad: ViewExt {
 
 impl<V: ViewExt> Pad for V {}
 
+/// The chat's body size: the text-size setting's (points), or the theme's.
+pub fn body_size(theme: &Theme, text_size: u32) -> TypeSize {
+    if text_size > 0 { TypeSize { size: text_size as f32 * 4.0 / 3.0, line: (text_size as f32 * 4.0 / 3.0 * 1.5 / 4.0).round() * 4.0 } } else { theme.type_scale.body }
+}
+
 /// The type size of a row: a step smaller in a panel.
 fn row_size(theme: &Theme, shape: Shape, text_size: u32) -> TypeSize {
-    let body = if text_size > 0 { TypeSize { size: text_size as f32 * 4.0 / 3.0, line: (text_size as f32 * 4.0 / 3.0 * 1.5 / 4.0).round() * 4.0 } } else { theme.type_scale.body };
+    let body = body_size(theme, text_size);
     if shape.panel != Panel::None { TypeSize { size: (body.size * 0.9).round(), line: (body.line * 0.9 / 4.0).round() * 4.0 } } else { body }
 }
 
@@ -540,8 +545,9 @@ fn queued(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<
             text(move || if chat.with(|row| row.status == "held") { "Held" } else { "Queued" }).dim().size(theme.type_scale.small.size).grow(1.0),
             button("Send now").small().ghost().on_click(move || now.send_queued_now(&item())),
             button("Edit").small().ghost().on_click(move || {
+                // Its text goes after what the composer holds, to be sent again.
                 let text = edit.take_queued(&item());
-                edit.refill(text, String::new());
+                edit.append(text);
             }),
             button("Remove").small().ghost().on_click(move || remove.remove_queued(&item())),
         ))

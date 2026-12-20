@@ -85,7 +85,6 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         secrets: cx.signal(Vec::new()),
         counts: cx.signal((0, 0)),
         quit_question: cx.signal(String::new()),
-        refill: cx.signal((0, String::new(), String::new())),
         profiles: cx.signal(Vec::new()),
         profile: cx.signal(None),
         sidebar_hidden: cx.signal(false),
@@ -189,7 +188,7 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
     };
     let page = win.shown.page;
     // The chat stays built while a page shows over the window: its rows and scroll are kept.
-    let main = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone()))).grow(1.0).background(theme.canvas);
+    let main = column((top::top(win.clone()), chat::chat(win.clone()).grow(1.0), composer::composer(win.clone(), cx.text_focus()))).grow(1.0).background(theme.canvas);
     // A page (settings, the reader, …) is a layer over the whole window, the sidebar too, as the
     // Qt window's are; its head leads back to the chat.
     let pages = {

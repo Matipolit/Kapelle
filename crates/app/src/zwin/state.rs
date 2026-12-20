@@ -178,8 +178,6 @@ pub struct Shown {
     /// What to ask before quitting; empty when nothing would be lost.
     pub quit_question: Signal<String>,
     /// A message that wasn't taken: its text, to go back into the composer, and why. The number
-    /// tells one from the next.
-    pub refill: Signal<(u64, String, String)>,
     pub profiles: Signal<Vec<ProfileShown>>,
     pub profile: Signal<Option<Id>>,
     pub sidebar_hidden: Signal<bool>,
@@ -275,7 +273,6 @@ pub struct Win {
     pub open_file: RefCell<Option<String>>,
     /// What was typed for each thread and not sent, kept while Kapelle runs.
     drafts: RefCell<HashMap<Id, String>>,
-    refills: Cell<u64>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
     pub to_composer: RefCell<Option<Rc<dyn Fn(ToComposer)>>>,
     /// What going back from the page shown does, when the page has a say (a category open in a
@@ -327,7 +324,6 @@ impl Win {
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
             drafts: RefCell::default(),
-            refills: Cell::new(0),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
             came_from: RefCell::default(),
@@ -1060,12 +1056,6 @@ impl Win {
     }
 
     // ---- Sending
-
-    /// Puts `text` back into the composer, saying why it wasn't sent.
-    pub fn refill(&self, text: String, message: String) {
-        self.refills.set(self.refills.get() + 1);
-        self.shown.refill.set((self.refills.get(), text, message));
-    }
 
     /// Hands `what` to the composer.
     fn fill_composer(&self, what: ToComposer) {

@@ -1,10 +1,10 @@
-//! Writing to the open thread: the composer on its raised card, the files it holds above the
-//! text, the paperclip and the model picker under it, the send button (a stop button while the
-//! agent works and nothing is typed), and above the card the secrets the agent waits for and what
-//! it runs in the background. Enter sends, Shift+Enter breaks the line, `/` offers commands. What
-//! was typed and attached is kept per thread while Kapelle runs.
-//!
-//! zax pastes text only: an image on the clipboard isn't pasted (attach it as a file instead).
+//! Writing to the open thread: the composer on its raised card, the images (a thumbnail each)
+//! and files it holds above the text, the paperclip and the model picker under it, Stop while
+//! the agent works and Send (Queue while it works), and above the card the secrets the agent
+//! waits for and what it runs in the background. Enter sends (with any modifier but Shift),
+//! Shift+Enter breaks the line, `/` offers the agent's commands. A picture pasted (Ctrl+V) or a
+//! file dropped on the chat joins the message. What was typed and attached is kept per thread
+//! while Kapelle runs.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,10 +17,10 @@ use kapelle_core::model::{AttachedFile, Id, ModelChoice, PastedImage, Permission
 use kapelle_core::protocol::SecretAsk;
 use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
-use zax::{AnyView, Color, Icon, Key, MenuItem, Mods, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
+use zax::{AnyView, FieldControl, Fit, Icon, ImageData, Key, MenuItem, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, image, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
 
-use super::parts::when;
-use super::state::{Page, Shared};
+use super::parts::{GRID, thousands, when};
+use super::state::{Page, Shared, ToComposer};
 
 /// The most base64 one message holds, images and files together, so that it fits in one frame
 /// to a remote Kapelle (16 MiB) with one file of the 10 MiB a file may have.
@@ -29,8 +29,15 @@ const MAX_ATTACHED_DATA: usize = 14 * 1024 * 1024;
 /// What the composer holds besides its text: images and files.
 type Held = (Vec<PastedImage>, Vec<AttachedFile>);
 
-pub fn composer(win: Shared) -> impl View + use<> {
+/// The composer; `text_focus` says whether a field has the keyboard (`Cx::text_focus`), for a
+/// secret asked whether it may take it.
+pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     let theme = super::theme_now();
+    let control = FieldControl::new();
+    let first_secret = FieldControl::new();
+    // The composer's width: narrow, the bar gives up what it can do without.
+    let size = signal((0.0f32, 0.0f32));
+    let tight = move || size.with(|s| s.0 > 0.0 && s.0 < 36.0 * GRID);
     let thread = win.shown.thread;
     let draft = signal(String::new());
     let message = signal(String::new());
@@ -116,25 +123,47 @@ pub fn composer(win: Shared) -> impl View + use<> {
             untrack(|| hold(now.images, now.files, now.problem));
         });
     }
-    // A message that wasn't taken comes back.
+    // What comes from elsewhere in the window: a message refused, text to add, a secret to answer.
     {
-        let refill = win.shown.refill;
-        effect(move || {
-            let (n, text, said) = refill.get();
-            if n == 0 {
-                return;
-            }
-            untrack(|| {
+        let (control, first_secret, hold) = (control.clone(), first_secret.clone(), hold.clone());
+        let secrets = win.shown.secrets;
+        *win.to_composer.borrow_mut() = Some(Rc::new(move |what: ToComposer| match what {
+            ToComposer::Refused { text, message: said, images: back_images, files: back_files } => {
                 if !text.is_empty() {
-                    draft.set(text);
+                    draft.update(|now| *now = if now.is_empty() { text } else { format!("{text}\n{now}") });
                 }
+                // Its images and files before those held now.
+                let (now_images, now_files) = (images.get_untracked(), files.get_untracked());
+                images.set(Vec::new());
+                files.set(Vec::new());
+                hold(back_images.into_iter().chain(now_images).collect(), back_files.into_iter().chain(now_files).collect(), String::new());
                 message.set(said);
-            });
-        });
+                control.focus();
+                control.caret_to_end();
+            }
+            ToComposer::Append(text) => {
+                draft.update(|now| *now = if now.is_empty() { text } else if now.ends_with('\n') { format!("{now}{text}") } else { format!("{now}\n{text}") });
+                control.focus();
+                control.caret_to_end();
+            }
+            ToComposer::Quote(quote) => {
+                draft.update(|now| {
+                    let before = if now.is_empty() || now.ends_with("\n\n") { now.clone() } else if now.ends_with('\n') { format!("{now}\n") } else { format!("{now}\n\n") };
+                    *now = before + &quote;
+                });
+                control.caret_to_end();
+            }
+            ToComposer::AnswerSecret => {
+                if secrets.with_untracked(|asks| !asks.is_empty()) {
+                    first_secret.focus();
+                }
+            }
+        }));
     }
 
     let send = {
         let win = win.clone();
+        let control = control.clone();
         Rc::new(move || {
             let text = draft.get_untracked();
             let (held_images, held_files) = (images.get_untracked(), files.get_untracked());
@@ -143,6 +172,7 @@ pub fn composer(win: Shared) -> impl View + use<> {
             }
             match win.send_message(text, held_images, held_files) {
                 Ok(()) => {
+                    control.focus();
                     draft.set(String::new());
                     images.set(Vec::new());
                     files.set(Vec::new());
@@ -156,38 +186,52 @@ pub fn composer(win: Shared) -> impl View + use<> {
         })
     };
 
-    let placeholder = {
-        let win = win.clone();
-        move || {
-            let picked = win.shown.picked.get();
-            let providers = win.shown.providers.get();
-            let name = picked.and_then(|(model, _)| providers.iter().find(|p| p.id == model.provider).map(|p| p.name.clone())).unwrap_or_else(|| "the agent".into());
-            format!("Message {name}… (/ for commands)")
-        }
-    };
     let suggest = {
         let commands = win.shown.commands;
-        move |text: &str, caret: usize| slash(commands.with_untracked(|commands| commands.iter().map(|c| (c.name.clone(), c.description.clone())).collect()), text, caret)
+        move |text: &str, caret: usize| slash(commands.with_untracked(|commands| commands.iter().map(|c| (c.name.clone(), c.argument_hint.clone(), c.description.clone())).collect()), text, caret)
     };
     let enter = send.clone();
-    // The keyboard comes to it when another thread opens, and when the chat is back from a page;
-    // not on each change of the thread's state (it would take the keyboard from elsewhere).
-    let opened = signal(None);
-    effect(move || opened.set(thread.with(|shown| shown.id)));
-    let page = win.shown.page;
-    let take_keys = move || {
-        opened.get();
-        page.with(|page| *page == super::state::Page::Chat)
-    };
+    // The keyboard comes to it, the caret at the end, when another thread opens and when the chat
+    // is back from a page: to the first secret asked instead, if nothing is written (the Qt
+    // window's `focusEnd`). Not on each change of the thread's state (it would take the keyboard
+    // from elsewhere).
+    {
+        let (control, first_secret) = (control.clone(), first_secret.clone());
+        let page = win.shown.page;
+        let secrets = win.shown.secrets;
+        let mut was: (Option<Id>, bool) = (None, false);
+        effect(move || {
+            let now = (thread.with(|shown| shown.id), page.with(|page| *page == Page::Chat));
+            if now == was {
+                return;
+            }
+            was = now;
+            if now.0.is_none() || !now.1 {
+                return;
+            }
+            untrack(|| {
+                if draft.with_untracked(String::is_empty) && secrets.with_untracked(|asks| !asks.is_empty()) {
+                    first_secret.focus();
+                } else {
+                    control.focus();
+                    control.caret_to_end();
+                }
+            });
+        });
+    }
+    let size_now = win.shown.text_size;
+    let field_size = move || super::chat::body_size(&super::theme_now(), size_now.get_untracked());
     let field = text_area()
         .value(draft)
-        .placeholder(placeholder)
-        .autofocus(take_keys)
-        .max_lines(12)
+        .placeholder("Write in Markdown (/ for commands)")
+        .control(control.clone())
+        .size(field_size())
+        .max_lines(10)
         .styling(styling)
         .suggest(suggest)
         .on_key(move |ev| {
-            if ev.key == Key::Enter && ev.mods == Mods::NONE {
+            // Enter sends, with any modifier but Shift (which breaks the line).
+            if ev.key == Key::Enter && !ev.mods.shift {
                 enter();
                 return true;
             }
@@ -200,25 +244,24 @@ pub fn composer(win: Shared) -> impl View + use<> {
         .min_width(0.0);
 
     let working = move || thread.with(|shown| shown.state == "working");
-    let send_button = {
+    // Stop while the agent works; Send, or Queue while it works (the message waits its turn).
+    let stop_button = {
         let win = win.clone();
+        when(working, move || {
+            let win = win.clone();
+            button("Stop").small().ghost().icon(Icon::Square).on_click(move || win.stop()).tooltip("Stop (the agent's turn ends)")
+        })
+    };
+    let send_button = {
         let send = send.clone();
-        let theme = theme.clone();
-        let empty = move || draft.with(|text| text.trim().is_empty()) && images.with(Vec::is_empty) && files.with(Vec::is_empty);
-        let stop = move || working() && empty();
-        let hovered = signal(false);
-        let (accent, on_accent, faint) = (theme.accent, theme.on_accent, theme.text_faint);
-        let glyph = switch(stop, move |stop| icon(if stop { Icon::Square } else { Icon::ArrowUp }).size(16.0).color(on_accent));
-        column((glyph,))
-            .size(32.0, 32.0)
-            .radius(radius::FULL)
-            .align_center()
-            .justify_center()
-            .background(move || if !stop() && empty() { faint } else { brighten(accent, hovered.get()) })
-            .hovered(hovered)
-            .cursor(zax::CursorShape::Pointer)
-            .on_click(move || if stop() { win.stop() } else { send() })
-            .tooltip(move || if stop() { "Stop (the agent's turn ends)".to_string() } else { "Send (Enter)".to_string() })
+        let something = move || !draft.with(|text| text.trim().is_empty()) || !images.with(Vec::is_empty) || !files.with(Vec::is_empty);
+        button(move || if working() { "Queue".to_string() } else { "Send".to_string() })
+            .small()
+            .primary()
+            .icon(Icon::Send)
+            .enabled(something)
+            .on_click(move || send())
+            .tooltip(move || if working() { "Queue: sent when the agent's turn ends (Enter)".to_string() } else { "Send (Enter)".to_string() })
     };
     // `/model` alone opens the models' menu.
     let models_open = signal(false);
@@ -232,10 +275,10 @@ pub fn composer(win: Shared) -> impl View + use<> {
     }
     let attach = {
         let win = win.clone();
-        icon_button(Icon::Paperclip).small().on_click(move || pick_files(&win)).tooltip("Attach files")
+        icon_button(Icon::Paperclip).small().on_click(move || pick_files(&win)).tooltip("Attach files (or drop them on the chat)")
     };
-    let bar = row((attach, picker(win.clone(), &theme, models_open), column(()).grow(1.0), context_meter(win.clone(), &theme), send_button)).gap(space::XS).align_center();
-    let card = column((held(images, files), field, bar)).gap(space::XS).padding(space::S).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_rest).border(1.0, theme.border);
+    let bar = row((attach, picker(win.clone(), &theme, models_open, tight), column(()).grow(1.0), context_meter(win.clone(), &theme, tight), stop_button, send_button)).gap(space::XS).align_center();
+    let card = column((held(images, files), field, bar)).gap(space::XS).padding(space::S).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_rest).border(1.0, theme.border).measure(size);
 
     let read_only = move || thread.with(|shown| shown.read_only.clone());
     let body = switch(move || (thread.with(|shown| shown.id.is_some()), read_only()), move |(open, reason)| {
@@ -247,20 +290,43 @@ pub fn composer(win: Shared) -> impl View + use<> {
         }
         AnyView::new(column(()))
     });
-    let negative = theme.negative;
-    let small = theme.type_scale.small.size;
-    let said = when(move || !message.get().is_empty(), move || column((text(move || message.get()).color(negative).size(small),)).padding_xy(space::XS, space::XS));
+    // Why a message wasn't sent or a file wasn't attached: an error line, closed with its button.
+    let said = {
+        let theme = theme.clone();
+        when(move || !message.get().is_empty(), move || {
+            let [r, g, b, _] = theme.negative;
+            row((
+                icon(Icon::CircleAlert).size(16.0).color(theme.negative),
+                text(move || message.get()).grow(1.0).min_width(0.0),
+                icon_button(Icon::X).small().on_click(move || message.set(String::new())).tooltip("Close"),
+            ))
+            .gap(space::S)
+            .align_center()
+            .padding_xy(space::M, space::XS)
+            .background([r, g, b, 0.12])
+            .border(1.0, [r, g, b, 0.5])
+            .radius(radius::MEDIUM)
+        })
+    };
     let shows_card = move || thread.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
-    column((secrets(win.clone(), draft), super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
+    let free = {
+        let (control, first_secret) = (control.clone(), first_secret.clone());
+        // A new secret asked may take the keyboard from the composer, from a card, or from
+        // nothing; never from another field (a rename, the filter).
+        move || !text_focus.get_untracked() || control.focused().get_untracked() || first_secret.focused().get_untracked()
+    };
+    column((secrets(win.clone(), draft, first_secret, free), super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
+        .gap(space::XS)
         .padding_xy(space::XL, space::M)
 }
 
 /// How much of the model's context the thread fills: a bar and `62k / 200k`, amber from 70%,
 /// red from 90%; nothing until it is known.
-fn context_meter(win: Shared, theme: &Theme) -> impl View + use<> {
+fn context_meter<T: Fn() -> bool + Copy + 'static>(win: Shared, theme: &Theme, tight: T) -> impl View + use<T> {
     let thread = win.shown.thread;
     let theme = theme.clone();
-    switch(move || thread.with(|shown| shown.context), move |context| {
+    // Narrow, the bar goes; the numbers say it too.
+    switch(move || (thread.with(|shown| shown.context), tight()), move |(context, tight)| {
         let Some((used, window)) = context else { return AnyView::new(column(())) };
         let share = (used as f32 / window as f32).min(1.0);
         let tint = if share >= 0.9 { theme.negative } else if share >= 0.7 { theme.warning } else { theme.text_faint };
@@ -270,8 +336,10 @@ fn context_meter(win: Shared, theme: &Theme) -> impl View + use<> {
             .height(6.0)
             .radius(3.0)
             .background([r, g, b, 0.3]);
-        let said = format!("Context: {used} of {window} tokens ({}%)", (share * 100.0).round());
-        AnyView::new(row((bar, text(format!("{} / {}", tokens(used), tokens(window))).size(theme.type_scale.small.size).color(tint))).gap(space::S).align_center().padding_xy(space::S, 0.0).tooltip(said))
+        let said = format!("Context: {} of {} tokens ({}%)", thousands(used), thousands(window), (share * 100.0).round());
+        let numbers = text(format!("{} / {}", tokens(used), tokens(window))).size(theme.type_scale.small.size).color(tint);
+        let parts: AnyView = if tight { AnyView::new(row((numbers,))) } else { AnyView::new(row((bar, numbers)).gap(space::S).align_center()) };
+        AnyView::new(row((parts,)).align_center().padding_xy(space::S, 0.0).tooltip(said))
     })
 }
 
@@ -284,48 +352,72 @@ fn tokens(n: u64) -> String {
     }
 }
 
-/// The accent, lighter under the pointer.
-fn brighten(colour: Color, on: bool) -> Color {
-    if !on {
-        return colour;
-    }
-    let [r, g, b, a] = colour;
-    [r + (1.0 - r) * 0.12, g + (1.0 - g) * 0.12, b + (1.0 - b) * 0.12, a]
-}
-
 /// The composer's Markdown, styled as it is typed (`kapelle_core::composer_style`).
 fn styling(text: &str) -> Vec<StyleRun> {
     kapelle_core::composer_style::runs(text).into_iter().map(|run| StyleRun { range: run.start as usize..run.end as usize, flags: run.flags }).collect()
 }
 
-/// The commands Kapelle carries out itself, beside the agent's.
-const OWN: [(&str, &str); 4] = [("model", "pick another model"), ("effort", "set the model's effort"), ("clear", "start a new thread in this project"), ("rename", "rename this thread")];
-
-/// While the caret is in a first word that starts with `/`, the commands that begin with what
-/// follows it.
-fn slash(commands: Vec<(String, String)>, text: &str, caret: usize) -> Option<Suggestions> {
+/// While the caret is in a first word that starts with `/`, the agent's commands (name, argument
+/// hint, description) that match what follows it, as the Qt window orders them: those that begin
+/// with it, then those that hold it, each by name. One that takes no argument is sent by Enter.
+fn slash(commands: Vec<(String, String, String)>, text: &str, caret: usize) -> Option<Suggestions> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     if !text.starts_with('/') || caret < 1 || caret > end {
         return None;
     }
     let query = text[1..end].to_lowercase();
-    let own = OWN.iter().map(|(name, said)| (name.to_string(), said.to_string()));
-    let mut items: Vec<(String, String)> = own.chain(commands).filter(|(name, _)| name.to_lowercase().starts_with(&query)).collect();
-    items.dedup_by(|a, b| a.0 == b.0);
-    let items = items.into_iter().map(|(name, said)| suggestion(format!("/{name}")).detail(said).insert(format!("/{name} "))).collect();
+    let mut seen = std::collections::HashSet::new();
+    let commands: Vec<_> = commands.into_iter().filter(|(name, ..)| seen.insert(name.clone())).collect();
+    let by_name = |a: &(String, String, String), b: &(String, String, String)| a.0.cmp(&b.0);
+    let mut starting: Vec<_> = commands.iter().filter(|(name, ..)| name.to_lowercase().starts_with(&query)).cloned().collect();
+    let mut inside: Vec<_> = commands.iter().filter(|(name, ..)| !name.to_lowercase().starts_with(&query) && name.to_lowercase().contains(&query)).cloned().collect();
+    starting.sort_by(by_name);
+    inside.sort_by(by_name);
+    let rest = text[end..].trim_start().to_string();
+    let items = starting
+        .into_iter()
+        .chain(inside)
+        .map(|(name, hint, said)| {
+            let offered = suggestion(format!("/{name}")).hint(hint.clone()).detail(said);
+            if hint.is_empty() && rest.is_empty() { offered.insert(format!("/{name}")).acts() } else { offered.insert(format!("/{name} ")) }
+        })
+        .collect();
     Some(Suggestions { range: 0..end, items })
 }
 
-/// The images and files the message holds, a chip each, above its text.
+/// The images the message holds, a thumbnail each with a button that takes it out, then its
+/// files, a chip each, above its text.
 fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> impl View + use<> {
+    // Each image's pixels, decoded once while it is held.
+    let decoded: Rc<RefCell<HashMap<String, Option<ImageData>>>> = Rc::default();
+    let thumbnails = switch(move || images.get(), move |held| {
+        if held.is_empty() {
+            return AnyView::new(column(()));
+        }
+        let theme = super::theme_now();
+        let mut cache = decoded.borrow_mut();
+        cache.retain(|data, _| held.iter().any(|image| image.data == *data));
+        let views: Vec<AnyView> = held
+            .iter()
+            .enumerate()
+            .map(|(n, pasted)| {
+                let data = cache.entry(pasted.data.clone()).or_insert_with(|| thumbnail(&pasted.data)).clone();
+                let picture: AnyView = match data {
+                    Some(data) => AnyView::new(image(data).fit(Fit::Contain).height(4.0 * GRID).max_width(12.0 * GRID)),
+                    None => AnyView::new(column((icon(Icon::Image).size(24.0).color(theme.text_dim),)).size(4.0 * GRID, 4.0 * GRID).align_center().justify_center()),
+                };
+                let remove = icon_button(Icon::X).small().on_click(move || images.update(|held| drop(held.remove(n)))).tooltip("Remove");
+                AnyView::new(column((picture, column((remove,)).background(theme.raised).radius(radius::FULL).layout(|s| {
+                    use zax::taffy::{LengthPercentageAuto, Position, Rect};
+                    s.position = Position::Absolute;
+                    s.inset = Rect { left: LengthPercentageAuto::auto(), right: LengthPercentageAuto::length(2.0), top: LengthPercentageAuto::length(2.0), bottom: LengthPercentageAuto::auto() };
+                }))).border(1.0, theme.border).radius(radius::SMALL).clip())
+            })
+            .collect();
+        AnyView::new(row(views).gap(space::S).wrap().padding_xy(space::XS, space::XS))
+    });
     let names = move || {
         let mut chips: Vec<(bool, usize, String)> = Vec::new();
-        images.with(|images| {
-            for (n, image) in images.iter().enumerate() {
-                let kind = image.media_type.strip_prefix("image/").unwrap_or(&image.media_type).to_uppercase();
-                chips.push((true, n, format!("Image {} · {kind} · {}", n + 1, attached::size_text(decoded_size(&image.data)))));
-            }
-        });
         files.with(|files| {
             for (n, file) in files.iter().enumerate() {
                 chips.push((false, n, format!("{} · {}", file.name, attached::size_text(decoded_size(&file.data)))));
@@ -333,7 +425,7 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
         });
         chips
     };
-    switch(names, move |chips| {
+    let file_chips = switch(names, move |chips| {
         if chips.is_empty() {
             return AnyView::new(column(()));
         }
@@ -350,8 +442,16 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
                 AnyView::new(chip(label).icon(if image { Icon::File } else { Icon::Paperclip }).on_remove(remove))
             })
             .collect();
-        AnyView::new(row(chips).gap(space::XS).padding_xy(space::XS, space::XS).layout(|s| s.flex_wrap = zax::taffy::FlexWrap::Wrap))
-    })
+        AnyView::new(row(chips).gap(space::XS).padding_xy(space::XS, space::XS).wrap())
+    });
+    column((thumbnails, file_chips))
+}
+
+/// An image held, base64, as a thumbnail's pixels (Qt reads it, shrunk to 256 pixels a side).
+fn thumbnail(data: &str) -> Option<ImageData> {
+    let bytes = kapelle_core::files::base64_decode(data)?;
+    let (w, h, pixels) = crate::clipboard::decode(&bytes, 256)?;
+    Some(ImageData::from_premultiplied(w, h, pixels))
 }
 
 /// How many bytes `data`, in base64, holds.
@@ -409,7 +509,7 @@ fn pick_files(win: &Shared) {
 /// and Refuse tells the agent the user won't. The cards are made anew when the asks change, so a
 /// half-typed secret isn't kept. A thread opened with asks, or a new ask, takes the focus to its
 /// field, so that the secret isn't typed into the message; never from a message being written.
-fn secrets(win: Shared, draft: Signal<String>) -> impl View + use<> {
+fn secrets<F: Fn() -> bool + 'static>(win: Shared, draft: Signal<String>, first: FieldControl, free_keys: F) -> impl View + use<F> {
     let asks = win.shown.secrets;
     let thread = win.shown.thread;
     let page = win.shown.page;
@@ -417,7 +517,7 @@ fn secrets(win: Shared, draft: Signal<String>) -> impl View + use<> {
     let seen: Rc<RefCell<(Option<Id>, Vec<Id>)>> = Rc::default();
     switch(move || asks.get(), move |asks: Vec<SecretAsk>| {
         let now = thread.with_untracked(|shown| shown.id);
-        let free = draft.with_untracked(String::is_empty) && page.with_untracked(|page| *page == Page::Chat);
+        let free = draft.with_untracked(String::is_empty) && page.with_untracked(|page| *page == Page::Chat) && free_keys();
         let focus = {
             let mut seen = seen.borrow_mut();
             let focus = if !free {
@@ -434,12 +534,12 @@ fn secrets(win: Shared, draft: Signal<String>) -> impl View + use<> {
             return AnyView::new(column(()));
         }
         let theme = super::theme_now();
-        let cards: Vec<AnyView> = asks.into_iter().enumerate().map(|(n, ask)| AnyView::new(secret_card(&win, &theme, ask, focus == Some(n)))).collect();
+        let cards: Vec<AnyView> = asks.into_iter().enumerate().map(|(n, ask)| AnyView::new(secret_card(&win, &theme, ask, focus == Some(n), (n == 0).then(|| first.clone())))).collect();
         AnyView::new(column(cards).gap(space::S).padding_xy(0.0, space::XS))
     })
 }
 
-fn secret_card(win: &Shared, theme: &Theme, ask: SecretAsk, focus: bool) -> impl View + use<> {
+fn secret_card(win: &Shared, theme: &Theme, ask: SecretAsk, focus: bool, control: Option<FieldControl>) -> impl View + use<> {
     let value = signal(String::new());
     let id = ask.id.to_string();
     let give = {
@@ -456,13 +556,18 @@ fn secret_card(win: &Shared, theme: &Theme, ask: SecretAsk, focus: bool) -> impl
     let reason = ask.reason.clone();
     let field = {
         let give = give.clone();
-        text_input()
+        let input = text_input();
+        let input = match control {
+            Some(control) => input.control(control),
+            None => input,
+        };
+        input
             .password()
             .value(value)
             .placeholder(ask.placeholder.clone().unwrap_or_default())
             .autofocus(focus)
             .on_key(move |ev| {
-                if ev.key == Key::Enter && ev.mods == Mods::NONE {
+                if ev.key == Key::Enter && ev.mods == zax::Mods::NONE {
                     give();
                     return true;
                 }
@@ -521,23 +626,22 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 };
                 let win = win.clone();
                 let (kind_name, id, item) = (task.kind.clone(), task.id.clone(), task.item);
-                let opens = kind_name == "task" || (kind_name == "subagent" && item.is_some());
+                // A task opens its thread, a subagent its view; a command shows its row.
+                let opens = kind_name == "task" || item.is_some();
                 let line = row((mark, kind, label, tool, elapsed(since, true).size(small), stop)).gap(space::S).align_center().padding_xy(space::S, space::XS);
                 if !opens {
                     return AnyView::new(line);
                 }
+                let tip = if kind_name == "command" { "Show it in the thread" } else if kind_name == "task" { "Show what the task did" } else { "Show what the subagent did" };
                 AnyView::new(
                     line.cursor(zax::CursorShape::Pointer)
                         .on_click(move || match (kind_name.as_str(), item) {
                             ("subagent", Some(item)) => win.open_subagent(&item.to_string()),
-                            ("task", _) => {
-                                if let Some(task) = crate::ui::id(&id) {
-                                    win.pick_thread(task);
-                                }
-                            }
+                            ("task", _) => win.open_task(&id),
+                            (_, Some(item)) => win.reveal(&item.to_string()),
                             _ => {}
                         })
-                        .tooltip("Show what the subagent did"),
+                        .tooltip(tip),
                 )
             })
             .collect();
@@ -551,15 +655,14 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
 /// The model picker, as the Qt window's: the agent (its logo and name), then its model, each of
 /// the model's options (its effort), and how much it may do without asking, each a button
 /// opening a menu. Another agent picked takes the model last picked for it here, else its first.
-fn picker(win: Shared, theme: &Theme, models_open: Signal<bool>) -> impl View + use<> {
+fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Signal<bool>, tight: T) -> impl View + use<T> {
     let picked = win.shown.picked;
     let providers = win.shown.providers;
     let theme = theme.clone();
     // The model last picked per agent, while the window is open.
     let last: Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Rc::default();
-    switch(move || (picked.get(), providers.get()), move |(choice, providers)| {
+    switch(move || (picked.get(), providers.get(), tight()), move |(choice, providers, compact)| {
         let Some((choice, mode)) = choice else { return AnyView::new(column(())) };
-        last.borrow_mut().insert(choice.provider.clone(), choice.model.clone());
         let provider = providers.iter().find(|p| p.id == choice.provider).cloned();
         let model = provider.as_ref().and_then(|p| p.models.iter().find(|m| m.id == choice.model).cloned());
         let mut parts: Vec<AnyView> = Vec::new();
@@ -592,11 +695,11 @@ fn picker(win: Shared, theme: &Theme, models_open: Signal<bool>) -> impl View + 
         };
         let name = provider.as_ref().map_or_else(|| choice.provider.clone(), |p| p.name.clone());
         let account = provider.as_ref().filter(|p| !p.account.is_empty()).map_or_else(|| "The agent".to_string(), |p| format!("{} · {}", p.name, p.account));
-        parts.push(AnyView::new(agent_button(&theme, &choice.provider, name, agent_items).tooltip(account)));
+        parts.push(AnyView::new(agent_button(&theme, &choice.provider, name, compact, agent_items).tooltip(account)));
 
         // Its model.
         let model_items = {
-            let (win, provider, choice) = (win.clone(), provider.clone(), choice.clone());
+            let (win, provider, choice, last) = (win.clone(), provider.clone(), choice.clone(), last.clone());
             move || {
                 let Some(provider) = &provider else { return Vec::new() };
                 provider
@@ -604,13 +707,21 @@ fn picker(win: Shared, theme: &Theme, models_open: Signal<bool>) -> impl View + 
                     .iter()
                     .map(|each| {
                         let next = ModelChoice { provider: provider.id.clone(), model: each.id.clone(), options: options_for(each, &choice) };
-                        let win = win.clone();
-                        item(each.name.clone()).checked(each.id == choice.model).enabled(provider.available).on_select(move || win.pick(next.clone(), mode))
+                        let (win, last) = (win.clone(), last.clone());
+                        let entry = item(each.name.clone()).checked(each.id == choice.model).enabled(provider.available);
+                        let entry = if each.description.is_empty() { entry } else { entry.tooltip(each.description.clone()) };
+                        // The model picked for an agent is the one it comes back with.
+                        entry.on_select(move || {
+                            last.borrow_mut().insert(next.provider.clone(), next.model.clone());
+                            win.pick(next.clone(), mode)
+                        })
                     })
                     .collect()
             }
         };
         let label = model.as_ref().map_or_else(|| choice.model.clone(), |m| m.name.clone());
+        // Narrow, the model's name is cut.
+        let label = if compact && label.chars().count() > 14 { format!("{}…", label.chars().take(13).collect::<String>()) } else { label };
         let about = model.as_ref().map(|m| m.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "The model".to_string());
         parts.push(AnyView::new(menu_button(&theme, label, models_open, model_items).tooltip(about)));
 
@@ -644,12 +755,11 @@ fn picker(win: Shared, theme: &Theme, models_open: Signal<bool>) -> impl View + 
         if !modes.is_empty() {
             let (win, choice) = (win.clone(), choice.clone());
             let open = signal(false);
+            let shield = if mode == PermissionMode::FullAccess { Icon::ShieldAlert } else { Icon::ShieldCheck };
+            // Narrow, the mode is its icon alone.
+            let mode_button = if compact { button("").small().ghost().icon(shield) } else { button(mode_name(mode)).small().ghost().icon(shield).icon_end(Icon::ChevronDown) };
             parts.push(AnyView::new(
-                button(mode_name(mode))
-                    .small()
-                    .ghost()
-                    .icon(Icon::Shield)
-                    .icon_end(Icon::ChevronDown)
+                mode_button
                     .on_click(move || open.set(true))
                     .menu(open, move || {
                         modes
@@ -681,7 +791,7 @@ fn options_for(model: &kapelle_core::model::ModelInfo, now: &ModelChoice) -> std
 }
 
 /// The agent's button: its logo in its colour, its name, and a chevron; a menu of the agents.
-fn agent_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, provider: &str, name: String, items: I) -> impl View + use<I> {
+fn agent_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, provider: &str, name: String, compact: bool, items: I) -> impl View + use<I> {
     let open = signal(false);
     let hovered = signal(false);
     let logo: AnyView = match super::logos::logo(provider) {
@@ -689,7 +799,9 @@ fn agent_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, provider: &st
         None => AnyView::new(icon(Icon::Sparkles).size(16.0).color(theme.text_dim)),
     };
     let (hover, clear) = (theme.hover, [0.0; 4]);
-    row((logo, text(name).size(theme.type_scale.small.size), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim)))
+    // Narrow, the agent is its logo alone.
+    let name: AnyView = if compact { AnyView::new(column(())) } else { AnyView::new(row((text(name).size(theme.type_scale.small.size), icon(Icon::ChevronDown).size(14.0).color(theme.text_dim))).gap(space::S).align_center()) };
+    row((logo, name))
         .gap(space::S)
         .align_center()
         .padding_xy(space::S, space::XS)
@@ -729,10 +841,14 @@ mod tests {
 
     #[test]
     fn slash_offers_what_begins_with_what_is_typed() {
-        let commands = vec![("compact".to_string(), "summarize".to_string())];
+        let command = |name: &str, hint: &str| (name.to_string(), hint.to_string(), "does a thing".to_string());
+        let commands = vec![command("compact", ""), command("recompile", "<what>"), command("config", ""), command("compact", "")];
         let offered = slash(commands.clone(), "/co", 3).unwrap();
         assert_eq!(offered.range, 0..3);
-        assert_eq!(offered.items.len(), 1);
+        let labels: Vec<&str> = offered.items.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["/compact", "/config", "/recompile"], "beginning with it by name, then holding it; once each");
+        assert!(offered.items[0].acts, "no argument: Enter sends it");
+        assert!(!offered.items[2].acts && offered.items[2].hint == "<what>");
         assert!(slash(commands.clone(), "hello /co", 9).is_none(), "only a first word");
         assert!(slash(commands, "/compact more", 12).is_none(), "the caret past the first word");
     }

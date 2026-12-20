@@ -2,6 +2,8 @@
 
 #include "kapelle/src/clipboard.h"
 
+#include <algorithm>
+
 #include <QBuffer>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -105,6 +107,27 @@ rust::Vec<std::uint8_t> image_bytes(rust::Slice<const std::uint8_t> bytes, rust:
     QImage image;
     image.loadFromData(bytes.data(), int(bytes.size()));
     return encode(image, media_type);
+}
+
+rust::Vec<std::uint8_t> decode_rgba(rust::Slice<const std::uint8_t> bytes, std::uint32_t max_edge, std::uint32_t &width, std::uint32_t &height)
+{
+    QImage image;
+    if (!image.loadFromData(bytes.data(), int(bytes.size())))
+        return {};
+    // Shrunk to `max_edge` (0: as it is) before it goes to the GPU: a thumbnail needs no more.
+    if (max_edge > 0 && std::uint32_t(std::max(image.width(), image.height())) > max_edge)
+        image = image.scaled(int(max_edge), int(max_edge), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    width = std::uint32_t(image.width());
+    height = std::uint32_t(image.height());
+    rust::Vec<std::uint8_t> out;
+    out.reserve(std::size_t(width) * height * 4);
+    for (int y = 0; y < image.height(); ++y) {
+        const uchar *line = image.constScanLine(y);
+        for (std::size_t i = 0; i < std::size_t(width) * 4; ++i)
+            out.push_back(line[i]);
+    }
+    return out;
 }
 
 rust::Vec<std::uint8_t> encode_rgba(std::uint32_t width, std::uint32_t height, rust::Slice<const std::uint8_t> pixels, rust::String &media_type)
