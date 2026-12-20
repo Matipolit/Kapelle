@@ -70,6 +70,9 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         }
         if !problems.is_empty() {
             message.set(problems.join("\n"));
+        } else if fits > 0 {
+            // A good attach puts away what went wrong before.
+            message.set(String::new());
         }
     });
 

@@ -41,25 +41,42 @@ a window at rest). It is a second client of the same service, so it
 opens onto everything the Qt window does, and the two can be switched
 between from one start to the next.
 
-It has the sidebar (profiles, filter, folding, rename, colours, settle,
-delete, Add project on this computer or another), the chat (every kind of
-row, tables, code coloured by `kapelle_core::highlight`, one selection
-across the rows, a button back to the newest message), the composer
-(attachments through Plasma's or GTK's file dialog, `/` commands, the
-model picker, the context meter, secret cards, the jobs on another
-machine and the strip of running work), the reader, Settings, Computers,
-importing T3 Code's chats, notifications (through `notify-send`), profiles
-that follow Plasma's activity (through `gdbus`), and the questions before
-quitting or restarting the service.
+It does what the Qt window does:
 
-Pasting a picture (Ctrl+V) attaches it as the Qt window does: scaled to
-2000 pixels at most, a PNG, or a JPEG when that's too heavy; a clipboard
-with text as well pastes its text.
+- **The sidebar**: the profile picker with chats waiting elsewhere, the
+  filter (Ctrl+K, Escape clears it), what is working, projects in their
+  bands with their colours and machines, folding, rename, settle, delete,
+  Move to another profile, menus on ⋯ or a right press, questions in a
+  dialog; dragged wider or narrower (kept), hidden with F9 or Ctrl+B, a
+  drawer over the chat in a narrow window (swiped out from the edge).
+- **The chat**: every kind of row as the Qt window draws it, pictures read
+  through the service (from another machine too) and opened in the
+  reader, tables, code coloured by `kapelle_core::highlight`, one
+  selection across the rows (put in the primary selection, Copy and Copy
+  message on a right press), a reply's end mark while it streams, the
+  button back to the newest message over a fade, a revealed row scrolled
+  to.
+- **The composer**: thumbnails of the pictures held, files attached by
+  Plasma's or GTK's file dialog or dropped on the chat, a picture pasted
+  (Ctrl+V; a clipboard with text pastes its text), `/` commands with their
+  argument hints (one that takes none sent by Enter), undo, a field's
+  menu on a right press, the model picker (compact in a narrow window),
+  the context meter, Stop and Send (Queue while the agent works), secret
+  cards, the jobs on another machine and the strip of running work.
+- **The reader**: Markdown rendered or its source, code with its lines
+  numbered, a picture fitted, zoomed (Ctrl and the wheel, Ctrl+=, Ctrl+-)
+  and dragged, Mention (Ctrl+M) quoting the lines selected.
+- Settings in their categories, Computers, importing T3 Code's chats,
+  notifications (through `notify-send`, a click switching to the thread's
+  profile), profiles that follow Plasma's activity (through `gdbus`), the
+  window's title, full screen (F11), and the questions before quitting or
+  restarting the service. `--shot`, `--settings`, `--machines`,
+  `--import-t3` and `--add-on` work as for the Qt window.
 
-Not yet: showing pictures (zax draws none: an image row or file says so and
-opens in another app), dropping files on the window, the middle-button
-selection, resizing the sidebar, and the sidebar over the chat in a narrow
-window.
+Not yet: Plasma's own file dialog through the desktop portal (it asks
+`kdialog`, Plasma's dialog all the same, or `zenity`), notifications'
+settings in System Settings (they go through `notify-send`, not
+KNotification), and `--shot-up`.
 
 `tools/zax-shot.sh OUT.png` takes a picture of it with made-up threads,
 in a KWin with no monitor (zax's `tools/headless.sh`); `SHOT_POKE` drives
