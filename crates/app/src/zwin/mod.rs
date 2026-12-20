@@ -18,6 +18,8 @@ use parts::when;
 
 use crate::ui::{self, Backing, UiEvent, opened};
 
+#[cfg(test)]
+mod bench;
 mod activities;
 mod chat;
 mod composer;
@@ -85,10 +87,10 @@ pub fn run() -> ! {
     }
 }
 
-/// The window: the sidebar beside the open thread.
-fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
+/// The signals the views read, all empty.
+fn shown(cx: &mut Cx) -> Shown {
     THEME.with(|theme| *theme.borrow_mut() = Some(cx.theme().clone()));
-    let shown = Shown {
+    Shown {
         sidebar: Rows::new([]),
         chat: Rows::new([]),
         thread: cx.signal(ThreadShown::default()),
@@ -133,7 +135,12 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         ask: cx.signal(None),
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),
-    };
+    }
+}
+
+/// The window: the sidebar beside the open thread.
+fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
+    let shown = shown(cx);
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
@@ -230,9 +237,15 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
         let attacher = win.clone();
         *win.files_picked.borrow_mut() = Some(cx.channel(move |(images, files, problem)| attacher.attach(images, files, problem)));
     }
+    activities::follow(cx, &win);
+    views(cx, &win)
+}
+
+/// What the window shows of `win`, and its shortcuts.
+fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
+    let win = win.clone();
     // Before `keys`: while a dialog asks, its keys come first.
     let asking = dialogs::dialogs(cx, win.clone());
-    activities::follow(cx, &win);
     keys(cx, &win);
 
     let theme = cx.theme().clone();
