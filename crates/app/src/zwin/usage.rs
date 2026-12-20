@@ -38,6 +38,9 @@ pub fn meter(win: Shared) -> impl View + use<> {
         let now = minute * 60;
         let stale = usage.fetched_at.is_none_or(|at| now - at > 1200);
         let mut parts: Vec<AnyView> = Vec::new();
+        // The names' column as wide as the widest name of every section: the bars line up.
+        let widest = sections.iter().flat_map(|section| section.rows.iter().map(|(name, _)| name.chars().count())).max().unwrap_or(0);
+        let name_width = (widest as f32 * theme.type_scale.caption.size * 0.6).ceil().max(24.0);
         for (n, section) in sections.iter().enumerate() {
             if n > 0 {
                 parts.push(AnyView::new(column((separator(),)).padding_xy(0.0, space::XS).opacity(0.6)));
@@ -46,19 +49,27 @@ pub fn meter(win: Shared) -> impl View + use<> {
             let fullest = section.rows.iter().map(|(_, limit)| limit.percent).fold(0.0f64, f64::max);
             let (id, win) = (section.id, win.clone());
             let caption = theme.type_scale.caption;
+            // The agent's logo before its name; the name and the arrow brighten under the pointer.
+            let hovered = signal(false);
+            let logo: AnyView = match super::logos::logo(section.id) {
+                Some((glyph, tint)) => AnyView::new(icon(glyph).size(12.0).color(tint)),
+                None => AnyView::new(column(())),
+            };
             let head = row((
-                rich(vec![span(section.title).weight(600)]).size(caption).color(theme.text_dim).grow(1.0),
+                logo,
+                rich(vec![span(section.title).weight(600)]).size(caption).color(theme.text).opacity(move || if hovered.get() { 1.0f32 } else { 0.7 }).grow(1.0),
                 text(if is_folded { format!("{}%", fullest.floor()) } else { String::new() }).size(caption.size).color(if fullest >= 90.0 { colour(&theme, fullest) } else { theme.text_dim }),
-                icon(if is_folded { Icon::ChevronRight } else { Icon::ChevronDown }).size(12.0).color(theme.text_faint),
+                icon(if is_folded { Icon::ChevronRight } else { Icon::ChevronDown }).size(12.0).color(theme.text).opacity(move || if hovered.get() { 1.0f32 } else { 0.5 }),
             ))
             .gap(space::XS)
             .align_center()
+            .hovered(hovered)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || win.fold_usage(id, !is_folded));
             parts.push(AnyView::new(head));
             if !is_folded {
                 for (name, limit) in &section.rows {
-                    parts.push(AnyView::new(limit_row(&theme, name, limit, now)));
+                    parts.push(AnyView::new(limit_row(&theme, name, limit, now, name_width)));
                 }
             }
         }
@@ -68,7 +79,7 @@ pub fn meter(win: Shared) -> impl View + use<> {
 }
 
 /// One limit: its name, a bar, how full, and how long until it resets.
-fn limit_row(theme: &Theme, name: &str, limit: &Limit, now: i64) -> impl View + use<> {
+fn limit_row(theme: &Theme, name: &str, limit: &Limit, now: i64, name_width: f32) -> impl View + use<> {
     let small = TypeSize { size: theme.type_scale.caption.size, line: theme.type_scale.caption.line };
     let percent = limit.percent.clamp(0.0, 100.0) as f32;
     let fill = colour(theme, limit.percent);
@@ -80,11 +91,12 @@ fn limit_row(theme: &Theme, name: &str, limit: &Limit, now: i64) -> impl View + 
         .grow(1.0)
         .min_width(16.0);
     let reset = limit.resets_at.map(|at| until(at - now)).unwrap_or_default();
+    // The percentages and the resets right-aligned in their columns.
     row((
-        text(name.to_string()).size(small.size).elide().width(84.0),
+        text(name.to_string()).size(small.size).elide().width(name_width),
         bar,
-        text(format!("{}%", limit.percent.floor())).size(small.size).color(if limit.percent >= 90.0 { fill } else { theme.text }).width(36.0),
-        text(reset).size(small.size).dim().width(52.0),
+        end(text(format!("{}%", limit.percent.floor())).size(small.size).color(if limit.percent >= 90.0 { fill } else { theme.text }), 36.0),
+        end(text(reset).size(small.size).dim(), 52.0),
     ))
     .gap(space::S)
     .align_center()
@@ -163,7 +175,7 @@ fn details(usage: &UsageView, sections: &[Section], now: i64, stale: bool) -> St
         .iter()
         .flat_map(|section| {
             section.rows.iter().map(|(_, limit)| {
-                let reset = limit.resets_at.map(|at| format!("  resets {}", super::chat::clock_time(at * 1000))).unwrap_or_default();
+                let reset = limit.resets_at.map(|at| format!("  resets {}", day_and_time(at * 1000))).unwrap_or_default();
                 format!("{}  {}%{reset}", limit.label, limit.percent.floor())
             })
         })
@@ -177,6 +189,18 @@ fn details(usage: &UsageView, sections: &[Section], now: i64, stale: bool) -> St
     lines.push(String::new());
     lines.push(format!("{read}{failed}"));
     lines.join("\n")
+}
+
+/// `view` at the end of a column `width` wide.
+fn end<V: View + 'static>(view: V, width: f32) -> impl View {
+    row((view,)).width(width).layout(|s| s.justify_content = zax::taffy::JustifyContent::END)
+}
+
+/// A moment as `Mon 14:00`: a weekly limit's reset is days away.
+fn day_and_time(ms: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let tm = super::chat::local(ms);
+    format!("{} {:02}:{:02}", DAYS[tm.tm_wday.rem_euclid(7) as usize], tm.tm_hour, tm.tm_min)
 }
 
 fn unix_now() -> i64 {

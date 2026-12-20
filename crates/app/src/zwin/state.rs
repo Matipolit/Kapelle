@@ -282,6 +282,8 @@ pub struct Win {
     projects: RefCell<Vec<Project>>,
     threads: RefCell<Vec<ThreadView>>,
     pub(super) state: RefCell<UiState>,
+    /// A new chat not sent to yet, by the profile it is in, while another profile is shown.
+    unsent_open: RefCell<HashMap<Id, (Id, Id)>>,
     /// Says whether the window is narrow (set when the window is built).
     pub narrow: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     ui_file: PathBuf,
@@ -350,6 +352,7 @@ impl Win {
             threads: RefCell::default(),
             state: RefCell::new(state),
             narrow: RefCell::default(),
+            unsent_open: RefCell::default(),
             ui_file,
             settings: RefCell::default(),
             picked: RefCell::default(),
@@ -445,6 +448,10 @@ impl Win {
                 self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
+                {
+                    let threads = self.threads.borrow();
+                    crate::zwin::notify::close_stale(|thread| threads.iter().find(|view| view.thread.id == thread).map(|view| view.needs_user));
+                }
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 self.refresh_tasks();
@@ -1615,22 +1622,79 @@ impl Win {
 
     /// Shows `profile`'s projects, and the thread it had open when another was shown.
     pub fn show_profile(&self, profile: Id) {
-        if self.shown_profile() == Some(profile) {
+        // As the Qt window's (`ui::profile_shown`): what is open now is remembered by the profile
+        // it is in (its project may have moved since); if that is `profile`, it stays open. An
+        // unsent new chat is remembered too, and comes back with its profile.
+        let shown = self.shown_profile();
+        if shown == Some(profile) || !self.profiles().iter().any(|known| known.id == profile) {
             return;
         }
-        if let (Some(shown), Some(open)) = (self.shown_profile(), self.open.get())
-            && self.exists(open)
-        {
-            self.state.borrow_mut().open_threads.insert(shown, open);
-        }
+        let open = self.open.get();
+        let open_in = match (open, self.new_in.get()) {
+            (Some(thread), _) if self.exists(thread) => {
+                let of = self.profile_of_thread(thread);
+                if let Some(of) = of {
+                    self.state.borrow_mut().open_threads.insert(of, thread);
+                    self.unsent_open.borrow_mut().remove(&of);
+                }
+                of
+            }
+            (Some(thread), Some(project)) => {
+                let of = self.profile_of_unsent(project);
+                if let Some(of) = of {
+                    self.unsent_open.borrow_mut().insert(of, (thread, project));
+                    self.state.borrow_mut().open_threads.remove(&of);
+                }
+                of
+            }
+            _ => None,
+        };
         self.state.borrow_mut().profile = Some(profile);
         self.save_state();
-        let remembered = self.state.borrow().open_threads.get(&profile).copied().filter(|thread| self.exists(*thread));
-        match remembered {
-            Some(thread) => self.open_thread(thread),
-            None => self.close_thread(),
+        if open.is_none() || open_in != Some(profile) {
+            let unsent = self.unsent_open.borrow_mut().remove(&profile);
+            let remembered = self.state.borrow().open_threads.get(&profile).copied();
+            let known = remembered.and_then(|thread| self.outside_tasks(thread)).filter(|thread| self.profile_of_thread(*thread) == Some(profile));
+            match (unsent, known) {
+                (Some((thread, project)), _) => {
+                    self.open_thread(thread);
+                    self.new_in.set(Some(project));
+                    self.refresh_thread();
+                }
+                (None, Some(thread)) => self.open_thread(thread),
+                (None, None) if open.is_some() => self.close_thread(),
+                (None, None) => {}
+            }
         }
         self.refresh_sidebar();
+    }
+
+    /// The profile a thread is listed in.
+    pub fn profile_of_thread(&self, thread: Id) -> Option<Id> {
+        let threads = self.threads.borrow();
+        let view = threads.iter().find(|view| view.thread.id == thread)?;
+        let projects = self.projects.borrow();
+        profiles::of_thread(&self.profiles(), &view.thread, projects.iter().find(|project| project.id == view.thread.project))
+    }
+
+    /// `thread`, or if it is a task its parent (a task isn't opened from a profile's memory);
+    /// `None` when the parent is gone.
+    fn outside_tasks(&self, thread: Id) -> Option<Id> {
+        let threads = self.threads.borrow();
+        match threads.iter().find(|view| view.thread.id == thread).and_then(|view| view.thread.task.as_ref()) {
+            Some(task) => threads.iter().any(|view| view.thread.id == task.parent).then_some(task.parent),
+            None => Some(thread),
+        }
+    }
+
+    /// The profile a new thread, not sent to yet, will be in: its project's, or for a scratch
+    /// chat the one shown.
+    fn profile_of_unsent(&self, project: Id) -> Option<Id> {
+        let projects = self.projects.borrow();
+        match projects.iter().find(|known| known.id == project) {
+            Some(known) if !known.scratch => profiles::of_project(&self.profiles(), known),
+            _ => self.shown_profile(),
+        }
     }
 
     fn save_state(&self) {

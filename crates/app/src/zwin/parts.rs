@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use zax::reactive::signal;
-use zax::{AnyView, Color, Icon, Key, Mods, Popup, Signal, Theme, View, ViewExt, button, column, oklch, rich, row, span, text, text_input};
+use zax::{AnyView, Color, Icon, Key, Mods, Popup, Signal, Theme, View, ViewExt, button, column, rich, row, span, text, text_input};
 
 /// The hues of a project's tile colours, as Kapelle's settings number them (0 to 7).
 const HUES: [f32; 8] = [0.0, 25.0, 48.0, 110.0, 172.0, 212.0, 272.0, 328.0];
