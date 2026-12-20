@@ -3,6 +3,21 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.0 — 2026-12-20
+
+- The window is drawn with zax (0.2) by default: the same window without
+  Qt, doing no work at rest. `--qt` draws the Qt window, as before.
+- It does what the Qt window does: pictures in the chat and the reader,
+  right-click menus, files dropped to attach, a sidebar that drags wider
+  and becomes a drawer in a narrow window, Settings in categories, the
+  Computers and Import pages, notifications that open their thread.
+- Pages and questions are screens over the window: nothing under them
+  takes the pointer or the keyboard, and the keyboard returns where it was.
+- Long threads open about 6× faster and take half the memory (only the
+  rows near the view are built); fonts load while the window starts.
+- Fixes: no glyphs drawn blank after hours of use; the composer's bar
+  fits at every width; Settings' categories scroll.
+
 ## 0.8.17 — 2026-12-18
 
 - Work that bought nothing is gone: a thread opens with one render, off
