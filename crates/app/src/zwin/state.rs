@@ -1581,7 +1581,9 @@ impl Win {
             return;
         }
         self.activity_applied.set(true);
-        if let Some(activity) = self.activity.borrow().clone() {
+        // Taken out first: `activity_changed` sets it again.
+        let activity = self.activity.borrow().clone();
+        if let Some(activity) = activity {
             self.activity_changed(activity);
         }
     }
