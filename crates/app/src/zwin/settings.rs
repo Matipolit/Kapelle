@@ -77,7 +77,8 @@ pub fn page(win: Shared) -> impl View + use<> {
         let theme = theme.clone();
         move || list_clone(picked, opened, &theme)
     });
-    let shown = column((category,)).grow(1.0).min_width(0.0).visible(move || !narrow() || opened.get());
+    // Held to the page's height, not its content's: the category scrolls in it.
+    let shown = column((category,)).grow(1.0).min_width(0.0).min_height(0.0).visible(move || !narrow() || opened.get());
     column((page_head(win, title), row((list_column, narrow_list, shown)).grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
 }
 

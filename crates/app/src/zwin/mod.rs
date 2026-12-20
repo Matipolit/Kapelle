@@ -257,7 +257,6 @@ fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
 /// What the window shows of `win`, and its shortcuts.
 fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
     let win = win.clone();
-    // Before `keys`: while a dialog asks, its keys come first.
     let asking = dialogs::dialogs(cx, win.clone());
     keys(cx, &win);
 
@@ -400,28 +399,26 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
                 std::thread::spawn(move || sender.send(composer::read_paths(paths)));
             })
     };
-    // A page (settings, the reader, …) is a layer over the whole window, the sidebar too, as the
-    // Qt window's are; its head leads back to the chat.
+    // A page (settings, the reader, …) is a screen over the whole window, the sidebar too, as the
+    // Qt window's are; its head leads back to the chat. The chat stays built under it, its rows
+    // and its place kept.
     let pages = {
         let win = win.clone();
         switch(move || page.get(), move |shown| match shown {
-            Page::Chat => zax::AnyView::new(column(())),
+            Page::Chat => parts::nothing(),
             Page::Settings => zax::AnyView::new(settings::page(win.clone()).grow(1.0)),
             Page::Computers => zax::AnyView::new(machines::page(win.clone()).grow(1.0)),
             Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
             Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
             Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine).grow(1.0)),
         })
-        .background(move || if page.with(|page| *page == Page::Chat) { [0.0; 4] } else { theme.canvas })
-        .visible(move || page.with(|page| *page != Page::Chat))
-        .layout(|s| {
-            use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
-            s.position = Position::Absolute;
-            s.inset = Rect { left: L::length(0.0), right: L::length(0.0), top: L::length(0.0), bottom: L::length(0.0) };
-        })
     };
+    let leaving = win.clone();
+    let pages = zax::screen(pages).open(move || page.with(|page| *page != Page::Chat)).on_back(move || leaving.leave_page());
+    // A page's questions over the page; the window's over everything.
     let questions = dialogs::modal(win.shown.ask);
-    row((spacer, main, backdrop, edge, side, splitter, pages, asking, questions)).grow(1.0).background(theme.canvas).measure(window_size)
+    let base = row((spacer, main, backdrop, edge, side, splitter)).grow(1.0).background(theme.canvas);
+    zax::screens(base, vec![pages, questions, asking]).grow(1.0).measure(window_size)
 }
 
 /// The window's shortcuts.
@@ -468,11 +465,6 @@ fn keys(cx: &mut Cx, win: &Shared) {
                     win.set_sidebar_hidden(false);
                 }
                 win.shown.filter_asked.update(|n| *n += 1);
-                true
-            }
-            // Back from a page, unless it says otherwise (a running import).
-            (Key::Escape, m) if m == Mods::NONE && win.shown.page.with_untracked(|page| *page != Page::Chat) => {
-                win.leave_page();
                 true
             }
             (Key::Escape, m) if m == Mods::NONE && win.can_go_back() => {

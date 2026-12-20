@@ -2,8 +2,9 @@
 //! quitting would stop work; in a window onto this computer's service, whether Quit stops Kapelle
 //! or only closes the window; and, onto a service older than this window, whether to restart it.
 //!
-//! Each is a card on a dimmed backdrop over the whole window. A press on the backdrop puts the
-//! question away (not the restart's, which waits for an answer), and so does Escape.
+//! Each is a card screen (`zax::screens`) over the window dimmed: it has the keyboard while it
+//! shows, and a press beside it puts the question away (not the restart's, which waits for an
+//! answer), and so does Escape.
 //!
 //! `modal` is the same card for a page's questions (the Qt window's `ConfirmDialog`): a title,
 //! what it means, the action and Cancel.
@@ -13,7 +14,7 @@ use std::rc::Rc;
 use kapelle_core::protocol::Command;
 use kapelle_core::window::sidebar;
 use zax::reactive::signal;
-use zax::{AnyView, Cx, Icon, Key, Mods, Signal, View, ViewExt, button, column, radius, rich, row, space, span, switch, text, text_input};
+use zax::{AnyView, Cx, Icon, Key, Mods, Screen, Signal, View, ViewExt, button, column, radius, rich, row, screen, space, span, switch, text};
 
 use super::parts::nothing;
 use super::state::Shared;
@@ -28,9 +29,8 @@ enum Asking {
     Stop,
 }
 
-/// The layer of questions, laid over the window; and what closing the window and Ctrl+Q do. Made
-/// before the window's other keys: while a question shows, its keys come first.
-pub fn dialogs(cx: &mut Cx, win: Shared) -> impl View + use<> {
+/// The window's questions, as a screen over it; and what closing the window and Ctrl+Q do.
+pub fn dialogs(cx: &mut Cx, win: Shared) -> Screen {
     let asking = signal(Asking::Nothing);
     {
         let win = win.clone();
@@ -46,66 +46,33 @@ pub fn dialogs(cx: &mut Cx, win: Shared) -> impl View + use<> {
     {
         let win = win.clone();
         cx.on_key(move |ev| {
-            let shows = asking.get_untracked() != Asking::Nothing || win.shown.outdated.with_untracked(Option::is_some);
-            match (&ev.key, ev.mods) {
-                (Key::Char('q'), m) if m == (Mods { ctrl: true, ..Mods::NONE }) => {
-                    if !shows {
-                        quit(&win, asking);
-                    }
-                    true
-                }
-                (Key::Escape, m) if m == Mods::NONE && shows => {
-                    asking.set(Asking::Nothing);
-                    true
-                }
-                // Nothing under the question hears a key while it shows.
-                _ => shows,
+            if ev.is(Key::Char('q'), Mods { ctrl: true, ..Mods::NONE }) {
+                quit(&win, asking);
+                return true;
             }
+            false
         });
     }
     let outdated = win.shown.outdated;
-    let layer = switch(move || (asking.get(), outdated.get()), move |(now, outdated)| {
-        let (card, dismiss): (AnyView, bool) = match (outdated, now) {
-            (Some((kapelle, working)), _) => (AnyView::new(restart_card(&win, &kapelle, working)), false),
-            (None, Asking::Quit) => (AnyView::new(quit_card(&win, asking)), true),
-            (None, Asking::Stop) => (AnyView::new(stop_card(&win, asking)), true),
-            (None, Asking::Nothing) => return nothing(),
-        };
-        let put_away = move || {
-            if dismiss {
-                asking.set(Asking::Nothing);
-            }
-        };
-        AnyView::new(backdrop(card, put_away))
+    let shows = move || asking.get() != Asking::Nothing || outdated.with(Option::is_some);
+    let content = switch(move || (asking.get(), outdated.get()), move |(now, outdated)| match (outdated, now) {
+        (Some((kapelle, working)), _) => AnyView::new(card(restart_card(&win, &kapelle, working))),
+        (None, Asking::Quit) => AnyView::new(card(quit_card(&win, asking))),
+        (None, Asking::Stop) => AnyView::new(card(stop_card(&win, asking))),
+        (None, Asking::Nothing) => nothing(),
     });
-    over_all(layer)
-}
-
-/// `card` on a dimmed backdrop filling its place; a press on the backdrop, and Escape, run
-/// `put_away`. The card takes the keyboard from the field that had it while it shows.
-fn backdrop(card: AnyView, put_away: impl Fn() + Clone + 'static) -> impl View {
-    let theme = super::theme_now();
-    let dim: zax::Color = if theme.dark { [0.0, 0.0, 0.0, 0.55] } else { [0.0, 0.0, 0.0, 0.32] };
-    let card = column((card, key_sink(put_away.clone())))
-        .gap(space::M)
-        .padding(space::L)
-        .max_width(480.0)
-        .background(theme.raised)
-        .radius(radius::LARGE)
-        .shadow(theme.shadow_float)
-        .border(1.0, theme.border)
-        // A press on the card is the card's, not the backdrop's.
-        .on_click(|| {});
-    column((card,)).grow(1.0).align_center().justify_center().background(dim).on_click(move || put_away())
-}
-
-/// `view` laid over the whole of its parent.
-fn over_all(view: impl View) -> impl View {
-    view.layout(|s| {
-        use zax::taffy::{LengthPercentageAuto, Position, Rect};
-        s.position = Position::Absolute;
-        s.inset = Rect { left: LengthPercentageAuto::length(0.0), right: LengthPercentageAuto::length(0.0), top: LengthPercentageAuto::length(0.0), bottom: LengthPercentageAuto::length(0.0) };
+    // The restart waits for an answer: going back from it does nothing.
+    screen(content).card().open(shows).on_back(move || {
+        if outdated.with_untracked(Option::is_none) {
+            asking.set(Asking::Nothing);
+        }
     })
+}
+
+/// A question's card: what the screen shows over the window dimmed.
+fn card(content: impl View) -> impl View {
+    let theme = super::theme_now();
+    column((content,)).gap(space::M).padding(space::L).max_width(480.0).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_float).border(1.0, theme.border)
 }
 
 /// A question a page asks before doing something (the Qt window's `ConfirmDialog`).
@@ -150,12 +117,11 @@ impl Ask {
     }
 }
 
-/// A page's questions, laid over the page (which covers the window): the one `asking` holds,
-/// until it is answered, put away (Escape, a press beside it) or another takes its place. While
-/// it shows, nothing under it hears a key.
-pub fn modal(asking: Signal<Option<Rc<Ask>>>) -> impl View {
+/// A page's questions, as a screen over the page (which covers the window): the one `asking`
+/// holds, until it is answered, put away (Escape, a press beside it) or another takes its place.
+pub fn modal(asking: Signal<Option<Rc<Ask>>>) -> Screen {
     let key = move || asking.with(|ask| ask.as_ref().map(|ask| Rc::as_ptr(ask) as *const () as usize));
-    over_all(switch(key, move |shown| {
+    let content = switch(key, move |shown| {
         let Some(ask) = shown.and_then(|_| asking.get_untracked()) else { return nothing() };
         let put_away = move || asking.set(None);
         let act = ask.act.clone();
@@ -164,9 +130,10 @@ pub fn modal(asking: Signal<Option<Rc<Ask>>>) -> impl View {
             asking.set(None);
             act();
         });
-        let card = column((head(&ask.title, ask.subtitle.clone()), buttons(vec![AnyView::new(action), AnyView::new(button(ask.keep.clone()).ghost().on_click(put_away))]))).gap(space::L);
-        AnyView::new(backdrop(AnyView::new(card), put_away))
-    }))
+        let body = column((head(&ask.title, ask.subtitle.clone()), buttons(vec![AnyView::new(action), AnyView::new(button(ask.keep.clone()).ghost().on_click(put_away))]))).gap(space::L);
+        AnyView::new(card(body))
+    });
+    screen(content).card().open(move || asking.with(Option::is_some)).on_back(move || asking.set(None))
 }
 
 /// Quit, as Ctrl+Q asks it: onto the service, whether to stop it; else, if quitting would stop
@@ -248,21 +215,3 @@ fn restart_card(win: &Shared, kapelle: &str, working: u32) -> impl View + use<> 
     column((head("Kapelle was updated", said), buttons(choices))).gap(space::L)
 }
 
-/// Takes the keyboard from the field that had it (the composer, where Enter would send) while
-/// the card shows: zax gives the focus to fields only. Escape runs `put_away`; no other key does
-/// anything.
-fn key_sink(put_away: impl Fn() + 'static) -> impl View {
-    text_input()
-        .autofocus(true)
-        .on_key(move |ev| {
-            if ev.key == Key::Escape && ev.mods == Mods::NONE {
-                put_away();
-            }
-            true
-        })
-        .opacity(0.0)
-        .layout(|s| {
-            s.position = zax::taffy::Position::Absolute;
-            s.size = zax::taffy::Size { width: zax::taffy::Dimension::length(0.0), height: zax::taffy::Dimension::length(0.0) };
-        })
-}
