@@ -195,7 +195,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   folder, no secrets), and the agent is told the file's path, never
   the value: it is not in the chat, the database, the logs or the history a
   new session gets. The file is deleted when the thread settles or is
-  deleted, and when Kapelle quits. For a project on another machine the
+  deleted, and when Kapelle quits. When Kapelle restarts itself (after an
+  update, or Restart now) the files stay, as the thread goes on: the
+  Kapelle that starts keeps those of threads not settled and deletes the
+  rest, what a crash left included. For a project on another machine the
   file is written there, and deleted there likewise; one left when Kapelle
   quit without reaching that machine goes when Kapelle's service there
   ends. An unanswered request ends after 30 minutes.
@@ -242,11 +245,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   thread you can write in. What the view shows depends on the agent:
   Claude's and Codex's subagents show their steps, Antigravity's only the
   prompt, as agy reports nothing more (their answer is in its reply).
-  Seen live so far: Codex 0.173 starting a subagent and its steps under
-  the row, and the shape of agy 1.5.23's subagent calls. The window
-  itself (the views, the strip, back and stop) and Claude's and
-  Antigravity's subagent views have been checked only by Kapelle's tests,
-  not yet in the running app.
+  The views, the strip, back and stop have been checked in the running
+  app as well as by Kapelle's tests.
 - **Pasting images:** Ctrl+V with an image on the clipboard adds it to
   the message, shown above the text until it is sent (× takes it out).
   Claude sees it as an image, and the thread keeps it; the files are kept

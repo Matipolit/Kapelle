@@ -1334,10 +1334,8 @@ What was seen live and what wasn't:
 - Seen live: Codex 0.173 starting a subagent with `subAgentActivity` and
   its steps routed under the row (`live::codex_runs_a_subagent`); agy
   1.5.23's `invoke_subagent` calls, captured.
-- Not seen live: the window has not been started with any of this.
-  Claude's and Antigravity's subagent views, the row's states, the strip,
-  back and stop were checked only by tests (`view`, `ui`, the wire tests
-  and `tst_state_mark.qml`).
+- Seen live since (checked by hand by 2026-12-21): the subagents' views,
+  the row's states, the strip, back and stop in the running window.
 
 ## Leftovers of the remote plans (2026-12-14)
 
@@ -1510,8 +1508,6 @@ From the reviews of both, small and not fixed there.
   - A change of a thread's asks rebuilds every card (a Repeater over a JS
     array): text half-typed in one card is lost when another ask comes or
     goes. A `ListModel` kept by ask id would keep the others.
-  - Files left by a crash stay until logout (tmpfs); with the folder now
-    per instance, a sweep at start would be safe.
   - On the PC: "too old" is told from the PC's message text, and a
     stalled link to an up-to-date PC is also called too old at the
     deadline (the PC's version from its hello would be surer);
@@ -1526,20 +1522,25 @@ From the reviews of both, small and not fixed there.
   - Not tested: `refuse_secret` on the Rust side, `give_secret` with the
     ask listed but its call closed, auto-settle of a PC thread dropping
     its files, and the focus while the window is in the background.
-  - Not seen live: clicking Give in a real window, and the log of the
-    `kapelle --mcp-bridge` process.
-  - **Gone too soon (seen 2026-12-20):** a secret lasts only as long as the
-    Kapelle that took it, not as long as its thread. Installing 0.9.0
-    meant restarting Kapelle (23:14), and the two sudo passwords given at
-    23:09 went with it (the secrets folder was made anew at the restart);
-    the agent, still in the same thread, had to ask for both again to
-    install 0.9.1. Quitting deletes them all on purpose, but a restart
-    (an update, "Kapelle was updated", `--after`) isn't the user leaving
-    the thread. To keep them across a restart while the thread isn't
-    settled: leave the files at a restart that will come back (the window
-    knows it starts again), and at start keep those of threads that are
-    still unsettled and sweep the rest (which is also the crash sweep
-    above).
+  - Not seen live: the log of the `kapelle --mcp-bridge` process.
+    (Clicking Give in a real window has been, as have the subagents'
+    views, dropping files and the file picker, and the Android app on a
+    phone and through the relay: checked by hand, 2026-12-21.)
+  - **Gone too soon (seen 2026-12-20, fixed 2026-12-21):** a secret lasted
+    only as long as the Kapelle that took it, not as long as its thread.
+    Installing 0.9.0 meant restarting Kapelle (23:14), and the two sudo
+    passwords given at 23:09 went with it; the agent, still in the same
+    thread, had to ask for both again to install 0.9.1. Now each thread's
+    files are in a folder named by its id (`secrets/<thread>/`), with a
+    mark `on-<machine>` when they are on another machine. A restart keeps
+    them all, here and there: the service stopped by a window's
+    `StopService { restart: true }` ("Kapelle was updated", the headless
+    service), and the window's own service stopped with `Handle::restart`
+    (Restart now, which starts Kapelle again with `--after`). Quitting
+    still deletes them. A Kapelle starting takes back the folders of
+    threads not settled and deletes the rest, a crash's leftovers and
+    files outside a thread's folder (from before) included. Quitting by
+    hand and starting the new version is a quit: those go.
 
 ## Attachments (2026-12-15)
 
@@ -1603,9 +1604,8 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 
 ### Left for later
 
-- Dropping files and the file picker weren't tried in a real window
-  (off-screen can't drag or click); `--attach` goes through the same
-  `attachUrls`.
+- Dropping files and the file picker have been tried in a real window
+  (by hand, by 2026-12-21; off-screen can't drag or click).
 - The PC's copies are never deleted: deleting a thread deletes
   `attached/<thread>` here only. A `DropFiles` like `DropSecrets` would do.
 - A message refused after its files were saved (the project's folder
@@ -1857,5 +1857,6 @@ pickers, attachments and the bell came in:
   `ProcessLifecycleOwner` says the app went away only 700 ms after it did:
   a turn that ends sooner counts as seen, and tells nothing.
 - Not tried there: the network change (the emulator's Wi-Fi wasn't
-  toggled), the relay, and a real phone.
+  toggled) and the relay. A real phone, through the relay, has been
+  tried since (by hand, by 2026-12-21).
 
