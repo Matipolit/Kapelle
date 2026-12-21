@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.4 — 2026-12-21
+
+- Secrets given to an agent outlast Kapelle restarting itself (an
+  update, Restart now): its thread goes on, and the agent finds them
+  where it was told. Quitting still deletes them all. A Kapelle starting
+  keeps those of threads not settled and deletes the rest, what a crash
+  left included.
+
 ## 0.9.3 — 2026-12-21
 
 - Fix: in the zax window, a paired computer's switch turned on from
