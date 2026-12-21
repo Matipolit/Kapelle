@@ -471,7 +471,8 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -
         .height(28.0)
         .radius(theme.radii.small)
         .background(move || if pressed.get() { down } else if hovered.get() { over } else { rest })
-        .hovered(hovered)
+        // Within, not only on the row itself: the pointer on its ⋯ or + keeps them shown.
+        .hover_within(hovered)
         .pressed(pressed)
         .cursor(zax::CursorShape::Pointer)
         .on_click(move || toggle.toggle_fold(&side.with_untracked(|row| row.id.clone())))
@@ -662,7 +663,8 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             .gap(6.0)
             .align_center()
             .padding_xy(8.0, 5.0)
-            .hovered(hovered)
+            // Within, not only on the row itself: the pointer on its ⋯ keeps it shown.
+            .hover_within(hovered)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
@@ -715,7 +717,8 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
     AnyView::new(
         row((guide_rail(theme), active_bar, pill))
             .align_center()
-            .hovered(hovered)
+            // Within, not only on the row itself: the pointer on its ⋯ keeps it shown.
+            .hover_within(hovered)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
