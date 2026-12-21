@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "dirs",
  "flate2",
@@ -1646,7 +1646,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-relay"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "env_logger",
  "kapelle-core",

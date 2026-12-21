@@ -3,6 +3,18 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.5 — 2026-12-21
+
+- Fixes in the window drawn with zax:
+  - A click on a notification opens its thread, as in the Qt window:
+    notifications now go over D-Bus directly (zbus), not through
+    `notify-send`, which showed them without their action.
+  - A row's ⋯ in the sidebar stays while the pointer is on it, instead
+    of vanishing and coming back.
+  - The strips of running subagents and of jobs on another machine are
+    as wide as the composer, in line with its text; their spinners and
+    times no longer shrink beside a long command.
+
 ## 0.9.4 — 2026-12-21
 
 - Secrets given to an agent outlast Kapelle restarting itself (an
