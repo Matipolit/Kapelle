@@ -378,8 +378,9 @@ fn tokens(n: u64) -> String {
 }
 
 /// The composer's Markdown, styled as it is typed (`kapelle_core::composer_style`).
+/// Uses UTF-8 byte ranges directly so multi-byte characters (e.g. Polish diacritics) never drift.
 fn styling(text: &str) -> Vec<StyleRun> {
-    kapelle_core::composer_style::runs(text).into_iter().map(|run| StyleRun { range: run.start as usize..run.end as usize, flags: run.flags }).collect()
+    kapelle_core::composer_style::byte_runs(text).into_iter().map(|(range, flags)| StyleRun { range, flags }).collect()
 }
 
 /// While the caret is in a first word that starts with `/`, the agent's commands (name, argument

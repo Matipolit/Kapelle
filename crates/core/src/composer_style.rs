@@ -39,13 +39,18 @@ pub struct Run {
     pub flags: u16,
 }
 
-/// The text's styled stretches: sorted, apart, none across a line's end,
-/// none unstyled, and no two neighbours alike.
-///
-/// Symbols aren't listed construct by construct: inside an element, what no
-/// text, code or break covers is the element's own Markdown, a symbol.
-/// Inner elements end first and claim theirs first.
+/// The text's styled stretches in UTF-16 code units (for Qt's `QString`): sorted, apart, none
+/// across a line's end, none unstyled, and no two neighbours alike.
 pub fn runs(source: &str) -> Vec<Run> {
+    collect(source, &compute_flags(source))
+}
+
+/// The same styled stretches as UTF-8 byte ranges (for `zax::StyleRun`).
+pub fn byte_runs(source: &str) -> Vec<(Range<usize>, u16)> {
+    collect_bytes(source, &compute_flags(source))
+}
+
+fn compute_flags(source: &str) -> Vec<u16> {
     let mut flags = vec![0u16; source.len()];
     // What a text, code or break event stands for.
     let mut content = vec![false; source.len()];
@@ -93,7 +98,7 @@ pub fn runs(source: &str) -> Vec<Run> {
             _ => cover(&range, &mut content, &mut covered),
         }
     }
-    collect(source, &flags)
+    flags
 }
 
 /// An element being read.
@@ -197,6 +202,22 @@ fn claim(source: &str, element: &Open, around: u16, content: &[bool], covered: &
     }
 }
 
+/// The byte flags as runs, in UTF-8 byte ranges.
+fn collect_bytes(source: &str, flags: &[u16]) -> Vec<(Range<usize>, u16)> {
+    let mut runs: Vec<(Range<usize>, u16)> = Vec::new();
+    for (at, c) in source.char_indices() {
+        let end = at + c.len_utf8();
+        let style = if c == '\n' { 0 } else { flags[at] };
+        if style != 0 {
+            match runs.last_mut() {
+                Some((last, f)) if last.end == at && *f == style => last.end = end,
+                _ => runs.push((at..end, style)),
+            }
+        }
+    }
+    runs
+}
+
 /// The byte flags as runs, in UTF-16 units.
 fn collect(source: &str, flags: &[u16]) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
@@ -259,6 +280,13 @@ mod tests {
         assert_eq!(marks("*i*"), "hIh");
         assert_eq!(marks("~~s~~"), "hhShh");
         assert_eq!(marks("***x***"), "hhhXhhh");
+    }
+
+    #[test]
+    fn byte_runs_stay_aligned_across_multibyte_utf8() {
+        let src = "1. nadużywasz być używana sens\n2. druga";
+        let got: Vec<(&str, u16)> = byte_runs(src).into_iter().map(|(r, f)| (&src[r], f)).collect();
+        assert_eq!(got, vec![("1.", BLOCK_SYMBOL), ("2.", BLOCK_SYMBOL)]);
     }
 
     #[test]
