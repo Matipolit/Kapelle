@@ -690,10 +690,13 @@ backend! {
     }
 
     /// Stops this window's own service, and starts Kapelle again once this process has ended: it
-    /// starts the user unit and opens onto it. QML quits after.
+    /// starts the user unit and opens onto it. QML quits after. The threads go on in it, with the
+    /// secrets given to them.
     #[qslot]
     fn restart_onto_service(&self) {
-        drop(self.ui.commands.borrow_mut().take());
+        if let Some(service) = self.ui.commands.borrow_mut().take() {
+            service.restart();
+        }
         start_again();
     }
 

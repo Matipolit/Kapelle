@@ -58,9 +58,22 @@ fn path_in(text: &str, dir: &Path) -> PathBuf {
     PathBuf::from(text[at..].split('`').next().unwrap())
 }
 
-/// The files in the secrets folder.
+/// The files of secrets in the secrets folder, in their threads' folders or not; not the marks
+/// that say a thread's secrets are on another machine (`on-<machine>`), which hold none.
 fn files(h: &Harness) -> Vec<PathBuf> {
-    std::fs::read_dir(h.secrets_dir()).map(|dir| dir.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if !path.file_name().unwrap().to_string_lossy().starts_with("on-") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&h.secrets_dir(), &mut found);
+    found
 }
 
 /// Gives `thread`'s ask for `label` `value`, and returns the path request `id` is answered with.
@@ -270,6 +283,62 @@ fn a_thread_that_settles_by_itself_loses_its_files() {
 }
 
 #[test]
+fn a_restart_keeps_the_files_and_settling_after_it_deletes_them() {
+    let mut h = Harness::new("turn");
+    let thread = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let file = give(&h, &mut client, thread, 2, "sudo password", "s3cret");
+    // An ask still up when Kapelle restarts is answered so.
+    let waiting = idle_thread_in(&h, h.project());
+    let mut asking = connect(&h, waiting);
+    request(&mut asking, 2, "Router login");
+    asked(&h, waiting, "Router login");
+    h.restart_itself();
+    if let Some(response) = asking.try_read() {
+        assert_eq!(response["result"]["isError"], json!(true), "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("restarting"), "{text}");
+    }
+    // The thread didn't end with Kapelle: its agent still finds its secret where it was told.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "s3cret");
+    // The Kapelle started again knows whose it is: settling the thread takes it away.
+    h.send(Command::Settle { thread });
+    eventually("the settled thread's file is deleted after the restart", || !file.exists());
+    assert_eq!(files(&h), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn starting_keeps_only_the_files_of_threads_not_settled() {
+    let mut h = Harness::new("turn");
+    let fresh = idle_thread_in(&h, h.project());
+    let mut client = connect(&h, fresh);
+    request(&mut client, 2, "fresh");
+    let kept = give(&h, &mut client, fresh, 2, "fresh", "s3cret");
+    // What a Kapelle that crashed may have left: a file in a settled thread's folder, one outside
+    // any thread's folder (as before secrets had their thread's), and the folder of a thread that
+    // is gone.
+    let old = idle_thread_in(&h, h.project());
+    h.send(Command::Settle { thread: old });
+    h.wait_thread(old, |view| view.state == ThreadState::Settled);
+    let dir = h.secrets_dir();
+    std::fs::create_dir(dir.join(old.to_string())).unwrap();
+    let left = dir.join(old.to_string()).join("00112233445566778899aabbccddeeff");
+    std::fs::write(&left, "settled").unwrap();
+    std::fs::write(dir.join("0123456789abcdef0123456789abcdef"), "loose").unwrap();
+    let gone = dir.join(Id::new().to_string());
+    std::fs::create_dir(&gone).unwrap();
+    std::fs::write(gone.join("fedcba9876543210fedcba9876543210"), "orphan").unwrap();
+    std::fs::create_dir(dir.join("not-a-thread")).unwrap();
+    h.restart_itself();
+    h.seen_or_wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.wait_thread(fresh, |view| view.state != ThreadState::Settled);
+    eventually("only the unsettled thread's file is left", || files(&h) == vec![kept.clone()]);
+    assert!(!left.exists() && !gone.exists() && !dir.join("not-a-thread").exists());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "s3cret");
+}
+
+#[test]
 fn a_parent_whose_task_waits_keeps_its_files() {
     let h = Harness::new("turn");
     h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())));
@@ -439,6 +508,26 @@ fn quitting_drops_the_secrets_on_the_pc() {
     h.stop();
     assert!(quitting.elapsed() < Duration::from_secs(4), "{:?}", quitting.elapsed());
     assert!(!path.exists(), "the PC's file outlived Kapelle");
+}
+
+#[test]
+fn a_restart_keeps_the_secrets_on_the_pc_and_settling_after_it_drops_them() {
+    let pc = Pc::start(MACHINE);
+    let mut h = Harness::with_config("turn", machines(), pc.dialer());
+    let project = project_on_pc(&h, &pc.folder("work"));
+    let thread = idle_thread_in(&h, project);
+    let mut client = connect(&h, thread);
+    request(&mut client, 2, "sudo password");
+    let ask = asked(&h, thread, "sudo password");
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
+    let (text, error) = answer(&mut client, 2);
+    assert!(!error, "{text}");
+    let path = path_in(&text, &pc.secrets);
+    h.restart_itself();
+    assert!(path.exists(), "a restart dropped the secret on the PC");
+    // The Kapelle started again knows the thread has secrets there.
+    h.send(Command::Settle { thread });
+    eventually("the settled thread's file on the PC is deleted after the restart", || !path.exists());
 }
 
 #[test]
