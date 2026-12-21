@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -146,6 +147,9 @@ pub struct Handle {
     commands: UnboundedSender<Command>,
     internal: UnboundedSender<Internal>,
     thread: Option<JoinHandle<()>>,
+    /// Set before the `Shutdown` when Kapelle starts again at once (`restart`); the service reads
+    /// it as it ends.
+    restarting: Arc<AtomicBool>,
 }
 
 impl Handle {
@@ -153,11 +157,18 @@ impl Handle {
     /// connection to another Kapelle's service (`access::client`).
     pub fn detached(commands: UnboundedSender<Command>, thread: JoinHandle<()>) -> Handle {
         let (internal, _) = unbounded_channel();
-        Handle { commands, internal, thread: Some(thread) }
+        Handle { commands, internal, thread: Some(thread), restarting: Arc::default() }
     }
 
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// Shuts the service down as dropping the handle does, for Kapelle to start again at once (an
+    /// update, Restart now): what the threads go on with after it is kept, the files of the
+    /// secrets given to them. A service that isn't this process's (`detached`) only closes.
+    pub fn restart(self) {
+        self.restarting.store(true, Ordering::Relaxed);
     }
 
     /// For tests: the token the `kapelle --mcp-bridge` of `thread`'s session shows, made if the
@@ -200,6 +211,8 @@ fn program_there(program: &str) -> bool {
 pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
     let (commands, receiver) = unbounded_channel();
     let (started, starting) = std::sync::mpsc::channel();
+    let restarting = Arc::new(AtomicBool::new(false));
+    let restart_asked = restarting.clone();
     let thread = std::thread::Builder::new()
         .name("kapelle-service".into())
         .spawn(move || {
@@ -208,7 +221,7 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
             match (runtime, service) {
                 (Ok(runtime), Ok(service)) => {
                     let _ = started.send(Ok(service.internal.clone()));
-                    runtime.block_on(service.run(receiver));
+                    runtime.block_on(service.run(receiver, restart_asked));
                 }
                 (Err(err), _) => {
                     let _ = started.send(Err(format!("couldn't start the service: {err}")));
@@ -220,7 +233,7 @@ pub fn spawn(config: ServiceConfig, sink: EventSink) -> Result<Handle, String> {
         })
         .map_err(|err| format!("couldn't start the service's thread: {err}"))?;
     match starting.recv() {
-        Ok(Ok(internal)) => Ok(Handle { commands, internal, thread: Some(thread) }),
+        Ok(Ok(internal)) => Ok(Handle { commands, internal, thread: Some(thread), restarting }),
         Ok(Err(err)) => {
             let _ = thread.join();
             Err(err)
@@ -476,7 +489,9 @@ impl Service {
         })
     }
 
-    async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
+    /// Runs until a `Shutdown`, or a window asks it to stop; `restarting` set by then (or a window
+    /// asking for a restart) says Kapelle starts again at once.
+    async fn run(mut self, mut commands: UnboundedReceiver<Command>, restarting: Arc<AtomicBool>) {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.restore_pc_jobs();
         self.restore_tasks();
@@ -490,6 +505,8 @@ impl Service {
         self.describe_providers();
         self.listen_for_tools();
         self.watch_usage();
+        self.take_back_secret_files();
+        let mut restart = false;
         loop {
             // After each thing handled, as before the first.
             self.want_limits();
@@ -516,13 +533,14 @@ impl Service {
                 self.forget_settled_secret_files();
                 self.emit_sidebar();
             }
-            if let Some(restart) = self.stop_due() {
-                log::info!("{} as a window asked", if restart { "restarting" } else { "stopping" });
-                self.emit(Event::Stopping { restart });
+            if let Some(asked) = self.stop_due() {
+                log::info!("{} as a window asked", if asked { "restarting" } else { "stopping" });
+                self.emit(Event::Stopping { restart: asked });
+                restart = asked;
                 break;
             }
         }
-        self.shutdown(&mut internal).await;
+        self.shutdown(&mut internal, restart || restarting.load(Ordering::Relaxed)).await;
         self.close_windows().await;
     }
 
@@ -566,10 +584,10 @@ impl Service {
         self.show_newly_settled();
     }
 
-    /// Ends every agent and waits for them to be gone.
-    async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>) {
+    /// Ends every agent and waits for them to be gone; with `restart`, Kapelle starts again at once.
+    async fn shutdown(&mut self, internal: &mut UnboundedReceiver<Internal>, restart: bool) {
         self.stop_for_quitting();
-        let drops = self.secrets_for_quitting();
+        let drops = self.secrets_for_quitting(restart);
         self.persist();
         let mut ending: Vec<u64> = self.live.values().filter_map(|live| live.session.as_ref()).map(|session| session.epoch).collect();
         // Dropping a session's handle closes it.

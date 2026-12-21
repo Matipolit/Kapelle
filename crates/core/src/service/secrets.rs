@@ -3,7 +3,9 @@
 //! thread is stopped or deleted, or `Timings::secret_wait` passes. A given secret is written to a
 //! private file in the runtime folder and the agent told its path; the value goes nowhere else,
 //! and is dropped once written. A thread's files are deleted when it settles or is deleted, and
-//! all of them when Kapelle quits.
+//! all of them when Kapelle quits. When Kapelle restarts itself (an update, Restart now) they stay:
+//! the thread goes on after it, and its agent with the path it was told. A Kapelle starting takes
+//! back the files of the threads not settled, and deletes the rest, a crash's leftovers included.
 //!
 //! For a project on another machine the file is written there, where the agent's commands run:
 //! the value goes over the link once, on the connection there is, and the path the PC answers is
@@ -105,7 +107,7 @@ impl Service {
             let _ = wait.reply.send(Err(NO_RUNTIME_DIR.into()));
             return;
         };
-        let written = secrets::write(&dir, &value);
+        let written = secrets::write(&secrets::thread_dir(&dir, thread), &value);
         drop(value);
         match written {
             Ok(path) => {
@@ -142,6 +144,11 @@ impl Service {
         // Its files there go with the thread's, whatever the answer: the machine may have written
         // the file and lost the connection before it could say so.
         self.secrets_on_machines.insert(thread, machine);
+        if let Some(dir) = &self.secrets_dir
+            && let Err(err) = secrets::mark_machine(dir, thread, machine)
+        {
+            log::warn!("couldn't mark that thread {thread}'s secrets are on {name}: {err}");
+        }
         let (call, outcome) = link.call(Request::PutSecret { thread, value });
         let asked = Asked::Secret { thread, machine: name, label: wait.ask.label, reply: wait.reply };
         self.ask_until(call, asked, outcome, self.timings.ask_wait);
@@ -251,6 +258,9 @@ impl Service {
         if let Some(paths) = self.secret_files.remove(&thread) {
             secrets::remove(&paths);
         }
+        if let Some(dir) = &self.secrets_dir {
+            secrets::remove_thread(dir, thread);
+        }
         if let Some(machine) = self.secrets_on_machines.remove(&thread) {
             match self.link(machine) {
                 Ok(link) => {
@@ -259,6 +269,28 @@ impl Service {
                 Err(err) => log::warn!("couldn't delete the secrets of thread {thread} on {}: {err}", self.machine_name(machine)),
             }
         }
+    }
+
+    /// Kapelle starts: the files of the secrets given to threads before are taken back, as are the
+    /// machines their secrets are on, so that settling or deleting them deletes those. What
+    /// belongs to a thread that is gone or settled is deleted, here and on its machine, and so is
+    /// what belongs to no thread.
+    pub(super) fn take_back_secret_files(&mut self) {
+        let Some(dir) = self.secrets_dir.clone() else { return };
+        for found in secrets::found(&dir) {
+            let thread = found.thread;
+            if !found.files.is_empty() {
+                self.secret_files.insert(thread, found.files);
+            }
+            if let Some(machine) = found.machine {
+                self.secrets_on_machines.insert(thread, machine);
+            }
+            let holds_any = self.secret_files.contains_key(&thread) || self.secrets_on_machines.contains_key(&thread);
+            if !self.threads.contains_key(&thread) || !holds_any {
+                self.forget_secret_files(thread);
+            }
+        }
+        self.forget_settled_secret_files();
     }
 
     /// The threads given secrets that have settled by themselves, left alone long enough, lose
@@ -288,12 +320,23 @@ impl Service {
     /// deleted. The machines with some are told to delete theirs, if their link is there to take
     /// it; the answers of those connected now are what `wait_for_drops` waits for. A machine that
     /// isn't connected keeps them until its service ends.
-    pub(super) fn secrets_for_quitting(&mut self) -> Vec<oneshot::Receiver<Outcome>> {
+    ///
+    /// With `restart`, Kapelle starts again at once: the asks are answered so, and the files stay,
+    /// here and on the machines, for the Kapelle that starts to take back (`take_back_secret_files`).
+    pub(super) fn secrets_for_quitting(&mut self, restart: bool) -> Vec<oneshot::Receiver<Outcome>> {
+        let why = if restart { "Kapelle is restarting; ask again once it is back." } else { "Kapelle is quitting." };
         for wait in self.end_secrets(|_, _| true) {
-            let _ = wait.reply.send(Err("Kapelle is quitting.".into()));
+            let _ = wait.reply.send(Err(why.into()));
+        }
+        if restart {
+            return Vec::new();
         }
         for (_, paths) in self.secret_files.drain() {
             secrets::remove(&paths);
+        }
+        // With the threads' folders and marks, and whatever else was left there.
+        if let Some(dir) = &self.secrets_dir {
+            secrets::remove_all(dir);
         }
         let mut drops = Vec::new();
         let on_machines: Vec<(Id, Id)> = self.secrets_on_machines.drain().collect();
@@ -336,7 +379,7 @@ pub(super) fn unknown_request(message: &str) -> bool {
 fn given(label: &str, path: &Path) -> String {
     let path = path.display();
     format!(
-        "The user gave {label}. It is in the file `{path}`, which only the user's account can read; Kapelle deletes it when this thread is settled or deleted, or when Kapelle quits.\n\
+        "The user gave {label}. It is in the file `{path}`, which only the user's account can read; Kapelle deletes it when this thread is settled or deleted, or when Kapelle quits (not when it restarts).\n\
 Use it without showing it: `sshpass -f {path} ssh …`; `SSH_ASKPASS` (with `SSH_ASKPASS_REQUIRE=force`), or `SUDO_ASKPASS` with `sudo -A`, set to a script that runs `cat {path}`; \
 `sudo -S … < {path}`; or a script that reads the file.\n\
 Never print, echo, log or copy the value: not in a command's output, a command line, another file or your reply."

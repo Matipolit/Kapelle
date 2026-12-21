@@ -3,6 +3,9 @@
 //! there into a file only the user can read, in the runtime folder (memory, not disk); the agent is
 //! told the file's path, never the value. Nothing else keeps it: not the database, not a log, not
 //! an event, and no `Debug` shows it.
+//!
+//! Each thread's files are in a folder named by its id (`thread_dir`), with a mark when its secrets
+//! are on another machine, so that a Kapelle starting again knows whose each is (`found`).
 
 use std::fmt;
 use std::io::{self, Write};
@@ -11,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Paths, ensure_private_dir};
+use crate::model::Id;
 
 /// A secret's value. Its `Debug` says only that it is one.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +73,77 @@ pub fn remove(paths: &[PathBuf]) {
     }
 }
 
+/// Where in `dir` the secrets given to `thread` go: a folder each, so that a Kapelle starting
+/// again knows whose each file is (`found`).
+pub fn thread_dir(dir: &Path, thread: Id) -> PathBuf {
+    dir.join(thread.to_string())
+}
+
+/// What a mark in a thread's folder is named before the machine's id: the thread's secrets are on
+/// that machine. It holds nothing.
+const ON_MACHINE: &str = "on-";
+
+/// Marks in `dir` that `thread`'s secrets are on the machine with the id `machine`, for a Kapelle
+/// starting again to have it told when they go.
+pub fn mark_machine(dir: &Path, thread: Id, machine: Id) -> io::Result<()> {
+    let folder = thread_dir(dir, thread);
+    ensure_private_dir(&folder)?;
+    std::fs::write(folder.join(format!("{ON_MACHINE}{machine}")), "")
+}
+
+/// Deletes `thread`'s folder in `dir`, with whatever is in it.
+pub fn remove_thread(dir: &Path, thread: Id) {
+    remove_all(&thread_dir(dir, thread));
+}
+
+/// Deletes `path`, a folder with what is in it or a file; one already gone is no matter.
+pub fn remove_all(path: &Path) {
+    let removed = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    if let Err(err) = removed
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("couldn't delete {}: {err}", path.display());
+    }
+}
+
+/// A thread's folder, as a Kapelle starting finds it.
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    pub thread: Id,
+    /// The files of the secrets given to it here.
+    pub files: Vec<PathBuf>,
+    /// The machine its secrets are on, if it was given some there.
+    pub machine: Option<Id>,
+}
+
+/// The threads' folders in `dir`, as `write` and `mark_machine` leave them. Anything else there
+/// (a file outside a thread's folder, a folder not named by a thread's id, a mark not named by a
+/// machine's) is whose no one can tell, and is deleted.
+pub fn found(dir: &Path) -> Vec<Found> {
+    let mut threads = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let thread = entry.file_name().to_str().and_then(|name| name.parse::<Id>().ok());
+        let Some(thread) = thread.filter(|_| path.is_dir()) else {
+            remove_all(&path);
+            continue;
+        };
+        let mut found = Found { thread, files: Vec::new(), machine: None };
+        for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+            let inner = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match name.strip_prefix(ON_MACHINE).map(str::parse::<Id>) {
+                Some(Ok(machine)) => found.machine = Some(machine),
+                None if inner.is_file() => found.files.push(inner),
+                _ => remove_all(&inner),
+            }
+        }
+        found.files.sort();
+        threads.push(found);
+    }
+    threads
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -122,6 +197,39 @@ mod tests {
         let other = write(&dir, &Secret("token".into())).unwrap();
         assert_ne!(other, path);
         assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[test]
+    fn found_names_each_threads_files_and_machine_and_deletes_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (here, there, both, machine) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let mut written = vec![write(&thread_dir(dir, here), &Secret("a".into())).unwrap(), write(&thread_dir(dir, here), &Secret("b".into())).unwrap()];
+        written.sort();
+        mark_machine(dir, there, machine).unwrap();
+        let mine = write(&thread_dir(dir, both), &Secret("c".into())).unwrap();
+        mark_machine(dir, both, machine).unwrap();
+        // Whose no one can tell.
+        let loose = write(dir, &Secret("d".into())).unwrap();
+        std::fs::create_dir(dir.join("not-a-thread")).unwrap();
+        std::fs::write(thread_dir(dir, here).join("on-not-a-machine"), "").unwrap();
+        std::fs::create_dir(thread_dir(dir, here).join("inner")).unwrap();
+        let mut got = found(dir);
+        got.sort_by_key(|found| found.thread.to_string());
+        let mut wanted = vec![
+            Found { thread: here, files: written, machine: None },
+            Found { thread: there, files: Vec::new(), machine: Some(machine) },
+            Found { thread: both, files: vec![mine], machine: Some(machine) },
+        ];
+        wanted.sort_by_key(|found| found.thread.to_string());
+        assert_eq!(got, wanted);
+        assert!(!loose.exists() && !dir.join("not-a-thread").exists());
+        assert!(!thread_dir(dir, here).join("on-not-a-machine").exists() && !thread_dir(dir, here).join("inner").exists());
+        // A thread's folder goes whole.
+        remove_thread(dir, both);
+        assert!(!thread_dir(dir, both).exists() && thread_dir(dir, here).exists());
+        // Nothing there at all is no matter.
+        assert_eq!(found(&dir.join("none")), Vec::new());
     }
 
     #[test]

@@ -567,6 +567,15 @@ impl Harness {
         self.seen.borrow_mut().clear();
     }
 
+    /// Stops the service as Kapelle restarting itself does (`Handle::restart`: an update, Restart
+    /// now), and starts it again on the same folders.
+    pub fn restart_itself(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.restart();
+        }
+        self.restart();
+    }
+
     /// Stops the service; it has ended when this returns.
     pub fn stop(&mut self) {
         self.handle = None;

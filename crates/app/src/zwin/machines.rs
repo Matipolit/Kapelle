@@ -78,7 +78,11 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
                     let now = button("Restart now")
                         .small()
                         .on_click(move || {
-                            drop(win.commands.borrow_mut().take());
+                            // As the Qt window's `restart_onto_service`: the threads go on, with
+                            // their secrets.
+                            if let Some(service) = win.commands.borrow_mut().take() {
+                                service.restart();
+                            }
                             crate::ui::start_again();
                             win.window.quit();
                         })
