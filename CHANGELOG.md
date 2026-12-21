@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.3 — 2026-12-21
+
+- Fix: in the zax window, a paired computer's switch turned on from
+  Settings → Computers (Use files and run commands) is heard at once; it
+  went unnoticed until Kapelle started again, and the projects went on
+  over ssh.
+
 ## 0.9.2 — 2026-12-21
 
 - Swiss Signal: Kapelle's own palette (greys and a vermilion accent) in
