@@ -1,8 +1,8 @@
 //! `kapelle --agy-hook`: the `PreToolUse` hook Antigravity runs in the stand-in folder of a
 //! project on another machine. agy's own tools would work on this computer, in the stand-in, so
 //! every one of them is denied, with the reason naming the `kapelle` tools that reach the project,
-//! but for reading a lazy MCP tool's schema, which agy keeps on this computer; MCP tools go on to
-//! agy's usual permission request, the `kapelle` ones every time. Pure, but for reading stdin, and
+//! but for reading a lazy MCP tool's schema, which agy keeps on this computer; MCP tools and web
+//! search go on to agy's usual permission request, the `kapelle` ones every time. Pure, but for reading stdin, and
 //! for `install`, which writes the hook into the stand-in.
 
 use std::path::{Component, Path, PathBuf};
@@ -54,6 +54,12 @@ pub const DENY_REASON: &str = "This folder is only a stand-in: the project is on
 /// server is (`wire::open_params`).
 const LAZY_CALL: &str = "call_mcp_tool";
 
+/// agy's web search (`{"query", "domain"?}`), which works on no file and runs nothing on this
+/// computer, so it is let through by its name: the one of agy's own tools that is. agy 1.6.1 offers
+/// no other web tool (its `read_url_content` is in the program but not given to the model); one it
+/// adds stays denied until someone checks what it does.
+const WEB_SEARCH: &str = "search_web";
+
 /// Where agy keeps the schemas of the lazy MCP tools, a file `<server>/<tool>.json` each, which the
 /// model reads with agy's own `read_file` before it calls one: in `home`, the home folder.
 pub fn schemas_folder(home: &Path) -> PathBuf {
@@ -72,7 +78,7 @@ fn is_schema(schemas: &Path, path: &str) -> bool {
 /// - `force_ask` for a `kapelle` tool (`mcp_kapelle_…`, or a lazy call of server `kapelle` or
 ///   `kapelle_…`), as agy's "Always Allow" lets an `ask` through unasked and Kapelle must be asked
 ///   about every call on the other machine;
-/// - `ask` for another MCP tool (`mcp_…`, or a lazy call of another server);
+/// - `ask` for another MCP tool (`mcp_…`, or a lazy call of another server), and for `WEB_SEARCH`;
 /// - `allow` for `read_file` of a lazy tool's schema in `schemas`, which is on this computer:
 ///   denied, the model reads it with `mcp_kapelle_Read`, on the other machine, where it isn't;
 /// - `deny` with `DENY_REASON` for any other, and for input with no tool name or a lazy call with
@@ -83,7 +89,7 @@ pub fn agy_hook_answer(input: &Value, schemas: Option<&Path>) -> Value {
     let call = &input["toolCall"];
     match call["name"].as_str() {
         Some(name) if name.starts_with("mcp_kapelle_") => json!({"decision": "force_ask"}),
-        Some(name) if name.starts_with("mcp_") => json!({"decision": "ask"}),
+        Some(name) if name.starts_with("mcp_") || name == WEB_SEARCH => json!({"decision": "ask"}),
         Some(LAZY_CALL) => match call["args"]["ServerName"].as_str() {
             Some(server) if server == "kapelle" || server.starts_with("kapelle_") => json!({"decision": "force_ask"}),
             Some(server) if !server.is_empty() => json!({"decision": "ask"}),
@@ -202,8 +208,16 @@ mod tests {
 
     #[test]
     fn its_own_tools_are_denied() {
-        for name in ["read_file", "run_command", "write_file", "search_web", "mcp", "MCP_kapelle_Read"] {
+        for name in ["read_file", "run_command", "write_file", "read_url_content", "search_web_x", "mcp", "MCP_kapelle_Read"] {
             denied(&answer(&call(name)));
+        }
+    }
+
+    #[test]
+    fn a_web_search_goes_on_to_the_permission_request() {
+        // As agy 1.6.1 calls it; it touches no file on this computer.
+        for args in [json!({"query": "latest stable Rust release"}), json!({"domain": "blog.rust-lang.org", "query": "Announcing Rust"})] {
+            assert_eq!(answer(&called("search_web", args)), json!({"decision": "ask"}));
         }
     }
 

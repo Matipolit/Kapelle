@@ -49,6 +49,15 @@ binary); whether `allow` from the hook skips the permission request; agy's
 built-in tools beyond the three called (the hook denies every non-`mcp_` tool,
 so web search and the like are lost there).
 
+**Web search, agy 1.6.1** (2026-12-21, two `agy -p` turns at low effort, a
+hook logging every call): agy's one web tool is `search_web`, args
+`{"query", "domain"?}`. `read_url_content` is in the program but wasn't
+given to the model, which said it had no page-fetch tool. The hook now lets
+`search_web` through by name, with `ask`, as other MCP tools are; the
+second turn, through `kapelle --agy-hook` itself, searched and had
+`run_command` denied. Any other web tool a later agy adds stays denied
+until it is checked.
+
 ## The model catalog of Codex 0.173.0 (for Codex there)
 
 `codex debug models` prints `{"models": [{"slug", …, "apply_patch_tool_type":
