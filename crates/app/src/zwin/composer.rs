@@ -708,7 +708,8 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 }
                 words.push(span(said));
                 let label = rich(words).size(small).elide().grow(1.0).min_width(0.0);
-                let tool: AnyView = if task.last_tool.is_empty() { super::parts::nothing() } else { AnyView::new(rich(vec![span(task.last_tool.clone()).mono()]).size(small).color(theme.text_dim).elide()) };
+                // Elided as the description is, sharing the room: a long command never takes it all.
+                let tool: AnyView = if task.last_tool.is_empty() { super::parts::nothing() } else { AnyView::new(rich(vec![span(task.last_tool.clone()).mono()]).size(small).color(theme.text_dim).elide().min_width(0.0)) };
                 let since = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(task.started_at).unwrap_or(0));
                 let stop: AnyView = if task.kind == "task" {
                     let (win, id) = (win.clone(), task.id.clone());
@@ -720,13 +721,17 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 let (kind_name, id, item) = (task.kind.clone(), task.id.clone(), task.item);
                 // A task opens its thread, a subagent its view; a command shows its row.
                 let opens = kind_name == "task" || item.is_some();
-                let line = row((mark, kind, label, tool, elapsed(since, true).size(small), stop)).gap(space::S).align_center().padding_xy(space::S, space::XS);
+                // As wide as the composer, its content in line with the message's text.
+                let line = row((mark, kind, label, tool, elapsed(since, true).size(small), stop)).gap(space::S).align_center().padding_xy(space::M, space::XS);
                 if !opens {
                     return AnyView::new(line);
                 }
                 let tip = if kind_name == "command" { "Show it in the thread" } else if kind_name == "task" { "Show what the task did" } else { "Show what the subagent did" };
+                let (hovered, hover) = (signal(false), theme.hover);
                 AnyView::new(
-                    line.cursor(zax::CursorShape::Pointer)
+                    line.background(move || if hovered.get() { hover } else { [0.0; 4] })
+                        .hover_within(hovered)
+                        .cursor(zax::CursorShape::Pointer)
                         .on_click(move || match (kind_name.as_str(), item) {
                             ("subagent", Some(item)) => win.open_subagent(&item.to_string()),
                             ("task", _) => win.open_task(&id),
@@ -740,7 +745,8 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
         if tasks.is_empty() {
             return super::parts::nothing();
         }
-        AnyView::new(column((column(lines).gap(2.0).background(theme.sunken).border(1.0, theme.border).radius(theme.radii.medium),)).padding_xy(space::M, space::XS))
+        // As the Qt window's: full width under a hairline, not a box of its own inset in it.
+        AnyView::new(column((zax::separator(), column(lines))))
     })
 }
 

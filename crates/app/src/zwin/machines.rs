@@ -1231,7 +1231,6 @@ fn parent_folder(path: &str) -> String {
 /// Over the composer: a line while the open thread's machine is away, and its jobs there that
 /// haven't ended, each with how long it has run, its output when asked for, Show me and Stop.
 pub fn jobs_strip(win: Shared) -> impl View + use<> {
-    let theme = super::theme_now();
     let thread = win.shown.thread;
     // The service stops watching a job when another thread opens: what was shown goes.
     {
@@ -1257,7 +1256,9 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
     when(move || jobs.with(|jobs| !jobs.is_empty()), move || {
         let win = win.clone();
         let rows = for_each(jobs, |job: &PcJob| job.id, move |job: Signal<PcJob>| job_row(win.clone(), job.get_untracked()));
-        column((column((rows,)).gap(2.0).background(theme.sunken).border(1.0, theme.border).radius(theme.radii.medium),)).padding_xy(space::M, space::XS)
+        // As the strip of running work under it: full width under a hairline, its rows in line
+        // with the message's text.
+        column((zax::separator(), column((rows,)).padding_xy(0.0, space::XS)))
     })
 }
 
