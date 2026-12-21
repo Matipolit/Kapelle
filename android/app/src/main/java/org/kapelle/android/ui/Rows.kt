@@ -1,33 +1,38 @@
 package org.kapelle.android.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -48,15 +53,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.kapelle.android.model.Attached
+import org.kapelle.android.model.DiffLine
+import org.kapelle.android.model.changeOf
+import org.kapelle.android.model.diffKinds
+import org.kapelle.android.model.isUnified
 import org.kapelle.android.model.splitAttached
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
@@ -73,38 +85,88 @@ const val OUTPUT_LINES = 40
 /** One item of the thread; `children`: a subagent's own items, under its tool row. */
 @Composable
 fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>, actions: RowActions, depth: Int = 0) {
-    val pad = Modifier.padding(start = (16 + depth * 14).dp, end = 16.dp)
+    val startPad = if (depth < 0) 0.dp else (16 + depth * 12).dp
+    val endPad = if (depth < 0) 0.dp else 16.dp
+    val pad = Modifier.padding(start = startPad, end = endPad)
     when (val body = item.body) {
-        is ItemBody.UserMessage -> UserMessage(body.text)
-        is ItemBody.AssistantMessage -> Column(pad.padding(vertical = 6.dp)) {
+        is ItemBody.UserMessage -> UserMessage(body.text, pad)
+        is ItemBody.AssistantMessage -> Column(pad.padding(top = 8.dp, bottom = 6.dp)) {
             Markdown(body.text.ifEmpty { if (body.streaming) "…" else "" })
+            if (!body.streaming && body.text.isNotBlank()) {
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                    CopyPill(body.text, "Copy message")
+                }
+            }
         }
-        is ItemBody.Reasoning -> Foldable(
-            item.id,
-            pad,
-            icon = Icons.Default.Psychology,
+        is ItemBody.Reasoning -> TimelineFoldable(
+            key = item.id,
+            modifier = pad,
+            dotColor = if (body.streaming) KapellePalette.colors.working else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             title = if (body.streaming) "Thinking…" else "Thought",
             running = body.streaming,
+            muted = true,
         ) {
-            Text(body.text, style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                body.text,
+                style = MaterialTheme.typography.bodyMedium,
+                fontStyle = FontStyle.Italic,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         is ItemBody.ToolCall -> ToolRow(item, body, children, childrenOf, actions, depth, pad)
         is ItemBody.QuestionBody -> QuestionCard(item.id, body, actions, pad)
         is ItemBody.Approval -> ApprovalCard(item.id, body, actions, pad)
-        is ItemBody.Error -> Row(pad.padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
-            Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-            SelectionContainer { Text(body.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 8.dp)) }
+        is ItemBody.Error -> Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(SwissRadius.Card),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+            modifier = pad.fillMaxWidth().padding(vertical = 6.dp),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                SelectionContainer {
+                    Text(body.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
         }
-        is ItemBody.Notice -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 24.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            if (body.working) CircularProgressIndicator(Modifier.size(12.dp).padding(end = 0.dp), strokeWidth = 1.5.dp)
-            Text(body.text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(start = 6.dp))
+        is ItemBody.Notice -> Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 24.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (body.working) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+            Text(
+                body.text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(start = if (body.working) 8.dp else 0.dp),
+            )
         }
-        ItemBody.TurnStart -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            HorizontalDivider(Modifier.weight(1f))
-            Text("The agent began a turn of its own", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
-            HorizontalDivider(Modifier.weight(1f))
+        ItemBody.TurnStart -> Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
+            Text(
+                "AGENT TURN",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
         }
-        is ItemBody.JobNote -> Foldable(item.id, pad, icon = Icons.Default.Build, title = "Kapelle · ${body.title}", running = false) {
+        is ItemBody.JobNote -> TimelineFoldable(
+            key = item.id,
+            modifier = pad,
+            dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = "Kapelle · ${body.title}",
+            running = false,
+            muted = true,
+        ) {
             CodeBlock(body.text)
         }
         is ItemBody.Unknown -> Text(
@@ -116,191 +178,356 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
     }
 }
 
+/**
+ * Editorial Stream prompt block: quiet left vermilion signal bar + crisp sans `YOU` overline +
+ * clean sans prose — no loud messenger bubbles, matching desktop 1:1.
+ */
 @Composable
-private fun UserMessage(text: String) {
-    // What went with it shows as chips under its text, not as the Markdown links the host keeps.
+private fun UserMessage(text: String, modifier: Modifier = Modifier) {
     val (shown, attached) = remember(text) { splitAttached(text) }
-    Column(Modifier.fillMaxWidth().padding(start = 48.dp, end = 16.dp, top = 10.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
+    val palette = KapellePalette.colors
+    Column(modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (shown.isNotEmpty() || attached.isEmpty()) {
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)) {
-                SelectionContainer {
-                    Text(shown, color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "YOU",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.1.sp,
+                            fontSize = 10.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SelectionContainer {
+                        Text(
+                            shown,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                 }
             }
         }
-        for (thing in attached) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.padding(top = 4.dp),
-            ) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (thing is Attached.File) Icons.Default.AttachFile else Icons.Default.Image, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                    Text(
-                        when (thing) {
-                            is Attached.File -> "${thing.name} · ${thing.size}"
-                            Attached.Image -> "Image"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
+        if (attached.isNotEmpty()) {
+            Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (thing in attached) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(SwissRadius.Tight),
+                        border = BorderStroke(1.dp, palette.cardBorder),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                if (thing is Attached.File) Icons.Default.AttachFile else Icons.Default.Image,
+                                null,
+                                Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                when (thing) {
+                                    is Attached.File -> "${thing.name} · ${thing.size}"
+                                    Attached.Image -> "Image"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/** A one-line row that opens to show more. */
+/**
+ * H1 Editorial Timeline row: quiet single-line strip with a minimal status dot that unfolds cleanly
+ * with a left hairline guide into code/diff/subagent details.
+ */
 @Composable
-private fun Foldable(
-    /** What keeps it open: its item, so a title that changes ("Thinking…", "Thought") doesn't fold it. */
+private fun TimelineFoldable(
     key: String,
     modifier: Modifier,
-    icon: ImageVector,
+    dotColor: Color,
     title: String,
     running: Boolean,
+    muted: Boolean = false,
+    titleColor: Color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
     status: @Composable () -> Unit = {},
-    titleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     content: @Composable () -> Unit,
 ) {
+    val palette = KapellePalette.colors
     var open by rememberSaveable(key) { mutableStateOf(false) }
-    Column(modifier) {
+    val chevronRotation by animateFloatAsState(if (open) 90f else 0f, label = "timeline-chevron")
+
+    Column(modifier.fillMaxWidth().animateContentSize()) {
         Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(SwissRadius.Tight))
+                .clickable { open = !open }
+                .padding(horizontal = 2.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            if (running) {
+                val pulse = rememberInfiniteTransition(label = "tool-pulse")
+                val alpha by pulse.animateFloat(0.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "a")
+                Box(Modifier.size(7.dp).alpha(alpha).background(dotColor, CircleShape))
+            } else {
+                Box(Modifier.size(6.dp).background(dotColor, CircleShape))
+            }
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (muted) FontWeight.Normal else FontWeight.Medium,
+                    fontSize = 13.sp,
+                ),
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp).weight(1f),
+                modifier = Modifier.weight(1f),
             )
             status()
-            if (running) CircularProgressIndicator(Modifier.padding(start = 6.dp).size(14.dp), strokeWidth = 1.5.dp)
             Icon(
                 Icons.Default.ChevronRight,
                 if (open) "Close" else "Open",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp).rotate(if (open) 90f else 0f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp).rotate(chevronRotation),
             )
         }
-        if (open) Column(Modifier.padding(start = 26.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        if (open) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 2.dp, bottom = 8.dp, top = 2.dp)) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(palette.cardBorder))
+                Column(
+                    Modifier.weight(1f).padding(start = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    content()
+                }
+            }
+        }
     }
-}
-
-private fun toolIcon(tool: String): ImageVector = when (tool) {
-    "command" -> Icons.Default.Terminal
-    "fileRead" -> Icons.Default.Description
-    "fileChange" -> Icons.Default.Edit
-    "search" -> Icons.Default.Search
-    "web" -> Icons.Default.Public
-    "subagent" -> Icons.Default.SmartToy
-    else -> Icons.Default.Build
 }
 
 @Composable
 private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, childrenOf: (String) -> List<Item>, actions: RowActions, depth: Int, modifier: Modifier) {
     val failed = body.status == "failed"
-    Foldable(
-        item.id,
-        modifier,
-        icon = toolIcon(body.tool),
+    val running = body.status == "running"
+    val palette = KapellePalette.colors
+    val dotColor = when {
+        failed -> MaterialTheme.colorScheme.error
+        running -> palette.working
+        else -> palette.online
+    }
+    TimelineFoldable(
+        key = item.id,
+        modifier = modifier,
+        dotColor = dotColor,
         title = body.title.ifEmpty { body.tool },
-        running = body.status == "running",
-        titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        running = running,
+        titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
         status = {
             if (body.added != null || body.removed != null) {
-                Text("+${body.added ?: 0}", style = MaterialTheme.typography.labelMedium, color = Color(0xFF2E9E5B), modifier = Modifier.padding(start = 6.dp))
-                Text("−${body.removed ?: 0}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (body.added != null) {
+                        Surface(color = palette.addedBg, shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                "+${body.added}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+                                color = palette.added,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (body.removed != null) {
+                        Surface(color = palette.removedBg, shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                "−${body.removed}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+                                color = palette.removed,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
-            if (failed) Icon(Icons.Default.Warning, "Failed", tint = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 6.dp).size(16.dp))
         },
     ) {
-        if (body.input.isNotBlank()) {
-            Text("Input", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val change = remember(body.input) { if (body.tool == "fileChange") changeOf(body.input) else null }
+        if (change != null) {
+            OverlineLabel(if (change.every) "CHANGE · EVERY OCCURRENCE" else "CHANGE")
+            Clipped(change.diff, diff = true)
+        } else if (body.input.isNotBlank()) {
+            OverlineLabel("INPUT")
             CodeBlock(body.input)
         }
         if (body.output.isNotBlank()) {
-            Text("Output", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Clipped(body.output)
+            val diff = body.tool == "fileChange" && body.input.isBlank() && isUnified(body.output)
+            OverlineLabel(if (diff) "CHANGE" else "OUTPUT")
+            Clipped(body.output, diff)
         }
         if (children.isNotEmpty()) {
-            Text("Its work", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            for (child in children) ItemRow(child, childrenOf(child.id), childrenOf, actions, depth = -1)
+            OverlineLabel("SUBAGENT")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (child in children) ItemRow(child, childrenOf(child.id), childrenOf, actions, depth = -1)
+            }
         }
         if (body.input.isBlank() && body.output.isBlank() && children.isEmpty()) {
-            Text("Nothing went in or came out yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Waiting for details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest. */
+/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; `diff`: as a diff. */
 @Composable
-private fun Clipped(text: String) {
+private fun Clipped(text: String, diff: Boolean = false) {
     var all by remember { mutableStateOf(false) }
     val lines = remember(text) { text.trimEnd('\n').split('\n') }
-    if (all || lines.size <= OUTPUT_LINES) CodeBlock(text.trimEnd('\n'))
-    else {
-        CodeBlock(lines.take(OUTPUT_LINES).joinToString("\n"))
+    val shown = if (all || lines.size <= OUTPUT_LINES) text.trimEnd('\n') else lines.take(OUTPUT_LINES).joinToString("\n")
+    if (diff) DiffBlock(shown) else CodeBlock(shown)
+    if (!all && lines.size > OUTPUT_LINES) {
         TextButton(onClick = { all = true }) { Text("Show all ${lines.size} lines") }
     }
 }
 
+/**
+ * A diff: the lines it took out on red, the ones it put in on green, between the ones it kept,
+ * wrapped rather than scrolled.
+ */
+@Composable
+fun DiffBlock(diff: String) {
+    val lines = remember(diff) { diff.split('\n') }
+    val kinds = remember(diff) { diffKinds(diff) }
+    val palette = KapellePalette.colors
+    val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp)
+    Surface(
+        color = palette.codeBg,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.codeBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            lines.forEachIndexed { n, line ->
+                val kind = kinds[n]
+                val background = when (kind) {
+                    DiffLine.Added -> palette.addedBg
+                    DiffLine.Removed -> palette.removedBg
+                    DiffLine.Hunk -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    else -> Color.Transparent
+                }
+                val accent = when (kind) {
+                    DiffLine.Added -> palette.added
+                    DiffLine.Removed -> palette.removed
+                    DiffLine.Hunk -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> Color.Transparent
+                }
+                val color = when (kind) {
+                    DiffLine.Hunk -> MaterialTheme.colorScheme.onSurfaceVariant
+                    DiffLine.File -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .background(background),
+                ) {
+                    Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent))
+                    Text(
+                        line.ifEmpty { " " },
+                        style = style,
+                        color = color,
+                        modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The green of lines put in, as the counts beside a file change have it. */
+val ADDED_GREEN = Color(0xFF3BB273)
+
 @Composable
 private fun QuestionCard(item: String, body: ItemBody.QuestionBody, actions: RowActions, modifier: Modifier) {
     val pending = body.state == "pending"
-    // By question: the labels picked, and free text.
+    val palette = KapellePalette.colors
     val picked = remember(item) { mutableStateMapOf<String, Set<String>>() }
     val other = remember(item) { mutableStateMapOf<String, String>() }
-    Card(
-        modifier.fillMaxWidth().padding(vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = if (pending) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer),
+
+    Surface(
+        color = if (pending) palette.waitingContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, if (pending) palette.waitingBorder else palette.cardBorder),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Filled.Help, null, modifier = Modifier.size(18.dp))
-                Text(
-                    when (body.state) {
-                        "pending" -> "The agent asks"
-                        "answered" -> "The agent asked"
-                        else -> "The agent asked (cancelled)"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                when (body.state) {
+                    "pending" -> "QUESTION FROM AGENT"
+                    "answered" -> "ANSWERED"
+                    else -> "QUESTION CANCELLED"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.9.sp,
+                ),
+                color = if (pending) palette.waiting else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             for (q in body.questions) {
-                if (q.header.isNotBlank()) Text(q.header, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(q.question, style = MaterialTheme.typography.bodyLarge)
+                if (q.header.isNotBlank()) OverlineLabel(q.header.uppercase())
+                Text(q.question, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 if (!pending) {
                     val answer = body.answers[q.question]
                     Text(
                         if (answer.isNullOrEmpty()) "No answer" else answer.joinToString(", "),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     continue
                 }
-                for (option in q.options) {
-                    val chosen = option.label in (picked[q.question] ?: emptySet())
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            val now = picked[q.question] ?: emptySet()
-                            picked[q.question] = if (q.multiSelect) (if (chosen) now - option.label else now + option.label) else setOf(option.label)
-                            if (!q.multiSelect) other.remove(q.question)
-                        },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (q.multiSelect) Checkbox(checked = chosen, onCheckedChange = null) else RadioButton(selected = chosen, onClick = null)
-                        Column(Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)) {
-                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                            if (option.description.isNotBlank()) Text(option.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (option in q.options) {
+                        val chosen = option.label in (picked[q.question] ?: emptySet())
+                        Surface(
+                            color = if (chosen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(SwissRadius.Tight),
+                            border = BorderStroke(1.dp, if (chosen) MaterialTheme.colorScheme.primary else palette.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(SwissRadius.Tight))
+                                .clickable {
+                                    val now = picked[q.question] ?: emptySet()
+                                    picked[q.question] = if (q.multiSelect) (if (chosen) now - option.label else now + option.label) else setOf(option.label)
+                                    if (!q.multiSelect) other.remove(q.question)
+                                },
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (q.multiSelect) Checkbox(checked = chosen, onCheckedChange = null)
+                                else RadioButton(selected = chosen, onClick = null)
+                                Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)) {
+                                    Text(option.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    if (option.description.isNotBlank()) {
+                                        Text(option.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -310,21 +537,27 @@ private fun QuestionCard(item: String, body: ItemBody.QuestionBody, actions: Row
                         other[q.question] = it
                         if (!q.multiSelect && it.isNotEmpty()) picked.remove(q.question)
                     },
-                    label = { Text(if (q.options.isEmpty()) "Your answer" else "Or your own answer") },
+                    shape = RoundedCornerShape(SwissRadius.Tight),
+                    label = { Text(if (q.options.isEmpty()) "Your answer" else "Or type your own answer") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (pending) {
-                // Each question: its labels, or one free text.
                 val answers = body.questions.associate { q ->
                     val free = other[q.question]?.trim().orEmpty()
                     q.question to if (free.isNotEmpty()) listOf(free) else (picked[q.question] ?: emptySet()).toList()
                 }
                 Button(
                     enabled = answers.values.all { it.isNotEmpty() },
+                    shape = RoundedCornerShape(SwissRadius.Tight),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     onClick = { actions.answerQuestion(item, answers) },
                     modifier = Modifier.align(Alignment.End),
-                ) { Text("Answer") }
+                ) {
+                    Icon(Icons.Default.Check, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Submit")
+                }
             }
         }
     }
@@ -333,25 +566,59 @@ private fun QuestionCard(item: String, body: ItemBody.QuestionBody, actions: Row
 @Composable
 private fun ApprovalCard(item: String, body: ItemBody.Approval, actions: RowActions, modifier: Modifier) {
     val pending = body.state == "pending"
-    Card(
-        modifier.fillMaxWidth().padding(vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = if (pending) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer),
+    val palette = KapellePalette.colors
+    val badgeColor = when (body.state) {
+        "allowed" -> palette.online
+        "denied" -> MaterialTheme.colorScheme.error
+        "pending" -> palette.waiting
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        color = if (pending) palette.waitingContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, if (pending) palette.waitingBorder else palette.cardBorder),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                when (body.state) {
-                    "pending" -> "Allow ${body.tool}?"
-                    "allowed" -> "${body.tool}: allowed"
-                    "denied" -> "${body.tool}: denied"
-                    else -> "${body.tool}: cancelled"
-                },
-                style = MaterialTheme.typography.labelLarge,
-            )
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    if (pending) "ALLOW ${body.tool.uppercase()}?" else body.tool.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    ),
+                    color = badgeColor,
+                )
+                if (!pending) {
+                    Text(
+                        when (body.state) {
+                            "allowed" -> "ALLOWED"
+                            "denied" -> "DENIED"
+                            else -> "CANCELLED"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = badgeColor,
+                    )
+                }
+            }
             if (body.summary.isNotBlank()) CodeBlock(body.summary)
             if (pending) {
                 Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { actions.answerApproval(item, false) }) { Text("Deny") }
-                    Button(onClick = { actions.answerApproval(item, true) }) { Text("Allow") }
+                    OutlinedButton(
+                        onClick = { actions.answerApproval(item, false) },
+                        shape = RoundedCornerShape(SwissRadius.Tight),
+                        border = BorderStroke(1.dp, palette.cardBorder),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Deny", color = MaterialTheme.colorScheme.onSurface) }
+                    Button(
+                        onClick = { actions.answerApproval(item, true) },
+                        shape = RoundedCornerShape(SwissRadius.Tight),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    ) { Text("Allow") }
                 }
             }
         }

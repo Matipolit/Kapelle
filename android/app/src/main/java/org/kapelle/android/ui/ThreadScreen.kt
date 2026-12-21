@@ -2,70 +2,60 @@ package org.kapelle.android.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.InputChip
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.kapelle.android.model.Attachment
-import org.kapelle.android.model.EFFORT
-import org.kapelle.android.model.HostState
-import org.kapelle.android.model.label
-import org.kapelle.android.model.model
-import org.kapelle.android.model.modeName
-import org.kapelle.android.model.provider
-import org.kapelle.android.model.withModel
-import org.kapelle.android.model.withOption
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -76,33 +66,57 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
-import org.kapelle.android.model.profileOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.kapelle.android.KapelleApp
+import org.kapelle.android.model.Attachment
+import org.kapelle.android.model.Dot
+import org.kapelle.android.model.EFFORT
 import org.kapelle.android.model.HostSession
+import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
 import org.kapelle.android.model.Notice
 import org.kapelle.android.model.dotOf
+import org.kapelle.android.model.label
+import org.kapelle.android.model.modeName
+import org.kapelle.android.model.model
+import org.kapelle.android.model.profileOf
+import org.kapelle.android.model.provider
+import org.kapelle.android.model.withModel
+import org.kapelle.android.model.withOption
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.QueuedMessage
 import org.kapelle.android.protocol.SecretAsk
@@ -111,6 +125,7 @@ import org.kapelle.android.protocol.SecretAsk
 @Composable
 fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val state by session.state.collectAsState()
+    val palette = KapellePalette.colors
     val chat = state.chat?.takeIf { it.thread == thread }
     val view = state.thread(thread)
     val project = (view?.project ?: chat?.newIn)?.let { state.project(it) }
@@ -134,14 +149,12 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         }
     }
     var stick by remember(thread) { mutableStateOf(true) }
-    /** Counts the user's sends: each brings the list back to the bottom. */
     var sent by remember(thread) { mutableStateOf(0) }
     LaunchedEffect(session, thread) {
         session.notices.collect { notice ->
             when (notice) {
                 is Notice.Problem -> snackbar.showSnackbar(notice.message)
                 is Notice.SendFailed -> if (notice.thread == thread) {
-                    // The message wasn't taken: it comes back to the composer.
                     if (draft.text.isBlank()) draft = TextFieldValue(notice.text, TextRange(notice.text.length))
                     snackbar.showSnackbar(notice.message)
                 }
@@ -155,7 +168,6 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         }
     }
     val items = chat?.items ?: emptyList()
-    // A subagent's items sit under its tool call, not in the thread.
     val (top, children) = remember(items) {
         val ids = items.mapTo(HashSet()) { it.id }
         val byParent = items.filter { it.parent != null && it.parent in ids }.groupBy { it.parent!! }
@@ -164,7 +176,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val childrenOf: (String) -> List<Item> = { children[it] ?: emptyList() }
     val working = view?.state == "working"
     val running = view?.turnRunning == true || (working && !view.needsUser)
-    // The dialog open from the thread's menu: rename, move or delete.
+
     var asking by remember(thread) { mutableStateOf<String?>(null) }
     if (view != null) when (asking) {
         "rename" -> RenameDialog("Rename thread", view.title, onRename = {
@@ -188,7 +200,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         )
     }
     state.reading?.let { ReaderDialog(it, onClose = { session.closeFile() }) }
-    // Links to the host's files, and its images, in this thread's replies.
+
     val projectId = project?.id
     val images = chat?.images ?: emptyMap()
     val links = remember(session, thread, projectId, images, view != null) {
@@ -200,85 +212,127 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             override fun loadImage(target: String) = session.readImage(target)
         }
     }
-    // The commands the agent takes, for the composer's suggestions.
     LaunchedEffect(projectId, state.link is Link.Online) {
         if (projectId != null && state.link is Link.Online) session.listCommands(projectId)
     }
     val commands = projectId?.let { state.commands[it] } ?: emptyList()
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                navigationIcon = { IconButton(onClick = { app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                title = {
-                    Column {
-                        Text(view?.title ?: if (project?.scratch == true) "New chat" else "New thread", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val under = listOfNotNull(
-                            project?.let { if (it.scratch) "Chats" else it.title },
-                            view?.let { dotLabel(dotOf(it)) },
-                            if (state.link !is Link.Online) linkText(state).lowercase() else null,
-                        )
-                        Text(under.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        app.setFinishWatched(state.host.key, thread, !tellsFinish)
-                        scope.launch {
-                            snackbar.currentSnackbarData?.dismiss()
-                            snackbar.showSnackbar(if (!tellsFinish) "A notification will say when its turn ends." else "No notification when its turn ends.")
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    navigationIcon = {
+                        IconButton(onClick = { app.back() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                         }
-                    }) {
-                        Icon(
-                            if (tellsFinish) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
-                            if (tellsFinish) "Don't notify when its turn ends" else "Notify when its turn ends",
-                        )
-                    }
-                    if (view != null) {
-                        var menu by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Thread menu") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                val online = state.link is Link.Online
-                                if (view.state == "settled") {
-                                    DropdownMenuItem(text = { Text("Unsettle") }, enabled = online, onClick = {
-                                        menu = false
-                                        session.unsettle(thread)
-                                    })
-                                } else {
-                                    DropdownMenuItem(text = { Text("Settle") }, enabled = online && !working, onClick = {
-                                        menu = false
-                                        session.settle(thread)
-                                    })
-                                }
-                                DropdownMenuItem(text = { Text("Rename") }, enabled = online, onClick = {
-                                    menu = false
-                                    asking = "rename"
-                                })
-                                DropdownMenuItem(text = { Text("New title from the chat") }, enabled = online, onClick = {
-                                    menu = false
-                                    session.regenerateTitle(thread)
-                                })
-                                // A scratch chat has a profile of its own; other threads go with their project.
-                                if (project?.scratch == true && state.profiles.size > 1) {
-                                    DropdownMenuItem(text = { Text("Move to profile") }, enabled = online, onClick = {
-                                        menu = false
-                                        asking = "move"
-                                    })
-                                }
-                                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, enabled = online, onClick = {
-                                    menu = false
-                                    asking = "delete"
-                                })
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            view?.let { StateDot(dotOf(it)) }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    view?.title ?: if (project?.scratch == true) "New chat" else "New thread",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val dot = view?.let { dotOf(it) }
+                                val under = listOfNotNull(
+                                    project?.let { if (it.scratch) "Chats" else it.title },
+                                    dot?.let(::dotLabel),
+                                    if (state.link !is Link.Online) linkText(state).lowercase() else null,
+                                )
+                                Text(
+                                    under.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (dot) {
+                                        Dot.Waiting -> palette.waiting
+                                        Dot.Working -> palette.working
+                                        Dot.Failed -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-                    }
-                },
-            )
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            app.setFinishWatched(state.host.key, thread, !tellsFinish)
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                snackbar.showSnackbar(
+                                    if (!tellsFinish) "Notification enabled when turn finishes."
+                                    else "Turn finish notification disabled.",
+                                )
+                            }
+                        }) {
+                            Icon(
+                                if (tellsFinish) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                                if (tellsFinish) "Don't notify when its turn ends" else "Notify when its turn ends",
+                                tint = if (tellsFinish) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (view != null) {
+                            var menu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { menu = true }) {
+                                    Icon(Icons.Default.MoreVert, "Thread menu", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                SwissDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    val online = state.link is Link.Online
+                                    if (view.state == "settled") {
+                                        DropdownMenuItem(text = { Text("Unsettle") }, enabled = online, onClick = {
+                                            menu = false
+                                            session.unsettle(thread)
+                                        })
+                                    } else {
+                                        DropdownMenuItem(text = { Text("Settle") }, enabled = online && !working, onClick = {
+                                            menu = false
+                                            session.settle(thread)
+                                        })
+                                    }
+                                    DropdownMenuItem(text = { Text("Rename") }, enabled = online, onClick = {
+                                        menu = false
+                                        asking = "rename"
+                                    })
+                                    DropdownMenuItem(text = { Text("New title from the chat") }, enabled = online, onClick = {
+                                        menu = false
+                                        session.regenerateTitle(thread)
+                                    })
+                                    if (project?.scratch == true && state.profiles.size > 1) {
+                                        DropdownMenuItem(text = { Text("Move to profile") }, enabled = online, onClick = {
+                                            menu = false
+                                            asking = "move"
+                                        })
+                                    }
+                                    DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, enabled = online, onClick = {
+                                        menu = false
+                                        asking = "delete"
+                                    })
+                                }
+                            }
+                        }
+                    },
+                )
+                HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.65f))
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            Column(Modifier.navigationBarsPadding().imePadding()) {
+            var composerFocused by remember { mutableStateOf(false) }
+            Column(
+                Modifier
+                    .background(palette.dockSurface)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
                 state.secrets[thread]?.let { asks -> asks.forEach { ask -> SecretCard(ask, session, thread) } }
                 WorkPanel(
                     jobs = view?.pcJobs?.filter { !it.ended } ?: emptyList(),
@@ -290,11 +344,21 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                 )
                 chat?.queue?.forEach { queued -> QueuedLine(queued, session, thread) }
                 if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.attachments.remove(thread, it) })
-                CommandSuggestions(draft.text, commands, onPick = { "/${it.name} ".let { picked -> draft = TextFieldValue(picked, TextRange(picked.length)) } })
-                Pickers(state, thread, session)
+                CommandSuggestions(
+                    draft.text,
+                    commands,
+                    onPick = { "/${it.name} ".let { picked -> draft = TextFieldValue(picked, TextRange(picked.length)) } },
+                )
+                HorizontalDivider(
+                    color = if (composerFocused) MaterialTheme.colorScheme.primary else palette.cardBorder,
+                )
                 Composer(
+                    state = state,
+                    thread = thread,
+                    session = session,
                     text = draft,
                     onText = { draft = it },
+                    onFocusChanged = { composerFocused = it },
                     canSend = state.link is Link.Online && (draft.text.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
                     running = running,
                     onAttach = { pick.launch(arrayOf("*/*")) },
@@ -310,57 +374,71 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             }
         },
     ) { padding ->
-        // The banner above the rows, not under them: it says why nothing comes, and "Now" is tapped.
         Column(Modifier.fillMaxSize().padding(padding)) {
             LinkBanner(state, onRetry = { session.reconnectNow() })
-            Box(Modifier.weight(1f).fillMaxWidth()) { when {
-                chat == null || (!chat.loaded && items.isEmpty()) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (state.link is Link.Online) CircularProgressIndicator()
-                }
-                items.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (view == null) "Write the first message below; it starts the thread in ${project?.let { if (it.scratch) "a new chat" else it.title } ?: "the project"}."
-                        else "Nothing here yet.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                else -> {
-                    // Newest at the bottom, kept there while the user is:
-                    // only the user's own scrolling unsticks it.
-                    LaunchedEffect(listState) {
-                        snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
-                            stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    chat == null || (!chat.loaded && items.isEmpty()) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (state.link is Link.Online) CircularProgressIndicator(strokeWidth = 2.5.dp)
+                    }
+                    items.isEmpty() -> Column(
+                        Modifier.fillMaxSize().padding(32.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        project?.let { p ->
+                            LetterTile(if (p.scratch) "Chats" else p.title, if (p.scratch) null else p.color, size = 48)
+                            Spacer(Modifier.height(14.dp))
                         }
+                        Text(
+                            if (view == null) (if (project?.scratch == true) "Start a new chat" else "Start a thread in ${project?.title ?: "project"}")
+                            else "Nothing here yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Pick your model below, attach files or images, or type / for commands.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
                     }
-                    // Near the oldest row shown, the ones before it are asked for.
-                    val earlier = chat.earlier
-                    LaunchedEffect(listState, earlier, top.size) {
-                        if (earlier) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                            .filter { it >= top.size - EARLIER_AHEAD }
-                            .collect { session.readEarlier() }
-                    }
-                    LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
-                        if (stick && top.isNotEmpty()) listState.scrollToItem(0)
-                    }
-                    CompositionLocalProvider(LocalChatLinks provides links) {
-                        LazyColumn(
-                            state = listState,
-                            reverseLayout = true,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(vertical = 8.dp),
-                        ) {
-                            items(top.asReversed(), key = { it.id }) { item ->
-                                ItemRow(item, childrenOf(item.id), childrenOf, actions)
+                    else -> {
+                        LaunchedEffect(listState) {
+                            snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
+                                stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
                             }
-                            if (earlier) item(key = "earlier") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                        val earlier = chat.earlier
+                        LaunchedEffect(listState, earlier, top.size) {
+                            if (earlier) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+                                .filter { it >= top.size - EARLIER_AHEAD }
+                                .collect { session.readEarlier() }
+                        }
+                        LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
+                            if (stick && top.isNotEmpty()) listState.scrollToItem(0)
+                        }
+                        CompositionLocalProvider(LocalChatLinks provides links) {
+                            LazyColumn(
+                                state = listState,
+                                reverseLayout = true,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
+                            ) {
+                                items(top.asReversed(), key = { it.id }) { item ->
+                                    ItemRow(item, childrenOf(item.id), childrenOf, actions)
+                                }
+                                if (earlier) item(key = "earlier") {
+                                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            } }
+            }
         }
     }
 }
@@ -368,50 +446,87 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
 /** What waits to go with the next message, each with × to take it out. */
 @Composable
 private fun AttachmentChips(attached: List<Attachment>, onRemove: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val palette = KapellePalette.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         for (attachment in attached) {
-            InputChip(
-                selected = false,
-                onClick = { onRemove(attachment.id) },
-                label = { Text("${attachment.name} · ${sizeText(attachment.size)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(if (attachment.image != null) Icons.Default.Image else Icons.Default.AttachFile, null, Modifier.size(18.dp)) },
-                trailingIcon = { Icon(Icons.Default.Close, "Take out ${attachment.name}", Modifier.size(18.dp)) },
-                modifier = Modifier.widthIn(max = 260.dp),
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(SwissRadius.Tight),
+                border = BorderStroke(1.dp, palette.cardBorder),
+                modifier = Modifier.widthIn(max = 250.dp).clip(RoundedCornerShape(SwissRadius.Tight)).clickable { onRemove(attachment.id) },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        if (attachment.image != null) Icons.Default.Image else Icons.Default.AttachFile,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "${attachment.name} · ${sizeText(attachment.size)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(Icons.Default.Close, "Take out ${attachment.name}", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
 
 /**
- * The agent and model, the model's effort, and the permission mode the next message goes with:
- * for a thread that is there, a change is its own from then on; for a new one, its first
- * message's.
+ * Compact scrollable pickers embedded inside the flush composer footer bar.
  */
 @Composable
-private fun Pickers(state: HostState, thread: String, session: HostSession) {
+private fun PickersRow(state: HostState, thread: String, session: HostSession, modifier: Modifier = Modifier) {
     val choice = state.choice(thread) ?: return
     val providers = state.providers
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         var models by remember { mutableStateOf(false) }
         Box {
-            PickerChip(choice.label(providers), Icons.Default.SmartToy) { models = true }
-            DropdownMenu(expanded = models, onDismissRequest = { models = false }) {
+            PickerPill(
+                label = choice.label(providers),
+                providerIcon = providerIconRes(choice.model.provider),
+                fallbackIcon = Icons.Default.SmartToy,
+            ) { models = true }
+            SwissDropdownMenu(expanded = models, onDismissRequest = { models = false }) {
                 for (provider in providers) {
-                    Text(
-                        if (provider.available) provider.name else "${provider.name}: ${provider.problem.ifBlank { "not available" }}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        providerIconRes(provider.id)?.let { res ->
+                            Image(painterResource(res), null, Modifier.size(14.dp))
+                        }
+                        Text(
+                            if (provider.available) provider.name else "${provider.name}: ${provider.problem.ifBlank { "not available" }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     for (model in provider.models) {
                         val chosen = choice.model.provider == provider.id && choice.model.model == model.id
                         DropdownMenuItem(
                             text = { Text(model.name) },
                             enabled = provider.available,
-                            leadingIcon = { if (chosen) Icon(Icons.Default.Check, null) },
+                            leadingIcon = { if (chosen) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
                             onClick = {
                                 models = false
                                 session.choose(thread, choice.withModel(providers, provider.id, model.id))
@@ -426,12 +541,12 @@ private fun Pickers(state: HostState, thread: String, session: HostSession) {
             var efforts by remember { mutableStateOf(false) }
             val current = choice.model.options[EFFORT] ?: effort.default ?: effort.values.first()
             Box {
-                PickerChip(current.replaceFirstChar { it.uppercase() }, Icons.Default.Speed) { efforts = true }
-                DropdownMenu(expanded = efforts, onDismissRequest = { efforts = false }) {
+                PickerPill(current.replaceFirstChar { it.uppercase() }, providerIcon = null, fallbackIcon = Icons.Default.Speed) { efforts = true }
+                SwissDropdownMenu(expanded = efforts, onDismissRequest = { efforts = false }) {
                     for (value in effort.values) {
                         DropdownMenuItem(
                             text = { Text(value.replaceFirstChar { it.uppercase() }) },
-                            leadingIcon = { if (value == current) Icon(Icons.Default.Check, null) },
+                            leadingIcon = { if (value == current) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
                             onClick = {
                                 efforts = false
                                 session.choose(thread, choice.withOption(EFFORT, value))
@@ -444,12 +559,12 @@ private fun Pickers(state: HostState, thread: String, session: HostSession) {
         val modes = providers.provider(choice.model.provider)?.permissionModes ?: emptyList()
         var access by remember { mutableStateOf(false) }
         Box {
-            PickerChip(modeName(choice.mode), Icons.Default.Shield) { if (modes.isNotEmpty()) access = true }
-            DropdownMenu(expanded = access, onDismissRequest = { access = false }) {
+            PickerPill(modeName(choice.mode), providerIcon = null, fallbackIcon = Icons.Default.Shield) { if (modes.isNotEmpty()) access = true }
+            SwissDropdownMenu(expanded = access, onDismissRequest = { access = false }) {
                 for (mode in modes) {
                     DropdownMenuItem(
                         text = { Text(modeName(mode)) },
-                        leadingIcon = { if (mode == choice.mode) Icon(Icons.Default.Check, null) },
+                        leadingIcon = { if (mode == choice.mode) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = {
                             access = false
                             session.choose(thread, choice.copy(mode = mode))
@@ -462,37 +577,149 @@ private fun Pickers(state: HostState, thread: String, session: HostSession) {
 }
 
 @Composable
-private fun PickerChip(label: String, icon: ImageVector, onClick: () -> Unit) {
-    AssistChip(
-        onClick = onClick,
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
-        modifier = Modifier.widthIn(max = 240.dp),
-    )
+private fun PickerPill(label: String, providerIcon: Int?, fallbackIcon: ImageVector, onClick: () -> Unit) {
+    val palette = KapellePalette.colors
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(SwissRadius.Tight),
+        border = BorderStroke(1.dp, palette.cardBorder),
+        modifier = Modifier
+            .height(30.dp)
+            .widthIn(max = 180.dp)
+            .clip(RoundedCornerShape(SwissRadius.Tight))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            Modifier.padding(start = 7.dp, end = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (providerIcon != null) {
+                Image(painterResource(providerIcon), null, Modifier.size(12.dp))
+            } else {
+                Icon(fallbackIcon, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
+/**
+ * Flush edge-to-edge Swiss composer matching desktop:
+ * borderless input area directly under the top focus hairline + high-contrast 44dp toolbar footer.
+ */
 @Composable
-private fun Composer(text: TextFieldValue, onText: (TextFieldValue) -> Unit, canSend: Boolean, running: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onStop: () -> Unit) {
-    Surface(tonalElevation = 2.dp) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
-            IconButton(onClick = onAttach, modifier = Modifier.padding(bottom = 4.dp)) { Icon(Icons.Default.AttachFile, "Attach files") }
-            OutlinedTextField(
+private fun Composer(
+    state: HostState,
+    thread: String,
+    session: HostSession,
+    text: TextFieldValue,
+    onText: (TextFieldValue) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    canSend: Boolean,
+    running: Boolean,
+    onAttach: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val palette = KapellePalette.colors
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (text.text.isEmpty()) {
+                Text(
+                    if (running) "Queue a message…" else "Message…",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                )
+            }
+            BasicTextField(
                 value = text,
                 onValueChange = onText,
-                placeholder = { Text(if (running) "Queue a message…" else "Message…") },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { onFocusChanged(it.isFocused) },
             )
-            if (running) {
-                FilledTonalIconButton(
-                    onClick = onStop,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 4.dp),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                ) { Icon(Icons.Default.Stop, "Stop") }
+        }
+        HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.6f))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(SwissRadius.Tight),
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(SwissRadius.Tight))
+                    .clickable(onClick = onAttach),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.AttachFile, "Attach files", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
             }
-            FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)) {
-                Icon(Icons.AutoMirrored.Filled.Send, "Send")
+            PickersRow(state, thread, session, modifier = Modifier.weight(1f))
+            if (running) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(SwissRadius.Tight),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(SwissRadius.Tight))
+                        .clickable(onClick = onStop),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Stop, "Stop", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+            Surface(
+                color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(SwissRadius.Tight),
+                border = if (canSend) null else BorderStroke(1.dp, palette.cardBorder),
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(SwissRadius.Tight))
+                    .clickable(enabled = canSend, onClick = onSend),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        "Send",
+                        tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        "Send",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -500,22 +727,41 @@ private fun Composer(text: TextFieldValue, onText: (TextFieldValue) -> Unit, can
 
 @Composable
 private fun SecretCard(ask: SecretAsk, session: HostSession, thread: String) {
+    val palette = KapellePalette.colors
     var value by remember(ask.id) { mutableStateOf("") }
     var shown by remember(ask.id) { mutableStateOf(false) }
-    Card(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+
+    Surface(
+        color = palette.waitingContainer,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.waitingBorder),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Key, null, modifier = Modifier.size(18.dp))
-                Text("The agent asks for ${ask.label}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 8.dp))
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(SwissRadius.Tight))
+                        .background(palette.waiting.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Key, null, tint = palette.waiting, modifier = Modifier.size(14.dp))
+                }
+                Text(
+                    "Secret requested: ${ask.label}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.waiting,
+                )
             }
-            if (ask.reason.isNotBlank()) Text(ask.reason, style = MaterialTheme.typography.bodyMedium)
+            if (ask.reason.isNotBlank()) {
+                Text(ask.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             OutlinedTextField(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
+                shape = RoundedCornerShape(SwissRadius.Tight),
                 placeholder = { Text(ask.placeholder ?: ask.label) },
                 visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -527,11 +773,17 @@ private fun SecretCard(ask: SecretAsk, session: HostSession, thread: String) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { session.refuseSecret(thread, ask.id) }) { Text("Refuse") }
-                Button(enabled = value.isNotEmpty(), onClick = {
-                    session.giveSecret(thread, ask.id, value)
-                    value = ""
-                }) { Text("Give") }
+                OutlinedButton(onClick = { session.refuseSecret(thread, ask.id) }, shape = RoundedCornerShape(SwissRadius.Tight)) {
+                    Text("Refuse")
+                }
+                Button(
+                    enabled = value.isNotEmpty(),
+                    shape = RoundedCornerShape(SwissRadius.Tight),
+                    onClick = {
+                        session.giveSecret(thread, ask.id, value)
+                        value = ""
+                    },
+                ) { Text("Give") }
             }
         }
     }
@@ -539,18 +791,37 @@ private fun SecretCard(ask: SecretAsk, session: HostSession, thread: String) {
 
 @Composable
 private fun QueuedLine(queued: QueuedMessage, session: HostSession, thread: String) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text(
-                    queued.note?.let { "Kapelle · $it" } ?: if (queued.held) "Held" else "Queued",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(queued.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+    val palette = KapellePalette.colors
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.cardBorder),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(2.5.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+            Row(
+                Modifier.weight(1f).padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        queued.note?.let { "Kapelle · $it" } ?: if (queued.held) "Held" else "Queued",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(queued.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                }
+                TextButton(onClick = { session.sendQueuedNow(thread, queued.id) }) { Text("Send now") }
+                if (queued.note == null) {
+                    IconButton(onClick = { session.removeQueued(thread, queued.id) }) {
+                        Icon(Icons.Default.Close, "Remove", Modifier.size(18.dp))
+                    }
+                }
             }
-            TextButton(onClick = { session.sendQueuedNow(thread, queued.id) }) { Text("Send now") }
-            if (queued.note == null) IconButton(onClick = { session.removeQueued(thread, queued.id) }) { Icon(Icons.Default.Close, "Remove") }
         }
     }
 }

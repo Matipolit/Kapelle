@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.kapelle.android.Ask
@@ -48,8 +49,8 @@ const val WATCH_LINES = 12
 const val WATCH_LINE_CHARS = 600
 
 /** What the watch shows of `state`: its threads that matter now, with what the waiting ones ask. */
-fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long): WatchState {
-    if (state == null) return WatchState(at = now)
+fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long, useSystemColors: Boolean = false): WatchState {
+    if (state == null) return WatchState(at = now, useSystemColors = useSystemColors)
     val projects = state.projects.associateBy { it.id }
     fun stateOf(view: org.kapelle.android.protocol.ThreadView) = when {
         view.needsUser -> ThreadState.Waiting
@@ -72,7 +73,14 @@ fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long): WatchState
                 ask = if (threadState == ThreadState.Waiting) asks[view.id]?.let(::watchAsk) else null,
             )
         }
-    return WatchState(host = state.host.name, hostKey = state.host.key, connected = state.link is Link.Online, at = now, threads = threads)
+    return WatchState(
+        host = state.host.name,
+        hostKey = state.host.key,
+        connected = state.link is Link.Online,
+        at = now,
+        threads = threads,
+        useSystemColors = useSystemColors,
+    )
 }
 
 fun watchAsk(ask: Ask): WatchAsk = when (ask) {
@@ -110,12 +118,15 @@ class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     fun start() {
         scope.launch {
-            app.session.flatMapLatest { s -> s?.state ?: flowOf(null) }
-                .combine(app.asks.known) { state, known -> state to known }
+            combine(
+                app.session.flatMapLatest { s -> s?.state ?: flowOf(null) },
+                app.asks.known,
+                app.settings.map { it.useSystemColors }.distinctUntilChanged(),
+            ) { state, known, useSystemColors -> Triple(state, known, useSystemColors) }
                 .debounce(PUBLISH_AFTER_MS)
-                .collect { (state, known) ->
+                .collect { (state, known, useSystemColors) ->
                     learnAsks(state)
-                    publish(watchState(state, known, 0))
+                    publish(watchState(state, known, 0, useSystemColors))
                 }
         }
     }

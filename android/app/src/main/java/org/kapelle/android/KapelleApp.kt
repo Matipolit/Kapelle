@@ -176,6 +176,9 @@ class KapelleApp : Application() {
     /** The user was asked to let the app off battery optimization: not asked again. */
     fun askedBattery() = changeSettings { it.copy(askedBattery = true) }
 
+    /** Whether to use Android's Material You dynamic colours instead of Swiss Signal. */
+    fun setUseSystemColors(use: Boolean) = changeSettings { it.copy(useSystemColors = use) }
+
     private fun changeSettings(change: (AppSettings) -> AppSettings) {
         val next = change(_settings.value)
         _settings.value = next

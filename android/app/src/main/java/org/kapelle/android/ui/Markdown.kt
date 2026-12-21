@@ -1,8 +1,13 @@
 package org.kapelle.android.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -10,18 +15,33 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -31,10 +51,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 /** A block of Markdown, as the app shows it. */
 sealed interface MdBlock {
@@ -136,7 +159,6 @@ fun parseMarkdown(source: String): List<MdBlock> {
                 body += lines[i]
                 i++
             }
-            // A fence still open (the answer is streaming) shows what came.
             blocks += MdBlock.Code(fence.groupValues[2], body.joinToString("\n"))
             i++
             continue
@@ -185,7 +207,6 @@ fun parseMarkdown(source: String): List<MdBlock> {
             val marker = if (bullet != null) "•" else "${ordered!!.groupValues[2]}."
             val text = mutableListOf(if (bullet != null) bullet.groupValues[2] else ordered!!.groupValues[3])
             i++
-            // Lines that carry on the item: indented, and not an item themselves.
             while (i < lines.size && lines[i].isNotBlank() && lines[i].startsWith(" ") &&
                 !BULLET.matches(lines[i]) && !ORDERED.matches(lines[i]) && !FENCE.matches(lines[i])
             ) {
@@ -260,9 +281,13 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile
                     flushPlain()
                     val code = text.substring(i + ticks, end).trim()
                     if (looksLikeAFile(code)) {
-                        fileLink(code, SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground, color = linkColor), " $code ")
+                        fileLink(
+                            code,
+                            SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, background = codeBackground, color = linkColor),
+                            " $code ",
+                        )
                     } else {
-                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) { append(" $code ") }
+                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, background = codeBackground)) { append(" $code ") }
                     }
                     i = end + ticks
                 }
@@ -271,7 +296,7 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile
                 val end = text.indexOf("$c$c", i + 2)
                 if (end > i + 2) {
                     flushPlain()
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor, onFile)) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(inlineMarkdown(text.substring(i + 2, end), codeBackground, linkColor, onFile)) }
                     i = end + 2
                 } else {
                     plain.append(c).append(c)
@@ -292,7 +317,6 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile
             (c == '*' || c == '_') && i + 1 < text.length && !text[i + 1].isWhitespace() &&
                 (c == '*' || i == 0 || !text[i - 1].isLetterOrDigit()) -> {
                 var end = text.indexOf(c, i + 1)
-                // `_` closes only at a word's end, so snake_case stays as it is.
                 while (c == '_' && end > 0 && end + 1 < text.length && text[end + 1].isLetterOrDigit()) end = text.indexOf(c, end + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     flushPlain()
@@ -318,7 +342,6 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile
                             withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) {
                                 append(shown)
                             }
-                        // A file on the host: the reader opens it.
                         isFileTarget(url) -> fileLink(url, SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline), shown)
                         else -> withStyle(SpanStyle(color = linkColor)) { append(shown) }
                     }
@@ -340,13 +363,14 @@ fun inlineMarkdown(text: String, codeBackground: Color, linkColor: Color, onFile
 @Composable
 fun Markdown(source: String, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.bodyLarge) {
     val blocks = remember(source) { parseMarkdown(source) }
-    val codeBackground = MaterialTheme.colorScheme.surfaceVariant
+    val palette = KapellePalette.colors
+    val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     val link = MaterialTheme.colorScheme.primary
     val links = LocalChatLinks.current
     val onFile: ((String) -> Unit)? = links?.let { l -> { target: String -> l.openFile(target) } }
     fun inline(text: String) = inlineMarkdown(text, codeBackground, link, onFile)
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (block in blocks) {
                 when (block) {
                     is MdBlock.Heading -> Text(
@@ -357,22 +381,44 @@ fun Markdown(source: String, modifier: Modifier = Modifier, style: TextStyle = M
                             else -> MaterialTheme.typography.titleSmall
                         },
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 4.dp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
-                    is MdBlock.Paragraph -> Text(inline(block.text), style = style)
-                    is MdBlock.Code -> CodeBlock(block.text)
+                    is MdBlock.Paragraph -> Text(inline(block.text), style = style, color = MaterialTheme.colorScheme.onSurface)
+                    is MdBlock.Code -> CodeBlock(block.text, header = block.lang)
                     is MdBlock.ListItem -> Row(Modifier.padding(start = (block.depth * 16).dp)) {
-                        Text(block.marker, style = style, modifier = Modifier.width(if (block.marker == "•") 16.dp else 26.dp))
-                        Text(inline(block.text), style = style)
+                        Text(
+                            block.marker,
+                            style = style,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.width(if (block.marker == "•") 16.dp else 26.dp),
+                        )
+                        Text(inline(block.text), style = style, color = MaterialTheme.colorScheme.onSurface)
                     }
-                    is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                        Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 2.dp)) {
-                            Surface(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.fillMaxWidth().fillMaxHeight()) {}
+                    is MdBlock.Quote -> Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(topEnd = SwissRadius.Tight, bottomEnd = SwissRadius.Tight, topStart = 2.dp, bottomStart = 2.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.height(IntrinsicSize.Min)) {
+                            Box(
+                                Modifier
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                            )
+                            Text(
+                                inline(block.text),
+                                style = style,
+                                fontStyle = FontStyle.Italic,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
                         }
-                        Text(inline(block.text), style = style, fontStyle = FontStyle.Italic, modifier = Modifier.padding(start = 10.dp))
                     }
-                    is MdBlock.Table -> CodeBlock(tableText(block.rows))
-                    MdBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    is MdBlock.Table -> MdTable(block.rows) { inline(it) }
+                    MdBlock.Rule -> HorizontalDivider(color = palette.cardBorder, modifier = Modifier.padding(vertical = 4.dp))
                     is MdBlock.Image -> HostImage(block.alt, block.target, links)
                 }
             }
@@ -380,21 +426,215 @@ fun Markdown(source: String, modifier: Modifier = Modifier, style: TextStyle = M
     }
 }
 
-/** A table as aligned columns of plain text. */
-fun tableText(rows: List<List<String>>): String {
-    val columns = rows.maxOfOrNull { it.size } ?: 0
-    val widths = (0 until columns).map { c -> rows.maxOf { it.getOrElse(c) { "" }.length } }
-    return rows.mapIndexed { r, row ->
-        val line = (0 until columns).joinToString("  ") { c -> row.getOrElse(c) { "" }.padEnd(widths[c]) }.trimEnd()
-        if (r == 0) line + "\n" + widths.joinToString("  ") { "─".repeat(it) } else line
-    }.joinToString("\n")
+/** More columns than this make a grid only when every cell fits on one line. */
+private const val WRAPPING_COLUMNS = 3
+/** A column whose cells wrap is never narrower than this. */
+private val NARROWEST_WRAPPING = 88.dp
+private val CELL_PADDING = 9.dp
+
+fun tableColumns(narrowest: List<Float>, widest: List<Float>, available: Float, narrowestWrapping: Float): List<Float>? {
+    if (narrowest.isEmpty()) return null
+    val widestSum = widest.sum()
+    if (widestSum <= available) return widest
+    if (narrowest.size > WRAPPING_COLUMNS) return null
+    val least = narrowest.indices.map { c -> maxOf(narrowest[c], minOf(widest[c], narrowestWrapping)) }
+    val spare = available - least.sum()
+    if (spare < 0) return null
+    val wants = widestSum - least.sum()
+    return least.indices.map { c -> least[c] + spare * (widest[c] - least[c]) / wants }
 }
 
+/** A table: a grid whose cells wrap, or, when its columns can't share the width, one card a row. */
 @Composable
-fun CodeBlock(text: String, modifier: Modifier = Modifier) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(8.dp), modifier = modifier.fillMaxWidth()) {
-        Box(Modifier.horizontalScroll(rememberScrollState()).padding(10.dp)) {
-            Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+private fun MdTable(rows: List<List<String>>, inline: (String) -> AnnotatedString) {
+    val columns = rows.maxOfOrNull { it.size } ?: 0
+    if (columns == 0) return
+    val palette = KapellePalette.colors
+    val cellStyle = MaterialTheme.typography.bodyMedium
+    val headStyle = cellStyle.copy(fontWeight = FontWeight.SemiBold)
+    val cells = rows.mapIndexed { r, row -> (0 until columns).map { c -> inline(row.getOrElse(c) { "" }) to if (r == 0) headStyle else cellStyle } }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val line = palette.codeBorder
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widths = remember(rows, constraints.maxWidth, cellStyle, density) {
+            fun width(text: AnnotatedString, style: TextStyle) = measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toFloat()
+            val narrowest = FloatArray(columns)
+            val widest = FloatArray(columns)
+            for (row in cells) for (c in 0 until columns) {
+                val (text, style) = row[c]
+                widest[c] = maxOf(widest[c], width(text, style))
+                Regex("\\S+").findAll(text.text).forEach { word ->
+                    narrowest[c] = maxOf(narrowest[c], width(text.subSequence(word.range.first, word.range.last + 1), style))
+                }
+            }
+            fun ceil(values: FloatArray) = values.map { kotlin.math.ceil(it) + 1f }
+            val chrome = with(density) { (CELL_PADDING * 2 * columns + 1.dp * (columns + 1)).toPx() }
+            tableColumns(ceil(narrowest), ceil(widest), constraints.maxWidth - chrome, with(density) { NARROWEST_WRAPPING.toPx() })
         }
+        if (widths != null) {
+            Column(
+                Modifier
+                    .width(IntrinsicSize.Max)
+                    .border(1.dp, line, RoundedCornerShape(SwissRadius.Card))
+                    .clip(RoundedCornerShape(SwissRadius.Card))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                cells.forEachIndexed { r, row ->
+                    if (r > 0) HorizontalDivider(color = line)
+                    Row(Modifier.height(IntrinsicSize.Min).then(if (r == 0) Modifier.background(palette.codeHeaderBg) else Modifier)) {
+                        row.forEachIndexed { c, (text, style) ->
+                            if (c > 0) VerticalDivider(color = line)
+                            Text(text, style = style, modifier = Modifier.padding(CELL_PADDING).width(with(density) { widths[c].toDp() }))
+                        }
+                    }
+                }
+            }
+        } else {
+            val heads = rows.first()
+            val label = SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (row in cells.drop(1)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(SwissRadius.Card),
+                        border = BorderStroke(1.dp, palette.cardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (row[0].first.isNotBlank()) Text(row[0].first, style = headStyle)
+                            for (c in 1 until columns) {
+                                if (row[c].first.isBlank()) continue
+                                val text = buildAnnotatedString {
+                                    val head = heads.getOrElse(c) { "" }
+                                    if (head.isNotBlank()) {
+                                        withStyle(label) { append(inline(head)) }
+                                        append(": ")
+                                    }
+                                    append(row[c].first)
+                                }
+                                Text(text, style = cellStyle)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Code, scrolled sideways; with a `header` (a reply's code: its language, perhaps `""`), a header bar with Copy. */
+@Composable
+fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = null) {
+    val palette = KapellePalette.colors
+    Surface(
+        color = palette.codeBg,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.codeBorder),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column {
+            if (header != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(palette.codeHeaderBg)
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        header.ifBlank { "code" }.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CopyPill(text = text, description = "Copy code")
+                }
+                HorizontalDivider(color = palette.codeBorder)
+            }
+            Box(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
+}
+
+/** Compact pill copy control with brief "Copied" feedback. */
+@Composable
+fun CopyPill(text: String, description: String, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
+    val palette = KapellePalette.colors
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+    Surface(
+        color = if (copied) palette.onlineContainer else Color.Transparent,
+        shape = RoundedCornerShape(SwissRadius.Tight),
+        modifier = modifier.clip(RoundedCornerShape(SwissRadius.Tight)).clickable {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                description,
+                Modifier.size(14.dp),
+                tint = if (copied) palette.online else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (copied) "Copied" else "Copy",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (copied) palette.online else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Puts `text` on the clipboard; Android says it was copied. */
+@Composable
+fun CopyButton(text: String, description: String, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
+    val palette = KapellePalette.colors
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+    IconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+        modifier = modifier.size(34.dp),
+    ) {
+        Icon(
+            if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+            description,
+            Modifier.size(16.dp),
+            tint = if (copied) palette.online else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

@@ -35,6 +35,8 @@ data class WatchState(
     val at: Long = 0,
     /** Waiting first, then working, then the latest. */
     val threads: List<WatchThread> = emptyList(),
+    /** Whether the phone chose system colours instead of Kapelle's Swiss Signal palette. */
+    val useSystemColors: Boolean = false,
 )
 
 @Serializable

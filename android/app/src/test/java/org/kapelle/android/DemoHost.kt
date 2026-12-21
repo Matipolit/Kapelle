@@ -91,7 +91,7 @@ class DemoHost {
             item(a, """{"kind":"toolCall","tool":"subagent","title":"Explore: find the item kinds","input":"Find every ItemBody kind and where the window draws it.","output":"Ten kinds, drawn in qml/rows.","status":"done","added":null,"removed":null}""", id = sub),
             item(a, """{"kind":"toolCall","tool":"search","title":"Grep ItemBody::","input":"ItemBody::","output":"model.rs:331\nview.rs:779","status":"done","added":null,"removed":null}""", parent = sub),
             item(a, """{"kind":"toolCall","tool":"command","title":"cargo test -p kapelle-core view::","input":"cargo test -p kapelle-core view::","output":"running 41 tests\ntest result: ok. 41 passed","status":"done","added":null,"removed":null}"""),
-            item(a, """{"kind":"toolCall","tool":"fileChange","title":"Edit android/app/src/main/java/org/kapelle/android/ui/Rows.kt","input":"","output":"","status":"done","added":42,"removed":7}"""),
+            item(a, """{"kind":"toolCall","tool":"fileChange","title":"Edit android/app/src/main/java/org/kapelle/android/ui/Rows.kt","input":${str(EDIT)},"output":"","status":"done","added":3,"removed":1}"""),
             item(a, """{"kind":"toolCall","tool":"command","title":"./gradlew assembleDebug","input":"./gradlew assembleDebug","output":"","status":"failed","added":null,"removed":null}"""),
             item(a, """{"kind":"assistantMessage","text":${str(FILES)},"streaming":false}"""),
             item(a, """{"kind":"assistantMessage","text":${str(MARKDOWN)},"streaming":false}"""),
@@ -406,6 +406,9 @@ class DemoHost {
             ![the plot of the beds](out/plot.png)
         """.trimIndent()
 
+        /** A Claude Code `Edit`'s input, as a file change's row opens it. */
+        val EDIT = """{"file_path": "android/app/src/main/java/org/kapelle/android/ui/Rows.kt", "old_string": "    when (val body = item.body) {\n        is ItemBody.ToolCall -> ToolRow(item, body)\n        else -> {}\n    }", "new_string": "    when (val body = item.body) {\n        is ItemBody.ToolCall -> ToolRow(item, body)\n        is ItemBody.Question -> QuestionCard(item, body)\n        is ItemBody.Approval -> ApprovalCard(item, body)\n        else -> UnknownRow(item)\n    }", "replace_all": false}"""
+
         val MARKDOWN = """
             ## The rows
             Each item gets a row, as the desktop has them:
@@ -427,6 +430,23 @@ class DemoHost {
             |---|---|
             | toolCall | one line |
             | question | a card |
+
+            | Missing | State |
+            |---|---|
+            | A second position sample, to interpolate between | ❌ the tick carries one position a drone |
+            | **Sending `birds`** | ✅ sent with every tick since the last change |
+
+            | Remark | State | Where |
+            |---|---|---|
+            | **Tracks stay in `TrackStore` forever** | ❌ not fixed: nothing removes a track whose drone went silent | `src/store/tracks.ts` |
+            | **A malformed frame isn't handled** | ✅ fixed: the parser's error is caught and the frame dropped | `src/ws/frame.ts:41` |
+            | **An empty `SIMULATOR_URL=` connects to the page's own host** | ⚠️ partly: the error is logged, the connection still tried | `.env.example` |
+
+            | Field | Type | Default | Since | Meaning |
+            |---|---|---|---|---|
+            | `swarms` | list | `[]` | 0.3 | The swarms in the tick, each with its members |
+            | `effectors` | map | `{}` | 0.4 | Effector states by id, as the fusion service last reported them |
+            | `reported` | bool | `false` | 0.4 | Whether the tick was reported upstream |
 
             See [the spec](https://example.org/spec) and `view.rs`.
         """.trimIndent()

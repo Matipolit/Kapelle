@@ -64,6 +64,10 @@ class HostSession(
      */
     private val generation = AtomicInteger()
     @Volatile private var connection: Connection? = null
+    /** What the host said of its stopping before it went; kept until it is back. */
+    @Volatile private var stopping: HostStop? = null
+    /** When the link went down: kept across tries (each first shows [Link.Connecting]) until it is back. */
+    @Volatile private var downAt: Long? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
     val attachments = Attachments()
     private val outbox = Channel<JsonObject>(Channel.UNLIMITED)
@@ -122,6 +126,8 @@ class HostSession(
         job = null
         connection?.close()
         connection = null
+        downAt = null
+        stopping = null
         _state.update { it.copy(link = Link.Idle) }
     }
 
@@ -177,7 +183,7 @@ class HostSession(
                 if (e is CancellationException) throw e
                 if (!current()) return
                 val wait = retryWait()
-                _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(it))) }
+                _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, e.message ?: e.javaClass.simpleName, downSince(), stopping)) }
                 withTimeoutOrNull(wait) { wake.receive() }
                 continue
             }
@@ -189,6 +195,8 @@ class HostSession(
                 _state.update { it.copy(host = paired, pairing = false) }
                 onPaired(paired)
             }
+            stopping = null
+            downAt = null
             connection = conn
             _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle)) }
             val closed = CompletableDeferred<Throwable?>()
@@ -210,23 +218,23 @@ class HostSession(
                 return
             }
             val wait = retryWait()
-            _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.", downSince(it))) }
+            _state.update { it.copy(link = Link.Retrying(System.currentTimeMillis() + wait, why?.message ?: "The connection closed.", downSince(), stopping)) }
             withTimeoutOrNull(wait) { wake.receive() }
         }
     }
 
-    /** When the link went down: kept across tries. */
     /**
      * How long until the next try: the backoff's, but with the app away and the host gone for
      * [GONE_AFTER_MS] (a laptop asleep for the night) only every [GONE_RETRY_MS], not every 30 s.
      */
     private fun retryWait(): Long {
         val wait = backoff.next()
-        val gone = System.currentTimeMillis() - downSince(_state.value) >= GONE_AFTER_MS
+        val gone = System.currentTimeMillis() - downSince() >= GONE_AFTER_MS
         return if (gone && away()) maxOf(wait, GONE_RETRY_MS) else wait
     }
 
-    private fun downSince(state: HostState): Long = (state.link as? Link.Retrying)?.since ?: System.currentTimeMillis()
+    /** When the link went down, from now if it just did. */
+    private fun downSince(): Long = downAt ?: System.currentTimeMillis().also { downAt = it }
 
     private fun received(message: Message) {
         val event = (message as? Message.EventMessage)?.event ?: return
@@ -246,6 +254,7 @@ class HostSession(
                 _notices.tryEmit(Notice.SendFailed(event.thread, event.text, event.message))
             }
             is Event.Notify -> onNotify(this, event)
+            is Event.Stopping -> stopping = if (event.restart) HostStop.Restarting else HostStop.Stopped
             else -> {}
         }
     }

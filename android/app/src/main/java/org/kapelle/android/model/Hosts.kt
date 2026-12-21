@@ -32,6 +32,8 @@ data class AppSettings(
     val lastHost: String? = null,
     /** The user was asked once to let the app off battery optimization. */
     val askedBattery: Boolean = false,
+    /** Use Android's Material You wallpaper colours instead of Kapelle's Swiss Signal palette. */
+    val useSystemColors: Boolean = false,
 )
 
 /** `kapelle://pair?v=1&k=<key>&s=<secret>&n=<name>&d=<addr>,<addr>&r=<relay>` */

@@ -20,11 +20,20 @@ sealed interface Link {
     data object Idle : Link
     data class Connecting(val attempt: Int) : Link
     data class Online(val hostName: String, val version: String) : Link
-    /** Down since `since`; tried again at `at` (milliseconds since the epoch). */
-    data class Retrying(val at: Long, val problem: String, val since: Long = System.currentTimeMillis()) : Link
+    /**
+     * Down since `since`; tried again at `at` (milliseconds since the epoch). `stopped`: the host
+     * said it stops before it went, as it said.
+     */
+    data class Retrying(val at: Long, val problem: String, val since: Long = System.currentTimeMillis(), val stopped: HostStop? = null) : Link
     /** The host said no, or answered with another key: not tried again by itself. */
     data class Refused(val reason: String) : Link
 }
+
+/** Why a host went that said so: Kapelle there restarts, or was stopped. */
+enum class HostStop { Restarting, Stopped }
+
+/** How long a host that restarts is said to be restarting; after that it is just unreachable. */
+const val RESTART_SHOWN_MS = 60_000L
 
 /** The thread shown, with its rows. */
 data class ChatState(
@@ -169,7 +178,7 @@ fun HostState.apply(event: Event): HostState = when (event) {
         val before = chat.jobOutputs[event.job] ?: return@withChat chat
         chat.copy(jobOutputs = chat.jobOutputs + (event.job to (before + event.text).takeLast(JOB_OUTPUT_CHARS)))
     }
-    is Event.SendFailed, is Event.Problem, is Event.Notify, is Event.Other -> this
+    is Event.SendFailed, is Event.Problem, is Event.Notify, is Event.Stopping, is Event.Other -> this
 }
 
 private inline fun HostState.withChat(thread: String, change: (ChatState) -> ChatState): HostState {

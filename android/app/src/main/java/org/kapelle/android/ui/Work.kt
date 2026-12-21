@@ -1,7 +1,12 @@
 package org.kapelle.android.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
@@ -30,8 +36,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.kapelle.android.protocol.BackgroundTask
@@ -55,19 +63,51 @@ fun matchingCommands(draft: String, commands: List<SlashCommand>): List<SlashCom
 fun CommandSuggestions(draft: String, commands: List<SlashCommand>, onPick: (SlashCommand) -> Unit) {
     val matching = remember(draft, commands) { matchingCommands(draft, commands) }
     if (matching.isEmpty()) return
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+    val palette = KapellePalette.colors
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.cardBorder),
+        shadowElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-            for (command in matching) {
-                Column(Modifier.fillMaxWidth().clickable { onPick(command) }.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(
-                        "/${command.name}" + if (command.argumentHint.isNotBlank()) " ${command.argumentHint}" else "",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            matching.forEachIndexed { idx, command ->
+                if (idx > 0) HorizontalDivider(color = palette.cardBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(command) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "/${command.name}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                        if (command.argumentHint.isNotBlank()) {
+                            Text(
+                                command.argumentHint,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (command.description.isNotBlank()) {
-                        Text(command.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            command.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -77,8 +117,7 @@ fun CommandSuggestions(draft: String, commands: List<SlashCommand>, onPick: (Sla
 
 /**
  * What the thread runs besides its turn, above the composer: its jobs on the machine its project
- * is on (their output followed, or stopped), and what its agent runs in the background. One line
- * that opens to the list.
+ * is on (their output followed, or stopped), and what its agent runs in the background.
  */
 @Composable
 fun WorkPanel(
@@ -90,40 +129,86 @@ fun WorkPanel(
     onStop: (String) -> Unit,
 ) {
     if (jobs.isEmpty() && tasks.isEmpty()) return
+    val palette = KapellePalette.colors
     var open by rememberSaveable { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(if (open) 90f else 0f, label = "work-chevron")
     val where = machine ?: "the computer"
     val summary = listOfNotNull(
         jobs.size.takeIf { it > 0 }?.let { "$it job${if (it == 1) "" else "s"} on $where" },
         tasks.size.takeIf { it > 0 }?.let { "$it in the background" },
     ).joinToString(" · ")
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.working.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .animateContentSize(),
+    ) {
         Column {
-            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
-                Text(summary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Default.ChevronRight, if (open) "Close" else "Open", Modifier.size(18.dp).rotate(if (open) 90f else 0f))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { open = !open }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.75.dp, color = palette.working)
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    Icons.Default.ChevronRight,
+                    if (open) "Close" else "Open",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).rotate(chevronRotation),
+                )
             }
             if (!open) return@Column
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                 for (job in jobs) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = palette.cardBorder)
                     val watched = job.id in outputs
-                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Terminal, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(SwissRadius.Tight))
+                                    .background(palette.workingContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Terminal, null, Modifier.size(14.dp), tint = palette.working)
+                            }
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                 Text(job.label.ifBlank { job.command }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (job.label.isNotBlank() && job.command.isNotBlank()) {
-                                    Text(job.command, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        job.command,
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            TextButton(onClick = { onWatch(job.id, !watched) }) { Text(if (watched) "Hide output" else "Output") }
+                            TextButton(onClick = { onWatch(job.id, !watched) }) { Text(if (watched) "Hide" else "Output") }
                             TextButton(onClick = { onStop(job.id) }) { Text("Stop", color = MaterialTheme.colorScheme.error) }
                         }
                         if (watched) {
                             val text = outputs[job.id].orEmpty()
-                            // Its last lines, the newest being what matters, in a box that doesn't grow as they come
-                            // (the buttons above it stay where they are).
                             CodeBlock(
                                 if (text.isEmpty()) "Waiting for output…" else text.trimEnd('\n').lines().takeLast(JOB_LINES).joinToString("\n"),
                                 Modifier.height(JOB_BOX_HEIGHT),
@@ -132,18 +217,40 @@ fun WorkPanel(
                     }
                 }
                 for (task in tasks) {
-                    HorizontalDivider()
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (task.kind == "command") Icons.Default.Terminal else Icons.Default.SmartToy, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                    HorizontalDivider(color = palette.cardBorder)
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(SwissRadius.Tight))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (task.kind == "command") Icons.Default.Terminal else Icons.Default.SmartToy,
+                                null,
+                                Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 listOf(task.agent, task.description).filter { it.isNotBlank() }.joinToString(": ").ifEmpty { task.kind },
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val under = listOfNotNull(task.state.takeIf { it.isNotBlank() && it != "running" }, task.lastTool.takeIf { it.isNotBlank() }?.let { "last: $it" })
-                            if (under.isNotEmpty()) Text(under.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            val under = listOfNotNull(
+                                task.state.takeIf { it.isNotBlank() && it != "running" },
+                                task.lastTool.takeIf { it.isNotBlank() }?.let { "last: $it" },
+                            )
+                            if (under.isNotEmpty()) {
+                                Text(under.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
                         }
                     }
                 }

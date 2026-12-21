@@ -44,6 +44,16 @@ composer, questions, approvals and secret asks, Stop and settle.
   title, moves a scratch chat to another profile, or deletes it.
 - **The usage meter**, as the desktop's: Claude's 5-hour and weekly
   limits, Codex's and Antigravity's; a tap unfolds or folds it.
+- **The magnifier** on a computer's list narrows it to the threads whose
+  title, or whose project's, holds every word typed, as the desktop's
+  filter does.
+- **In a reply**, Copy under it takes the whole message (its Markdown), and
+  Copy on a code block the code; a table is a grid whose cells wrap, or one
+  card a row when its columns can't share the screen. A file change opens
+  as its diff, red and green, worked out from what the tool was given as
+  the desktop does.
+- **A restart** of Kapelle on the computer, or its stopping, is said as
+  such while the app waits for it, not as a computer that can't be reached.
 - **Links to files** in a reply (`src/ui.rs:42`, a Markdown link to a
   path) open in a reader at that line, an image on its own line shows in
   the reply, and a tap on it opens it whole.

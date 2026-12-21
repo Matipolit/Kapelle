@@ -19,6 +19,7 @@ import org.junit.Test
 import org.kapelle.android.model.Backoff
 import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostSession
+import org.kapelle.android.model.HostStop
 import org.kapelle.android.model.Link
 import org.kapelle.android.noise.HandshakeState
 import org.kapelle.android.noise.KeyPair
@@ -204,6 +205,23 @@ class SessionTest {
         assertEquals("t1", again["thread"]!!.jsonPrimitive.content)
         // The items stay shown meanwhile.
         assertEquals(ItemBody.UserMessage("hi"), session.state.value.chat!!.items.single().body)
+        session.stop()
+    }
+
+    @Test
+    fun a_host_that_said_it_restarts_is_shown_restarting_until_it_is_back() {
+        val fake = FakeHost().also { hosts += it }
+        val session = session(host(fake))
+        waitFor(session, "the sidebar") { it.takeIf { s -> s.synced && s.link is Link.Online } }
+        fake.accepted.poll(5, TimeUnit.SECONDS)
+        fake.send("""{"event":{"type":"stopping","restart":true}}""")
+        fake.dropClient()
+        assertEquals(HostStop.Restarting, waitFor(session, "a retry") { (it.link as? Link.Retrying)?.stopped })
+        fake.accepted.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("No reconnect.")
+        waitFor(session, "the host again") { it.link as? Link.Online }
+        // A drop it didn't announce is no restart.
+        fake.dropClient()
+        assertEquals(null, waitFor(session, "a retry") { it.link as? Link.Retrying }.stopped)
         session.stop()
     }
 

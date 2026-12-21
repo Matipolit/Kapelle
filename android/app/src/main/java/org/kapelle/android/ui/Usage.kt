@@ -1,15 +1,28 @@
 package org.kapelle.android.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.kapelle.android.protocol.Limit
@@ -79,7 +97,7 @@ fun untilReset(resetsAt: Long?, now: Long): String {
 private fun limitColour(percent: Double): Color = when {
     percent >= 97 -> MaterialTheme.colorScheme.error
     percent >= 90 -> waitingColor()
-    else -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.secondary
 }
 
 /** The plan's usage, as the desktop's meter shows it; a tap folds it to the fullest limit of each provider. */
@@ -88,6 +106,7 @@ fun UsageMeter(usage: UsageView?, settings: SettingsView?, modifier: Modifier = 
     usage ?: return
     val sections = remember(usage, settings) { usageSections(usage, settings) }
     if (sections.isEmpty()) return
+    val palette = KapellePalette.colors
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -99,41 +118,141 @@ fun UsageMeter(usage: UsageView?, settings: SettingsView?, modifier: Modifier = 
     var folded by rememberSaveable { mutableStateOf(true) }
     // Not read for 20 minutes: dimmed, as on the desktop.
     val stale = usage.fetchedAt == null || now / 1000 - usage.fetchedAt > 1200
-    Column(
-        modifier.fillMaxWidth().clickable { folded = !folded }.alpha(if (stale) 0.5f else 1f).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    val chevronRotation by animateFloatAsState(if (folded) 0f else 180f, label = "usage-chevron")
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(SwissRadius.Card),
+        border = BorderStroke(1.dp, palette.cardBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .alpha(if (stale) 0.55f else 1f)
+            .clip(RoundedCornerShape(SwissRadius.Card))
+            .clickable { folded = !folded }
+            .animateContentSize(),
     ) {
-        for (section in sections) {
+        Column(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (folded) {
-                val (_, fullest) = section.rows.maxBy { it.second.percent }
-                UsageRow(section.title, fullest, now)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (section in sections) {
+                            val (_, fullest) = section.rows.maxBy { it.second.percent }
+                            UsageRow(section.title, fullest, now, providerIcon = providerIconRes(section.title))
+                        }
+                    }
+                    Icon(
+                        Icons.Default.ExpandMore,
+                        contentDescription = "Expand usage",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp).rotate(chevronRotation),
+                    )
+                }
             } else {
-                Text(section.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                for ((name, limit) in section.rows) UsageRow(name, limit, now)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    OverlineLabel("PLAN USAGE")
+                    Icon(
+                        Icons.Default.ExpandMore,
+                        contentDescription = "Collapse usage",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp).rotate(chevronRotation),
+                    )
+                }
+                sections.forEachIndexed { idx, section ->
+                    if (idx > 0) HorizontalDivider(color = palette.cardBorder)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            providerIconRes(section.title)?.let { res ->
+                                Image(painterResource(res), null, Modifier.size(15.dp))
+                            }
+                            Text(
+                                section.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        for ((name, limit) in section.rows) {
+                            UsageRow(name, limit, now, providerIcon = null)
+                        }
+                    }
+                }
+                if (usage.error != null) {
+                    Text(
+                        "Couldn't refresh usage: ${usage.error.replace('_', ' ')}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-        }
-        if (!folded && usage.error != null) {
-            Text("Couldn't read the usage: ${usage.error.replace('_', ' ')}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun UsageRow(name: String, limit: Limit, now: Long) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(name, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(84.dp), maxLines = 1)
-        LinearProgressIndicator(
-            progress = { (limit.percent / 100).toFloat().coerceIn(0f, 1f) },
-            color = limitColour(limit.percent),
-            drawStopIndicator = {},
-            modifier = Modifier.weight(1f).clip(RoundedCornerShape(2.dp)),
-        )
+private fun UsageRow(name: String, limit: Limit, now: Long, providerIcon: Int?) {
+    val fraction = (limit.percent / 100.0).toFloat().coerceIn(0f, 1f)
+    val barColor = limitColour(limit.percent)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.width(if (providerIcon != null) 92.dp else 72.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (providerIcon != null) {
+                Image(painterResource(providerIcon), null, Modifier.size(15.dp))
+            }
+            Text(
+                name,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        ) {
+            if (fraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(fraction.coerceAtLeast(0.02f))
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(barColor),
+                )
+            }
+        }
         Text(
             "${limit.percent.toInt()}%",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (limit.percent >= 90) limitColour(limit.percent) else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.width(44.dp).padding(start = 8.dp),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFeatureSettings = "tnum",
+                fontWeight = if (limit.percent >= 90) FontWeight.Bold else FontWeight.SemiBold,
+            ),
+            color = if (limit.percent >= 90) barColor else MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(36.dp),
         )
-        Text(untilReset(limit.resetsAt, now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(56.dp))
+        val reset = untilReset(limit.resetsAt, now)
+        if (reset.isNotEmpty()) {
+            Text(
+                reset,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(46.dp),
+                maxLines = 1,
+            )
+        }
     }
 }

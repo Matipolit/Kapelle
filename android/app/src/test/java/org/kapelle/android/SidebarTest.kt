@@ -42,6 +42,27 @@ class SidebarTest {
     }
 
     @Test
+    fun a_filter_keeps_the_threads_that_match_and_opens_their_groups() {
+        val projects = listOf(Project(id = "k", title = "Kapelle", lastUsedAt = 2), Project(id = "g", title = "Garden", lastUsedAt = 1))
+        fun titled(id: String, project: String, state: String, title: String) = thread(id, project, state, 1).copy(title = title)
+        val threads = listOf(
+            titled("a", "k", "active", "Fix the usage meter"),
+            titled("b", "k", "settled", "Usage of the relay"),
+            titled("c", "g", "active", "Plan the beds"),
+        )
+        // Every word, in any case, in the thread's title or its project's; folds are ignored.
+        assertEquals(
+            listOf("project:k", "thread:a", "settled:k", "thread:b"),
+            sidebarRows(projects, threads, closedProjects = setOf("k"), filter = "USAGE kapelle").map { it.key },
+        )
+        // A project with no thread that matches is left out.
+        assertEquals(listOf("project:g", "thread:c"), sidebarRows(projects, threads, filter = "garden beds").map { it.key })
+        assertEquals(emptyList<String>(), sidebarRows(projects, threads, filter = "nothing").map { it.key })
+        // Spaces alone are no filter.
+        assertEquals(sidebarRows(projects, threads), sidebarRows(projects, threads, filter = "  "))
+    }
+
+    @Test
     fun a_dot_for_each_state() {
         assertEquals(Dot.Waiting, dotOf(thread("x", "a", "working", 0, needsUser = true)))
         assertEquals(Dot.Working, dotOf(thread("x", "a", "working", 0)))

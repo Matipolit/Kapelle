@@ -45,9 +45,21 @@ fun dotOf(thread: ThreadView): Dot = when {
  * settled ones folded under "Settled". Tasks are shown in their parents,
  * not here; scratch only while it has chats. Projects are open and
  * "Settled" groups closed unless listed.
+ *
+ * With words in `filter`, only the threads whose title or project's title
+ * holds every one of them (in any case) are listed, every group with one
+ * open whatever is folded, and projects without one left out, as the
+ * desktop's filter does.
  */
-fun sidebarRows(projects: List<Project>, threads: List<ThreadView>, closedProjects: Set<String> = emptySet(), openSettled: Set<String> = emptySet()): List<SideRow> {
-    val shown = threads.filter { it.task == null }
+fun sidebarRows(projects: List<Project>, threads: List<ThreadView>, closedProjects: Set<String> = emptySet(), openSettled: Set<String> = emptySet(), filter: String = ""): List<SideRow> {
+    val words = filter.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val filtering = words.isNotEmpty()
+    val shown = threads.filter { it.task == null }.filter { t ->
+        if (!filtering) return@filter true
+        val title = t.title.lowercase()
+        val projectTitle = projects.firstOrNull { it.id == t.project }?.title?.lowercase() ?: ""
+        words.all { it in title || it in projectTitle }
+    }
     val newestFirst = compareByDescending<ThreadView> { it.lastActivityAt }.thenBy { it.id }
     val rows = mutableListOf<SideRow>()
     val working = shown.filter { t -> t.state == "working" && projects.any { it.id == t.project } }
@@ -57,15 +69,15 @@ fun sidebarRows(projects: List<Project>, threads: List<ThreadView>, closedProjec
         working.forEach { t -> rows += SideRow.Working(t, projects.firstOrNull { it.id == t.project }) }
     }
     for (project in projects.sortedWith(compareByDescending<Project> { it.lastUsedAt }.thenBy { it.id })) {
-        if (project.scratch && shown.none { it.project == project.id }) continue
-        val open = project.id !in closedProjects
+        if ((project.scratch || filtering) && shown.none { it.project == project.id }) continue
+        val open = filtering || project.id !in closedProjects
         rows += SideRow.ProjectRow(project, open)
         if (!open) continue
         val mine = shown.filter { it.project == project.id }.sortedWith(newestFirst)
         mine.filter { it.state == "active" }.forEach { rows += SideRow.ThreadRow(it) }
         val settled = mine.filter { it.state == "settled" }
         if (settled.isNotEmpty()) {
-            val unfolded = project.id in openSettled
+            val unfolded = filtering || project.id in openSettled
             rows += SideRow.SettledHeader(project.id, settled.size, unfolded)
             if (unfolded) settled.forEach { rows += SideRow.Settled(it) }
         }

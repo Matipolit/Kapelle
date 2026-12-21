@@ -286,6 +286,8 @@ sealed interface Event {
     ) : Event
     @Serializable data class ImageRead(val project: String, val thread: String? = null, val target: String, val body: FileBody) : Event
     @Serializable data class JobOutput(val thread: String, val job: String, val text: String) : Event
+    /** Kapelle on the host stops, as a window onto it asked; `restart`: it starts again at once. */
+    @Serializable data class Stopping(val restart: Boolean = false) : Event
     /** One the app doesn't use: remote access, T3 import, … */
     @Serializable data class Other(val type: String = "") : Event
 }
@@ -314,6 +316,7 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
             "fileOpened" -> Event.FileOpened.serializer()
             "imageRead" -> Event.ImageRead.serializer()
             "jobOutput" -> Event.JobOutput.serializer()
+            "stopping" -> Event.Stopping.serializer()
             else -> Event.Other.serializer()
         }
 }
