@@ -3,6 +3,20 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.2 — 2026-12-21
+
+- Swiss Signal: Kapelle's own palette (greys and a vermilion accent) in
+  the windows, the phone and the watch, with a new icon. Use Plasma
+  colours (Settings) keeps Plasma's scheme; Material You's on Android.
+- The zax window's Settings and Computers page in hairline sections.
+- Android: a filter on a computer's threads, Copy for a reply or a code
+  block, tables, file changes as diffs, and a restart of Kapelle said as
+  such.
+- Antigravity in a project on another machine may search the web (asking
+  first).
+- Fix: the zax composer's Markdown colouring no longer drifts after a
+  character outside ASCII.
+
 ## 0.9.1 — 2026-12-20
 
 - Fix: a window onto another Kapelle (Open on a paired computer's row,
