@@ -24,6 +24,8 @@ env_logger = "0.11"
 qrcode = { version = "0.15", default-features = false }
 # The window drawn without Qt (`--zax`, `src/zwin/`): zax, checked out beside this one.
 zax = { path = "../../../zax" }
+# Its notifications (`src/zwin/notify.rs`): a click comes only to the connection that showed one.
+zbus = "5"
 
 [build-dependencies]
 cxx-build = "1"

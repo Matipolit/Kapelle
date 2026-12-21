@@ -67,16 +67,15 @@ It does what the Qt window does:
   numbered, a picture fitted, zoomed (Ctrl and the wheel, Ctrl+=, Ctrl+-)
   and dragged, Mention (Ctrl+M) quoting the lines selected.
 - Settings in their categories, Computers, importing T3 Code's chats,
-  notifications (through `notify-send`, a click switching to the thread's
-  profile), profiles that follow Plasma's activity (through `gdbus`), the
+  notifications (over D-Bus, a click opening the thread in its profile), profiles that follow Plasma's activity (through `gdbus`), the
   window's title, full screen (F11), and the questions before quitting or
   restarting the service. `--shot`, `--settings`, `--machines`,
   `--import-t3` and `--add-on` work as for the Qt window.
 
 Not yet: Plasma's own file dialog through the desktop portal (it asks
 `kdialog`, Plasma's dialog all the same, or `zenity`), notifications'
-settings in System Settings (they go through `notify-send`, not
-KNotification), and `--shot-up`.
+settings in System Settings (they go to the notification service
+directly, not through KNotification), and `--shot-up`.
 
 `tools/zax-shot.sh OUT.png` takes a picture of it with made-up threads,
 in a KWin with no monitor (zax's `tools/headless.sh`); `SHOT_POKE` drives
