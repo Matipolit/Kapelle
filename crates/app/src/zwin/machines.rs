@@ -16,111 +16,103 @@ use kapelle_core::secrets::Secret;
 use zax::components::describe;
 use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
-use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, ViewSeq, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input, toggle};
+use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input, toggle};
 
-use super::parts::{MORE, nothing, page_head, tinted, when};
+use super::parts::{MORE, compact_input, hairline_panel, nothing, page_head, section_overline, status_pill, tinted, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide a page's content grows, logical pixels.
-const WIDTH: f32 = 760.0;
+const WIDTH: f32 = 720.0;
 
 pub fn page(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     page_frame(column((page_head(win.clone(), || "Computers".to_string()), computers(win)))).background(theme.canvas)
 }
 
-/// The computers' settings, scrolling: the page's, and Settings' Computers category.
+/// Settings → Computers: three clean sections — This computer, Paired devices (with inline Pair
+/// & Link actions), and SSH hosts (with inline Add action).
 pub fn computers(win: Shared) -> impl View + use<> {
     let access = win.shown.remote_access;
     let problem = win.shown.problem;
     let refused = move || access.with(|access| access.as_ref().and_then(|access| access.problem.clone()).unwrap_or_default());
     let body = column((
-        // What went wrong, as the Qt window's page says it: no Dismiss here.
         banner(move || problem.get()).tone(Tone::Negative).shown(move || !problem.get().is_empty()),
         banner(refused).tone(Tone::Negative).shown(move || !refused().is_empty()),
-        heading("This computer"),
-        keep_running(win.clone()),
-        let_in(win.clone()),
-        heading("Paired"),
-        paired(win.clone()),
-        card((said("Steering is not a wall", "A device that may steer a thread in Full access mode can have its agent run any command here. The switches say what a device may do itself."),)),
-        heading("Pair"),
-        pair(win.clone()),
-        heading("Over ssh"),
-        over_ssh(win.clone()),
+        this_computer_section(win.clone()),
+        paired_section(win.clone()),
+        ssh_section(win.clone()),
     ))
-    .gap(space::M);
+    .gap(space::L);
     page_body(body)
 }
 
-// ---- This computer
+// ---- Section 1: This computer
 
-/// "Keep running without a window", and what goes with it: lingering, and the service this
-/// window runs or is onto.
-fn keep_running(win: Shared) -> impl View + use<> {
+/// Background service + Remote access + collapsible Network & relay inside one hairline panel.
+fn this_computer_section(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     let access = win.shown.remote_access;
     let keep = move || access.with(|access| access.as_ref().map(|access| access.keep_running.clone()).unwrap_or_default());
-    let on = {
+    let keep_on = {
         let win = win.clone();
         synced(move || keep().on, move |on| win.send(Command::SetKeepRunning { on }))
     };
     let onto_service = win.shown.onto_service;
     let counts = win.shown.counts;
     let negative = theme.negative;
-    when(move || keep().offered, move || {
-        let linger = {
-            let win = win.clone();
-            when(move || keep().on && !keep().lingering, move || {
-                let win = win.clone();
-                below(line(text("Lingering is off: it stops when you log out of this computer."), button("Turn on").small().on_click(move || win.send(Command::EnableLinger))))
-            })
-        };
-        // This window still runs its own service: the switch holds from the next start.
-        let restart = {
-            let win = win.clone();
-            when(move || keep().on && !onto_service.get(), move || {
-                let win = win.clone();
-                let now = button("Restart now")
-                    .small()
-                    .on_click(move || {
-                        // This window's service stops with its handle; the next start opens onto the unit's.
-                        drop(win.commands.borrow_mut().take());
-                        crate::ui::start_again();
-                        win.window.quit();
-                    })
-                    .visible(move || counts.get().0 == 0);
-                below(line(text("From the next start of Kapelle"), now))
-            })
-        };
-        // Off, from a window onto the service running without one: it runs until stopped.
-        let stop = {
-            let win = win.clone();
-            when(move || !keep().on && keep().windowless, move || {
-                let win = win.clone();
-                let now = button("Stop now").small().on_click(move || {
-                    win.send(Command::StopService { restart: false, when_idle: false });
-                    win.window.quit();
-                });
-                below(line(text("Kapelle keeps running until it is stopped."), now))
-            })
-        };
-        let problem = move || keep().problem.unwrap_or_default();
-        card((
-            line(said("Keep running without a window", "Kapelle goes on working, and paired computers reach it, with no window open."), toggle(on)),
-            linger,
-            restart,
-            stop,
-            when(move || !problem().is_empty(), move || below(text(problem).color(negative))),
-        ))
-    })
-}
 
-/// Whether paired devices and computers are let in, and how this computer is reached: directly,
-/// through a relay (with its password), and its key.
-fn let_in(win: Shared) -> impl View + use<> {
-    let theme = super::theme_now();
-    let access = win.shown.remote_access;
+    let service_row = {
+        let win = win.clone();
+        when(move || keep().offered, move || {
+            let linger = {
+                let win = win.clone();
+                when(move || keep().on && !keep().lingering, move || {
+                    let win = win.clone();
+                    inline_notice("Lingering is off — stops on logout.", button("Turn on").small().on_click(move || win.send(Command::EnableLinger)))
+                })
+            };
+            let restart = {
+                let win = win.clone();
+                when(move || keep().on && !onto_service.get(), move || {
+                    let win = win.clone();
+                    let now = button("Restart now")
+                        .small()
+                        .on_click(move || {
+                            drop(win.commands.borrow_mut().take());
+                            crate::ui::start_again();
+                            win.window.quit();
+                        })
+                        .visible(move || counts.get().0 == 0);
+                    inline_notice("Applies from the next start of Kapelle.", now)
+                })
+            };
+            let stop = {
+                let win = win.clone();
+                when(move || !keep().on && keep().windowless, move || {
+                    let win = win.clone();
+                    let now = button("Stop now").small().on_click(move || {
+                        win.send(Command::StopService { restart: false, when_idle: false });
+                        win.window.quit();
+                    });
+                    inline_notice("Background service keeps running until stopped.", now)
+                })
+            };
+            let problem = move || keep().problem.unwrap_or_default();
+            column((
+                column((
+                    line(said("Background service", "Keep agents and remote access running without a window"), toggle(keep_on)),
+                    linger,
+                    restart,
+                    stop,
+                    when(move || !problem().is_empty(), move || text(problem).size(typo::META.size).color(negative)),
+                ))
+                .gap(space::S)
+                .padding_xy(space::M, space::S),
+                separator(),
+            ))
+        })
+    };
+
     let kept = move |pick: fn(&RemoteAccessView) -> Option<String>| access.with(|access| access.as_ref().and_then(pick).unwrap_or_default());
     let listen = follow(move || kept(|access| access.listen.clone()));
     let relay = follow(move || kept(|access| access.relay.clone()));
@@ -133,32 +125,66 @@ fn let_in(win: Shared) -> impl View + use<> {
         let save = save.clone();
         synced(enabled_now, move |on| save(on))
     };
+
+    let remote_row = column((line(said("Remote access", "Allow paired phones and computers to connect"), toggle(enabled)),)).padding_xy(space::M, space::S);
+
     let reach_open = signal(false);
-    let reach_said = move || {
+    let reach_summary = move || {
         let parts: Vec<String> = [kept(|access| access.listen.clone()), kept(|access| access.relay.clone())]
             .into_iter()
-            .zip(["directly on ", "relay "])
+            .zip(["direct ", "relay "])
             .filter(|(value, _)| !value.is_empty())
             .map(|(value, how)| format!("{how}{value}"))
             .collect();
-        if parts.is_empty() { "Not reachable from other computers yet".to_string() } else { parts.join(" · ") }
+        if parts.is_empty() { "Not configured".to_string() } else { parts.join(" · ") }
     };
-    let chevron = switch(move || reach_open.get(), |open| icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }).size(16.0));
-    let reach = {
-        let hovered = signal(false);
-        let line = line(said("Reaching this computer", reach_said), chevron).padding_xy(space::S, space::XS).layout(|s| {
-            s.margin.left = LengthPercentageAuto::length(-space::S);
-            s.margin.right = LengthPercentageAuto::length(-space::S);
-        });
-        tinted(&theme, line, || false, hovered)
-            .cursor(zax::CursorShape::Pointer)
-            .on_click(move || reach_open.update(|open| *open = !*open))
+    let relay_badge = {
+        let theme = theme.clone();
+        switch(
+            move || {
+                let relay_set = !kept(|access| access.relay.clone()).is_empty();
+                if !relay_set || !enabled_now() {
+                    return None;
+                }
+                Some((access.with(|access| access.as_ref().and_then(|access| access.relay_up)), kept(|access| access.relay_reason.clone())))
+            },
+            move |state| match state {
+                None => nothing(),
+                Some((Some(true), _)) => AnyView::new(status_pill("RELAY OK", theme.positive, 0.16)),
+                Some((Some(false), reason)) => AnyView::new(status_pill("RELAY ERR", theme.negative, 0.16).tooltip(reason)),
+                Some((None, _)) => AnyView::new(status_pill("CONNECTING", theme.warning, 0.16)),
+            },
+        )
     };
-    // Listen and relay are saved on Enter, or with the button that shows while either differs.
+    let chevron = icon(Icon::ChevronRight).size(13.0).color(theme.text_faint).rotation(move || if reach_open.get() { 90.0f32 } else { 0.0f32 });
+    let reach_hovered = signal(false);
+    let reach_head = tinted(
+        &theme,
+        row((
+            column((
+                row((text("Network & relay").size(typo::UI.size), relay_badge)).gap(space::S).align_center(),
+                rich(move || vec![span(reach_summary()).mono()]).size(typo::META).color(theme.text_dim).elide(),
+            ))
+            .gap(2.0)
+            .grow(1.0)
+            .min_width(0.0),
+            chevron,
+        ))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::M, space::S)
+        .cursor(zax::CursorShape::Pointer)
+        .on_click(move || reach_open.update(|open| *open = !*open)),
+        || false,
+        reach_hovered,
+    )
+    .radius(0.0);
+
     let changed = move || listen.with(|now| *now != kept(|access| access.listen.clone())) || relay.with(|now| *now != kept(|access| access.relay.clone()));
-    let fields = {
+    let reach_fields = {
         let save = save.clone();
         let win = win.clone();
+        let theme = theme.clone();
         when(move || reach_open.get(), move || {
             let enter = {
                 let save = save.clone();
@@ -168,41 +194,51 @@ fn let_in(win: Shared) -> impl View + use<> {
                     }
                 }
             };
-            let enter2 = enter.clone();
-            let (left, left2) = (enter.clone(), enter.clone());
+            let (enter2, left, left2) = (enter.clone(), enter.clone(), enter.clone());
             let password = relay_password(win.clone(), relay);
             let key = move || kept(|access| access.key.clone());
-            below(column((
-                // Saved on Enter, and on leaving the field, as the Qt window's.
-                field("Listen for direct connections on", text_input().value(listen).placeholder("0.0.0.0:47100 (empty: none)").on_blur(move || left()).on_key(on_enter(enter))),
-                field("Relay", text_input().value(relay).placeholder("relay.example.org:47101 (empty: none)").on_blur(move || left2()).on_key(on_enter(enter2))),
-                password,
-                when(move || !key().is_empty(), move || said("This computer's key", key)),
+            let relay_err = move || {
+                if access.with(|access| access.as_ref().and_then(|access| access.relay_up)) == Some(false) {
+                    kept(|access| access.relay_reason.clone())
+                } else {
+                    String::new()
+                }
+            };
+            column((
+                separator(),
+                column((
+                    row((
+                        field("Direct listen", compact_field(text_input().value(listen).placeholder("0.0.0.0:47100").on_blur(move || left()).on_key(on_enter(enter)), &theme)).grow(1.0).min_width(0.0),
+                        field("Relay", compact_field(text_input().value(relay).placeholder("relay.example.org:47101").on_blur(move || left2()).on_key(on_enter(enter2)), &theme)).grow(1.0).min_width(0.0),
+                    ))
+                    .gap(space::S),
+                    password,
+                    when(move || !relay_err().is_empty(), move || text(relay_err).size(typo::META.size).color(theme.negative)),
+                    when(move || !key().is_empty(), move || {
+                        column((
+                            text("Public key").dim().size(typo::META.size),
+                            rich(move || vec![span(key()).mono().break_anywhere()]).size(typo::META).color(theme.text_dim).selectable(),
+                        ))
+                        .gap(2.0)
+                    }),
+                ))
+                .gap(space::S)
+                .padding_xy(space::M, space::M)
+                .background(theme.sunken),
             ))
-            .gap(space::M))
         })
     };
-    let relay_state = {
-        let relay_set = move || !kept(|access| access.relay.clone()).is_empty();
-        when(move || relay_set() && enabled_now(), move || {
-            let up = move || access.with(|access| access.as_ref().and_then(|access| access.relay_up));
-            let reason = move || match up() {
-                Some(false) => kept(|access| access.relay_reason.clone()),
-                _ => String::new(),
-            };
-            let words = move || match up() {
-                Some(true) => "Reachable through the relay",
-                Some(false) => "Not reachable through the relay",
-                None => "Registering at the relay…",
-            };
-            below(column((text(words), when(move || !reason().is_empty(), move || text(reason).dim().size(super::theme_now().type_scale.small.size)))).gap(2.0))
-        })
-    };
-    card((line(said("Let paired devices and computers in", "Each may do here only what its switches below allow."), toggle(enabled)), below(separator()), below(reach), fields, relay_state))
+
+    column((
+        section_overline("THIS COMPUTER").padding_xy(2.0, 0.0),
+        hairline_panel((service_row, remote_row, separator(), reach_head, reach_fields)),
+    ))
+    .gap(space::S)
 }
 
 /// The relay's password: never shown, as the service never says it; Enter keeps what is typed.
 fn relay_password(win: Shared, relay: Signal<String>) -> impl View + use<> {
+    let theme = super::theme_now();
     let access = win.shown.remote_access;
     let set = move || access.with(|access| access.as_ref().is_some_and(|access| access.relay_password_set));
     when(move || !relay.get().trim().is_empty(), move || {
@@ -221,39 +257,166 @@ fn relay_password(win: Shared, relay: Signal<String>) -> impl View + use<> {
             let win = win.clone();
             when(set, move || {
                 let win = win.clone();
-                row((button("Forget the relay's password").small().ghost().on_click(move || win.send(Command::SetRelayPassword { password: None })),))
+                button("Forget").small().ghost().on_click(move || win.send(Command::SetRelayPassword { password: None }))
             })
         };
-        let input = text_input()
-            .password()
-            .value(typed)
-            .placeholder(move || if set() { "Kept; type a new one to change it" } else { "Only if the relay wants one" })
-            .on_blur({
-                let keep = keep.clone();
-                move || keep()
-            })
-            .on_key(on_enter(keep));
-        column((field("Relay password", input), forget)).gap(space::XS)
+        let input = compact_field(
+            text_input()
+                .password()
+                .value(typed)
+                .placeholder(move || if set() { "Saved · type new password to change" } else { "Optional relay password" })
+                .on_blur({
+                    let keep = keep.clone();
+                    move || keep()
+                })
+                .on_key(on_enter(keep)),
+            &theme,
+        );
+        field("Relay password", row((input, forget)).gap(space::S).align_center())
     })
 }
 
-// ---- Paired phones and computers
+// ---- Section 2: Paired devices (with inline Pair & Add-by-link actions in the section header)
 
-fn paired(win: Shared) -> impl View + use<> {
+fn paired_section(win: Shared) -> impl View + use<> {
+    let theme = super::theme_now();
     let access = win.shown.remote_access;
+    let enabled = move || access.with(|access| access.as_ref().is_some_and(|access| access.enabled));
+    let pairing = move || access.with(|access| access.as_ref().and_then(|access| access.pairing.clone()));
+    let pair_open = signal(false);
+    let link_open = signal(false);
+
+    let pair_btn = button("Pair device")
+        .small()
+        .ghost()
+        .icon(Icon::Plus)
+        .enabled(enabled)
+        .on_click(move || {
+            link_open.set(false);
+            pair_open.update(|o| *o = !*o);
+        })
+        .tooltip(move || if enabled() { "Generate a one-time QR & pairing link" } else { "Enable Remote access first" });
+    let link_btn = button("Add by link")
+        .small()
+        .ghost()
+        .icon(Icon::Globe)
+        .on_click(move || {
+            pair_open.set(false);
+            link_open.update(|o| *o = !*o);
+        })
+        .tooltip("Connect to another Kapelle using its pairing link");
+
+    let head = row((section_overline("PAIRED DEVICES").padding_xy(2.0, 0.0), column(()).grow(1.0), pair_btn, link_btn)).gap(space::XS).align_center();
+
+    // Inline Pair drawer (preset switches → QR + link).
+    let (steer, files, projects) = (signal(true), signal(false), signal(true));
+    let pair_drawer = {
+        let win = win.clone();
+        switch(move || (pairing().map(|p| (p.link, p.until)), pair_open.get()), move |(shown, open)| {
+            if let Some((link, until)) = shown {
+                return AnyView::new(hairline_panel((pairing_link(win.clone(), link, until),)));
+            }
+            if !open {
+                return nothing();
+            }
+            let win = win.clone();
+            let show = button("Show QR & link").small().primary().on_click(move || {
+                let may = Allows { steer: steer.get_untracked(), files: files.get_untracked(), projects: projects.get_untracked() };
+                win.send(Command::PairDevice { may: Some(may) });
+                pair_open.set(false);
+            });
+            AnyView::new(hairline_panel((
+                column((
+                    row((section_overline("NEW DEVICE PERMISSIONS"), column(()).grow(1.0), text("Can be changed later").dim().size(typo::META.size))).align_center(),
+                    line(text("See & steer threads").size(typo::UI.size), toggle(steer)),
+                    line(text("Use files & run commands").size(typo::UI.size), toggle(files)),
+                    line(text("Add projects").size(typo::UI.size), toggle(projects)),
+                    row((column(()).grow(1.0), button("Cancel").small().ghost().on_click(move || pair_open.set(false)), show)).gap(space::S).align_center(),
+                ))
+                .gap(space::S)
+                .padding(space::M),
+            )))
+        })
+    };
+
+    // Inline Add-by-link bar.
+    let link_val = signal(String::new());
+    let with_host = move || access.with(|access| access.as_ref().is_some_and(|access| access.pairing_with_host));
+    let outcome = move || access.with(|access| access.as_ref().and_then(|access| access.paired_with_host.clone()).unwrap_or_default());
+    {
+        let last = Rc::new(RefCell::new(untrack(outcome)));
+        effect(move || {
+            let now = outcome();
+            if *last.borrow() != now {
+                if now.starts_with("Paired") {
+                    untrack(|| {
+                        link_val.set(String::new());
+                        link_open.set(false);
+                    });
+                }
+                *last.borrow_mut() = now;
+            }
+        });
+    }
+    let link_drawer = {
+        let win = win.clone();
+        let theme = theme.clone();
+        when(move || link_open.get() || !outcome().is_empty(), move || {
+            let add = {
+                let win = win.clone();
+                move || {
+                    let given = link_val.get_untracked().trim().to_string();
+                    if !given.is_empty() && !untrack(with_host) {
+                        win.send(Command::PairWithHost { link: given });
+                    }
+                }
+            };
+            let add2 = add.clone();
+            let input = compact_field(text_input().value(link_val).placeholder("kapelle://pair?…").autofocus(true).on_key(on_enter(add)), &theme);
+            hairline_panel((
+                column((
+                    row((
+                        input,
+                        button(move || if with_host() { "Pairing…" } else { "Connect" })
+                            .small()
+                            .primary()
+                            .enabled(move || !link_val.get().trim().is_empty() && !with_host())
+                            .on_click(move || add2()),
+                        icon_button(Icon::X).small().on_click(move || link_open.set(false)).tooltip("Close"),
+                    ))
+                    .gap(space::S)
+                    .align_center(),
+                    when(move || !outcome().is_empty(), move || text(outcome).dim().size(typo::META.size)),
+                ))
+                .gap(space::XS)
+                .padding(space::M),
+            ))
+        })
+    };
+
     let keys = move || access.with(|access| access.as_ref().map(|access| access.paired.iter().map(|paired| paired.key.clone()).collect::<Vec<_>>()).unwrap_or_default());
-    switch(keys, move |keys| {
+    let list = switch(keys, move |keys| {
         if keys.is_empty() {
-            return AnyView::new(card((said("No phones or computers paired yet", "Pair one with a link it is given once: this computer shows it, and its QR code, for ten minutes."),)));
+            return AnyView::new(hairline_panel((
+                row((text("No phones or computers paired yet.").dim().size(typo::UI.size),)).padding_xy(space::M, space::M),
+            )));
         }
-        let cards: Vec<AnyView> = keys.into_iter().map(|key| AnyView::new(paired_card(win.clone(), key))).collect();
-        AnyView::new(column(cards).gap(space::M))
-    })
+        let mut rows: Vec<AnyView> = Vec::new();
+        for (i, key) in keys.into_iter().enumerate() {
+            if i > 0 {
+                rows.push(AnyView::new(separator()));
+            }
+            rows.push(AnyView::new(paired_row(win.clone(), key)));
+        }
+        AnyView::new(hairline_panel(rows))
+    });
+
+    column((head, pair_drawer, link_drawer, list)).gap(space::S)
 }
 
-/// A paired phone or computer: how it is, what it lets this computer do there, what it may do
-/// here; and the same computer over ssh, when it is one.
-fn paired_card(win: Shared, key: String) -> impl View + use<> {
+/// One paired device: compact 2-line summary with at-a-glance permission chips and a 1-click
+/// expandable permission rail.
+fn paired_row(win: Shared, key: String) -> impl View + use<> {
     let theme = super::theme_now();
     let access = win.shown.remote_access;
     let machines = win.shown.machines;
@@ -273,39 +436,91 @@ fn paired_card(win: Shared, key: String) -> impl View + use<> {
         let get = get.clone();
         move || get().is_some_and(|paired| paired.host)
     };
-    let (positive, faint) = (theme.positive, theme.text_faint);
     let connected = {
         let get = get.clone();
         move || get().is_some_and(|paired| paired.connected > 0)
     };
+    let (positive, faint, warning) = (theme.positive, theme.text_faint, theme.warning);
     let dot = dot(move || if connected() { positive } else { faint });
-    let detail = {
+
+    let meta = {
         let get = get.clone();
         move || get().map(|paired| detail(&paired)).unwrap_or_default()
     };
-    let lets_here = {
+    let host_problem = {
         let get = get.clone();
         move || {
             let Some(paired) = get() else { return String::new() };
+            if !paired.host {
+                return String::new();
+            }
             match (&paired.said, paired.allows) {
                 (Some(said), _) => said.clone(),
-                (None, None) => "Asking what it lets this computer do…".into(),
-                (None, Some(allows)) if lets(allows).is_empty() => "It lets this computer do nothing yet; turn that on there.".into(),
-                (None, Some(allows)) => format!("It lets this computer: {}", lets(allows)),
+                (None, None) => "Connecting…".into(),
+                (None, Some(allows)) if lets(allows).is_empty() => "No permissions granted there yet".into(),
+                (None, Some(allows)) => format!("Allows: {}", lets(allows)),
             }
         }
     };
-    let words = column((
-        rich({
-            let name = name.clone();
-            move || vec![span(name()).weight(600)]
+    let is_error = {
+        let get = get.clone();
+        move || get().is_some_and(|paired| paired.host && paired.said.is_some())
+    };
+
+    let may: Rc<dyn Fn() -> Allows> = {
+        let get = get.clone();
+        Rc::new(move || get().map(|paired| paired.may).unwrap_or_default())
+    };
+    let expanded = signal(false);
+
+    // Compact permission chips visible at a glance without expanding the row.
+    let perm_chips = {
+        let may = may.clone();
+        let theme = theme.clone();
+        let [tr, tg, tb, _] = theme.text;
+        let chip_col: Color = [tr, tg, tb, 0.72];
+        switch(move || may(), move |allows| {
+            let mut pills: Vec<AnyView> = Vec::new();
+            if allows.steer {
+                pills.push(AnyView::new(status_pill("STEER", chip_col, 0.08)));
+            }
+            if allows.files {
+                pills.push(AnyView::new(status_pill("FILES", chip_col, 0.08)));
+            }
+            if allows.projects {
+                pills.push(AnyView::new(status_pill("PROJECTS", chip_col, 0.08)));
+            }
+            if pills.is_empty() {
+                pills.push(AnyView::new(status_pill("NO ACCESS", theme.text_faint, 0.06)));
+            }
+            AnyView::new(row(pills).gap(space::XS).align_center())
         })
-        .elide(),
-        text(detail).dim().size(theme.type_scale.small.size).elide(),
-        when(host.clone(), move || text(lets_here.clone()).layout(|s| s.margin.top = LengthPercentageAuto::length(space::XS))),
+    };
+
+    let has_host_problem = host_problem.clone();
+    let words = column((
+        row((
+            rich({
+                let name = name.clone();
+                move || vec![span(name()).weight(600)]
+            })
+            .size(typo::UI)
+            .elide()
+            .grow(1.0)
+            .min_width(0.0),
+        ))
+        .align_center(),
+        text(meta).size(typo::META.size).color(theme.text_dim).elide(),
+        when(move || !has_host_problem().is_empty(), move || {
+            let host_problem = host_problem.clone();
+            let is_error = is_error.clone();
+            text(host_problem).size(typo::META.size).color(move || if is_error() { warning } else { theme.text_dim }).elide()
+        }),
     ))
+    .gap(2.0)
     .grow(1.0)
     .min_width(0.0);
+
     let open = {
         let win = win.clone();
         let name = name.clone();
@@ -314,83 +529,108 @@ fn paired_card(win: Shared, key: String) -> impl View + use<> {
             button("Open").small().on_click(move || open_remote_host(&win, &name()))
         })
     };
+    let chevron = icon(Icon::ChevronRight).size(13.0).color(theme.text_faint).rotation(move || if expanded.get() { 90.0f32 } else { 0.0f32 });
+    let toggle_perms = {
+        let hovered = signal(false);
+        let hover = theme.hover;
+        row((perm_chips, chevron))
+            .gap(space::XS)
+            .align_center()
+            .padding_xy(6.0, space::XS)
+            .radius(theme.radii.small)
+            .background(move || if hovered.get() { hover } else { [0.0; 4] })
+            .hovered(hovered)
+            .cursor(zax::CursorShape::Pointer)
+            .on_click(move || expanded.update(|o| *o = !*o))
+            .tooltip("Edit permissions")
+    };
     let remove = {
         let (win, get, name) = (win.clone(), get.clone(), name.clone());
-        button("Remove").small().ghost().on_click(move || {
-            let (doer, get) = (win.clone(), get.clone());
-            win.ask(super::dialogs::Ask::new(format!("Remove \u{201c}{}\u{201d}?", name()), "It can't come in or be opened from here any more; pairing again takes a new link. Nothing on it is deleted.", "Remove", move || {
-                let Some(paired) = get() else { return };
-                if paired.host {
-                    doer.send(Command::RemoveRemoteHost { name: paired.name.clone() });
-                }
-                doer.send(Command::RemoveDevice { key: paired.key });
-            }));
+        icon_button(Icon::Trash)
+            .small()
+            .on_click(move || {
+                let (doer, get) = (win.clone(), get.clone());
+                win.ask(super::dialogs::Ask::new(format!("Remove \u{201c}{}\u{201d}?", name()), "It can't connect or be opened from here until paired again. Nothing on it is deleted.", "Remove", move || {
+                    let Some(paired) = get() else { return };
+                    if paired.host {
+                        doer.send(Command::RemoveRemoteHost { name: paired.name.clone() });
+                    }
+                    doer.send(Command::RemoveDevice { key: paired.key });
+                }));
+            })
+            .tooltip("Remove device")
+    };
+
+    let head = row((column((dot,)).padding_xy(0.0, 6.0), words, toggle_perms, open, remove))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::M, space::S);
+
+    // Expandable permissions rail + optional SSH twin.
+    let drawer = {
+        let (win, key, may, field_of, theme) = (win.clone(), key.clone(), may.clone(), field_of.clone(), theme.clone());
+        when(move || expanded.get(), move || {
+            let allow = |title: &'static str, about: &'static str, pick: fn(&mut Allows) -> &mut bool| {
+                let (win, key) = (win.clone(), key.clone());
+                let (may, may2) = (may.clone(), may.clone());
+                let on = synced(move || *pick(&mut may()), move |on| {
+                    let mut now = may2();
+                    *pick(&mut now) = on;
+                    win.send(Command::SetAllows { key: key.clone(), may: now });
+                });
+                line(said(title, about), toggle(on))
+            };
+            let steer = allow("See & steer threads", "Send, answer, stop and read project files", |a| &mut a.steer);
+            let files = allow("Use files & run commands", "For remote agents working on this computer", |a| &mut a.files);
+            let projects = allow("Add projects", "Browse folders and add/rename/remove projects here", |a| &mut a.projects);
+
+            let twin = field_of(|paired| paired.machine.clone().unwrap_or_default());
+            let twin_view: AnyView = if twin.is_empty() {
+                nothing()
+            } else {
+                let has_ssh = machines.with_untracked(|all| all.iter().find(|m| m.name == twin).is_some_and(|m| !m.ssh.is_empty()));
+                let note = if has_ssh { format!("Also linked via SSH as {twin} (see SSH hosts below).") } else { format!("Holds remote project folders as {twin}.") };
+                AnyView::new(text(note).dim().size(typo::META.size))
+            };
+
+            let [tr, tg, tb, _] = theme.text;
+            let rail = column(()).width(1.0).background([tr, tg, tb, 0.14]).layout(|s| {
+                use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+                s.position = Position::Absolute;
+                s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(2.0), bottom: L::length(2.0) };
+            });
+            let inner = row((
+                rail,
+                column((
+                    steer,
+                    files,
+                    projects,
+                    twin_view,
+                    text("Note: Full access threads can run any command via their agent.").dim().size(typo::META.size),
+                ))
+                .gap(space::S)
+                .grow(1.0)
+                .min_width(0.0)
+                .layout(|s| s.padding.left = zax::taffy::LengthPercentage::length(space::M)),
+            ));
+            column((separator(), column((inner,)).padding_xy(space::M, space::M).background(theme.sunken)))
         })
     };
-    let head = row((column((dot,)).padding_xy(0.0, 6.0), words, open, remove)).gap(space::M).align_start();
 
-    // What it may do here: a switch each.
-    let may: Rc<dyn Fn() -> Allows> = {
-        let get = get.clone();
-        Rc::new(move || get().map(|paired| paired.may).unwrap_or_default())
-    };
-    let allow = |title: &'static str, about: &'static str, pick: fn(&mut Allows) -> &mut bool| {
-        let (win, key) = (win.clone(), key.clone());
-        let (may, may2) = (may.clone(), may.clone());
-        let on = synced(move || *pick(&mut may()), move |on| {
-            let mut now = may2();
-            *pick(&mut now) = on;
-            win.send(Command::SetAllows { key: key.clone(), may: now });
-        });
-        line(said(title, about), toggle(on))
-    };
-    let steer = allow("See and steer threads", "Its projects and threads: send, answer, stop; read a project's files.", |allows| &mut allows.steer);
-    let files = allow("Use files and run commands", "Anywhere you can, for agents that run on its side.", |allows| &mut allows.files);
-    let projects = allow("Add projects (this computer's usage)", "Add, rename and remove projects here, browsing this computer's folders.", |allows| &mut allows.projects);
-
-    // The ssh machine that is the same computer.
-    let twin: Rc<dyn Fn() -> String> = {
-        let field_of = field_of.clone();
-        Rc::new(move || field_of(|paired| paired.machine.clone().unwrap_or_default()))
-    };
-    let held: Rc<dyn Fn() -> Option<(String, String)>> = {
-        let twin = twin.clone();
-        Rc::new(move || {
-            let twin = twin();
-            machines.with(|all| all.iter().find(|machine| !twin.is_empty() && machine.name == twin).map(|machine| (machine.name.clone(), machine.ssh.clone())))
-        })
-    };
-    let shows_held = held.clone();
-    let held_line = when(move || shows_held().is_some(), move || {
-        let held2 = held.clone();
-        let held = held.clone();
-        let title = move || if held2().is_some_and(|(_, ssh)| !ssh.is_empty()) { "Also reached over ssh" } else { "Holds folders of projects here" };
-        let about = move || match held() {
-            Some((name, ssh)) if !ssh.is_empty() => format!("As {name}, below: its projects with files there use the paired way when it lets this computer, ssh otherwise."),
-            Some((name, _)) => format!("As {name}, below: their files and commands are there, their agents here."),
-            None => String::new(),
-        };
-        below(said(title, about))
-    });
-    let twin_card = {
-        let win = win.clone();
-        switch(move || twin(), move |twin| if twin.is_empty() { nothing() } else { AnyView::new(machine_card(win.clone(), twin)) })
-    };
-    let may_said = text(move || format!("{} may, on this computer", name())).dim();
-    column((card((head, below(separator()), below(may_said), below(steer), below(files), below(projects), held_line)), twin_card)).gap(space::S)
+    column((head, drawer))
 }
 
 /// What a paired row's switches let, in words.
 fn lets(allows: Allows) -> String {
     let mut parts = Vec::new();
     if allows.steer {
-        parts.push("see and steer threads");
+        parts.push("steer");
     }
     if allows.files {
-        parts.push("use files and run commands");
+        parts.push("files");
     }
     if allows.projects {
-        parts.push("add projects there");
+        parts.push("projects");
     }
     parts.join(" · ")
 }
@@ -402,15 +642,13 @@ fn detail(paired: &PairedView) -> String {
         parts.push("connected".into());
     }
     if !paired.direct.is_empty() || paired.relay.is_some() {
-        parts.push(if paired.direct.is_empty() { "through the relay".into() } else { "directly".into() });
+        parts.push(if paired.direct.is_empty() { "relay".into() } else { "direct".into() });
     }
     if paired.paired > 0 {
-        parts.push(format!("paired {}", super::parts::short_date(paired.paired)));
+        parts.push(super::parts::short_date(paired.paired));
     }
     parts.join(" · ")
 }
-
-
 
 /// Opens a window onto the other Kapelle named `name`, as another process.
 fn open_remote_host(win: &Shared, name: &str) {
@@ -418,110 +656,36 @@ fn open_remote_host(win: &Shared, name: &str) {
     let data = crate::ui::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
     let started = std::process::Command::new(program).args(["--data", &data, "--remote", name]).stdin(std::process::Stdio::null()).spawn();
     match started {
-        // Waited for, so it leaves nothing behind when it closes.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
         Err(err) => win.set_problem(format!("Couldn't open a window on {name}: {err}")),
     }
 }
 
-// ---- Pairing
-
-/// A pairing link for a new device (what it may do, then the link and its code while it is good),
-/// and pairing with another Kapelle by its link.
-fn pair(win: Shared) -> impl View + use<> {
-    let access = win.shown.remote_access;
-    let enabled = move || access.with(|access| access.as_ref().is_some_and(|access| access.enabled));
-    let pairing = move || access.with(|access| access.as_ref().and_then(|access| access.pairing.clone()));
-    let asking = signal(false);
-    let (steer, files, projects) = (signal(true), signal(false), signal(true));
-    let new_device = {
-        let win = win.clone();
-        switch(move || (pairing().map(|pairing| (pairing.link, pairing.until)), asking.get()), move |(shown, open)| {
-            if let Some((link, until)) = shown {
-                return AnyView::new(pairing_link(win.clone(), link, until));
-            }
-            if !open {
-                let about = move || if enabled() { "It takes a link this computer shows once." } else { "Let paired devices and computers in first." };
-                return AnyView::new(line(said("Pair a phone or computer", about), button("Pair…").small().icon(Icon::Plus).enabled(enabled).on_click(move || asking.set(true))));
-            }
-            let win = win.clone();
-            let show = button("Show the link").small().primary().on_click(move || {
-                let may = Allows { steer: steer.get_untracked(), files: files.get_untracked(), projects: projects.get_untracked() };
-                win.send(Command::PairDevice { may: Some(may) });
-                asking.set(false);
-            });
-            AnyView::new(
-                column((
-                    said("What the new device may do here", "Preset for a phone; you can change it on its row later."),
-                    line(text("See and steer threads"), toggle(steer)),
-                    line(text("Use files and run commands"), toggle(files)),
-                    line(text("Add projects (this computer's usage)"), toggle(projects)),
-                    row((column(()).grow(1.0), button("Cancel").small().ghost().on_click(move || asking.set(false)), show)).gap(space::S).align_center(),
-                ))
-                .gap(space::M),
-            )
-        })
-    };
-
-    // Another Kapelle's link: pairing with it, to open it from here.
-    let link = signal(String::new());
-    let with_host = move || access.with(|access| access.as_ref().is_some_and(|access| access.pairing_with_host));
-    let outcome = move || access.with(|access| access.as_ref().and_then(|access| access.paired_with_host.clone()).unwrap_or_default());
-    // A pairing that went through empties the field.
-    {
-        let last = Rc::new(RefCell::new(untrack(outcome)));
-        effect(move || {
-            let now = outcome();
-            if *last.borrow() != now {
-                if now.starts_with("Paired") {
-                    untrack(|| link.set(String::new()));
-                }
-                *last.borrow_mut() = now;
-            }
-        });
-    }
-    let add = {
-        let win = win.clone();
-        move || {
-            let given = link.get_untracked().trim().to_string();
-            if !given.is_empty() && !untrack(with_host) {
-                win.send(Command::PairWithHost { link: given });
-            }
-        }
-    };
-    let add2 = add.clone();
-    let by_link = column((
-        field("Add a computer by link", text_input().value(link).placeholder("kapelle://pair?…").on_key(on_enter(add))),
-        line(
-            text("The computer that shows the link is the one used: its projects, its usage.").dim().size(super::theme_now().type_scale.small.size),
-            button(move || if with_host() { "Pairing…" } else { "Add" }).small().icon(Icon::Plus).enabled(move || !link.get().trim().is_empty() && !with_host()).on_click(move || add2()),
-        ),
-        when(move || !outcome().is_empty(), move || text(outcome)),
-    ))
-    .gap(space::S);
-    card((new_device, below(separator()), below(by_link)))
-}
-
-/// The pairing link in force: what to do with it, how long it is good for, its QR code, the link.
+/// The pairing link in force: QR code alongside link, countdown, Copy and Cancel.
 fn pairing_link(win: Shared, link: String, until: i64) -> impl View + use<> {
+    let theme = super::theme_now();
     let left = signal(seconds_left(until));
     let _ = zax::reactive::interval(Duration::from_secs(1), move || left.set(seconds_left(until)));
-    let words = move || {
+    let timer = move || {
         let left = left.get();
-        format!(
-            "On the phone or computer, open this link or scan the code: in the Android app, Add host; in another Kapelle, Settings → Computers → Add a computer by link. Good for one, {}:{:02} more.",
-            left / 60,
-            left % 60
-        )
+        format!("Expires in {}:{:02}", left / 60, left % 60)
     };
     let copied = link.clone();
-    column((
-        text(words),
-        row((qr_code(&link),)).justify_center(),
-        rich(vec![span(link).mono().break_anywhere()]).size(super::theme_now().type_scale.small).selectable(),
-        row((CopyButton(move || copied.clone()), button("Cancel").small().ghost().on_click(move || win.send(Command::CancelPairing)))).gap(space::S),
+    row((
+        qr_code(&link),
+        column((
+            row((section_overline("SCAN OR PASTE LINK"), column(()).grow(1.0), rich(move || vec![span(timer()).weight(600)]).size(typo::META).color(theme.warning))).align_center(),
+            text("Android: Add host · Desktop: Settings → Computers → Add by link").dim().size(typo::META.size),
+            rich(vec![span(link).mono().break_anywhere()]).size(typo::META).color(theme.text_dim).selectable(),
+            row((CopyButton(move || copied.clone()), button("Cancel").small().ghost().on_click(move || win.send(Command::CancelPairing)))).gap(space::S),
+        ))
+        .gap(space::S)
+        .grow(1.0)
+        .min_width(0.0),
     ))
     .gap(space::M)
+    .align_start()
+    .padding(space::M)
 }
 
 fn seconds_left(until: i64) -> i64 {
@@ -529,10 +693,9 @@ fn seconds_left(until: i64) -> i64 {
     (until - now).max(0)
 }
 
-/// `text` as a QR code, drawn as its dark runs on white, a module 4 logical pixels (5 physical
-/// at 1.25) square.
+/// `text` as a QR code, drawn as its dark runs on white.
 fn qr_code(text: &str) -> AnyView {
-    const MODULE: f32 = 4.0;
+    const MODULE: f32 = 3.0;
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return nothing() };
     let width = code.width();
     let colors = code.to_colors();
@@ -554,7 +717,7 @@ fn qr_code(text: &str) -> AnyView {
             AnyView::new(row(runs))
         })
         .collect();
-    AnyView::new(column(rows).padding(4.0 * MODULE).background([1.0, 1.0, 1.0, 1.0]).radius(radius::SMALL))
+    AnyView::new(column(rows).padding(3.0 * MODULE).background([1.0, 1.0, 1.0, 1.0]).radius(radius::SMALL))
 }
 
 /// A button that puts what `text` gives on the clipboard.
@@ -568,37 +731,107 @@ impl<F: Fn() -> String + 'static> View for CopyButton<F> {
     }
 }
 
-// ---- Machines over ssh
+// ---- Section 3: SSH hosts (with inline + Add SSH action in header)
 
-/// The machines reached over ssh, but those shown under their paired computer; and a card to add one.
-fn over_ssh(win: Shared) -> impl View + use<> {
+fn ssh_section(win: Shared) -> impl View + use<> {
+    let theme = super::theme_now();
     let machines = win.shown.machines;
-    let access = win.shown.remote_access;
-    let names = move || {
-        let twins: Vec<String> = access.with(|access| access.as_ref().map(|access| access.paired.iter().filter_map(|paired| paired.machine.clone()).collect()).unwrap_or_default());
-        machines.with(|all| all.iter().map(|machine| machine.name.clone()).filter(|name| !twins.contains(name)).collect::<Vec<_>>())
+    let add_open = signal(false);
+    let head = row((
+        section_overline("SSH HOSTS").padding_xy(2.0, 0.0),
+        column(()).grow(1.0),
+        button("Add SSH").small().ghost().icon(Icon::Plus).on_click(move || add_open.update(|o| *o = !*o)),
+    ))
+    .gap(space::XS)
+    .align_center();
+
+    let (name, ssh, data) = (signal(String::new()), signal(String::new()), signal(String::new()));
+    let close = move || {
+        add_open.set(false);
+        name.set(String::new());
+        ssh.set(String::new());
+        data.set(String::new());
     };
-    let cards = {
+    let adding: Rc<RefCell<String>> = Rc::default();
+    {
+        let adding = adding.clone();
+        effect(move || {
+            let there = machines.with(|all| all.iter().any(|machine| !adding.borrow().is_empty() && machine.name == *adding.borrow()));
+            if there {
+                adding.borrow_mut().clear();
+                untrack(close);
+            }
+        });
+    }
+    let add_form = {
         let win = win.clone();
-        switch(names, move |names| {
-            let cards: Vec<AnyView> = names.into_iter().map(|name| AnyView::new(machine_card(win.clone(), name))).collect();
-            AnyView::new(column(cards).gap(space::M))
+        let theme = theme.clone();
+        when(move || add_open.get(), move || {
+            let add: Rc<dyn Fn()> = {
+                let (win, adding) = (win.clone(), adding.clone());
+                Rc::new(move || {
+                    let (new_name, new_ssh) = (name.get_untracked().trim().to_string(), ssh.get_untracked().trim().to_string());
+                    if new_name.is_empty() || new_ssh.is_empty() {
+                        return;
+                    }
+                    *adding.borrow_mut() = new_name.clone();
+                    win.send(Command::AddMachine { name: new_name, ssh: new_ssh, data: given(&data.get_untracked()) });
+                })
+            };
+            let enter = |add: &Rc<dyn Fn()>| {
+                let add = add.clone();
+                on_enter(move || add())
+            };
+            let click = add.clone();
+            hairline_panel((
+                column((
+                    row((
+                        field("Name", compact_field(text_input().value(name).placeholder("workstation").autofocus(true).on_key(enter(&add)), &theme)).grow(1.0).min_width(0.0),
+                        field("SSH destination", compact_field(text_input().value(ssh).placeholder("me@pc.lan").on_key(enter(&add)), &theme)).grow(1.5).min_width(0.0),
+                        field("Data", compact_field(text_input().value(data).placeholder("default").on_key(enter(&add)), &theme)).width(110.0),
+                    ))
+                    .gap(space::S),
+                    row((
+                        column(()).grow(1.0),
+                        button("Cancel").small().ghost().on_click(close),
+                        button("Add").small().primary().icon(Icon::Plus).enabled(move || !name.get().trim().is_empty() && !ssh.get().trim().is_empty()).on_click(move || click()),
+                    ))
+                    .gap(space::S)
+                    .align_center(),
+                ))
+                .gap(space::S)
+                .padding(space::M),
+            ))
         })
     };
-    column((cards, add_machine(win, move || names().is_empty()))).gap(space::M)
+
+    let names = move || machines.with(|all| all.iter().map(|machine| machine.name.clone()).collect::<Vec<_>>());
+    let list = switch(names, move |names| {
+        if names.is_empty() {
+            return AnyView::new(hairline_panel((
+                row((text("No SSH hosts configured.").dim().size(typo::UI.size),)).padding_xy(space::M, space::M),
+            )));
+        }
+        let mut rows: Vec<AnyView> = Vec::new();
+        for (i, name) in names.into_iter().enumerate() {
+            if i > 0 {
+                rows.push(AnyView::new(separator()));
+            }
+            rows.push(AnyView::new(machine_row(win.clone(), name)));
+        }
+        AnyView::new(hairline_panel(rows))
+    });
+
+    column((head, add_form, list)).gap(space::S)
 }
 
 /// How Kapelle's link to a machine is.
 #[derive(Clone, PartialEq)]
 enum Link {
-    /// Refused, with why: nothing is tried again until asked.
     Refused(String),
-    /// No link kept: it isn't used now.
     None,
     Connected(Ts),
-    /// On its first try.
     Connecting,
-    /// Lost since then, with why; tried again.
     Lost(Ts, String),
 }
 
@@ -615,17 +848,14 @@ fn link(machine: &MachineView) -> Link {
 
 /// The titles of the projects on `machine`.
 fn projects_on(win: &Shared, machine: &MachineView) -> Vec<String> {
-    // A machine that is this computer has none: they are this computer's.
     if machine.id.is_some() && machine.id == win.this_computer() {
         return Vec::new();
     }
     win.projects().into_iter().filter(|project| Some(project.machine) == machine.id).map(|project| project.title).collect()
 }
 
-/// A machine over ssh: its name, how it is reached and how its link is, Reconnect, Test with what
-/// it found, its fields behind Edit, Remove; and taking the computer that answers as it, when
-/// another than before did.
-fn machine_card(win: Shared, name: String) -> impl View + use<> {
+/// One SSH host row inside the unified SSH hosts hairline panel.
+fn machine_row(win: Shared, name: String) -> impl View + use<> {
     let theme = super::theme_now();
     let machines = win.shown.machines;
     let tests = win.shown.tests;
@@ -645,40 +875,40 @@ fn machine_card(win: Shared, name: String) -> impl View + use<> {
             }
         })
     };
-    // Taken as the computer that answers there now.
     let accept = {
-        let (win, name) = (win.clone(), name.clone());
-        let get = get.clone();
+        let (win, name, get) = (win.clone(), name.clone(), get.clone());
         when(move || get().is_some_and(|machine| machine.other_id_answered), move || {
             let (win, name) = (win.clone(), name.clone());
             let use_it = button("Use this computer").small().icon(Icon::Monitor).on_click(move || {
                 let (doer, name) = (win.clone(), name.clone());
                 let ask = super::dialogs::Ask::new(
                     format!("Use the computer that answers as \u{201c}{name}\u{201d} now?"),
-                    "Its projects are run on that computer from now on. The jobs Kapelle followed on the computer before are no longer followed.",
+                    "Its projects run on that computer from now on. Previously followed jobs stop.",
                     "Use this computer",
                     move || doer.send(Command::AcceptMachine { name: name.clone() }),
                 )
                 .harmless(Icon::Monitor);
                 win.ask(ask);
             });
-            below(column((separator(), line(said("Another computer answers there", "If it is the same PC with its Kapelle set up again: its projects are run on the computer that answers now."), use_it))).gap(space::M))
+            column((separator(), inline_notice("Another computer answers there.", use_it).padding_xy(space::M, space::S)))
         })
     };
-    // What the last Test found, or why it couldn't ask.
     let found = {
         let name = name.clone();
         move || tests.with(|tests| tests.get(&name).cloned().flatten())
     };
     let tested = switch(found, move |found| {
         let Some(found) = found else { return nothing() };
-        let said = if found.problem.is_empty() { text(found.lines.join("\n")).selectable() } else { text(found.problem).color(negative) };
-        AnyView::new(below(column((separator(), said)).gap(space::M)))
+        let said = if found.problem.is_empty() {
+            rich(vec![span(found.lines.join("\n")).mono()]).size(typo::META).selectable()
+        } else {
+            rich(vec![span(found.problem).mono()]).size(typo::META).color(negative)
+        };
+        AnyView::new(column((separator(), column((said,)).padding_xy(space::M, space::S).background(theme.sunken))))
     });
-    card((head, accept, tested))
+    column((head, accept, tested))
 }
 
-/// A machine's name, how it is reached and how its link is, and what can be done with it.
 fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineView>>, editing: Signal<bool>) -> impl View + use<> {
     let theme = super::theme_now();
     let tests = win.shown.tests;
@@ -700,9 +930,9 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         let (get, win) = (get.clone(), win.clone());
         move || {
             let Some(machine) = get() else { return String::new() };
-            let mut parts = vec![if machine.ssh.is_empty() { "reached the paired way".to_string() } else { machine.ssh.clone() }];
+            let mut parts = vec![if machine.ssh.is_empty() { "paired".to_string() } else { machine.ssh.clone() }];
             if let Some(data) = machine.data.as_ref().filter(|data| !data.is_empty()) {
-                parts.push(format!("data: {data}"));
+                parts.push(format!("data:{data}"));
             }
             match projects_on(&win, &machine).len() {
                 0 => {}
@@ -712,15 +942,16 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
             parts.join(" · ")
         }
     };
-    let small = theme.type_scale.small;
-    let link_said = switch(state.clone(), move |state| match state {
-        Link::Refused(reason) => AnyView::new(text(reason).color(negative)),
-        Link::None => AnyView::new(text("Not connected")),
-        Link::Connected(since) => AnyView::new(text(format!("Connected since {}", super::chat::clock_time(since)))),
-        Link::Connecting => AnyView::new(text("Connecting…")),
-        Link::Lost(since, reason) => AnyView::new(
-            column((row((text("Disconnected"), elapsed(at(since), true).ago().size(super::theme_now().type_scale.body))).gap(space::XS).align_center(), text(reason).color(negative))).gap(2.0),
-        ),
+    let link_pill = switch(state.clone(), move |state| match state {
+        Link::Connected(since) => AnyView::new(status_pill(format!("CONNECTED {}", super::chat::clock_time(since)), positive, 0.14)),
+        Link::Connecting => AnyView::new(status_pill("CONNECTING", warning, 0.16)),
+        Link::Refused(reason) => AnyView::new(status_pill("REFUSED", negative, 0.16).tooltip(reason)),
+        Link::Lost(_, reason) => AnyView::new(status_pill("DISCONNECTED", negative, 0.16).tooltip(reason)),
+        Link::None => AnyView::new(status_pill("IDLE", faint, 0.10)),
+    });
+    let err_line = switch(state.clone(), move |state| match state {
+        Link::Refused(reason) | Link::Lost(_, reason) if !reason.is_empty() => AnyView::new(text(reason).size(typo::META.size).color(negative).elide()),
+        _ => nothing(),
     });
     let jobs: Rc<dyn Fn() -> u32> = {
         let get = get.clone();
@@ -730,28 +961,27 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         let get = get.clone();
         move || get().is_some_and(|machine| machine.lingering == Some(false))
     };
-    let name2 = name.clone();
     let any_jobs = jobs.clone();
-    let under = column((
-        link_said,
+    let words = column((
+        row((rich(vec![span(name.clone()).weight(600)]).size(typo::UI).elide(), link_pill)).gap(space::S).align_center(),
+        rich(move || vec![span(address()).mono()]).size(typo::OVERLINE).color(theme.text_dim).elide(),
+        err_line,
         when(move || any_jobs() > 0, move || {
             let jobs = jobs.clone();
-            text(move || jobs_said(jobs()))
+            text(move || jobs_said(jobs())).dim().size(typo::META.size)
         }),
-        when(lingering, move || text(format!("Lingering is off on {name2}: work there stops when you log out of it."))),
+        when(lingering, move || text("Lingering off — stops on logout").color(warning).size(typo::META.size)),
     ))
     .gap(2.0)
-    .layout(|s| s.margin.top = LengthPercentageAuto::length(space::XS));
-    let words = column((rich(vec![span(name.clone()).weight(600)]).elide(), text(address).dim().size(small.size).elide(), under)).grow(1.0).min_width(0.0);
+    .grow(1.0)
+    .min_width(0.0);
 
     let away = move || matches!(state(), Link::Refused(_) | Link::Lost(..) | Link::Connecting);
     let reconnect = {
         let (win, name) = (win.clone(), name.clone());
         when(away, move || {
             let (win, name) = (win.clone(), name.clone());
-            button("Reconnect").small().on_click(move || {
-                win.send(Command::ReconnectMachine { name: name.clone() });
-            })
+            button("Reconnect").small().on_click(move || win.send(Command::ReconnectMachine { name: name.clone() }))
         })
     };
     let testing = {
@@ -761,9 +991,7 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
     let test = {
         let (win, name) = (win.clone(), name.clone());
         let testing2 = testing.clone();
-        button(move || if testing() { "Testing…" } else { "Test" }).small().enabled(move || !testing2()).on_click(move || {
-            win.test_machine(name.clone());
-        })
+        button(move || if testing() { "Testing…" } else { "Test" }).small().ghost().enabled(move || !testing2()).on_click(move || win.test_machine(name.clone()))
     };
     let menu_open = signal(false);
     let removing = signal(false);
@@ -774,27 +1002,28 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
             let remove = if used.is_empty() { "Remove".to_string() } else { format!("Remove (used by {})", used.join(", ")) };
             vec![
                 item("Edit").icon(Icon::FilePen).on_select(move || editing.set(true)),
-                item(remove).icon(Icon::X).enabled(used.is_empty()).on_select(move || removing.set(true)),
+                item(remove).icon(Icon::Trash).enabled(used.is_empty()).on_select(move || removing.set(true)),
             ]
         };
         let anchor = icon_button(MORE).small().on_click(move || menu_open.set(true)).tooltip("More").menu(menu_open, items);
         let (win, name) = (win.clone(), name.clone());
-        // Asked in a dialog when Remove is picked.
         effect(move || {
             if removing.get() {
                 untrack(|| {
                     removing.set(false);
                     let (doer, name) = (win.clone(), name.clone());
-                    win.ask(super::dialogs::Ask::new(format!("Remove the computer \u{201c}{name}\u{201d} over ssh?"), "Kapelle stops reaching it. Nothing on it is deleted.", "Remove", move || doer.send(Command::RemoveMachine { name: name.clone() })));
+                    win.ask(super::dialogs::Ask::new(format!("Remove SSH host \u{201c}{name}\u{201d}?"), "Kapelle stops reaching it. Nothing on it is deleted.", "Remove", move || doer.send(Command::RemoveMachine { name: name.clone() })));
                 });
             }
         });
         anchor
     };
-    row((column((dot,)).padding_xy(0.0, 6.0), words, reconnect, test, more)).gap(space::M).align_start()
+    row((column((dot,)).padding_xy(0.0, 6.0), words, reconnect, test, more))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::M, space::S)
 }
 
-/// A machine with nothing known, for fields while the list changes under them.
 fn blank(name: &str) -> MachineView {
     MachineView {
         name: name.to_string(),
@@ -814,8 +1043,8 @@ fn blank(name: &str) -> MachineView {
     }
 }
 
-/// A machine's fields: its name, its ssh destination and the data on it, saved if they changed.
 fn machine_fields(win: Shared, machine: MachineView, editing: Signal<bool>) -> impl View + use<> {
+    let theme = super::theme_now();
     let name = signal(machine.name.clone());
     let ssh = signal(machine.ssh.clone());
     let data = signal(machine.data.clone().unwrap_or_default());
@@ -836,9 +1065,12 @@ fn machine_fields(win: Shared, machine: MachineView, editing: Signal<bool>) -> i
     let save: Rc<dyn Fn()> = save;
     let click = save.clone();
     column((
-        field("Name", text_input().value(name).autofocus(true).on_key(enter(&save))),
-        field("ssh destination", text_input().value(ssh).on_key(enter(&save))),
-        field("Data on it", text_input().value(data).placeholder("default").on_key(enter(&save))),
+        row((
+            field("Name", compact_field(text_input().value(name).autofocus(true).on_key(enter(&save)), &theme)).grow(1.0).min_width(0.0),
+            field("SSH destination", compact_field(text_input().value(ssh).on_key(enter(&save)), &theme)).grow(1.5).min_width(0.0),
+            field("Data", compact_field(text_input().value(data).placeholder("default").on_key(enter(&save)), &theme)).width(110.0),
+        ))
+        .gap(space::S),
         row((
             column(()).grow(1.0),
             button("Cancel").small().ghost().on_click(move || editing.set(false)),
@@ -847,72 +1079,9 @@ fn machine_fields(win: Shared, machine: MachineView, editing: Signal<bool>) -> i
         .gap(space::S)
         .align_center(),
     ))
-    .gap(space::M)
-}
-
-/// A card offering to add a machine over ssh, and its fields once asked; `none` says that there
-/// is none yet.
-fn add_machine<N: Fn() -> bool + 'static>(win: Shared, none: N) -> impl View + use<N> {
-    let machines = win.shown.machines;
-    let open = signal(false);
-    let (name, ssh, data) = (signal(String::new()), signal(String::new()), signal(String::new()));
-    let close = move || {
-        open.set(false);
-        name.set(String::new());
-        ssh.set(String::new());
-        data.set(String::new());
-    };
-    // The name of the machine being added: once it is there, the card is emptied.
-    let adding: Rc<RefCell<String>> = Rc::default();
-    {
-        let adding = adding.clone();
-        effect(move || {
-            let there = machines.with(|all| all.iter().any(|machine| !adding.borrow().is_empty() && machine.name == *adding.borrow()));
-            if there {
-                adding.borrow_mut().clear();
-                untrack(close);
-            }
-        });
-    }
-    let add: Rc<dyn Fn()> = Rc::new(move || {
-        let (new_name, new_ssh) = (name.get_untracked().trim().to_string(), ssh.get_untracked().trim().to_string());
-        if new_name.is_empty() || new_ssh.is_empty() {
-            return;
-        }
-        *adding.borrow_mut() = new_name.clone();
-        win.send(Command::AddMachine { name: new_name, ssh: new_ssh, data: given(&data.get_untracked()) });
-    });
-    let none = Rc::new(none);
-    switch(move || open.get(), move |is_open| {
-        if !is_open {
-            let none = none.clone();
-            let about = move || {
-                if none() {
-                    "None yet. A computer you reach over ssh can hold projects of yours: their files and commands are there, their agents here."
-                } else {
-                    "Its projects' files and commands are there, their agents here."
-                }
-            };
-            return AnyView::new(card((line(said("Add a computer over ssh", about), button("Add…").small().icon(Icon::Plus).on_click(move || open.set(true))),)));
-        }
-        let enter = |add: &Rc<dyn Fn()>| {
-            let add = add.clone();
-            on_enter(move || add())
-        };
-        let click = add.clone();
-        AnyView::new(card((
-            field("Name", text_input().value(name).autofocus(true).on_key(enter(&add))),
-            below(field("ssh destination", text_input().value(ssh).placeholder("me@pc.lan, or a host of ~/.ssh/config").on_key(enter(&add)))),
-            below(field("Data on it", text_input().value(data).placeholder("default").on_key(enter(&add)))),
-            below(row((
-                column(()).grow(1.0),
-                button("Cancel").small().ghost().on_click(close),
-                button("Add").small().primary().icon(Icon::Plus).enabled(move || !name.get().trim().is_empty() && !ssh.get().trim().is_empty()).on_click(move || click()),
-            ))
-            .gap(space::S)
-            .align_center()),
-        )))
-    })
+    .gap(space::S)
+    .padding(space::M)
+    .background(theme.sunken)
 }
 
 // ---- A project on another machine
@@ -1084,7 +1253,7 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
     when(move || jobs.with(|jobs| !jobs.is_empty()), move || {
         let win = win.clone();
         let rows = for_each(jobs, |job: &PcJob| job.id, move |job: Signal<PcJob>| job_row(win.clone(), job.get_untracked()));
-        column((rows,)).gap(2.0).background(theme.sunken).radius(radius::MEDIUM)
+        column((column((rows,)).gap(2.0).background(theme.sunken).border(1.0, theme.border).radius(theme.radii.medium),)).padding_xy(space::M, space::XS)
     })
 }
 
@@ -1269,7 +1438,7 @@ fn page_frame(page: impl View + 'static) -> impl View {
 /// A page's content under its head, scrolling, at most `WIDTH` wide and centred.
 fn page_body(content: impl View + 'static) -> impl View {
     let centred = row((content.max_width(WIDTH).grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),)).justify_center();
-    scroll(centred.padding_xy(space::L, space::M)).grow(1.0).min_width(0.0)
+    scroll(centred.padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0)
 }
 
 /// `view` as wide as it is given in a column, and no wider whatever its text: a page is laid
@@ -1279,28 +1448,22 @@ fn fit(view: impl View + 'static) -> impl View {
     row((view.grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),))
 }
 
-/// A section's heading over its cards.
-fn heading(words: &'static str) -> impl View {
+/// A compact inline warning/action strip inside a row.
+fn inline_notice(words: &'static str, action: impl View + 'static) -> impl View {
     let theme = super::theme_now();
-    rich(vec![span(words).weight(600)]).color(theme.text_dim).padding_xy(space::XS, 0.0).layout(|s| s.margin.top = LengthPercentageAuto::length(space::M))
+    row((text(words).size(typo::META.size).color(theme.warning).grow(1.0).min_width(0.0), action))
+        .gap(space::S)
+        .align_center()
 }
 
-/// A raised card holding `children`, each after the first `below` the one before (a gap would
-/// stand between children that show nothing too).
-fn card<C: ViewSeq>(children: C) -> impl View + use<C> {
-    let theme = super::theme_now();
-    column(children).padding(space::L).background(theme.raised).border(1.0, theme.border).radius(radius::LARGE)
-}
-
-/// `view` a gap below what is over it, in a card.
-fn below(view: impl View + 'static) -> impl View {
-    column((view,)).layout(|s| s.padding.top = zax::taffy::LengthPercentage::length(space::M))
+/// Applies the shared compact 28 px input sizing and theme small radius.
+fn compact_field<V: ViewExt + 'static>(input: V, theme: &zax::Theme) -> impl View + use<V> {
+    input.radius(theme.radii.small).layout(compact_input)
 }
 
 /// A title, and what it means under it, dimmer.
 fn said(title: impl zax::IntoProp<String>, about: impl zax::IntoProp<String>) -> impl View {
-    let small = super::theme_now().type_scale.small.size;
-    column((text(title), text(about).dim().size(small))).gap(2.0)
+    column((text(title).size(typo::UI.size), text(about).dim().size(typo::META.size))).gap(2.0)
 }
 
 /// `words` taking the room left by `end`, beside it.
@@ -1310,13 +1473,12 @@ fn line(words: impl View + 'static, end: impl View + 'static) -> impl View {
 
 /// A field with its label over it.
 fn field(label: &'static str, input: impl View + 'static) -> impl View {
-    let small = super::theme_now().type_scale.small.size;
-    column((text(label).dim().size(small), input)).gap(space::XS)
+    column((text(label).dim().size(typo::META.size), input)).gap(space::XS)
 }
 
 /// A round mark of a machine's or a device's state.
 fn dot(colour: impl zax::IntoProp<Color>) -> impl View {
-    column(()).size(8.0, 8.0).radius(radius::FULL).background(colour)
+    column(()).size(7.0, 7.0).radius(radius::FULL).background(colour)
 }
 
 /// A key handler: Enter alone runs `act`.

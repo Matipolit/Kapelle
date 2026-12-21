@@ -19,7 +19,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
 use zax::{AnyView, FieldControl, Fit, Icon, ImageData, Key, MenuItem, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, image, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
 
-use super::parts::{GRID, thousands, when};
+use super::parts::{FOOTER_HEIGHT, GRID, thousands, typo, when};
 use super::state::{Page, Shared, ToComposer};
 
 /// The most base64 one message holds, images and files together, so that it fits in one frame
@@ -242,6 +242,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         .max_lines(10)
         .styling(styling)
         .suggest(suggest)
+        .bare()
         .on_key(move |ev| {
             // Enter sends, with any modifier but Shift (which breaks the line).
             if ev.key == Key::Enter && !ev.mods.shift {
@@ -267,14 +268,44 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     };
     let send_button = {
         let send = send.clone();
+        let theme = theme.clone();
         let something = move || !draft.with(|text| text.trim().is_empty()) || !images.with(Vec::is_empty) || !files.with(Vec::is_empty);
-        button(move || if working() { "Queue".to_string() } else { "Send".to_string() })
-            .small()
-            .primary()
-            .icon(Icon::Send)
-            .enabled(something)
-            .on_click(move || send())
-            .tooltip(move || if working() { "Queue: sent when the agent's turn ends (Enter)".to_string() } else { "Send (Enter)".to_string() })
+        let hovered = signal(false);
+        let pressed = signal(false);
+        let (accent, on_accent, idle_bg, idle_border, idle_fg, hover, press) =
+            (theme.accent, theme.on_accent, theme.surface, theme.border_strong, theme.text_dim, theme.hover, theme.pressed);
+        let bg = move || {
+            if !something() {
+                idle_bg
+            } else if pressed.get() {
+                zax::theme::over(accent, press)
+            } else if hovered.get() {
+                zax::theme::over(accent, hover)
+            } else {
+                accent
+            }
+        };
+        let border = move || if something() { accent } else { idle_border };
+        let fg = move || if something() { on_accent } else { idle_fg };
+        row((
+            icon(Icon::Send).size(14.0).color(fg),
+            rich(move || vec![span(if working() { "Queue" } else { "Send" }).weight(600)])
+                .size(typo::UI)
+                .color(fg),
+        ))
+        .gap(space::XS)
+        .align_center()
+        .justify_center()
+        .height(28.0)
+        .padding_xy(space::M, 0.0)
+        .radius(theme.radii.small)
+        .background(bg)
+        .border(1.0, border)
+        .hovered(hovered)
+        .pressed(pressed)
+        .cursor(zax::CursorShape::Pointer)
+        .on_click(move || send())
+        .tooltip(move || if working() { "Queue: sent when the agent's turn ends (Enter)".to_string() } else { "Send (Enter)".to_string() })
     };
     // `/model` alone opens the models' menu.
     let models_open = signal(false);
@@ -288,12 +319,44 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     }
     let attach = {
         let win = win.clone();
-        icon_button(Icon::Paperclip).small().on_click(move || pick_files(&win)).tooltip("Attach files (or drop them on the chat)")
+        let hovered = signal(false);
+        let pressed = signal(false);
+        let (hover, press) = (theme.hover, theme.pressed);
+        row((icon(Icon::Paperclip).size(14.0).color(theme.text),))
+            .size(28.0, 28.0)
+            .align_center()
+            .justify_center()
+            .radius(theme.radii.small)
+            .background(move || if pressed.get() { press } else if hovered.get() { hover } else { [0.0; 4] })
+            .hovered(hovered)
+            .pressed(pressed)
+            .cursor(zax::CursorShape::Pointer)
+            .on_click(move || pick_files(&win))
+            .tooltip("Attach files (or drop them on the chat)")
     };
+    let vsep = || column(()).size(1.0, 14.0).background(theme.border_strong).layout(|s| {
+        s.margin.left = zax::taffy::LengthPercentageAuto::length(space::XS);
+        s.margin.right = zax::taffy::LengthPercentageAuto::length(space::XS);
+    });
     // Short of room, the picker gives way (its labels cut short); the meter, Stop and Send keep
     // their size.
-    let bar = row((attach, picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button)).gap(space::XS).align_center();
-    let card = column((held(images, files), field, bar)).gap(space::XS).padding(space::S).background(theme.raised).radius(radius::LARGE).shadow(theme.shadow_rest).border(1.0, theme.border).measure(size);
+    let bar = row((attach, vsep(), picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button))
+        .gap(space::XS)
+        .align_center()
+        .height(FOOTER_HEIGHT)
+        .padding_xy(space::M, 0.0)
+        .background(theme.raised);
+    let bar_rule = column(()).height(1.0).background(theme.border_strong);
+    let focused = control.focused();
+    let (accent, rest) = (theme.accent, theme.border_strong);
+    let frame_border = zax::motion::animated(
+        zax::Prop::Dyn(Rc::new(move || if focused.get() { accent } else { rest })),
+        theme.motion.quick,
+    );
+    let top_rule = column(()).height(1.0).background(move || frame_border.get());
+    let card = column((top_rule, held(images, files), field, bar_rule, bar))
+        .background(theme.sunken)
+        .measure(size);
 
     let read_only = move || thread.with(|shown| shown.read_only.clone());
     let body = switch(move || (thread.with(|shown| shown.id.is_some()), read_only()), move |(open, reason)| {
@@ -301,7 +364,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
             return super::parts::nothing();
         }
         if !reason.is_empty() {
-            return AnyView::new(column((text(reason).dim(),)).padding(space::M).background(super::theme_now().sunken).radius(radius::MEDIUM));
+            return AnyView::new(column((zax::separator(), column((text(reason).dim().size(typo::UI.size),)).padding_xy(space::M, space::M).background(super::theme_now().sunken))));
         }
         super::parts::nothing()
     });
@@ -310,17 +373,20 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         let theme = theme.clone();
         when(move || !message.get().is_empty(), move || {
             let [r, g, b, _] = theme.negative;
-            row((
-                icon(Icon::CircleAlert).size(16.0).color(theme.negative),
-                text(move || message.get()).grow(1.0).min_width(0.0),
-                icon_button(Icon::X).small().on_click(move || message.set(String::new())).tooltip("Close"),
+            column((
+                row((
+                    icon(Icon::CircleAlert).size(16.0).color(theme.negative),
+                    text(move || message.get()).size(typo::UI.size).grow(1.0).min_width(0.0),
+                    icon_button(Icon::X).small().on_click(move || message.set(String::new())).tooltip("Close"),
+                ))
+                .gap(space::S)
+                .align_center()
+                .padding_xy(space::M, space::XS)
+                .background([r, g, b, 0.12])
+                .border(1.0, [r, g, b, 0.5])
+                .radius(theme.radii.small),
             ))
-            .gap(space::S)
-            .align_center()
             .padding_xy(space::M, space::XS)
-            .background([r, g, b, 0.12])
-            .border(1.0, [r, g, b, 0.5])
-            .radius(radius::MEDIUM)
         })
     };
     let shows_card = move || thread.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
@@ -330,9 +396,13 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         // nothing; never from another field (a rename, the filter).
         move || !text_focus.get_untracked() || control.focused().get_untracked() || first_secret.focused().get_untracked()
     };
-    column((secrets(win.clone(), draft, first_secret, free), super::machines::jobs_strip(win.clone()), background(win.clone(), &theme), said, body, column((card,)).visible(shows_card)))
-        .gap(space::XS)
-        .padding_xy(space::XL, space::M)
+    let above = column((
+        secrets(win.clone(), draft, first_secret, free),
+        super::machines::jobs_strip(win.clone()),
+        background(win.clone(), &theme),
+        said,
+    ));
+    column((above, body, column((card,)).visible(shows_card))).background(theme.canvas)
 }
 
 /// How much of the model's context the thread fills: a bar and `62k / 200k`, amber from 70%,
@@ -344,16 +414,17 @@ fn context_meter<T: Fn() -> bool + Copy + 'static>(win: Shared, theme: &Theme, t
     switch(move || (thread.with(|shown| shown.context), tight()), move |(context, tight)| {
         let Some((used, window)) = context else { return super::parts::nothing() };
         let share = (used as f32 / window as f32).min(1.0);
-        let tint = if share >= 0.9 { theme.negative } else if share >= 0.7 { theme.warning } else { theme.text_faint };
-        let [r, g, b, _] = theme.text_faint;
-        let bar = column((column(()).layout(move |s| s.size.width = zax::taffy::Dimension::percent(share)).height(6.0).radius(3.0).background(tint),))
-            .width(48.0)
-            .height(6.0)
-            .radius(3.0)
-            .background([r, g, b, 0.3]);
+        let [tr, tg, tb, _] = theme.text;
+        let calm = [tr, tg, tb, if theme.dark { 0.78 } else { 0.72 }];
+        let tint = if share >= 0.9 { theme.negative } else if share >= 0.7 { theme.warning } else { calm };
+        let bar = column((column(()).layout(move |s| s.size.width = zax::taffy::Dimension::percent(share)).height(3.0).radius(1.5).background(tint),))
+            .width(40.0)
+            .height(3.0)
+            .radius(1.5)
+            .background([tr, tg, tb, 0.2]);
         let said = format!("Context: {} of {} tokens ({}%)", thousands(used), thousands(window), (share * 100.0).round());
         // On one line, whatever room the bar leaves.
-        let numbers = text(format!("{} / {}", tokens(used), tokens(window))).size(theme.type_scale.small.size).color(tint).layout(|s| s.flex_shrink = 0.0);
+        let numbers = rich(vec![span(format!("{} / {}", tokens(used), tokens(window))).mono()]).size(typo::META).color(tint).layout(|s| s.flex_shrink = 0.0);
         let parts: AnyView = if tight { AnyView::new(row((numbers,))) } else { AnyView::new(row((bar, numbers)).gap(space::S).align_center()) };
         AnyView::new(row((parts,)).align_center().padding_xy(space::S, 0.0).layout(|s| s.flex_shrink = 0.0).tooltip(said))
     })
@@ -411,66 +482,61 @@ fn slash(commands: Vec<(String, String, String)>, text: &str, caret: usize) -> O
     Some(Suggestions { range: 0..end, items })
 }
 
-/// The images the message holds, a thumbnail each with a button that takes it out, then its
-/// files, a chip each, above its text.
+/// The images and files the message holds: compact horizontal chips in a single hairline strip
+/// at the top of the composer, taking zero space when empty.
 fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> impl View + use<> {
     // Each image's pixels, decoded once while it is held.
     let decoded: Rc<RefCell<HashMap<String, Option<ImageData>>>> = Rc::default();
-    let thumbnails = switch(move || images.get(), move |held| {
-        if held.is_empty() {
-            return super::parts::nothing();
-        }
-        let theme = super::theme_now();
-        let mut cache = decoded.borrow_mut();
-        cache.retain(|data, _| held.iter().any(|image| image.data == *data));
-        let views: Vec<AnyView> = held
-            .iter()
-            .enumerate()
-            .map(|(n, pasted)| {
+    let any = move || !images.with(Vec::is_empty) || !files.with(Vec::is_empty);
+    when(any, move || {
+        let decoded = decoded.clone();
+        let chips = switch(move || (images.get(), files.get()), move |(held_images, held_files)| {
+            let theme = super::theme_now();
+            let mut cache = decoded.borrow_mut();
+            cache.retain(|data, _| held_images.iter().any(|image| image.data == *data));
+            let mut views: Vec<AnyView> = Vec::new();
+            for (n, pasted) in held_images.iter().enumerate() {
                 let data = cache.entry(pasted.data.clone()).or_insert_with(|| thumbnail(&pasted.data)).clone();
-                let picture: AnyView = match data {
-                    Some(data) => AnyView::new(image(data).fit(Fit::Contain).height(4.0 * GRID).max_width(12.0 * GRID)),
-                    None => AnyView::new(column((icon(Icon::Image).size(24.0).color(theme.text_dim),)).size(4.0 * GRID, 4.0 * GRID).align_center().justify_center()),
+                let thumb: AnyView = match data {
+                    Some(data) => AnyView::new(image(data).fit(Fit::Cover).size(26.0, 26.0).radius(3.0).clip()),
+                    None => AnyView::new(column((icon(Icon::Image).size(14.0).color(theme.text_dim),)).size(26.0, 26.0).align_center().justify_center().background(theme.sunken).radius(3.0)),
                 };
-                let remove = icon_button(Icon::X).small().on_click(move || images.update(|held| drop(held.remove(n)))).tooltip("Remove");
-                AnyView::new(column((picture, column((remove,)).background(theme.raised).radius(radius::FULL).layout(|s| {
-                    use zax::taffy::{LengthPercentageAuto, Position, Rect};
-                    s.position = Position::Absolute;
-                    s.inset = Rect { left: LengthPercentageAuto::auto(), right: LengthPercentageAuto::length(2.0), top: LengthPercentageAuto::length(2.0), bottom: LengthPercentageAuto::auto() };
-                }))).border(1.0, theme.border).radius(radius::SMALL).clip())
-            })
-            .collect();
-        AnyView::new(row(views).gap(space::S).wrap().padding_xy(space::XS, space::XS))
-    });
-    let names = move || {
-        let mut chips: Vec<(bool, usize, String)> = Vec::new();
-        files.with(|files| {
-            for (n, file) in files.iter().enumerate() {
-                chips.push((false, n, format!("{} · {}", file.name, attached::size_text(decoded_size(&file.data)))));
+                let kind = pasted.media_type.rsplit('/').next().unwrap_or("IMG").to_uppercase();
+                let meta = format!("{kind} · {}", attached::size_text(decoded_size(&pasted.data)));
+                let label = column((
+                    rich(vec![span("Image").weight(500)]).size(typo::META),
+                    text(meta).size(typo::OVERLINE.size).color(theme.text_faint),
+                ));
+                let hovered = signal(false);
+                let hover_bg = theme.hover;
+                let remove = row((icon(Icon::X).size(11.0).color(theme.text_dim),))
+                    .size(18.0, 18.0)
+                    .align_center()
+                    .justify_center()
+                    .radius(3.0)
+                    .background(move || if hovered.get() { hover_bg } else { [0.0; 4] })
+                    .hovered(hovered)
+                    .cursor(zax::CursorShape::Pointer)
+                    .on_click(move || images.update(|held| drop(held.remove(n))))
+                    .tooltip("Remove");
+                views.push(AnyView::new(
+                    row((thumb, label, remove))
+                        .gap(6.0)
+                        .align_center()
+                        .padding_xy(5.0, 4.0)
+                        .background(theme.surface)
+                        .border(1.0, theme.border)
+                        .radius(radius::SMALL),
+                ));
             }
+            for (n, file) in held_files.iter().enumerate() {
+                let label = format!("{} · {}", file.name, attached::size_text(decoded_size(&file.data)));
+                views.push(AnyView::new(chip(label).icon(Icon::Paperclip).on_remove(move || files.update(|held| drop(held.remove(n))))));
+            }
+            AnyView::new(row(views).gap(6.0).wrap().padding_xy(10.0, 7.0))
         });
-        chips
-    };
-    let file_chips = switch(names, move |chips| {
-        if chips.is_empty() {
-            return super::parts::nothing();
-        }
-        let chips: Vec<AnyView> = chips
-            .into_iter()
-            .map(|(image, n, label)| {
-                let remove = move || {
-                    if image {
-                        images.update(|held| drop(held.remove(n)));
-                    } else {
-                        files.update(|held| drop(held.remove(n)));
-                    }
-                };
-                AnyView::new(chip(label).icon(if image { Icon::File } else { Icon::Paperclip }).on_remove(remove))
-            })
-            .collect();
-        AnyView::new(row(chips).gap(space::XS).padding_xy(space::XS, space::XS).wrap())
-    });
-    column((thumbnails, file_chips))
+        column((chips, zax::separator()))
+    })
 }
 
 /// An image held, base64, as a thumbnail's pixels (Qt reads it, shrunk to 256 pixels a side).
@@ -561,7 +627,7 @@ fn secrets<F: Fn() -> bool + 'static>(win: Shared, draft: Signal<String>, first:
         }
         let theme = super::theme_now();
         let cards: Vec<AnyView> = asks.into_iter().enumerate().map(|(n, ask)| AnyView::new(secret_card(&win, &theme, ask, focus == Some(n), (n == 0).then(|| first.clone())))).collect();
-        AnyView::new(column(cards).gap(space::S).padding_xy(0.0, space::XS))
+        AnyView::new(column(cards).gap(space::S).padding_xy(space::M, space::S))
     })
 }
 
@@ -616,8 +682,8 @@ fn secret_card(win: &Shared, theme: &Theme, ask: SecretAsk, focus: bool, control
     ))
     .gap(space::S)
     .padding(space::M)
-    .background(theme.raised)
-    .radius(radius::LARGE)
+    .background(theme.surface)
+    .radius(radius::MEDIUM)
     .border(1.0, theme.border)
 }
 
@@ -674,7 +740,7 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
         if tasks.is_empty() {
             return super::parts::nothing();
         }
-        AnyView::new(column((column(lines).gap(2.0).background(theme.sunken).radius(radius::MEDIUM),)).padding_xy(0.0, space::XS))
+        AnyView::new(column((column(lines).gap(2.0).background(theme.sunken).border(1.0, theme.border).radius(theme.radii.medium),)).padding_xy(space::M, space::XS))
     })
 }
 

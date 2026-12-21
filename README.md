@@ -221,8 +221,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   the sidebar starts one, and each runs in a folder of its own under
   Kapelle's data folder (`scratch/<date>-<first words>-<id>`), kept when
   the chat is deleted. They are listed under Scratch.
-- **Reading a thread:** a stripe down each message, grey for yours and in
-  the accent colour for the agent's, and a line with the time where each
+- **Reading a thread:** a stripe in the accent colour down each of your
+  messages (the agent's have none), and a line with the time where each
   turn begins. What the agent did on the way (thinking, tool calls, what
   it said in between) sits on a sunken panel; its answer is outside it.
   Beside Send, how full the model's context is.
@@ -283,6 +283,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   hides by itself and opens over the chat. While it is away, the button
   counts the chats waiting for an answer.
 - **Text size** for the chat, the composer and the reader (Settings).
+- **Colours:** Kapelle's own palette (Swiss Signal: greys and a vermilion
+  accent, light or dark as Plasma is), or Plasma's colour scheme with Use
+  Plasma colours (Settings); the window drawn with zax takes it when it
+  opens again.
 - **Working, active, settled:** what is working is listed on top; a thread
   settles when you settle it or after 7 days left alone, and a message
   wakes it.

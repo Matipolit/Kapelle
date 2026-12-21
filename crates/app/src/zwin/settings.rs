@@ -10,15 +10,15 @@ use kapelle_core::model::ModelChoice;
 use kapelle_core::profiles::Profile;
 use kapelle_core::protocol::{Command, SettingsView};
 use zax::reactive::{effect, signal, untrack};
-use zax::{AnyView, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon, icon_button, panel, rich, row, scroll, select, space, span, switch, text, text_input, toggle};
+use zax::{AnyView, Color, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon, icon_button, rich, row, scroll, select, separator, space, span, switch, text, text_input, toggle};
 
-use super::parts::{page_head, when};
+use super::parts::{compact_input, hairline_panel, page_head, section_overline, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide the settings grow, logical pixels.
 const WIDTH: f32 = 720.0;
 /// How wide a profile's activity picker is, so their names line up.
-const ACTIVITY: f32 = 200.0;
+const ACTIVITY: f32 = 176.0;
 
 /// The categories: their names and icons.
 const CATEGORIES: [(&str, Icon); 4] = [("General", Icon::Settings), ("Chats", Icon::MessageSquare), ("Profiles", Icon::Users), ("Computers", Icon::Monitor)];
@@ -43,19 +43,39 @@ pub fn page(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     let list = {
         let theme = theme.clone();
+        let [tr, tg, tb, _] = theme.text;
+        let picked_bg: Color = [tr, tg, tb, if theme.dark { 0.085 } else { 0.075 }];
         let entries: Vec<AnyView> = CATEGORIES
             .iter()
             .enumerate()
             .map(|(at, (name, glyph))| {
                 let hovered = signal(false);
-                let (accent_soft, hover) = (theme.accent_soft, theme.hover);
+                let (hover, accent, body, calm) = (theme.hover, theme.accent, theme.text, [tr, tg, tb, if theme.dark { 0.80 } else { 0.82 }]);
+                let active = move || picked.get() == at && !narrow();
+                let bar = column(())
+                    .width(2.0)
+                    .radius(1.0)
+                    .background(move || if active() { accent } else { [0.0; 4] })
+                    .inert(true)
+                    .layout(|s| {
+                        use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
+                        s.position = Position::Absolute;
+                        s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(5.0), bottom: L::length(5.0) };
+                    });
+                let label = rich(move || vec![span(*name).weight(if active() { 500 } else { 400 })])
+                    .size(typo::UI)
+                    .color(move || if active() { body } else { calm });
                 AnyView::new(
-                    row((icon(*glyph).size(16.0).color(theme.text_dim), text(*name)))
+                    row((bar, icon(*glyph).size(14.0).color(theme.text_dim), label))
                         .gap(space::S)
                         .align_center()
-                        .padding_xy(space::M, space::S)
-                        .radius(zax::radius::SMALL)
-                        .background(move || if picked.get() == at && !narrow() { accent_soft } else if hovered.get() { hover } else { [0.0; 4] })
+                        .height(28.0)
+                        .layout(|s| {
+                            use zax::taffy::{LengthPercentage as LP, Rect};
+                            s.padding = Rect { left: LP::length(space::M), right: LP::length(space::S), top: LP::length(0.0), bottom: LP::length(0.0) };
+                        })
+                        .radius(theme.radii.small)
+                        .background(move || if active() { picked_bg } else if hovered.get() { hover } else { [0.0; 4] })
                         .hovered(hovered)
                         .cursor(zax::CursorShape::Pointer)
                         .on_click(move || {
@@ -72,14 +92,15 @@ pub fn page(win: Shared) -> impl View + use<> {
         switch(move || picked.get(), move |at| category(win.clone(), at))
     };
     let title = move || if narrow() && opened.get() { CATEGORIES[picked.get()].0.to_string() } else { "Settings".to_string() };
-    let list_column = column((list,)).width(12.0 * super::parts::GRID).border(1.0, theme.border).visible(move || !narrow());
+    let nav_divider = column(()).width(1.0).background(theme.border);
+    let list_column = row((column((list,)).width(11.0 * super::parts::GRID).background(theme.surface), nav_divider)).visible(move || !narrow());
     let narrow_list = when(move || narrow() && !opened.get(), {
         let theme = theme.clone();
         move || list_clone(picked, opened, &theme)
     });
     // Held to the page's height, not its content's: the category scrolls in it.
-    let shown = column((category,)).grow(1.0).min_width(0.0).min_height(0.0).visible(move || !narrow() || opened.get());
-    column((page_head(win, title), row((list_column, narrow_list, shown)).grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
+    let shown = column((category,)).grow(1.0).min_width(0.0).min_height(0.0).background(theme.canvas).visible(move || !narrow() || opened.get());
+    column((page_head(win, title), row((list_column, narrow_list, shown)).grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0).background(theme.canvas)
 }
 
 /// The list of categories alone, in a narrow window: full width, a chevron each.
@@ -113,11 +134,11 @@ fn list_clone(picked: Signal<usize>, opened: Signal<bool>, theme: &zax::Theme) -
 fn category(win: Shared, at: usize) -> AnyView {
     let content = match at {
         0 => AnyView::new(column((
-            panel((text_size(win.clone()),)),
-            section("Usage meter", panel((usage(win.clone(), "Claude", "claude", |s| s.show_claude_usage), usage(win.clone(), "Codex", "codex", |s| s.show_codex_usage), usage(win.clone(), "Antigravity", "antigravity", |s| s.show_antigravity_usage)))),
+            section("APPEARANCE", hairline_panel((text_size(win.clone()), separator(), plasma_colors(win.clone())))),
+            section("USAGE METER", hairline_panel((usage(win.clone(), "Claude", "claude", |s| s.show_claude_usage), separator(), usage(win.clone(), "Codex", "codex", |s| s.show_codex_usage), separator(), usage(win.clone(), "Antigravity", "antigravity", |s| s.show_antigravity_usage)))),
         ))
-        .gap(space::XL)),
-        1 => AnyView::new(panel((title_model(win.clone()), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import)))),
+        .gap(space::L)),
+        1 => AnyView::new(section("CHATS", hairline_panel((title_model(win.clone()), separator(), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import))))),
         2 => AnyView::new(profiles(win.clone())),
         _ => return AnyView::new(super::machines::computers(win)),
     };
@@ -126,20 +147,19 @@ fn category(win: Shared, at: usize) -> AnyView {
     AnyView::new(scroll(body.padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0))
 }
 
-/// A group of settings under its title.
+/// A group of settings under its mono uppercase overline.
 fn section<V: View>(title: &'static str, body: V) -> impl View + use<V> {
-    let theme = super::theme_now();
-    column((rich(vec![span(title).weight(600)]).size(theme.type_scale.small).color(theme.text_dim).padding_xy(space::XS, 0.0), body)).gap(space::S)
+    column((section_overline(title).padding_xy(2.0, 0.0), body)).gap(space::S)
 }
 
 /// A setting's row: what it sets on the left, its control on the right.
 fn setting<L: Into<String>, V: View>(label: L, control: V) -> impl View + use<L, V> {
-    row((text(label.into()).grow(1.0).min_width(0.0), control)).gap(space::L).align_center().padding_xy(space::XS, 0.0)
+    row((text(label.into()).size(typo::UI.size).grow(1.0).min_width(0.0), control)).gap(space::L).align_center().padding_xy(space::M, space::S)
 }
 
 /// A row with a button that shows another page.
 fn link_row(label: &'static str, action: &'static str, win: Shared, to: Page) -> impl View + use<> {
-    setting(label, button(action).on_click(move || win.show_page(to.clone())))
+    setting(label, button(action).small().on_click(move || win.show_page(to.clone())))
 }
 
 /// A local copy of what the settings say, for a two-way control: it follows `said` as the service
@@ -191,7 +211,22 @@ fn text_size(win: Shared) -> impl View + use<> {
         move || sizes().iter().position(|&size| size == shown.get()).unwrap_or(0),
         move |at| win.send(Command::SetTextSize { size: sizes().get(at).copied().filter(|&size| size > 0) }),
     );
-    setting("Text size", select(names, index))
+    setting("Text size", select(names, index).small())
+}
+
+/// Use KDE Plasma's colour palette instead of Kapelle's Swiss Signal theme (takes effect on next start).
+fn plasma_colors(win: Shared) -> impl View + use<> {
+    let shown = win.shown.use_plasma_colors;
+    let initial = shown.get_untracked();
+    let on = bound(move || shown.get(), move |use_plasma| win.set_use_plasma_colors(use_plasma));
+    let label = column((
+        text("Use Plasma colours").size(typo::UI.size),
+        when(move || shown.get() != initial, || text("Reopen the window to apply.").dim().size(typo::META.size)),
+    ))
+    .gap(2.0)
+    .grow(1.0)
+    .min_width(0.0);
+    row((label, toggle(on))).gap(space::L).align_center().padding_xy(space::M, space::S)
 }
 
 /// Plasma's font size, in points (`kdeglobals`' `[General] font`), as the Qt window's System
@@ -216,10 +251,10 @@ fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&Set
     let settings = settings_now(&win);
     let on = bound(move || settings().as_ref().is_none_or(shows), move |shown| win.send(Command::SetUsageShown { provider: provider.to_string(), shown }));
     let logo: AnyView = match super::logos::logo(provider) {
-        Some((glyph, tint)) => AnyView::new(icon(glyph).size(16.0).color(tint)),
+        Some((glyph, tint)) => AnyView::new(icon(glyph).size(15.0).color(tint)),
         None => super::parts::nothing(),
     };
-    row((logo, text(name).grow(1.0).min_width(0.0), toggle(on))).gap(space::S).align_center().padding_xy(space::XS, 0.0)
+    row((logo, text(name).size(typo::UI.size).grow(1.0).min_width(0.0), toggle(on))).gap(space::S).align_center().padding_xy(space::M, space::S)
 }
 
 // ---- Chats
@@ -258,7 +293,7 @@ fn title_model(win: Shared) -> impl View + use<> {
                 untrack(|| win.send(Command::SetTitleModel { model }));
             }
         });
-        select(names, index)
+        select(names, index).small()
     });
     setting("Thread titles", picker)
 }
@@ -278,11 +313,34 @@ fn profiles(win: Shared) -> impl View + use<> {
         column(())
     });
     let listed = win.shown.settings;
+    let with_activities = move || activities.with(|listed| listed.as_ref().is_some_and(|listed| !listed.is_empty()));
+    let col_head = {
+        let theme = theme.clone();
+        let [r, g, b, _] = theme.text;
+        let head_bg: Color = [r, g, b, 0.02];
+        let act_col = when(with_activities, move || rich(vec![span("Plasma activity").weight(600)]).size(typo::META).color(theme.text_faint).width(ACTIVITY));
+        column((
+            row((
+                rich(vec![span("Name").weight(600)]).size(typo::META).color(theme.text_faint).grow(1.0).min_width(0.0),
+                act_col,
+                column(()).width(28.0),
+            ))
+            .gap(space::S)
+            .align_center()
+            .padding_xy(space::M, space::S)
+            .background(head_bg),
+            separator(),
+        ))
+    };
     let rows = {
         let win = win.clone();
         switch(move || (listed.with(|settings| settings.as_ref().map(|settings| settings.profiles.clone()).unwrap_or_default()), activities.get()), move |(profiles, activities)| {
-            let rows: Vec<AnyView> = profiles.iter().map(|profile| AnyView::new(profile_row(win.clone(), profile, &profiles, activities.as_deref()))).collect();
-            AnyView::new(column(rows).gap(space::S))
+            let mut entries: Vec<AnyView> = Vec::new();
+            for profile in &profiles {
+                entries.push(AnyView::new(profile_row(win.clone(), profile, &profiles, activities.as_deref())));
+                entries.push(AnyView::new(separator()));
+            }
+            AnyView::new(column(entries))
         })
     };
     let name = signal(String::new());
@@ -300,7 +358,8 @@ fn profiles(win: Shared) -> impl View + use<> {
     let enter = add.clone();
     let field = text_input()
         .value(name)
-        .placeholder("New profile")
+        .placeholder("New profile…")
+        .size(theme.type_scale.small)
         .on_key(move |ev| match (&ev.key, ev.mods) {
             (Key::Enter, m) if m == Mods::NONE => {
                 enter();
@@ -308,10 +367,13 @@ fn profiles(win: Shared) -> impl View + use<> {
             }
             _ => false,
         })
-        .grow(1.0)
-        .min_width(0.0);
-    let adding = row((field, button("Add").icon(Icon::Plus).enabled(move || !name.with(|name| name.trim().is_empty())).on_click(move || add()))).gap(space::S).align_center().padding_xy(space::XS, 0.0);
-    let with_activities = move || activities.with(|listed| listed.as_ref().is_some_and(|listed| !listed.is_empty()));
+        .radius(theme.radii.small)
+        .layout(compact_input);
+    let adding = row((field, button("Add").small().icon(Icon::Plus).enabled(move || !name.with(|name| name.trim().is_empty())).on_click(move || add())))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::M, space::S)
+        .background(theme.sunken);
     let said = move || {
         if with_activities() {
             "The sidebar shows the projects of the profile picked in it. A profile tied to an activity is picked when you switch to that activity."
@@ -320,11 +382,17 @@ fn profiles(win: Shared) -> impl View + use<> {
         }
         .to_string()
     };
-    column((listing, panel((rows, adding)), text(said).dim().size(theme.type_scale.small.size).padding_xy(space::XS, 0.0))).gap(space::S)
+    column((
+        listing,
+        section("PROFILES", hairline_panel((col_head, rows, adding))),
+        text(said).dim().size(theme.type_scale.small.size).padding_xy(2.0, 0.0),
+    ))
+    .gap(space::S)
 }
 
 /// One profile: its name (Enter renames it, Escape puts it back), its activity, and Remove.
 fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Option<&[(String, String)]>) -> impl View + use<> {
+    let theme = super::theme_now();
     let id = profile.id;
     let start = profile.name.clone();
     let name = signal(start.clone());
@@ -344,6 +412,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
     // Renamed on Enter, and on leaving the field, as the Qt window's.
     let field = text_input()
         .value(name)
+        .size(theme.type_scale.small)
         .on_blur(move || on_blur())
         .on_key(move |ev| match (&ev.key, ev.mods) {
             (Key::Enter, m) if m == Mods::NONE => {
@@ -356,15 +425,15 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
             }
             _ => false,
         })
-        .grow(1.0)
-        .min_width(0.0);
+        .radius(theme.radii.small)
+        .layout(compact_input);
     let edited = {
         let start = start.clone();
         move || name.with(|name| !name.trim().is_empty() && *name != start)
     };
     let save = when(edited, move || {
         let rename = rename.clone();
-        icon_button(Icon::Check).on_click(move || rename()).tooltip("Rename (Enter)")
+        icon_button(Icon::Check).small().on_click(move || rename()).tooltip("Rename (Enter)")
     });
 
     // Plasma's activities, and the one it is tied to even when they can't be listed.
@@ -389,7 +458,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
         });
     }
     // Picking needs a list, or one tied to take away.
-    let activity: AnyView = if choices.len() > 1 { AnyView::new(column((select(choices.into_iter().map(|(_, name)| name), index),)).width(ACTIVITY)) } else { super::parts::nothing() };
+    let activity: AnyView = if choices.len() > 1 { AnyView::new(column((select(choices.into_iter().map(|(_, name)| name), index).small(),)).width(ACTIVITY)) } else { super::parts::nothing() };
 
     // Where its projects go: the first other profile.
     let heir = all.iter().find(|other| other.id != id).map(|other| other.name.clone());
@@ -398,12 +467,12 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
         Some(heir) => format!("Its projects and scratch chats go to \u{201c}{heir}\u{201d}. Nothing is deleted."),
         None => "Nothing is deleted; with no profiles, the sidebar shows every project.".to_string(),
     };
-    let remove = icon_button(Icon::Trash).on_click(move || {
+    let remove = icon_button(Icon::Trash).small().on_click(move || {
         let doer = win.clone();
         win.ask(super::dialogs::Ask::new(title.clone(), subtitle.clone(), "Remove", move || doer.send(Command::RemoveProfile { profile: id })));
     })
     .tooltip("Remove");
-    row((row((field, save)).gap(space::XS).align_center().grow(1.0).min_width(0.0), activity, remove)).gap(space::S).align_center().padding_xy(space::XS, 0.0)
+    row((row((field, save)).gap(space::XS).align_center().grow(1.0).min_width(0.0), activity, remove)).gap(space::S).align_center().padding_xy(space::M, space::S)
 }
 
 /// Plasma's activities, `(id, name)`, through its activity manager on the session bus (asked with

@@ -17,8 +17,10 @@ ChatRow {
 
         y: Kirigami.Units.largeSpacing
         width: parent.width
-        text: row.text
-        font: Qt.font({ family: row.plainFont.family, pointSize: row.plainFont.pointSize, bold: true })
-        color: row.text === "You" ? Kirigami.Theme.textColor : Kirigami.Theme.highlightColor
+        text: row.stripe === "user" ? row.text.toUpperCase() : row.text
+        font: row.stripe === "user"
+            ? Qt.font({ family: "monospace", pointSize: row.plainFont.pointSize * 0.75, bold: true })
+            : Qt.font({ family: row.plainFont.family, pointSize: row.plainFont.pointSize * 0.82, bold: true })
+        color: Kirigami.Theme.disabledTextColor
     }
 }

@@ -392,6 +392,7 @@ impl Ui {
             session.sidebar_hidden = state.sidebar_hidden;
             session.sidebar_width = state.sidebar_width.map_or(0, |width| width as i32);
             session.folded_usage = json!(state.folded_usage);
+            session.use_plasma_colors = state.use_plasma_colors;
             session.show_claude_usage = true;
             session.show_codex_usage = true;
             session.show_antigravity_usage = true;

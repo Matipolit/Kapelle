@@ -116,6 +116,8 @@ session! {
         sidebar_width "sidebarWidth": i32,
         /// `["codex", …]`: the providers folded to one line in the usage meter.
         folded_usage "foldedUsage": Value,
+        /// Use KDE Plasma's colour palette instead of Kapelle's Swiss Signal theme.
+        use_plasma_colors "usePlasmaColors": bool,
     }
     profiles_changed {
         /// `[{id, name, activity, waiting}]`: the profiles, and how many chats

@@ -52,6 +52,15 @@ FormCard.FormCardPage {
                 onActivated: Backend.setTextSize(page.sizes[currentIndex].size)
             }
         }
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormSwitchDelegate {
+            text: "Use Plasma colours"
+            description: "Keep the system KDE Plasma colour scheme instead of Kapelle's Swiss Signal palette."
+            checked: page.session.usePlasmaColors
+            onToggled: Backend.setUsePlasmaColors(checked)
+        }
     }
 
     FormCard.FormHeader {

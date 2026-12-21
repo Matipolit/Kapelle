@@ -35,6 +35,8 @@ pub struct UiState {
     pub folded_usage: BTreeSet<String>,
     /// The line saying that Kapelle keeps running here without its window was put away.
     pub service_note_seen: bool,
+    /// Use KDE Plasma's colour palette instead of Kapelle's Swiss Signal theme.
+    pub use_plasma_colors: bool,
 }
 
 #[cfg(test)]

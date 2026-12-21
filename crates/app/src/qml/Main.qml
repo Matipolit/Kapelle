@@ -8,6 +8,20 @@ Kirigami.ApplicationWindow {
     id: window
 
     readonly property var session: Backend.session
+    readonly property bool darkPalette: Kirigami.ColorUtils.brightnessForColor(window.palette.window) === Kirigami.ColorUtils.Dark
+
+    // Swiss Signal branding by default; switches live to native KDE Plasma colours when enabled.
+    Kirigami.Theme.inherit: session.usePlasmaColors
+    Kirigami.Theme.backgroundColor: session.usePlasmaColors ? undefined : (darkPalette ? "#0D0D0E" : "#FAFAFA")
+    Kirigami.Theme.alternateBackgroundColor: session.usePlasmaColors ? undefined : (darkPalette ? "#141417" : "#FFFFFF")
+    Kirigami.Theme.textColor: session.usePlasmaColors ? undefined : (darkPalette ? "#F2F2F3" : "#111113")
+    Kirigami.Theme.disabledTextColor: session.usePlasmaColors ? undefined : (darkPalette ? "#8E8E96" : "#66666E")
+    Kirigami.Theme.highlightColor: session.usePlasmaColors ? undefined : (darkPalette ? "#EC5230" : "#D94221")
+    Kirigami.Theme.highlightedTextColor: session.usePlasmaColors ? undefined : "#FFFFFF"
+    Kirigami.Theme.positiveTextColor: session.usePlasmaColors ? undefined : (darkPalette ? "#3BB273" : "#1E8750")
+    Kirigami.Theme.neutralTextColor: session.usePlasmaColors ? undefined : (darkPalette ? "#E5A538" : "#B3740D")
+    Kirigami.Theme.negativeTextColor: session.usePlasmaColors ? undefined : (darkPalette ? "#EB5252" : "#C93232")
+    Kirigami.Theme.linkColor: session.usePlasmaColors ? undefined : (darkPalette ? "#F3775A" : "#C73818")
 
     // What is written and not sent, by thread, while Kapelle runs.
     property var drafts: ({})

@@ -248,26 +248,39 @@ ColumnLayout {
                         required property string away
                         required property int index
 
-                        // Room above every project but the first, which sets
-                        // it off from the threads of the one before.
-                        readonly property real gap: index === 0 ? 0 : Kirigami.Units.smallSpacing
+                        // Crisp hairline above every project after the first.
+                        readonly property real gap: index === 0 ? 0 : 10
 
                         width: ListView.view.width
-                        topInset: Math.round(Kirigami.Units.smallSpacing / 2) + gap
-                        // Its button is the tallest thing in it: close around that.
-                        topPadding: topInset + Math.round(Kirigami.Units.smallSpacing / 2)
-                        bottomPadding: bottomInset + Math.round(Kirigami.Units.smallSpacing / 2)
+                        topInset: gap
+                        topPadding: topInset + 3
+                        bottomPadding: bottomInset + 3
                         onClicked: Backend.toggleFold(row_id)
 
-                        // A band of its own, always there: a heading over
-                        // its threads, which have none until pointed at.
-                        background: Rectangle {
-                            radius: Kirigami.Units.cornerRadius
-                            color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, projectRow.down ? 0.18 : projectRow.hovered ? 0.13 : 0.07)
+                        background: Item {
+                            Rectangle {
+                                visible: projectRow.index > 0
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 6
+                                y: 4
+                                height: 1
+                                color: Kirigami.Theme.disabledTextColor
+                                opacity: 0.22
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.topMargin: projectRow.gap
+                                radius: 5
+                                color: projectRow.down ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.14)
+                                     : projectRow.hovered ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.07)
+                                     : "transparent"
 
-                            border {
-                                color: Kirigami.Theme.highlightColor
-                                width: projectRow.visualFocus || projectRow.activeFocus ? 1 : 0
+                                border {
+                                    color: Kirigami.Theme.highlightColor
+                                    width: projectRow.visualFocus || projectRow.activeFocus ? 1 : 0
+                                }
                             }
                         }
 
@@ -376,25 +389,26 @@ ColumnLayout {
                         required property bool open
 
                         width: ListView.view.width
-                        // As close together as the threads it folds.
                         implicitHeight: implicitContentHeight + topPadding + bottomPadding
-                        verticalPadding: Kirigami.Units.smallSpacing + 1
-                        leftPadding: Kirigami.Units.gridUnit * 1.5
+                        verticalPadding: 3
+                        leftPadding: 22
                         onClicked: Backend.toggleFold(row_id)
 
                         contentItem: RowLayout {
-                            spacing: Kirigami.Units.smallSpacing
+                            spacing: 5
 
                             Kirigami.Icon {
                                 source: settledRow.open ? "arrow-down" : "arrow-right"
-                                implicitWidth: Kirigami.Units.iconSizes.small
-                                implicitHeight: Kirigami.Units.iconSizes.small
+                                implicitWidth: 12
+                                implicitHeight: 12
                             }
 
                             QQC2.Label {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
-                                text: "Settled (" + settledRow.count + ")"
+                                text: "Settled · " + settledRow.count
+                                font.pixelSize: 11.5
+                                font.weight: Font.Medium
                                 color: Kirigami.Theme.disabledTextColor
                             }
                         }
@@ -422,14 +436,23 @@ ColumnLayout {
                         readonly property bool working: kind === "working"
 
                         width: ListView.view.width
-                        // A list to scan: as high as its text and a little
-                        // around it, not the two grid units of the delegate.
                         implicitHeight: implicitContentHeight + topPadding + bottomPadding
-                        verticalPadding: Kirigami.Units.smallSpacing + 1
-                        leftPadding: kind === "working" ? Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit * (kind === "settled" ? 2.5 : 1.5)
+                        verticalPadding: 3
+                        leftPadding: kind === "working" ? Kirigami.Units.largeSpacing : (kind === "settled" ? 30 : 22)
                         highlighted: thread === root.session.threadId
                         text: title
                         onClicked: Backend.openThread(thread)
+
+                        Rectangle {
+                            visible: !threadRow.working
+                            x: 13
+                            y: 0
+                            width: threadRow.highlighted ? 2 : 1
+                            height: parent.height
+                            radius: threadRow.highlighted ? 1 : 0
+                            color: threadRow.highlighted ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                            opacity: threadRow.highlighted ? 1.0 : 0.2
+                        }
 
                         contentItem: RowLayout {
                             spacing: Kirigami.Units.smallSpacing

@@ -46,8 +46,8 @@ Item {
     readonly property bool inChat: item !== ""
     readonly property real stripeWidth: 3
     readonly property real panelPadding: Kirigami.Units.largeSpacing
-    // Where every chat row's content starts, stripe or not.
-    readonly property real contentLeft: sideMargin + (inChat ? stripeWidth + Kirigami.Units.largeSpacing * 1.5 : 0)
+    // Only the user's prompt has the left signal bar; the agent's reply reads as clean editorial prose.
+    readonly property real contentLeft: sideMargin + (inChat && stripe === "user" ? stripeWidth + Kirigami.Units.largeSpacing * 1.25 : 0)
 
     // The chat's text size (Settings), a step smaller in a panel.
     readonly property real pointSize: Backend.session.textSize > 0 ? Backend.session.textSize : Kirigami.Theme.defaultFont.pointSize
@@ -102,15 +102,14 @@ Item {
         bottomRightRadius: row.panelBottom ? Kirigami.Units.cornerRadius : 0
     }
 
-    // Whose message it is.
+    // The user's prompt carries the signal stripe; agent replies read borderless.
     Rectangle {
-        visible: row.stripe !== ""
+        visible: row.stripe === "user"
         x: row.sideMargin
         y: row.stripeTop
         width: row.stripeWidth
         height: row.height - y
-        color: row.stripe === "agent" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
-        opacity: row.stripe === "agent" ? 1 : 0.6
+        color: Kirigami.Theme.highlightColor
     }
 
     Item {

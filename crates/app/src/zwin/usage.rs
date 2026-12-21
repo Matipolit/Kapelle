@@ -84,10 +84,10 @@ fn limit_row(theme: &Theme, name: &str, limit: &Limit, now: i64, name_width: f32
     let percent = limit.percent.clamp(0.0, 100.0) as f32;
     let fill = colour(theme, limit.percent);
     let [r, g, b, _] = theme.text;
-    let bar = column((column(()).layout(move |s| s.size.width = zax::taffy::Dimension::percent(percent / 100.0)).height(6.0).radius(3.0).background(fill),))
-        .height(6.0)
-        .radius(3.0)
-        .background([r, g, b, 0.15])
+    let bar = row((column(()).layout(move |s| s.size.width = zax::taffy::Dimension::percent(percent / 100.0)).height(4.0).radius(2.0).background(fill),))
+        .height(4.0)
+        .radius(2.0)
+        .background([r, g, b, 0.14])
         .grow(1.0)
         .min_width(16.0);
     let reset = limit.resets_at.map(|at| until(at - now)).unwrap_or_default();
@@ -144,14 +144,15 @@ fn short_name(label: &str) -> String {
     name
 }
 
-/// The bar's colour: the accent, amber from 90%, red from 97%.
+/// The bar's colour: calm monochrome normally, amber from 90%, red from 97%.
 fn colour(theme: &Theme, percent: f64) -> Color {
     if percent >= 97.0 {
         theme.negative
     } else if percent >= 90.0 {
         theme.warning
     } else {
-        theme.accent
+        let [r, g, b, _] = theme.text;
+        [r, g, b, if theme.dark { 0.72 } else { 0.68 }]
     }
 }
 

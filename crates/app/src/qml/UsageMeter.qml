@@ -84,7 +84,7 @@ ColumnLayout {
     function colour(percent) {
         return percent >= 97 ? Kirigami.Theme.negativeTextColor
             : percent >= 90 ? Kirigami.Theme.neutralTextColor
-            : Kirigami.Theme.highlightColor
+            : Qt.alpha(Kirigami.Theme.textColor, 0.72)
     }
 
     function line(limit) {

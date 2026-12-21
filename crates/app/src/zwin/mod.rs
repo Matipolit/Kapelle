@@ -73,6 +73,57 @@ fn argument(name: &str) -> Option<String> {
     args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned()
 }
 
+/// Kapelle's Swiss Signal palette (neutral monochrome + international vermilion #EC5230),
+/// keeping Plasma's dark/light mode, fonts, scroll step, caret blink and reduced-motion settings.
+fn swiss_signal_theme() -> Theme {
+    let mut theme = Theme::plasma();
+    let rgb = zax::rgb;
+    if theme.dark {
+        theme.canvas = rgb(0x0D0D0E);
+        theme.sunken = rgb(0x09090A);
+        theme.surface = rgb(0x141417);
+        theme.raised = rgb(0x1E1E24);
+        theme.border = rgb(0x26262C);
+        theme.border_strong = rgb(0x36363F);
+        theme.text = rgb(0xF2F2F3);
+        theme.text_dim = rgb(0x8E8E96);
+        theme.text_faint = rgb(0x64646C);
+        theme.accent = rgb(0xEC5230);
+        theme.on_accent = rgb(0xFFFFFF);
+        theme.accent_soft = [0xEC as f32 / 255.0, 0x52 as f32 / 255.0, 0x30 as f32 / 255.0, 0.18];
+        theme.positive = rgb(0x3BB273);
+        theme.negative = rgb(0xEB5252);
+        theme.warning = rgb(0xE5A538);
+        theme.link = rgb(0xF3775A);
+        theme.code = [0xF2 as f32 / 255.0, 0xF2 as f32 / 255.0, 0xF3 as f32 / 255.0, 0.08];
+        theme.hover = [0xF2 as f32 / 255.0, 0xF2 as f32 / 255.0, 0xF3 as f32 / 255.0, 0.055];
+        theme.pressed = [0xF2 as f32 / 255.0, 0xF2 as f32 / 255.0, 0xF3 as f32 / 255.0, 0.095];
+        theme.focus_ring = rgb(0xEC5230);
+    } else {
+        theme.canvas = rgb(0xFAFAFA);
+        theme.sunken = rgb(0xF2F2F5);
+        theme.surface = rgb(0xFFFFFF);
+        theme.raised = rgb(0xFFFFFF);
+        theme.border = rgb(0xE2E2E8);
+        theme.border_strong = rgb(0xCCCCD6);
+        theme.text = rgb(0x111113);
+        theme.text_dim = rgb(0x66666E);
+        theme.text_faint = rgb(0x8E8E98);
+        theme.accent = rgb(0xD94221);
+        theme.on_accent = rgb(0xFFFFFF);
+        theme.accent_soft = [0xD9 as f32 / 255.0, 0x42 as f32 / 255.0, 0x21 as f32 / 255.0, 0.14];
+        theme.positive = rgb(0x1E8750);
+        theme.negative = rgb(0xC93232);
+        theme.warning = rgb(0xB3740D);
+        theme.link = rgb(0xC73818);
+        theme.code = [0x11 as f32 / 255.0, 0x11 as f32 / 255.0, 0x13 as f32 / 255.0, 0.06];
+        theme.hover = [0x11 as f32 / 255.0, 0x11 as f32 / 255.0, 0x13 as f32 / 255.0, 0.05];
+        theme.pressed = [0x11 as f32 / 255.0, 0x11 as f32 / 255.0, 0x13 as f32 / 255.0, 0.09];
+        theme.focus_ring = rgb(0xD94221);
+    }
+    theme
+}
+
 /// Runs the window on what `ui::START` holds, until it closes; then exits.
 pub fn run() -> ! {
     let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
@@ -85,7 +136,9 @@ pub fn run() -> ! {
     });
     let shot_size = |name: &str, default: u32| argument(name).and_then(|value| value.parse().ok()).unwrap_or(default);
     let size = size.unwrap_or((shot_size("--shot-width", 1100), shot_size("--shot-height", 720)));
-    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size, theme: Theme::plasma() };
+    let use_plasma = ui::load_state(&start.ui_file).use_plasma_colors;
+    let theme = if use_plasma { Theme::plasma() } else { swiss_signal_theme() };
+    let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size, theme };
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
@@ -148,6 +201,7 @@ fn shown(cx: &mut Cx) -> Shown {
         ask: cx.signal(None),
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),
+        use_plasma_colors: cx.signal(false),
     }
 }
 

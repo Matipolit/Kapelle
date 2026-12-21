@@ -4,7 +4,58 @@
 use std::rc::Rc;
 
 use zax::reactive::signal;
-use zax::{AnyView, Color, Icon, Key, Mods, Signal, Theme, View, ViewExt, column, rich, row, span, text_input};
+use zax::{AnyView, Color, Icon, Key, Mods, Signal, Theme, View, ViewExt, ViewSeq, column, rich, row, space, span, text_input};
+
+/// Unified Swiss Signal typography tokens shared across the desktop chrome (outside the chat's
+/// user-scalable body text): only 4 crisp sizes across the entire window.
+pub mod typo {
+    use zax::TypeSize;
+    /// Section overlines, uppercase mono badges, column headers (`ACTIVE`, `PROFILES`, `ASK`, `SETTLED · 8`).
+    pub const OVERLINE: TypeSize = TypeSize { size: 10.0, line: 14.0 };
+    /// Mono metadata, timestamps, usage limits, context gauge (`PHONE · CONNECTED`, `173k / 1.0M`).
+    pub const META: TypeSize = TypeSize { size: 11.5, line: 16.0 };
+    /// Standard UI labels, sidebar rows, settings rows, buttons, helper copy.
+    pub const UI: TypeSize = TypeSize { size: 13.0, line: 18.0 };
+    /// Page titles, thread header title, modal titles.
+    pub const TITLE: TypeSize = TypeSize { size: 15.0, line: 20.0 };
+}
+
+/// Exact height of the bottom bar on both the sidebar (`Add project`) and the composer toolbar,
+/// so their top hairlines align cleanly into one unbroken horizontal line across the window.
+pub const FOOTER_HEIGHT: f32 = 40.0;
+
+/// A crisp hairline panel on `surface` using the theme's `medium` corner radius (6 px default).
+pub fn hairline_panel<C: ViewSeq>(children: C) -> impl View + use<C> {
+    let theme = super::theme_now();
+    column(children).background(theme.surface).border(theme.controls.border, theme.border).radius(theme.radii.medium).clip()
+}
+
+/// A crisp UI section overline (`Appearance`, `Profiles`, `This computer`, `Active`).
+pub fn section_overline(title: &'static str) -> impl View {
+    let theme = super::theme_now();
+    rich(vec![span(title).weight(600)]).size(typo::OVERLINE).color(theme.text_faint)
+}
+
+/// A compact 28 px hairline input layout shared across Settings forms and filters.
+pub fn compact_input(s: &mut zax::taffy::Style) {
+    use zax::taffy::{Dimension, LengthPercentage as LP, LengthPercentageAuto as L};
+    s.min_size.width = L::length(0.0);
+    s.min_size.height = L::length(28.0);
+    s.size.height = Dimension::length(28.0);
+    s.padding.left = LP::length(space::S);
+    s.padding.right = LP::length(space::S);
+    s.flex_grow = 1.0;
+}
+
+/// A small crisp UI status pill (`ASK`, `WAITING`, `RELAY OK`, `STEER`).
+pub fn status_pill(label: impl Into<String>, colour: Color, fill_alpha: f32) -> impl View {
+    let [r, g, b, _] = colour;
+    let theme = super::theme_now();
+    column((rich(vec![span(label.into()).weight(600)]).size(typo::OVERLINE).color(colour),))
+        .padding_xy(6.0, 2.0)
+        .radius(theme.radii.small)
+        .background([r, g, b, fill_alpha])
+}
 
 /// The hues of a project's tile colours, as Kapelle's settings number them (0 to 7).
 const HUES: [f32; 8] = [0.0, 25.0, 48.0, 110.0, 172.0, 212.0, 272.0, 328.0];
@@ -56,7 +107,9 @@ pub fn letter_tile<T: Fn() -> String + 'static, C: Fn() -> i32 + 'static>(theme:
 /// A row that tints under the pointer and while `selected` holds, easing between them; `hovered`
 /// says whether the pointer is over it (for showing its buttons).
 pub fn tinted<V: View, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selected: S, hovered: Signal<bool>) -> impl View + use<V, S> {
-    let (hover, picked) = (theme.hover, theme.accent_soft);
+    let hover = theme.hover;
+    let [tr, tg, tb, _] = theme.text;
+    let picked: Color = [tr, tg, tb, if theme.dark { 0.085 } else { 0.075 }];
     let clear: Color = [hover[0], hover[1], hover[2], 0.0];
     let quick = theme.motion.quick;
     let tint = zax::motion::animated(
@@ -108,13 +161,15 @@ pub fn when<C: Fn() -> bool + 'static, V: View + 'static, B: Fn() -> V + 'static
 /// The head of a page shown in place of the chat: its title, and the way back to the chat.
 pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static) -> impl View {
     let theme = super::theme_now();
-    row((
+    let head = row((
         zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)"),
-        rich(move || vec![span(title()).weight(600)]).size(theme.type_scale.title).elide().grow(1.0).min_width(0.0),
+        rich(move || vec![span(title()).weight(600)]).size(typo::TITLE).elide().grow(1.0).min_width(0.0),
     ))
-    .gap(zax::space::S)
+    .gap(space::S)
     .align_center()
-    .padding_xy(zax::space::L, zax::space::S)
+    .padding_xy(space::M, space::XS)
+    .background(theme.surface);
+    column((head, zax::separator()))
 }
 
 /// A view of nothing, taking no space and no gap.

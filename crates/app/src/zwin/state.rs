@@ -257,6 +257,8 @@ pub struct Shown {
     pub ask: Signal<Option<Rc<super::dialogs::Ask>>>,
     /// The service this window is onto is older: its version, and how many threads work.
     pub outdated: Signal<Option<(String, u32)>>,
+    /// Use KDE Plasma's colours instead of Kapelle's Swiss Signal palette.
+    pub use_plasma_colors: Signal<bool>,
 }
 
 /// A place in the window going back from a subagent's view returns to.
@@ -339,6 +341,7 @@ impl Win {
             shown.sidebar_width.set(width as f32);
         }
         shown.folded_usage.set(state.folded_usage.clone());
+        shown.use_plasma_colors.set(state.use_plasma_colors);
         Win {
             shown,
             window,
@@ -1628,6 +1631,14 @@ impl Win {
         self.shown.sidebar_hidden.set(hidden);
         self.state.borrow_mut().sidebar_hidden = hidden;
         self.save_state();
+    }
+
+    pub fn set_use_plasma_colors(&self, use_plasma: bool) {
+        self.shown.use_plasma_colors.set(use_plasma);
+        if self.state.borrow().use_plasma_colors != use_plasma {
+            self.state.borrow_mut().use_plasma_colors = use_plasma;
+            self.save_state();
+        }
     }
 
     /// Shows `profile`'s projects, and the thread it had open when another was shown.

@@ -269,6 +269,19 @@ backend! {
         session.layout_changed();
     }
 
+    /// Use KDE Plasma's colours instead of Kapelle's Swiss Signal palette.
+    #[qslot]
+    fn set_use_plasma_colors(&self, use_plasma: bool) {
+        if self.ui.state.borrow().use_plasma_colors == use_plasma {
+            return;
+        }
+        self.ui.state.borrow_mut().use_plasma_colors = use_plasma;
+        self.ui.save_state();
+        let mut session = self.ui.session.borrow_mut();
+        session.use_plasma_colors = use_plasma;
+        session.layout_changed();
+    }
+
     /// The sidebar's width as dragged, in pixels.
     #[qslot]
     fn set_sidebar_width(&self, width: i32) {

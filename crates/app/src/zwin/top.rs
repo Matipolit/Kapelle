@@ -6,7 +6,7 @@ use kapelle_core::protocol::Command;
 use zax::reactive::signal;
 use zax::{AnyView, Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
 
-use super::parts::{rename_field, when};
+use super::parts::{rename_field, typo, when};
 use super::state::Shared;
 
 pub fn top(win: Shared) -> impl View + use<> {
@@ -31,7 +31,6 @@ pub fn top(win: Shared) -> impl View + use<> {
     let renamable = move || thread.with(|shown| !shown.is_new && shown.id.is_some() && (shown.subagent_of.is_empty() || shown.is_task));
     let title = {
         let win = win.clone();
-        let size = theme.type_scale.title;
         zax::switch(move || renaming.get(), move |editing| {
             if editing {
                 let win = win.clone();
@@ -45,7 +44,7 @@ pub fn top(win: Shared) -> impl View + use<> {
             }
             AnyView::new(
                 rich(move || vec![span(thread.with(|shown| shown.title.clone())).weight(600)])
-                    .size(size)
+                    .size(typo::TITLE)
                     .elide()
                     .cursor(zax::CursorShape::Text)
                     .on_click(move || {
@@ -69,12 +68,31 @@ pub fn top(win: Shared) -> impl View + use<> {
         })
     })
     .dim()
-    .size(theme.type_scale.small.size)
+    .size(typo::META.size)
     .elide();
     let status = move || thread.with(|shown| if shown.needs_user { Status::NeedsYou } else if shown.state == "working" { Status::Running } else { Status::Done });
     let warning = theme.warning;
+    let [wr, wg, wb, _] = warning;
+    let small_r = theme.radii.small;
     let mark = when(move || thread.with(|shown| shown.needs_user || shown.state == "working"), move || {
-        row((state_mark(status), text(move || if thread.with(|shown| shown.needs_user) { "Waiting for you" } else { "" }).color(warning))).gap(space::XS).align_center()
+        zax::switch(move || thread.with(|shown| shown.needs_user), move |needs_user| {
+            if needs_user {
+                AnyView::new(
+                    row((
+                        column(()).size(6.0, 6.0).radius(zax::radius::FULL).background(warning),
+                        rich(vec![span("WAITING").weight(600)]).size(typo::OVERLINE).color(warning),
+                    ))
+                    .gap(space::XS)
+                    .align_center()
+                    .padding_xy(space::S, space::XS)
+                    .radius(small_r)
+                    .background([wr, wg, wb, 0.12])
+                    .border(1.0, [wr, wg, wb, 0.42]),
+                )
+            } else {
+                AnyView::new(state_mark(status))
+            }
+        })
     });
     // Settle a thread that is done with; un-settle one that is settled. Stop where the composer,
     // which has it beside Send, isn't there: a thread that is read, not written to.
@@ -111,9 +129,8 @@ pub fn top(win: Shared) -> impl View + use<> {
     let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions))
         .gap(space::S)
         .align_center()
-        .padding_xy(space::L, space::S)
-        ;
-    column((bar, banners(win)))
+        .padding_xy(space::M, space::XS);
+    column((bar, zax::separator(), banners(win)))
 }
 
 /// What is wrong: Kapelle's problem (put away by the user), and how the service is.

@@ -128,16 +128,8 @@ fn chat_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
     })
 }
 
-/// A row's place: the room left and right, the stripe of its message, the panel of the work.
+/// A row's place: the room left and right, the user's vermilion signal stripe, and subtle framing for work.
 fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
-    let stripe: Color = match shape.stripe {
-        Stripe::Agent => theme.accent,
-        Stripe::User => {
-            let [r, g, b, a] = theme.text_faint;
-            [r, g, b, a * 0.6]
-        }
-        Stripe::None => [0.0; 4],
-    };
     let part = match shape.panel {
         Panel::None => None,
         Panel::Top => Some(PanelPart::First),
@@ -146,20 +138,23 @@ fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
         Panel::Only => Some(PanelPart::Only),
     };
     let vertical = match shape.kind {
-        RowKind::Tool | RowKind::JobNote | RowKind::Thinking => 0.0,
+        RowKind::Tool | RowKind::JobNote | RowKind::Thinking => 1.0,
         RowKind::Turn => space::M,
         _ => space::XS,
     };
     let inner: AnyView = match part {
         Some(part) => {
-            let top = if matches!(part, PanelPart::First | PanelPart::Only) { space::S } else { 0.0 };
-            let bottom = if matches!(part, PanelPart::Last | PanelPart::Only) { space::S } else { 0.0 };
-            AnyView::new(column((column((content,)).pad(space::M, space::M, vertical, vertical),)).pad(0.0, 0.0, top, bottom).panel_part(part))
+            let top = if matches!(part, PanelPart::First | PanelPart::Only) { space::XS } else { 0.0 };
+            let bottom = if matches!(part, PanelPart::Last | PanelPart::Only) { space::XS } else { 0.0 };
+            AnyView::new(column((column((content,)).pad(space::S, space::S, vertical, vertical),)).pad(0.0, 0.0, top, bottom))
         }
         None => AnyView::new(column((content,)).pad(0.0, 0.0, vertical, vertical)),
     };
-    let striped = column((inner,)).pad(3.0 + space::M, 0.0, 0.0, 0.0).stripe(stripe);
-    column((striped,)).padding_xy(space::XL, 0.0)
+    let row_view: AnyView = match shape.stripe {
+        Stripe::User => AnyView::new(column((inner,)).pad(3.0 + space::M, 0.0, 0.0, 0.0).stripe(theme.accent)),
+        Stripe::Agent | Stripe::None => inner,
+    };
+    column((row_view,)).padding_xy(space::XL, 0.0)
 }
 
 /// Padding on each side, for any view.
@@ -188,9 +183,23 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
     let field = move |f: fn(&ChatRow) -> String| move || chat.with(f);
     match shape.kind {
         RowKind::Speaker => {
-            // Bold at the body's size: the user in the text's colour, the agent in the accent.
-            let colour = if shape.stripe == Stripe::Agent { theme.accent } else { theme.text };
-            AnyView::new(rich(move || vec![span(chat.with(|row| row.text.clone())).weight(600)]).size(size).color(colour))
+            // Swiss Signal Editorial: quiet uppercase mono label for YOU; calm dim label for agent.
+            if shape.stripe == Stripe::User {
+                let overline = TypeSize { size: 10.5, line: 14.0 };
+                AnyView::new(
+                    rich(move || vec![span(chat.with(|row| row.text.to_uppercase())).weight(600)])
+                        .size(overline)
+                        .color(theme.text_dim),
+                )
+            } else {
+                let label = TypeSize { size: 11.5, line: 16.0 };
+                AnyView::new(
+                    rich(move || vec![span(chat.with(|row| row.text.clone())).weight(600)])
+                        .size(label)
+                        .color(theme.text_faint)
+                        .pad(0.0, 0.0, space::XS, 0.0),
+                )
+            }
         }
         RowKind::Text => {
             let opener = win.clone();
@@ -367,17 +376,29 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
     .size(theme.type_scale.small.size)
     .elide()
     .min_width(0.0);
-    let positive = theme.positive;
-    let counts = rich(move || {
-        chat.with(|row| {
-            if row.added < 0 || row.removed < 0 {
-                return Vec::new();
-            }
-            vec![span(format!("+{}", row.added)).mono().color(positive), span(" "), span(format!("−{}", row.removed)).mono()]
-        })
-    })
-    .size(mono)
-    .color(theme.negative);
+    let (positive, negative) = (theme.positive, theme.negative);
+    let [pr, pg, pb, _] = positive;
+    let [nr, ng, nb, _] = negative;
+    let counts = switch(move || chat.with(|row| (row.added, row.removed)), move |(added, removed)| {
+        if added < 0 || removed < 0 {
+            return super::parts::nothing();
+        }
+        let pill_size = TypeSize { size: 11.0, line: 14.0 };
+        AnyView::new(
+            row((
+                column((rich(vec![span(format!("+{added}")).mono().weight(600)]).size(pill_size).color(positive),))
+                    .padding_xy(6.0, 1.0)
+                    .radius(4.0)
+                    .background([pr, pg, pb, 0.14]),
+                column((rich(vec![span(format!("−{removed}")).mono().weight(600)]).size(pill_size).color(negative),))
+                    .padding_xy(6.0, 1.0)
+                    .radius(4.0)
+                    .background([nr, ng, nb, 0.14]),
+            ))
+            .gap(4.0)
+            .align_center(),
+        )
+    });
     let status = move || {
         chat.with(|row| {
             let state = if row.data["subagent"].as_bool() == Some(true) { row.data["state"].as_str().unwrap_or_default().to_string() } else { row.status.clone() };
@@ -543,9 +564,12 @@ fn question(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         }
         if pending {
             let send = send.clone();
-            parts.push(AnyView::new(row((column(()).grow(1.0), button("Send").primary().icon(Icon::ArrowUp).enabled(complete).on_click(move || send())))));
+            parts.push(AnyView::new(row((column(()).grow(1.0), button("Submit").primary().icon(Icon::Check).enabled(complete).on_click(move || send())))));
         }
-        column(parts).gap(space::L).padding(space::L).background(theme.raised).border(1.0, theme.border).radius(zax::radius::MEDIUM)
+        let [wr, wg, wb, _] = theme.warning;
+        let bg = if pending { zax::theme::over(theme.surface, [wr, wg, wb, if theme.dark { 0.06 } else { 0.08 }]) } else { theme.surface };
+        let border: Color = if pending { [wr, wg, wb, 0.45] } else { theme.border };
+        column(parts).gap(space::M).padding(space::L).background(bg).border(1.0, border).radius(zax::radius::MEDIUM)
     })
 }
 
@@ -585,16 +609,19 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         ))
         .gap(space::S)
     });
-    let (positive, negative, dim) = (theme.positive, theme.negative, theme.text_dim);
-    let outcome = text(move || {
-        chat.with(|row| match row.status.as_str() {
-            "allowed" => "Allowed",
-            "denied" => "Denied",
-            "cancelled" => "Cancelled",
+    let (positive, negative, warning, dim) = (theme.positive, theme.negative, theme.warning, theme.text_dim);
+    let [wr, wg, wb, _] = warning;
+    let outcome = rich(move || {
+        vec![span(chat.with(|row| match row.status.as_str() {
+            "allowed" => "ALLOWED",
+            "denied" => "DENIED",
+            "cancelled" => "CANCELLED",
             _ => "",
-        })
-        .to_string()
+        }))
+        .mono()
+        .weight(600)]
     })
+    .size(TypeSize { size: 11.0, line: 14.0 })
     .color(move || {
         chat.with(|row| match row.status.as_str() {
             "allowed" => positive,
@@ -602,15 +629,27 @@ fn approval(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
             _ => dim,
         })
     });
+    let pending_bg = zax::theme::over(theme.surface, [wr, wg, wb, if theme.dark { 0.06 } else { 0.08 }]);
+    let rest_bg = theme.surface;
+    let pending_border: Color = [wr, wg, wb, 0.45];
+    let rest_border = theme.border;
+    let overline = TypeSize { size: 10.5, line: 14.0 };
     column((
-        rich(move || vec![span(chat.with(|row| format!("{} wants to run:", row.title))).weight(600)]),
+        row((
+            rich(move || vec![span(chat.with(|row| if row.status == "pending" { format!("Allow {}?", row.title) } else { row.title.clone() })).weight(600)])
+                .size(overline)
+                .color(move || if pending() { warning } else { dim })
+                .grow(1.0),
+            outcome,
+        ))
+        .align_center(),
         code_block(move || chat.with(|row| row.text.clone())).wrap(),
-        row((column(()).grow(1.0), buttons, outcome)).align_center(),
+        row((column(()).grow(1.0), buttons)).align_center(),
     ))
     .gap(space::M)
     .padding(space::L)
-    .background(theme.raised)
-    .border(1.0, theme.warning)
+    .background(move || if pending() { pending_bg } else { rest_bg })
+    .border(1.0, move || if pending() { pending_border } else { rest_border })
     .radius(zax::radius::MEDIUM)
 }
 
