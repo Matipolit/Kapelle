@@ -4,7 +4,7 @@
 //! project and Settings. A row's menu opens on its ⋯ button or a right press.
 
 use kapelle_core::model::Id;
-use kapelle_core::protocol::{Command, UNKNOWN_MACHINE_PROBLEM};
+use kapelle_core::protocol::Command;
 use kapelle_core::window::sidebar::{SideKind, SideRow};
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
@@ -301,6 +301,7 @@ fn side_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + us
     let first = win.shown.sidebar.len_untracked() > 0 && side.with_untracked(|row| row.id == win.shown.sidebar.get_untracked(0).id);
     switch(move || side.with(|row| row.kind), move |kind| match kind {
         SideKind::WorkingHeader => AnyView::new(header("ACTIVE", &theme)),
+        SideKind::Computer => AnyView::new(computer_header(&theme, side)),
         SideKind::SettledHeader => AnyView::new(settled_header(win.clone(), &theme, side)),
         SideKind::Project => AnyView::new(project_row(win.clone(), &theme, side, first)),
         SideKind::Working | SideKind::Thread | SideKind::Settled => AnyView::new(thread_row(win.clone(), &theme, side, kind)),
@@ -309,6 +310,11 @@ fn side_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + us
 
 fn header(title: &'static str, theme: &Theme) -> impl View + use<> {
     column((rich(vec![span(title).weight(600)]).size(typo::OVERLINE).color(theme.text_faint),)).padding_xy(space::S, space::XS)
+}
+
+/// A computer's section begins: its name.
+fn computer_header(theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
+    column((rich(move || vec![span(side.with(|row| row.title.clone())).weight(600)]).size(typo::OVERLINE).color(theme.text_faint).elide(),)).padding_xy(space::S, space::XS)
 }
 
 /// The continuous 1 px vertical guide rail running beneath a project's chevron.
@@ -352,15 +358,6 @@ fn settled_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vie
 fn band(theme: &Theme, share: f32) -> Color {
     let [r, g, b, _] = theme.text;
     [r, g, b, share]
-}
-
-/// Why a project's machine is marked: disconnected, or not in the settings; empty when it isn't.
-fn away_reason(row: &SideRow) -> String {
-    match (row.away, row.unknown_machine) {
-        (_, true) => UNKNOWN_MACHINE_PROBLEM.to_owned(),
-        (true, false) => format!("{} is disconnected", row.machine),
-        (false, false) => String::new(),
-    }
 }
 
 /// "Move to <profile>" for each profile other than the one shown, with two or more.
@@ -422,7 +419,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -
     // else dim; a long title gives way to it, and a long name of its own is cut.
     let machine = {
         let theme = theme.clone();
-        switch(move || side.with(|row| (row.machine.clone(), away_reason(row))), move |(name, away)| {
+        switch(move || side.with(|row| (row.mark(), row.reason.clone())), move |(name, away)| {
             if name.is_empty() {
                 return nothing();
             }
@@ -591,12 +588,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 if kind != SideKind::Working {
                     return AnyView::new(column((line,)).min_width(0.0));
                 }
-                let under = rich(move || {
-                    side.with(|row| {
-                        let said = if row.detail.is_empty() { row.project_title.clone() } else { format!("{} · {}", row.project_title, row.detail) };
-                        vec![span(said)]
-                    })
-                })
+                let under = rich(move || vec![span(side.with(SideRow::second_line))])
                 .elide()
                 .size(TypeSize { size: 11.5, line: 15.0 })
                 .color(dim);
@@ -610,7 +602,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
     // Returns `nothing()` when empty so idle threads keep full title width with zero dead gap.
     let marks = {
         let theme = theme.clone();
-        switch(move || side.with(|row| (row.needs_user, row.failed, away_reason(row))), move |(waiting, failed, away)| {
+        switch(move || side.with(|row| (row.needs_user, row.failed, row.reason.clone())),move |(waiting, failed, away)| {
             let mut parts: Vec<AnyView> = Vec::new();
             if waiting {
                 parts.push(AnyView::new(status_pill("ASK", theme.warning, 0.16).tooltip("Waiting for you")));
