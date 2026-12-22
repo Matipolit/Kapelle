@@ -11,7 +11,7 @@ use kapelle_core::t3::ChatInfo;
 use zax::reactive::signal;
 use zax::{AnyView, Color, Icon, Signal, Theme, View, ViewExt, button, column, icon, rich, row, scroll, space, separator, span, spinner, switch, text, text_input};
 
-use super::parts::{nothing, page_head, tinted, when};
+use super::parts::{Pad, end, nothing, page_head, tinted, when};
 use super::state::{Page, Shared, T3Shown};
 
 pub fn page(win: Shared) -> impl View + use<> {
@@ -53,7 +53,7 @@ pub fn page(win: Shared) -> impl View + use<> {
         ))
         .gap(space::S)
         .align_center()
-        .padding_xy(space::L, space::XS)
+        .padding_xy(space::L, space::S)
     });
 
     let list = {
@@ -164,7 +164,7 @@ fn group_row(theme: &Theme, group: Group, open: bool, picked: Signal<BTreeSet<St
             }
         })
         .tooltip("Pick this project's chats, or none of them");
-    let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(if open { 90.0f32 } else { 0.0f32 });
+    let chevron = icon(Icon::ChevronRight).size(12.0).color(theme.text_faint).rotation(if open { 90.0f32 } else { 0.0f32 });
     let title = group.title.clone();
     let count = {
         let here = here.clone();
@@ -214,13 +214,13 @@ fn chat_row(theme: &Theme, chat: ChatInfo, picked: Signal<BTreeSet<String>>, t3:
         text(chat.title.clone()).elide().grow(1.0).min_width(0.0),
         if imported { AnyView::new(rich(vec![span("imported").italic()]).size(theme.type_scale.small).color(theme.text_faint)) } else { nothing() },
         text(provider).dim().size(small),
-        text(day(chat.last_activity_at)).dim().size(small).min_width(80.0),
-        text(items).dim().size(small).min_width(64.0),
+        end(text(day(chat.last_activity_at)).dim().size(small), 80.0),
+        end(text(items).dim().size(small), 64.0),
     ))
     .gap(space::S)
     .align_center()
-    .padding(space::XS)
-    .layout(|s| s.padding.left = zax::taffy::LengthPercentage::length(space::XL + space::S))
+    // Its box under its project's, past the arrow.
+    .pad(space::S + 12.0 + space::S, space::S, space::XS, space::XS)
     .opacity(move || if imported || importing() { 0.5f32 } else { 1.0f32 })
     .on_click(move || {
         if !imported && !importing() {

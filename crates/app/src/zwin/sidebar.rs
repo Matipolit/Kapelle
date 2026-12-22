@@ -11,7 +11,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
 use super::dialogs::Ask;
-use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, MORE, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
+use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, HEADER_HEIGHT, MORE, Pad, bar, compact_input, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
 use super::state::{Page, Shared};
 use crate::shared::threads::id;
 
@@ -19,18 +19,19 @@ use crate::shared::threads::id;
 pub const WIDTH: f32 = 16.0 * GRID;
 /// The narrowest it is dragged to (10 grid units).
 pub const NARROWEST: f32 = 10.0 * GRID;
-/// X-offset of the project chevron's centre (left padding 6 + half of 12 px chevron): the
-/// vertical structural rail for a project's threads aligns straight down from here.
-const RAIL_X: f32 = 11.5;
+/// The rail for a project's threads, a pixel wide, down from the middle of its 12 px chevron.
+const RAIL_X: f32 = space::S + 6.0 - 0.5;
+/// Where the rows under a project begin: their text is under its tile.
+const CHILD_X: f32 = 20.0;
 
-/// A compact square ghost icon button (20 or 22 px) for dense sidebar rows so row actions never
-/// inflate line height or waste horizontal room.
-fn micro_button(glyph: Icon, size: f32, icon_size: f32, theme: &Theme) -> impl View + use<> {
+/// A compact square ghost icon button for dense sidebar rows so row actions never inflate line
+/// height or waste horizontal room.
+fn micro_button(glyph: Icon, theme: &Theme) -> impl View + use<> {
     let hovered = signal(false);
     let pressed = signal(false);
     let (hover, press, clear) = (theme.hover, theme.pressed, [0.0f32; 4]);
-    row((icon(glyph).size(icon_size).color(theme.text_dim),))
-        .size(size, size)
+    row((icon(glyph).size(14.0).color(theme.text_dim),))
+        .size(20.0, 20.0)
         .align_center()
         .justify_center()
         .radius(theme.radii.small)
@@ -38,6 +39,13 @@ fn micro_button(glyph: Icon, size: f32, icon_size: f32, theme: &Theme) -> impl V
         .hovered(hovered)
         .pressed(pressed)
         .cursor(zax::CursorShape::Pointer)
+}
+
+/// The field to rename a row in, as high as the row's tint.
+fn row_field(s: &mut zax::taffy::Style) {
+    compact_input(s);
+    s.min_size.height = zax::taffy::LengthPercentageAuto::length(24.0);
+    s.size.height = zax::taffy::Dimension::length(24.0);
 }
 
 pub fn sidebar(win: Shared) -> impl View + use<> {
@@ -56,7 +64,7 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         let pressed = signal(false);
         let (base, hover, press, border) = (theme.sunken, theme.hover, theme.pressed, theme.border);
         row((icon(Icon::Plus).size(14.0).color(theme.text),))
-            .size(30.0, 30.0)
+            .size(28.0, 28.0)
             .align_center()
             .justify_center()
             .radius(radius::SMALL)
@@ -93,24 +101,24 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
             }
         });
     }
-    let search_icon = row((icon(Icon::Search).size(13.5).color(theme.text_faint),))
+    let search_icon = row((icon(Icon::Search).size(14.0).color(theme.text_faint),))
         .align_center()
         .justify_center()
         .inert(true)
         .layout(|s| {
             use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
             s.position = Position::Absolute;
-            s.inset = Rect { left: L::length(9.0), right: L::auto(), top: L::length(0.0), bottom: L::length(0.0) };
+            s.inset = Rect { left: L::length(space::S), right: L::auto(), top: L::length(0.0), bottom: L::length(0.0) };
         });
     let clear_btn = {
         let theme = theme.clone();
         when(move || !filter.get().is_empty(), move || {
-            row((micro_button(Icon::X, 20.0, 12.0, &theme).on_click(move || filter.set(String::new())).tooltip("Clear"),)).align_center().justify_center()
+            row((micro_button(Icon::X, &theme).on_click(move || filter.set(String::new())).tooltip("Clear"),)).align_center().justify_center()
         })
         .layout(|s| {
             use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
             s.position = Position::Absolute;
-            s.inset = Rect { left: L::auto(), right: L::length(5.0), top: L::length(0.0), bottom: L::length(0.0) };
+            s.inset = Rect { left: L::auto(), right: L::length(space::XS), top: L::length(0.0), bottom: L::length(0.0) };
             s.justify_content = zax::taffy::JustifyContent::CENTER;
         })
     };
@@ -129,21 +137,18 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         })
         .radius(radius::SMALL)
         .layout(|s| {
-            use zax::taffy::{Dimension, LengthPercentage as LP, LengthPercentageAuto as L};
-            s.min_size.width = L::length(0.0);
-            s.min_size.height = L::length(30.0);
-            s.size.height = Dimension::length(30.0);
-            s.padding.left = LP::length(28.0);
-            s.padding.right = LP::length(26.0);
-            s.flex_grow = 1.0;
+            compact_input(s);
+            // Room for the glass and the clear button.
+            s.padding.left = zax::taffy::LengthPercentage::length(28.0);
+            s.padding.right = zax::taffy::LengthPercentage::length(28.0);
         });
     let search = row((field, search_icon, clear_btn)).align_center().grow(1.0).min_width(0.0);
-    let head = column((row((search, new_chat)).gap(6.0).align_center().padding_xy(space::S, space::S), separator()));
+    let head = column((bar(HEADER_HEIGHT, space::S, (search, new_chat)), separator()));
     let rows = win.shown.sidebar;
     let list = {
         let win = win.clone();
         let theme = theme.clone();
-        scroll(for_rows(rows, move |row| side_row(win.clone(), &theme, row)).padding_xy(space::S, 6.0).gap(0.0)).grow(1.0)
+        scroll(for_rows(rows, move |row| side_row(win.clone(), &theme, row)).padding(space::S)).grow(1.0)
     };
     // Only while the list is empty: hidden, it would keep its room above the footer.
     let empty = {
@@ -210,7 +215,7 @@ fn profiles(win: Shared) -> impl View + use<> {
         let picker = row((
             icon(Icon::Layers).size(14.0).color(theme.text_dim),
             rich(vec![span(name).weight(600)]).size(typo::UI).elide().grow(1.0).min_width(0.0),
-            icon(Icon::ChevronDown).size(13.0).color(theme.text_faint),
+            icon(Icon::ChevronDown).size(12.0).color(theme.text_faint),
         ))
         .gap(space::S)
         .align_center()
@@ -241,7 +246,7 @@ fn profiles(win: Shared) -> impl View + use<> {
                 ))
                 .gap(space::XS)
                 .align_center()
-                .padding_xy(6.0, 3.0)
+                .padding_xy(space::S, space::XS)
                 .radius(theme.radii.small)
                 .background([wr, wg, wb, 0.14])
                 .cursor(zax::CursorShape::Pointer)
@@ -249,7 +254,7 @@ fn profiles(win: Shared) -> impl View + use<> {
                 .tooltip(tip),
             )
         };
-        AnyView::new(column((row((picker, waiting)).gap(space::XS).align_center().padding_xy(space::S, space::XS), separator())))
+        AnyView::new(column((bar(HEADER_HEIGHT, space::S, (picker, waiting)), separator())))
     })
 }
 
@@ -265,9 +270,10 @@ fn footer(win: Shared) -> impl View + use<> {
     // The usage meter above the buttons, a hairline either side, matching the composer footer height.
     column((
         separator(),
-        column((super::usage::meter(win.clone()),)).padding_xy(space::S, space::XS),
+        column((super::usage::meter(win.clone()),)).padding_xy(space::L, space::XS),
         separator(),
-        row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().height(FOOTER_HEIGHT).padding_xy(space::S, 0.0),
+        // Add project's own padding brings its icon in line with the meter.
+        bar(FOOTER_HEIGHT, space::S, (add, column(()).grow(1.0), settings)).pad(space::XS, space::S, 0.0, 0.0),
     ))
 }
 
@@ -299,14 +305,14 @@ fn computer_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vi
             let (Some(key), Some(reach)) = (computer, reach) else { return nothing() };
             let small = typo::META.size;
             match reach {
-                Reach::Connected => AnyView::new(row((text("●").size(8.0).color(theme.positive), text("connected").size(small).color(theme.text_faint))).gap(4.0).align_center()),
-                Reach::Connecting => AnyView::new(row((spinner().size(10.0, 10.0), text("connecting…").size(small).color(theme.text_faint))).gap(4.0).align_center()),
+                Reach::Connected => AnyView::new(row((text("●").size(8.0).color(theme.positive), text("connected").size(small).color(theme.text_faint))).gap(space::XS).align_center()),
+                Reach::Connecting => AnyView::new(row((spinner().size(12.0, 12.0), text("connecting…").size(small).color(theme.text_faint))).gap(space::XS).align_center()),
                 Reach::Unreachable(why) => {
                     let win = win.clone();
                     let hovered = signal(false);
                     let (link, brighter) = (theme.link, theme.text);
                     let retry = text("Retry").size(small).color(move || if hovered.get() { brighter } else { link }).hovered(hovered).cursor(zax::CursorShape::Pointer).on_click(move || win.retry_computer(&key));
-                    AnyView::new(row((text("○").size(8.0).color(theme.text_faint), text("not reachable ·").size(small).color(theme.text_faint), retry)).gap(4.0).align_center().tooltip(why))
+                    AnyView::new(row((text("○").size(8.0).color(theme.text_faint), text("not reachable ·").size(small).color(theme.text_faint), retry)).gap(space::XS).align_center().tooltip(why))
                 }
             }
         })
@@ -318,7 +324,7 @@ fn computer_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vi
     let more = {
         let (theme, items) = (theme.clone(), items.clone());
         when(move || (hovered.get() || menu_open.get()) && side.with(|row| row.computer.is_some()), move || {
-            micro_button(MORE, 18.0, 12.0, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
+            micro_button(MORE, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
         })
     };
     let usage = {
@@ -353,7 +359,7 @@ fn divided<V: View + 'static>(theme: &Theme, side: Signal<SideRow>, line: V) -> 
     let divider = when(move || side.with(|row| row.divided), move || {
         column(()).height(1.0).background(border).opacity(0.65).layout(|s| {
             use zax::taffy::{LengthPercentageAuto as L, Rect};
-            s.margin = Rect { left: L::length(2.0), right: L::length(2.0), top: L::length(5.0), bottom: L::length(5.0) };
+            s.margin = Rect { left: L::length(0.0), right: L::length(0.0), top: L::length(space::XS), bottom: L::length(space::XS) };
         })
     });
     column((divider, line))
@@ -380,19 +386,19 @@ fn settled_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vie
     let hovered = signal(false);
     let hover_bg = theme.hover;
     let pill = row((
-        icon(Icon::ChevronRight).size(11.0).color(theme.text_faint).rotation(move || if open() { 90.0f32 } else { 0.0f32 }),
+        icon(Icon::ChevronRight).size(12.0).color(theme.text_faint).rotation(move || if open() { 90.0f32 } else { 0.0f32 }),
         rich(move || vec![span(side.with(|row| format!("Settled · {}", row.count))).weight(500)]).size(typo::META).color(theme.text_faint),
     ))
     .gap(space::XS)
     .align_center()
-    .height(22.0)
+    .height(24.0)
     .padding_xy(space::S, 0.0)
     .radius(theme.radii.small)
     .grow(1.0)
     .background(move || if hovered.get() { hover_bg } else { [0.0; 4] })
     .layout(|s| {
         use zax::taffy::{LengthPercentageAuto as L, Rect};
-        s.margin = Rect { left: L::length(16.0), right: L::length(0.0), top: L::length(2.0), bottom: L::length(1.0) };
+        s.margin = Rect { left: L::length(CHILD_X), right: L::length(0.0), top: L::length(2.0), bottom: L::length(2.0) };
     });
     row((guide_rail(theme), pill))
         .align_center()
@@ -432,7 +438,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
     let renaming = signal(false);
     let scratch = side.with_untracked(|row| row.scratch);
     let open = move || side.with(|row| row.open);
-    let tile = letter_tile(theme, move || side.with(|row| row.title.clone()), move || side.with(|row| row.color), 15.0);
+    let tile = letter_tile(theme, move || side.with(|row| row.title.clone()), move || side.with(|row| row.color), 16.0);
     let title = {
         let win = win.clone();
         let size = TypeSize { size: 13.0, line: 18.0 };
@@ -447,14 +453,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
                             win.send(Command::RenameProject { project, title });
                         }
                     })
-                    .layout(|s| {
-                        use zax::taffy::{Dimension, LengthPercentage as LP, LengthPercentageAuto as L};
-                        s.min_size.width = L::length(0.0);
-                        s.min_size.height = L::length(24.0);
-                        s.size.height = Dimension::length(24.0);
-                        s.padding.left = LP::length(6.0);
-                        s.padding.right = LP::length(6.0);
-                    }),
+                    .layout(row_field),
                 )
             } else {
                 AnyView::new(rich(move || vec![span(side.with(|row| row.title.clone())).weight(600)]).size(size).elide())
@@ -475,7 +474,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
             if away.is_empty() {
                 return AnyView::new(text(name).dim().size(size).elide().max_width(5.5 * GRID));
             }
-            AnyView::new(row((icon(Icon::Unplug).size(13.0).color(theme.negative), text(name).color(theme.negative).size(size).elide().max_width(5.5 * GRID))).gap(4.0).align_center().tooltip(away))
+            AnyView::new(row((icon(Icon::Unplug).size(14.0).color(theme.negative), text(name).color(theme.negative).size(size).elide().max_width(5.5 * GRID))).gap(space::XS).align_center().tooltip(away))
         })
     };
     let items = {
@@ -488,13 +487,13 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
         let theme = theme.clone();
         let items = items.clone();
         when(move || hovered.get() || menu_open.get(), move || {
-            micro_button(MORE, 22.0, 13.0, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
+            micro_button(MORE, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
         })
     };
     let new_thread = {
         let win = win.clone();
         let tip = if scratch { "New scratch chat" } else { "New thread" };
-        micro_button(Icon::Plus, 22.0, 13.5, theme)
+        micro_button(Icon::Plus, theme)
             .opacity(move || if hovered.get() || menu_open.get() { 1.0f32 } else { 0.45f32 })
             .on_click(move || {
                 if scratch {
@@ -510,9 +509,9 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
     // Clean architectural project heading: calm at rest, crisp hover tint under pointer.
     let (rest, over, down) = ([0.0f32; 4], band(theme, 0.06), band(theme, 0.11));
     let inner = row((chevron, tile, title, machine, more, new_thread))
-        .gap(6.0)
+        .gap(space::S)
         .align_center()
-        .padding_xy(6.0, 0.0)
+        .pad(space::S, space::XS, 0.0, 0.0)
         .height(28.0)
         .radius(theme.radii.small)
         .background(move || if pressed.get() { down } else if hovered.get() { over } else { rest })
@@ -600,7 +599,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
         }
     };
     // A working row shows its project's tile.
-    let tile: AnyView = if kind == SideKind::Working { AnyView::new(letter_tile(theme, move || side.with(|row| row.project_title.clone()), move || side.with(|row| row.color), 15.0)) } else { nothing() };
+    let tile: AnyView = if kind == SideKind::Working { AnyView::new(letter_tile(theme, move || side.with(|row| row.project_title.clone()), move || side.with(|row| row.color), 16.0)) } else { nothing() };
     let title = {
         let win = win.clone();
         let dim = theme.text_dim;
@@ -619,14 +618,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                             win.send(Command::RenameThread { thread, title });
                         }
                     })
-                    .layout(|s| {
-                        use zax::taffy::{Dimension, LengthPercentage as LP, LengthPercentageAuto as L};
-                        s.min_size.width = L::length(0.0);
-                        s.min_size.height = L::length(23.0);
-                        s.size.height = Dimension::length(23.0);
-                        s.padding.left = LP::length(6.0);
-                        s.padding.right = LP::length(6.0);
-                    }),
+                    .layout(row_field),
                 )
             } else {
                 let line = rich(move || {
@@ -662,15 +654,15 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 parts.push(AnyView::new(icon(Icon::TriangleAlert).size(14.0).color(theme.negative)));
             }
             if kind == SideKind::Working && !away.is_empty() {
-                parts.push(AnyView::new(icon(Icon::Unplug).size(13.0).color(theme.negative).tooltip(away)));
+                parts.push(AnyView::new(icon(Icon::Unplug).size(14.0).color(theme.negative).tooltip(away)));
             }
             if kind == SideKind::Working && !waiting {
-                parts.push(AnyView::new(spinner().size(13.0, 13.0)));
+                parts.push(AnyView::new(spinner().size(14.0, 14.0)));
             }
             if parts.is_empty() {
                 return nothing();
             }
-            AnyView::new(row(parts).gap(4.0).align_center())
+            AnyView::new(row(parts).gap(space::XS).align_center())
         })
     };
     let items = {
@@ -683,7 +675,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
         let theme = theme.clone();
         let items = items.clone();
         when(move || hovered.get() || menu_open.get(), move || {
-            micro_button(MORE, 20.0, 13.0, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
+            micro_button(MORE, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
         })
     };
     let opener = win.clone();
@@ -703,9 +695,9 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
         };
         let border = move || if side.with(|row| row.needs_user) { waiting_border } else { idle_border };
         let inner = row((tile, title, marks, more))
-            .gap(6.0)
+            .gap(space::S)
             .align_center()
-            .padding_xy(8.0, 5.0)
+            .padding_xy(space::S, space::XS)
             // Within, not only on the row itself: the pointer on its ⋯ keeps it shown.
             .hover_within(hovered)
             .cursor(zax::CursorShape::Pointer)
@@ -740,22 +732,22 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
         .layout(|s| {
             use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
             s.position = Position::Absolute;
-            s.inset = Rect { left: L::length(RAIL_X - 0.5), right: L::auto(), top: L::length(3.0), bottom: L::length(3.0) };
+            s.inset = Rect { left: L::length(RAIL_X - 0.5), right: L::auto(), top: L::length(space::XS), bottom: L::length(space::XS) };
         });
-    let row_height = if kind == SideKind::Settled { 24.0 } else { 26.0 };
-    let text_pad_left = if kind == SideKind::Settled { 14.0 } else { 8.0 };
+    // A settled one's title is under the word "Settled", past its arrow.
+    let text_x = if kind == SideKind::Settled { space::S + 12.0 + space::XS } else { space::S };
     let pill = row((title, marks, more))
         .gap(space::XS)
         .align_center()
-        .height(row_height)
+        .height(24.0)
         .radius(theme.radii.small)
         .background(bg)
         .grow(1.0)
         .min_width(0.0)
-        .layout(move |s| {
-            use zax::taffy::{LengthPercentage as LP, LengthPercentageAuto as L, Rect};
-            s.padding = Rect { left: LP::length(text_pad_left), right: LP::length(space::XS), top: LP::length(0.0), bottom: LP::length(0.0) };
-            s.margin = Rect { left: L::length(16.0), right: L::length(0.0), top: L::length(1.0), bottom: L::length(1.0) };
+        .pad(text_x, space::XS, 0.0, 0.0)
+        .layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Rect};
+            s.margin = Rect { left: L::length(CHILD_X), right: L::length(0.0), top: L::length(2.0), bottom: L::length(2.0) };
         });
     AnyView::new(
         row((guide_rail(theme), active_bar, pill))

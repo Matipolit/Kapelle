@@ -32,7 +32,8 @@ tmp=$(mktemp -d)
 cp target/debug/kapelle "$tmp/kapelle"
 . "$zax/tools/headless.sh"
 app= pc=
-trap '[ -z "$app" ] || { kill $app 2>/dev/null; wait $app 2>/dev/null; }; [ -z "$pc" ] || { kill $pc 2>/dev/null; wait $pc 2>/dev/null; }; headless_stop; rm -rf "$tmp"' EXIT
+# `|| true`: a killed program's `wait` fails, and `set -e` would end the trap there.
+trap '[ -z "$app" ] || { kill $app 2>/dev/null || true; wait $app 2>/dev/null || true; }; [ -z "$pc" ] || { kill $pc 2>/dev/null || true; wait $pc 2>/dev/null || true; }; headless_stop || true; rm -rf "$tmp"' EXIT
 mkdir -m 700 "$tmp/run"
 headless_start "kapelle-zax-shot-$$" "${SHOT_SIZE:-1600x1000}" "${SHOT_SCALE:-1.25}"
 socket="$XDG_RUNTIME_DIR/$HEADLESS_SOCKET"

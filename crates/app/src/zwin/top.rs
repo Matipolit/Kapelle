@@ -6,7 +6,7 @@ use kapelle_core::protocol::Command;
 use zax::reactive::signal;
 use zax::{AnyView, Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
 
-use super::parts::{rename_field, typo, when};
+use super::parts::{CHAT_INSET, HEADER_HEIGHT, bar, rename_field, typo, when};
 use super::state::Shared;
 
 pub fn top(win: Shared) -> impl View + use<> {
@@ -55,7 +55,7 @@ pub fn top(win: Shared) -> impl View + use<> {
             )
         })
     };
-    let under = text(move || {
+    let about = move || {
         thread.with(|shown| {
             let mut parts = Vec::new();
             if !shown.subagent_of.is_empty() {
@@ -66,10 +66,9 @@ pub fn top(win: Shared) -> impl View + use<> {
             }
             parts.join(" · ")
         })
-    })
-    .dim()
-    .size(typo::META.size)
-    .elide();
+    };
+    // An empty line would push the title up; the field to rename in needs the bar's whole height.
+    let under = when(move || !renaming.get() && !about().is_empty(), move || text(about).dim().size(typo::META.size).elide());
     let status = move || thread.with(|shown| if shown.needs_user { Status::NeedsYou } else if shown.state == "working" { Status::Running } else { Status::Done });
     let warning = theme.warning;
     let [wr, wg, wb, _] = warning;
@@ -126,11 +125,8 @@ pub fn top(win: Shared) -> impl View + use<> {
             badge,
         ))
     };
-    let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::XS);
-    column((bar, zax::separator(), banners(win)))
+    let head = bar(HEADER_HEIGHT, space::M, (sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions));
+    column((head, zax::separator(), banners(win)))
 }
 
 /// What is wrong: Kapelle's problem (put away by the user), and how the service is.
@@ -149,5 +145,5 @@ fn banners(win: Shared) -> impl View + use<> {
         banner(move || remote.get()).tone(Tone::Warning).shown(move || !remote.get().is_empty()),
     ))
     .gap(space::XS)
-    .padding_xy(space::L, 0.0)
+    .padding_xy(CHAT_INSET, 0.0)
 }
