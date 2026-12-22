@@ -1,4 +1,4 @@
-//! Plasma's current activity, for profiles that follow it, without Qt: asked once with `gdbus
+//! Plasma's current activity, for profiles that follow it: asked once with `gdbus
 //! call`, then followed with `gdbus monitor` on the activity manager, a thread reading its lines.
 //! Without an activity manager (another desktop, no session bus) nothing is heard, and profiles
 //! stay as picked.

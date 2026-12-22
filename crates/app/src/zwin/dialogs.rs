@@ -1,4 +1,4 @@
-//! The questions the window asks over everything else (the prompts of `Main.qml`): before
+//! The questions the window asks over everything else: before
 //! quitting would stop work; in a window onto this computer's service, whether Quit stops Kapelle
 //! or only closes the window; and, onto a service older than this window, whether to restart it.
 //!
@@ -6,7 +6,7 @@
 //! shows, and a press beside it puts the question away (not the restart's, which waits for an
 //! answer), and so does Escape.
 //!
-//! `modal` is the same card for a page's questions (the Qt window's `ConfirmDialog`): a title,
+//! `modal` is the same card for a page's questions: a title,
 //! what it means, the action and Cancel.
 
 use std::rc::Rc;
@@ -75,7 +75,7 @@ fn card(content: impl View) -> impl View {
     column((content,)).gap(space::M).padding(space::L).max_width(480.0).background(theme.raised).radius(radius::MEDIUM).shadow(theme.shadow_float).border(1.0, theme.border_strong)
 }
 
-/// A question a page asks before doing something (the Qt window's `ConfirmDialog`).
+/// A question a page asks before doing something.
 pub struct Ask {
     pub title: String,
     /// What it means, under the title.

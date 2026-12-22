@@ -24,7 +24,7 @@ pub fn chat(win: Shared) -> impl View + use<> {
         for_rows(rows, move |row| chat_row(win.clone(), &theme, row)).padding_xy(0.0, space::L)
     };
     let thread = win.shown.thread;
-    // No rows: what the chat is, as the Qt window's placeholder says it.
+    // No rows: what the chat is.
     let empty = {
         let theme = theme.clone();
         when(move || rows.len() == 0, move || {
@@ -768,12 +768,12 @@ fn diff_spans(text: &str, hunk: Color, file: Color) -> Vec<zax::Span> {
         .collect()
 }
 
-/// Code's size in a row of `size`: a step smaller, as the Qt window's 0.9.
+/// Code's size in a row of `size`: a step smaller, 0.9 of it.
 fn code_size(size: TypeSize) -> f32 {
     (size.size * 0.9).round()
 }
 
-/// How a tool, a subagent or a question is, as the Qt window's mark shows it: a spinner while it
+/// How a tool, a subagent or a question is: a spinner while it
 /// runs; else an icon in the text's colour, a question in the neutral colour while it waits.
 fn mark<S: Fn() -> Status + 'static>(theme: &Theme, status: S) -> impl View + use<S> {
     let (text_colour, neutral) = (theme.text, theme.warning);

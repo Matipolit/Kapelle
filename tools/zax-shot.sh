@@ -1,5 +1,5 @@
 #!/bin/sh
-# A picture of the window drawn with zax (the default), showing made-up threads, in a KWin with no
+# A picture of the window showing made-up threads, in a KWin with no
 # monitor (zax's tools/headless.sh): tools/zax-shot.sh OUT.png [ITEMS]
 #
 # ZAX=<zax checkout> (default: ../zax beside this one); SHOT_SIZE (default
@@ -9,8 +9,8 @@
 # input) after the delay, then SHOT_AFTER seconds (2) before the picture.
 # SHOT_PC=away puts a project on a PC in the data instead (`--seed-pc`), a thread with jobs there
 # open, on a PC ssh never reaches; SHOT_PC=here adds a PC that is this computer, through the tests'
-# fake ssh, with a made-up home (as tools/shot.sh does). SHOT_CONFIG=FILE is Kapelle's config.json
-# for the shot (paired devices, remote access), `@SSH@` in it standing for the fake ssh.
+# fake ssh, with a made-up home (its folders aren't yours). SHOT_CONFIG=FILE is Kapelle's
+# config.json for the shot (paired devices, remote access), `@SSH@` in it standing for the fake ssh.
 # The data is thrown away afterwards and the agent is the fake `claude`.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)

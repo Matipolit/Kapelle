@@ -50,6 +50,12 @@ went wrong on the way and what to watch for.
 
 ## qtbridge 0.4.1
 
+(The window drawn with Qt is gone since 0.9.6, and with it its QML files,
+`tools/shot.sh`, `tools/qml-smoke.sh`, `tools/qml-tests.sh`,
+`tools/perf/typing.sh`, `--shot-up` and `kapelle.notifyrc`. This section,
+the next and what is said of those elsewhere are kept for what was
+learned.)
+
 - A model's row (`QModelItem`) has **at most 15 fields**. The chat row keeps
   what only some rows need in one JSON field, `extra`.
 - QML reads a model's roles by the **Rust field names** (`needs_user`), and
@@ -186,9 +192,6 @@ went wrong on the way and what to watch for.
   a whole frame whether styled or not: not the styling's doing.
 
 ## Tests
-
-- QML units are tested with Qt's `qmltestrunner`: `tools/qml-tests.sh`
-  (on the desktop, or with `QT_QPA_PLATFORM=offscreen`).
 
 - The fake `claude` (`crates/core/tests/fake_claude.py`) follows a scenario
   and replays the recordings in `tests/fixtures/claude/`. Its log has the
@@ -1044,7 +1047,7 @@ decided on the way, and what was left.
   for listing folders and reading files. Tests that hold a job open
   (`until [ -e go ]` loops) left dozens of them running when they failed;
   a test PC's folder now stops every job started in it when it is dropped.
-- **Pictures:** `tools/shot.sh` takes `SHOT_PC=away` (`--seed-pc false`: a
+- **Pictures:** `tools/zax-shot.sh` takes `SHOT_PC=away` (`--seed-pc false`: a
   PC thread with jobs, on a PC that never answers) and `SHOT_PC=here` (the
   PC is this computer through `fake_ssh.sh`, with its own data `pc` and a
   made-up home). `--seed-pc` writes the PC's id itself, so with the fake
@@ -1397,14 +1400,13 @@ What was seen live and what wasn't:
 
 ## Notifications (2026-12-14)
 
-- **A development build shows nothing without the notifyrc.** KNotification
+- **The Qt window's showed nothing without the notifyrc** (the window drawn
+  with zax asks the notification service itself and needs none). KNotification
   looks the event up in `kapelle.notifyrc` and, not finding it, prints
   `kf.notifications: No event config could be found for event id
   "finished" under notifyrc file for app "kapelle"` and sends nothing to
   `org.freedesktop.Notifications`. With `data/kapelle.notifyrc` copied to
-  `~/.local/share/knotifications6/` the `Notify` call appears (README,
-  Developing, has the line); the packages install it to
-  `/usr/share/knotifications6/`. So the per-event switches in System
+  `~/.local/share/knotifications6/` the `Notify` call appeared. So the per-event switches in System
   Settings come from that file, and so does the existence of the events.
 - **Seen with `dbus-monitor --session "interface='org.freedesktop.Notifications'"`**
   on Plasma/Wayland, against the fake claude, on a throwaway `--data
@@ -1592,15 +1594,15 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
   link frame (16 MiB). The composer holds at most 14 MiB of base64
   (images and files together), so one `Send` from a remote window fits a
   frame too.
-- **Images picked or dropped** go through `clipboard::image_file` (Qt's
-  `QImageReader`, turned as the camera says, then the pasted images'
-  scaling and encoding) when the name says png/jpg/jpeg/gif/webp/bmp and Qt
-  reads it; an SVG, or a `.png` that isn't one, is attached as a file.
+- **Images picked or dropped** go through `images::image_file` (the
+  `image` crate, turned as the camera says, then the pasted images'
+  scaling and encoding) when the name says png/jpg/jpeg/gif/webp/bmp and it
+  reads as one; an SVG, or a `.png` that isn't one, is attached as a file.
 - **Pictures:** `--attach <file>` (repeatable) puts files in the first
   composer shown, as if picked, e.g.
-  `SHOT_ARGS="--attach /tmp/a.log --attach /tmp/b.png" tools/shot.sh out.png`.
+  `SHOT_ARGS="--attach /tmp/a.log --attach /tmp/b.png" tools/zax-shot.sh out.png`.
   The demo thread has a message with a file, so the smoke test and
-  `tools/shot.sh` show the row of chips.
+  `tools/zax-shot.sh` show the row of chips.
 
 ### Left for later
 

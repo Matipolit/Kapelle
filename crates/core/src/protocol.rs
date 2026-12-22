@@ -542,16 +542,6 @@ pub enum NotifyKind {
     Failed,
 }
 
-impl NotifyKind {
-    /// The name of its event in Kapelle's `.notifyrc`.
-    pub fn event_id(self) -> &'static str {
-        match self {
-            NotifyKind::Waiting => "waiting",
-            NotifyKind::Finished | NotifyKind::Failed => "finished",
-        }
-    }
-}
-
 /// The plan's usage, as the meter shows it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]

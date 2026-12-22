@@ -1,5 +1,4 @@
-//! What the zax window knows, and how what the service says changes what it shows: the same
-//! rules as the Qt window's (`ui::state`), kept in signals instead of a Qt session object.
+//! What the window knows, and how what the service says changes what it shows.
 //!
 //! `Win` holds what only the window's logic reads (the threads, the open thread's rows as a
 //! `ChatView`, what is folded); `Shown` holds what the views read, as signals, each set only
@@ -23,7 +22,8 @@ use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speak
 use kapelle_core::window::sidebar::{self, SideRow};
 use zax::{Rows, Signal, WindowControl};
 
-use crate::ui::{Local, NewThreads, UiEvent, asks, id, load_state, local_command};
+use crate::shared::start::load_state;
+use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
 /// What the window shows of the open thread, as one value: its views follow it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,7 +111,7 @@ pub struct T3Shown {
     pub importing: bool,
     /// `Importing 3 of 10…` while it runs.
     pub progress: String,
-    /// How the last import went (`ui::state::import_done`'s words).
+    /// How the last import went.
     pub done: String,
     /// The service has answered with the chats (or why it can't) once.
     pub listed: bool,
@@ -125,12 +125,12 @@ pub enum Picture {
     Problem(String),
 }
 
-/// A `data:<type>;base64,…` URL's picture, decoded as Qt reads it (at most 2048 pixels a side:
+/// A `data:<type>;base64,…` URL's picture, decoded (at most 2048 pixels a side:
 /// the chat shows it smaller, the reader at most that).
 pub fn decode_url(url: &str) -> Option<zax::ImageData> {
     let (_, data) = url.split_once(";base64,")?;
     let bytes = kapelle_core::files::base64_decode(data)?;
-    let (w, h, pixels) = crate::clipboard::decode(&bytes, 2048)?;
+    let (w, h, pixels) = crate::images::decode(&bytes, 2048)?;
     Some(zax::ImageData::from_premultiplied(w, h, pixels))
 }
 
@@ -253,7 +253,7 @@ pub struct Shown {
     pub window_size: Signal<(f32, f32)>,
     /// The sidebar's drawer is out (a narrow window).
     pub drawer_open: Signal<bool>,
-    /// A question asked before doing something (the Qt window's `ConfirmDialog`).
+    /// A question asked before doing something.
     pub ask: Signal<Option<Rc<super::dialogs::Ask>>>,
     /// The service this window is onto is older: its version, and how many threads work.
     pub outdated: Signal<Option<(String, u32)>>,
@@ -268,14 +268,14 @@ struct Back {
     focus: Option<Id>,
 }
 
-/// The window's logic: what the Qt window's `ui::Ui` is, for zax.
+/// The window's logic.
 pub struct Win {
     pub shown: Shown,
     pub window: WindowControl,
     pub commands: RefCell<Option<Handle>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
-    /// The open thread and what is known of it, shared with the service's thread (`ui::opened`).
+    /// The open thread and what is known of it, shared with the service's thread (`shared::threads::opened`).
     pub known_open: Arc<Mutex<Option<(Id, Known)>>>,
     open: Cell<Option<Id>>,
     back: Cell<Option<Back>>,
@@ -557,7 +557,7 @@ impl Win {
             Event::ImageRead { project, thread, target, body } => {
                 let picture = match body {
                     ImageBody::Image { url } => decode_url(&url).map_or_else(|| Picture::Problem("isn't an image Kapelle can show".into()), Picture::Ready),
-                    other => Picture::Problem(crate::ui::image_problem(&other)),
+                    other => Picture::Problem(crate::shared::held::image_problem(&other)),
                 };
                 let key = ((project, thread), target);
                 // Another machine's picture may be read once it is back: a failure isn't kept.
@@ -649,7 +649,7 @@ impl Win {
                     self.shown.job_outputs.update(|shown| {
                         if let Some(held) = shown.get_mut(&job) {
                             held.push_str(&text);
-                            crate::ui::keep_tail(held, 64 * 1024);
+                            crate::shared::threads::keep_tail(held, 64 * 1024);
                         }
                     });
                 }
@@ -675,8 +675,8 @@ impl Win {
                 }
             }
             // This window is the old one: it opens again as the program now on disk.
-            Event::ServiceOutdated { .. } if crate::ui::exe_replaced() => {
-                crate::ui::start_again();
+            Event::ServiceOutdated { .. } if crate::shared::start::exe_replaced() => {
+                crate::shared::start::start_again();
                 self.window.quit();
             }
             Event::ServiceOutdated { kapelle, working } => self.shown.outdated.set(Some((kapelle, working))),
@@ -1643,7 +1643,7 @@ impl Win {
 
     /// Shows `profile`'s projects, and the thread it had open when another was shown.
     pub fn show_profile(&self, profile: Id) {
-        // As the Qt window's (`ui::profile_shown`): what is open now is remembered by the profile
+        // What is open now is remembered by the profile
         // it is in (its project may have moved since); if that is `profile`, it stays open. An
         // unsent new chat is remembered too, and comes back with its profile.
         let shown = self.shown_profile();
@@ -1727,7 +1727,7 @@ impl Win {
     }
 }
 
-/// What a Test of the machine named `name` found, a line each (as the Qt window says it).
+/// What a Test of the machine named `name` found, a line each.
 fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
     let gpus = if check.gpus.is_empty() { "no GPU found".to_owned() } else { check.gpus.join(", ") };
     let lingering = if check.lingering { "Lingering: on" } else { "Lingering: off — work there stops when you log out of it" };
@@ -1749,8 +1749,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
 }
 
 /// The Tests kept by machine name, after the machines went from `before` to `now`: a machine
-/// renamed (the same id) takes its Test along, one removed lets go of it (`ui::machines`'s
-/// `follow_tests`).
+/// renamed (the same id) takes its Test along, one removed lets go of it.
 fn follow_tests(before: &[MachineView], now: &[MachineView], tests: HashMap<String, Option<Tested>>) -> HashMap<String, Option<Tested>> {
     let mut followed = HashMap::new();
     for (name, test) in tests {

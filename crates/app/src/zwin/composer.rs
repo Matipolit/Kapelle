@@ -195,8 +195,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     };
     let enter = send.clone();
     // The keyboard comes to it, the caret at the end, when another thread opens and when the chat
-    // is back from a page: to the first secret asked instead, if nothing is written (the Qt
-    // window's `focusEnd`). Not on each change of the thread's state (it would take the keyboard
+    // is back from a page: to the first secret asked instead, if nothing is written. Not on each change of the thread's state (it would take the keyboard
     // from elsewhere).
     {
         let (control, first_secret) = (control.clone(), first_secret.clone());
@@ -455,7 +454,7 @@ fn styling(text: &str) -> Vec<StyleRun> {
 }
 
 /// While the caret is in a first word that starts with `/`, the agent's commands (name, argument
-/// hint, description) that match what follows it, as the Qt window orders them: those that begin
+/// hint, description) that match what follows it: those that begin
 /// with it, then those that hold it, each by name. One that takes no argument is sent by Enter.
 fn slash(commands: Vec<(String, String, String)>, text: &str, caret: usize) -> Option<Suggestions> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
@@ -539,10 +538,10 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
     })
 }
 
-/// An image held, base64, as a thumbnail's pixels (Qt reads it, shrunk to 256 pixels a side).
+/// An image held, base64, as a thumbnail's pixels (shrunk to 256 pixels a side).
 fn thumbnail(data: &str) -> Option<ImageData> {
     let bytes = kapelle_core::files::base64_decode(data)?;
-    let (w, h, pixels) = crate::clipboard::decode(&bytes, 256)?;
+    let (w, h, pixels) = crate::images::decode(&bytes, 256)?;
     Some(ImageData::from_premultiplied(w, h, pixels))
 }
 
@@ -552,12 +551,12 @@ fn decoded_size(data: &str) -> u64 {
     (data.len() / 4 * 3).saturating_sub(padding) as u64
 }
 
-/// Files read for a message (`ui::attach_paths`'s rules): images as if pasted, other files
+/// Files read for a message (`shared::held::attach_paths`'s rules): images as if pasted, other files
 /// whole; and what couldn't be, a line each.
 pub fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, String) {
-    let mut read = crate::ui::attach_paths(paths, crate::clipboard::image_file);
+    let mut read = crate::shared::held::attach_paths(paths, crate::images::image_file);
     let problem = read["problem"].as_str().unwrap_or_default().to_string();
-    (crate::ui::pasted_images(read["images"].take()), crate::ui::attached_files(read["files"].take()), problem)
+    (crate::shared::held::pasted_images(read["images"].take()), crate::shared::held::attached_files(read["files"].take()), problem)
 }
 
 /// Asks for files on this computer (Plasma's dialog, else GTK's) and reads them, away from the
@@ -568,7 +567,7 @@ pub fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, 
 fn paste_image(win: &Shared, bytes: Vec<u8>) {
     let Some(sender) = win.files_picked.borrow().clone() else { return };
     std::thread::spawn(move || {
-        let held = match crate::clipboard::image_bytes(&bytes) {
+        let held = match crate::images::image_bytes(&bytes) {
             Some(encoded) => (vec![PastedImage { media_type: encoded.media_type, data: kapelle_core::files::base64(&encoded.bytes) }], Vec::new(), String::new()),
             None => (Vec::new(), Vec::new(), "Kapelle couldn't read the image pasted.".to_string()),
         };
@@ -745,12 +744,12 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
         if tasks.is_empty() {
             return super::parts::nothing();
         }
-        // As the Qt window's: full width under a hairline, not a box of its own inset in it.
+        // Full width under a hairline, not a box of its own inset in it.
         AnyView::new(column((zax::separator(), column(lines))))
     })
 }
 
-/// The model picker, as the Qt window's: the agent (its logo and name), then its model, each of
+/// The model picker: the agent (its logo and name), then its model, each of
 /// the model's options (its effort), and how much it may do without asking, each a button
 /// opening a menu. Another agent picked takes the model last picked for it here, else its first.
 fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Signal<bool>, tight: T) -> impl View + use<T> {

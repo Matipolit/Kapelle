@@ -1,12 +1,9 @@
-mod activities;
 mod add_project;
-mod clipboard;
-mod composer_style;
+mod images;
 mod instance;
 mod login_env;
-mod qml_cache;
+mod shared;
 mod windowless;
-mod ui;
 mod zwin;
 
 use std::path::PathBuf;
@@ -21,19 +18,8 @@ use kapelle_core::protocol::{Command, Event};
 use kapelle_core::clock::{Clock, SystemClock};
 use kapelle_core::service::{ServiceConfig, Timings};
 use kapelle_core::store::Store;
-use qtbridge::QApp;
 
-#[cxx::bridge(namespace = "kapelle")]
-mod ffi {
-    unsafe extern "C++" {
-        include!("kapelle/src/app_icon.h");
-        include!("kapelle/src/cursor_blink.h");
-
-        fn set_app_icon();
-        /// Text cursors blink in QML from here on: `qml/TextCursor.qml`.
-        fn take_cursor_blink();
-    }
-}
+use crate::shared::start;
 
 const USAGE: &str = "\
 kapelle - a desktop app for working with coding agents
@@ -83,8 +69,6 @@ Options:
                      command> into its config.json; only into new data,
                      never the default (--data <new name>), for pictures
                      and tests
-  --qt               The window drawn with Qt, as before 0.9, instead of
-                     zax (or KAPELLE_QT=1)
   -h, --help         Show this help
 
 Set RUST_LOG=debug for verbose logs.";
@@ -103,7 +87,7 @@ struct Args {
     /// `--seed-pc <ssh command>`: put a made-up project on a machine into
     /// the data, and that machine into its config, and exit.
     seed_pc: Option<String>,
-    /// `--shot <file>`: Main.qml takes the picture; here it only means the
+    /// `--shot <file>`: the window takes the picture (`zwin`); here it only means the
     /// newest thread is opened for it.
     shot: bool,
     /// `--open-file <target>`: with `--shot`, that file in the reader.
@@ -141,12 +125,7 @@ struct Args {
     after: Option<i32>,
     /// `--from-unit`: started by the user unit; the login shell's environment is taken first.
     from_unit: bool,
-    /// `--qt` (or `KAPELLE_QT=1`): the window drawn with Qt (`ui`) instead of zax (`zwin`).
-    qt: bool,
 }
-
-/// Whether the window is drawn with zax: unless `--qt`.
-static ZAX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args { data: "default".into(), ..Args::default() };
@@ -163,9 +142,9 @@ fn parse_args() -> Result<Args, String> {
                     return Err("a data folder's name is letters, digits, - and _".into());
                 }
             }
-            "--qt" => args.qt = true,
-            // The default since 0.9; still taken, as an older Kapelle restarting passes it.
-            "--zax" => {}
+            // Which window, when there were two (0.9); still taken, as an older Kapelle restarting
+            // passes it (`run_window`).
+            "--qt" | "--zax" => {}
             "--claude" => args.claude = Some(value("--claude")?.into()),
             "--codex" => args.codex = Some(value("--codex")?.into()),
             "--antigravity" => args.antigravity = Some(value("--antigravity")?.into()),
@@ -182,15 +161,11 @@ fn parse_args() -> Result<Args, String> {
             "--shot-delay" => {
                 value("--shot-delay")?;
             }
-            // Main.qml scrolls the chat up this far before the picture.
-            "--shot-up" => {
-                value("--shot-up")?;
-            }
-            // Main.qml makes the window this wide, or this high, for the picture.
+            // The window opens this wide, or this high, for the picture.
             "--shot-width" | "--shot-height" => {
                 value(&arg)?;
             }
-            // Main.qml opens the sidebar over the chat (a narrow window).
+            // The window opens with the sidebar over the chat (a narrow one).
             "--shot-drawer" => {}
             "--open-file" => args.open_file = Some(value("--open-file")?),
             "--headless" => args.headless = true,
@@ -228,10 +203,10 @@ fn parse_args() -> Result<Args, String> {
             "--open-newest" => args.open_newest = true,
             "--send" => args.send = Some(value("--send")?),
             "--attach" => args.attach.push(value("--attach")?),
-            // Main.qml opens the settings page, the machines over it, or the
-            // import from T3 Code (for pictures).
+            // The window opens on the settings page, its Computers, or the import from T3 Code
+            // (for pictures).
             "--settings" | "--machines" | "--import-t3" => {}
-            // Main.qml opens adding a project on the machine named (for pictures).
+            // The window opens on adding a project on the machine named (for pictures).
             "--add-on" => {
                 value("--add-on")?;
             }
@@ -273,14 +248,11 @@ fn main() {
     if args.from_unit {
         login_env::take();
     }
-    if args.qt || std::env::var_os("KAPELLE_QT").is_some_and(|on| on == "1") {
-        ZAX.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
     if let Some(pid) = args.after {
         wait_for_exit(pid, std::time::Duration::from_secs(30));
     }
     let paths = Paths::for_data(&args.data);
-    // These load no Qt and leave the instance claim alone.
+    // These open no window and leave the instance claim alone.
     let remote = if let Some((socket, token)) = &args.mcp_bridge {
         Some(windowless::mcp_bridge_mode(socket, token))
     } else if args.usage_hook {
@@ -324,7 +296,7 @@ fn main() {
     if let Some(ssh_command) = &args.seed_pc {
         seed_pc(&paths, &args.data, ssh_command);
     }
-    let _ = ui::DATA_NAME.set(args.data.clone());
+    let _ = start::DATA_NAME.set(args.data.clone());
     if let Some(name) = &args.remote {
         let config = Config::load(&paths.config_file);
         let Some(host) = config.remote_hosts.iter().find(|host| &host.name == name).cloned() else {
@@ -340,9 +312,9 @@ fn main() {
             }
         };
         let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        *ui::START.lock().unwrap() = Some(ui::Start {
+        *start::START.lock().unwrap() = Some(start::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
-            service: ui::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
+            service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
             instance: None,
             open_newest: args.shot || args.open_newest,
             open_file: args.open_file.clone(),
@@ -358,9 +330,9 @@ fn main() {
     if args.add_project.is_none() && !args.headless {
         match onto_service(&paths, &args.data) {
             Ok(Some(socket)) => {
-                *ui::START.lock().unwrap() = Some(ui::Start {
+                *start::START.lock().unwrap() = Some(start::Start {
                     ui_file: paths.config_file.with_file_name("ui.json"),
-                    service: ui::Backing::Service { socket },
+                    service: start::Backing::Service { socket },
                     instance: None,
                     open_newest: args.shot || args.open_newest,
                     open_file: args.open_file.clone(),
@@ -448,7 +420,7 @@ fn main() {
         window_socket: None,
     };
     if let Some(target) = args.add_project {
-        // Nothing of Qt is touched, and no agent is asked what it offers.
+        // No window is opened, and no agent is asked what it offers.
         let service = ServiceConfig { adapters: Vec::new(), usage: None, ..service };
         match add_project::alone(service, listener, target, profile) {
             Ok(added) => {
@@ -462,13 +434,13 @@ fn main() {
         }
     }
     if args.headless {
-        // Nothing of Qt is touched from here on; windows open onto it.
+        // It has no window of its own; windows open onto it.
         let window_socket = Some(service.paths.window_socket());
         headless(ServiceConfig { window_socket, ..service }, listener);
     }
-    *ui::START.lock().unwrap() = Some(ui::Start {
+    *start::START.lock().unwrap() = Some(start::Start {
         ui_file,
-        service: ui::Backing::Local(service),
+        service: start::Backing::Local(service),
         instance: Some(listener),
         open_newest: args.shot || args.open_newest,
         open_file: args.open_file,
@@ -532,31 +504,13 @@ fn wait_for_exit(pid: i32, limit: std::time::Duration) {
     }
 }
 
-/// Runs the window on what `ui::START` holds, until it closes; then exits.
+/// Runs the window on what `start::START` holds, until it closes; then exits. An older Kapelle's
+/// Qt window may have asked for its like (`--qt`, `KAPELLE_QT=1`): this one opens all the same.
 fn run_window() -> ! {
-    if ZAX.load(std::sync::atomic::Ordering::Relaxed) {
-        zwin::run();
+    if std::env::args().any(|arg| arg == "--qt") || std::env::var_os("KAPELLE_QT").is_some_and(|on| on == "1") {
+        log::info!("the Qt window is gone; this is the window drawn with zax");
     }
-    // No Qt Quick Controls style is picked here or in the QML: the
-    // platform's wins, which on Plasma is Breeze.
-    let mut app = QApp::new();
-    // The same files twice: compiled (see `qml_cache` and `build.rs`'s
-    // `QML_DIRS`) and as source.
-    qml_cache::register();
-    qtbridge::include_bytes_qml!("qml", "kapelle");
-    qtbridge::include_bytes_qml!("icons/kapelle.svg", "kapelle");
-    qtbridge::include_bytes_qml!("icons/claude.svg", "kapelle");
-    qtbridge::include_bytes_qml!("icons/codex.svg", "kapelle");
-    qtbridge::include_bytes_qml!("icons/antigravity.svg", "kapelle");
-    ffi::set_app_icon();
-    ffi::take_cursor_blink();
-    composer_style::register();
-    app.application_name("kapelle").register::<ui::Backend>().load_qml_from_file("qrc:/kapelle/qml/Main.qml");
-    let code = app.run();
-    // Dropping the app tears down QML and with it the backend, which stops
-    // the service and its agents before we exit.
-    drop(app);
-    std::process::exit(code);
+    zwin::run()
 }
 
 /// `--headless`: the service alone, until a signal says to stop, or a window onto it does.
@@ -686,8 +640,8 @@ fn seed_demo(paths: &Paths, items: usize) -> ! {
 }
 
 /// `--seed-pc <ssh command>`: the machine "PC" in the config, reached with
-/// `ssh_command`, and a project there with jobs running, for pictures and
-/// `tools/qml-smoke.sh`. Only into new data (`data`), never the default: one
+/// `ssh_command`, and a project there with jobs running, for pictures.
+/// Only into new data (`data`), never the default: one
 /// with a database or a config already is someone's, and its machines are
 /// left alone.
 fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
@@ -720,7 +674,7 @@ fn seed_pc(paths: &Paths, data: &str, ssh_command: &str) -> ! {
 }
 
 /// `--seed-t3 <dir>`: a T3 Code home with made-up chats, to import from
-/// with `T3CODE_HOME=<dir>` (pictures, `tools/qml-smoke.sh`).
+/// with `T3CODE_HOME=<dir>` (pictures).
 fn seed_t3(dir: &std::path::Path) -> ! {
     match kapelle_core::demo::seed_t3(dir) {
         Ok(()) => std::process::exit(0),

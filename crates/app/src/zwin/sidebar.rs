@@ -1,4 +1,4 @@
-//! The sidebar, as the Qt window's: the profile shown (and chats waiting in the others) when
+//! The sidebar: the profile shown (and chats waiting in the others) when
 //! there are several, a field narrowing the threads, what is working, then the projects with
 //! their threads, each project's settled ones folded away; at its foot the usage meter, Add
 //! project and Settings. A row's menu opens on its ⋯ button or a right press.
@@ -12,9 +12,9 @@ use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize,
 use super::dialogs::Ask;
 use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, MORE, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
 use super::state::{Page, Shared};
-use crate::ui::id;
+use crate::shared::threads::id;
 
-/// The sidebar's width at first, logical pixels (16 grid units, as the Qt window's).
+/// The sidebar's width at first, logical pixels (16 grid units).
 pub const WIDTH: f32 = 16.0 * GRID;
 /// The narrowest it is dragged to (10 grid units).
 pub const NARROWEST: f32 = 10.0 * GRID;

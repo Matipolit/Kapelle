@@ -65,7 +65,7 @@ pub const COLOUR_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Teal",
 
 /// The colour of a tile with colour `index`; -1 (or any other) for none.
 pub fn tile_colour(theme: &Theme, index: i32) -> Color {
-    // The Qt window's `LetterTile`: these hues, in HSL, lighter on a dark theme.
+    // These hues, in HSL, lighter on a dark theme.
     match HUES.get(usize::try_from(index).unwrap_or(usize::MAX)) {
         Some(&hue) if theme.dark => hsl(hue, 0.62, 0.62),
         Some(&hue) => hsl(hue, 0.55, 0.42),
@@ -73,7 +73,7 @@ pub fn tile_colour(theme: &Theme, index: i32) -> Color {
     }
 }
 
-/// A colour from its hue (degrees), saturation and lightness, as Qt's `hsla` makes it.
+/// A colour from its hue (degrees), saturation and lightness.
 fn hsl(hue: f32, s: f32, l: f32) -> Color {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let h = (hue / 60.0).rem_euclid(6.0);
@@ -122,8 +122,7 @@ pub fn tinted<V: View, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selec
 /// A field holding `start`, focused: Enter gives its text to `done`, Escape gives up (`None`).
 pub fn rename_field(start: String, done: impl Fn(Option<String>) + 'static) -> impl View {
     let value = signal(start);
-    // Said once: Enter, Escape, or the keyboard going elsewhere (a click away cancels, as the Qt
-    // window's `RenameField`).
+    // Said once: Enter, Escape, or the keyboard going elsewhere (a click away cancels).
     let said = Rc::new(std::cell::Cell::new(false));
     let done: Rc<dyn Fn(Option<String>)> = {
         let said = said.clone();
@@ -194,7 +193,7 @@ impl<V: View + 'static, F: FnOnce(&mut zax::Cx) -> V + 'static> View for WithCx<
 /// An icon for a button that opens a menu.
 pub const MORE: Icon = Icon::Ellipsis;
 
-/// Kirigami's grid unit, logical pixels: the Qt window measures widths in it.
+/// Kirigami's grid unit, logical pixels: the window measures widths in it.
 pub const GRID: f32 = 18.0;
 
 /// `n` with its thousands apart, as this computer's locale writes numbers (`62,400`).

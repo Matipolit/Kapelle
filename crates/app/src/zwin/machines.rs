@@ -78,12 +78,12 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
                     let now = button("Restart now")
                         .small()
                         .on_click(move || {
-                            // As the Qt window's `restart_onto_service`: the threads go on, with
+                            // The threads go on, with
                             // their secrets.
                             if let Some(service) = win.commands.borrow_mut().take() {
                                 service.restart();
                             }
-                            crate::ui::start_again();
+                            crate::shared::start::start_again();
                             win.window.quit();
                         })
                         .visible(move || counts.get().0 == 0);
@@ -657,7 +657,7 @@ fn detail(paired: &PairedView) -> String {
 /// Opens a window onto the other Kapelle named `name`, as another process.
 fn open_remote_host(win: &Shared, name: &str) {
     let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
-    let data = crate::ui::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
+    let data = crate::shared::start::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
     let started = std::process::Command::new(program).args(["--data", &data, "--remote", name]).stdin(std::process::Stdio::null()).spawn();
     match started {
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
@@ -1212,7 +1212,7 @@ pub fn remote_folder(win: Shared, machine: String) -> impl View + use<> {
     page_frame(column((page_head(win, move || format!("Add a project on {machine}")), top, page_body(listing), foot))).background(theme.canvas)
 }
 
-/// The folder `path` is in: `/a/b` → `/a` (as the Qt window's `parent_folder`).
+/// The folder `path` is in: `/a/b` → `/a`.
 fn parent_folder(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     match trimmed.rfind('/') {
@@ -1262,7 +1262,7 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
     })
 }
 
-/// The open thread's machine away, under the thread's toolbar (as the Qt window has it).
+/// The open thread's machine away, under the thread's toolbar.
 pub fn away(win: Shared) -> impl View + use<> {
     let thread = win.shown.thread;
     when(move || thread.with(|shown| shown.id.is_some() && shown.machine_away), move || column((away_line(win.clone()),)).padding_xy(space::L, space::XS))
@@ -1364,7 +1364,7 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
             })
             .tooltip(move || if away() { format!("{} is disconnected", machine()) } else if show_me().is_empty() { format!("Start this command again on {}, with its window here", machine()) } else { format!("Show me: {}", show_me()) })
     };
-    // Asked in a dialog, as the Qt window's: stop it, or keep it running.
+    // Asked in a dialog: stop it, or keep it running.
     let stop = {
         let win = win.clone();
         let label = job.label.clone();

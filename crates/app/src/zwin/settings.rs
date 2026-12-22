@@ -1,4 +1,4 @@
-//! Settings, as the Qt window's: a list of categories (General, Chats, Profiles, Computers) with
+//! Settings: a list of categories (General, Chats, Profiles, Computers) with
 //! the one picked beside it; in a narrow window the list alone, a category opening over it. The
 //! general ones (the chat's text size, the usage meter), the chats' (the model that writes titles,
 //! importing T3 Code's), profiles (each tied to a Plasma activity or none), and the computers.
@@ -23,7 +23,7 @@ const ACTIVITY: f32 = 176.0;
 /// The categories: their names and icons.
 const CATEGORIES: [(&str, Icon); 4] = [("General", Icon::Settings), ("Chats", Icon::MessageSquare), ("Profiles", Icon::Users), ("Computers", Icon::Monitor)];
 
-/// Below this width the list of categories shows alone (34 grid units, as the Qt window's).
+/// Below this width the list of categories shows alone (34 grid units).
 const NARROW: f32 = 34.0 * super::parts::GRID;
 
 pub fn page(win: Shared) -> impl View + use<> {
@@ -234,8 +234,8 @@ fn plasma_colors(win: Shared) -> impl View + use<> {
     row((label, toggle(on))).gap(space::L).align_center().padding_xy(space::M, space::S)
 }
 
-/// Plasma's font size, in points (`kdeglobals`' `[General] font`), as the Qt window's System
-/// size says it.
+/// Plasma's font size, in points (`kdeglobals`' `[General] font`), which the
+/// System size says.
 fn system_size() -> Option<u32> {
     let home = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
     let text = std::fs::read_to_string(home.join("kdeglobals")).ok()?;
@@ -414,7 +414,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
     let on_enter = rename.clone();
     let on_blur = rename.clone();
     let back = start.clone();
-    // Renamed on Enter, and on leaving the field, as the Qt window's.
+    // Renamed on Enter, and on leaving the field.
     let field = text_input()
         .value(name)
         .size(theme.type_scale.small)
@@ -481,7 +481,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
 }
 
 /// Plasma's activities, `(id, name)`, through its activity manager on the session bus (asked with
-/// systemd's `busctl`, so no Qt is needed); none without it.
+/// systemd's `busctl`); none without it.
 fn plasma_activities() -> Vec<(String, String)> {
     let asked = std::process::Command::new("busctl")
         .args(["--user", "--json=short", "--timeout=1", "call", "--auto-start=no", "org.kde.ActivityManager", "/ActivityManager/Activities", "org.kde.ActivityManager.Activities", "ListActivitiesWithInformation"])

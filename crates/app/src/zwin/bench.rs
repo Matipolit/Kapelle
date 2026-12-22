@@ -16,7 +16,7 @@ use kapelle_core::window::chat::{ChatView, Known};
 use zax::{Driver, Theme};
 
 use super::state::{Shared, Win};
-use crate::ui::UiEvent;
+use crate::shared::threads::UiEvent;
 
 /// A thread as long as the longest 1% of real ones.
 const LONG: usize = 5_000;
@@ -297,7 +297,7 @@ fn driver(dir: &std::path::Path) -> (Driver, Shared) {
 }
 
 /// Opens `thread` as a click in the sidebar does, timed: the window asks, the service's thread
-/// builds the rows (with what the window knows, as `ui::opened` does; not timed, it is off the
+/// builds the rows (with what the window knows, as `shared::threads::opened` does; not timed, it is off the
 /// window's thread), and the window takes them in. Each time is pushed to `samples`.
 fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut Vec<Duration>) {
     let start = Instant::now();
@@ -305,7 +305,7 @@ fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut 
     d.update();
     d.paint();
     let asked = start.elapsed();
-    let event = crate::ui::opened(&win.known_open, thread, items.to_vec(), Vec::new());
+    let event = crate::shared::threads::opened(&win.known_open, thread, items.to_vec(), Vec::new());
     let start = Instant::now();
     win.handle(event);
     d.update();
