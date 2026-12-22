@@ -16,6 +16,7 @@ mod headless;
 mod machine;
 mod machine_live;
 mod seed_pc;
+mod start;
 
 /// With autotests off, a file put in tests/ is built only as a module here.
 #[test]

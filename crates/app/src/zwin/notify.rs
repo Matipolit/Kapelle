@@ -1,7 +1,7 @@
-//! Notifications through the desktop's notification service, over D-Bus with zbus (no Qt event
-//! loop), as the Qt window's KNotifications show them: one per thread, its title as the service
+//! Notifications through the desktop's notification service, over D-Bus with zbus:
+//! one per thread, its title as the service
 //! gives it, its body escaped (the server reads markup), Kapelle's desktop entry, and for a chat
-//! waiting for an answer the sound `kapelle.notifyrc` gives that event. A thread the user sees
+//! waiting for an answer a sound (`WAITING_SOUND`). A thread the user sees
 //! (the window in front, no page over the chat, the thread open) gets none; the open thread's
 //! closes when the chat comes into view, and one that no longer says anything true (a thread that
 //! stopped waiting, or is gone) closes. A click brings Kapelle forward on its thread, in its
@@ -47,7 +47,7 @@ static ASKS: Mutex<Option<mpsc::Sender<Ask>>> = Mutex::new(None);
 /// says.
 static SHOWN: Mutex<Option<HashMap<Id, (u32, NotifyKind)>>> = Mutex::new(None);
 
-/// The sound of a chat waiting, as `kapelle.notifyrc` gives it.
+/// The sound of a chat waiting: KDE's for a message come in.
 const WAITING_SOUND: &str = "/usr/share/sounds/Oxygen-Im-Message-In.ogg";
 
 const DEST: &str = "org.freedesktop.Notifications";

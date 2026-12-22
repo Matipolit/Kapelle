@@ -1,5 +1,4 @@
-//! What the zax window knows, and how what the service says changes what it shows: the same
-//! rules as the Qt window's (`ui::state`), kept in signals instead of a Qt session object.
+//! What the window knows, and how what the service says changes what it shows.
 //!
 //! `Win` holds what only the window's logic reads (the threads, the open thread's rows as a
 //! `ChatView`, what is folded); `Shown` holds what the views read, as signals, each set only
@@ -112,7 +111,7 @@ pub struct T3Shown {
     pub importing: bool,
     /// `Importing 3 of 10…` while it runs.
     pub progress: String,
-    /// How the last import went (`ui::state::import_done`'s words).
+    /// How the last import went.
     pub done: String,
     /// The service has answered with the chats (or why it can't) once.
     pub listed: bool,
@@ -254,7 +253,7 @@ pub struct Shown {
     pub window_size: Signal<(f32, f32)>,
     /// The sidebar's drawer is out (a narrow window).
     pub drawer_open: Signal<bool>,
-    /// A question asked before doing something (the Qt window's `ConfirmDialog`).
+    /// A question asked before doing something.
     pub ask: Signal<Option<Rc<super::dialogs::Ask>>>,
     /// The service this window is onto is older: its version, and how many threads work.
     pub outdated: Signal<Option<(String, u32)>>,
@@ -269,7 +268,7 @@ struct Back {
     focus: Option<Id>,
 }
 
-/// The window's logic: what the Qt window's `ui::Ui` is, for zax.
+/// The window's logic.
 pub struct Win {
     pub shown: Shown,
     pub window: WindowControl,
@@ -1644,7 +1643,7 @@ impl Win {
 
     /// Shows `profile`'s projects, and the thread it had open when another was shown.
     pub fn show_profile(&self, profile: Id) {
-        // As the Qt window's (`ui::profile_shown`): what is open now is remembered by the profile
+        // What is open now is remembered by the profile
         // it is in (its project may have moved since); if that is `profile`, it stays open. An
         // unsent new chat is remembered too, and comes back with its profile.
         let shown = self.shown_profile();
@@ -1728,7 +1727,7 @@ impl Win {
     }
 }
 
-/// What a Test of the machine named `name` found, a line each (as the Qt window says it).
+/// What a Test of the machine named `name` found, a line each.
 fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
     let gpus = if check.gpus.is_empty() { "no GPU found".to_owned() } else { check.gpus.join(", ") };
     let lingering = if check.lingering { "Lingering: on" } else { "Lingering: off — work there stops when you log out of it" };
@@ -1750,8 +1749,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
 }
 
 /// The Tests kept by machine name, after the machines went from `before` to `now`: a machine
-/// renamed (the same id) takes its Test along, one removed lets go of it (`ui::machines`'s
-/// `follow_tests`).
+/// renamed (the same id) takes its Test along, one removed lets go of it.
 fn follow_tests(before: &[MachineView], now: &[MachineView], tests: HashMap<String, Option<Tested>>) -> HashMap<String, Option<Tested>> {
     let mut followed = HashMap::new();
     for (name, test) in tests {

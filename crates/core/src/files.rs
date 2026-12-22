@@ -305,7 +305,7 @@ pub fn is_markdown(path: &Path) -> bool {
 pub fn mention(display: &str, first_line: u32, last_line: u32, selected: &str) -> String {
     let lines = if first_line == last_line { format!("line {first_line}") } else { format!("lines {first_line}–{last_line}") };
     let mut quote = format!("> {display}, {lines}\n");
-    // Qt hands a selection's line ends over as paragraph separators.
+    // Some toolkits hand a selection's line ends over as paragraph separators.
     let selected = selected.replace("\r\n", "\n").replace('\u{2029}', "\n");
     let mut passage: Vec<&str> = selected.split('\n').map(str::trim_end).collect();
     while passage.last().is_some_and(|line| line.is_empty()) {
@@ -543,7 +543,7 @@ mod tests {
     fn mentions() {
         assert_eq!(mention("docs/plan.md", 41, 44, "a\n\nb  \n\n"), "> docs/plan.md, lines 41–44\n> a\n>\n> b\n\n");
         assert_eq!(mention("src/ui.rs", 7, 7, "let x = 1;"), "> src/ui.rs, line 7\n> let x = 1;\n\n");
-        // Qt hands a selection's line ends over as paragraph separators.
+        // Some toolkits hand a selection's line ends over as paragraph separators.
         assert_eq!(mention("a.rs", 1, 2, "x\u{2029}y"), "> a.rs, lines 1–2\n> x\n> y\n\n");
         assert_eq!(mention("a.rs", 3, 3, ""), "> a.rs, line 3\n\n");
     }

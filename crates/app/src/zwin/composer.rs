@@ -195,8 +195,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     };
     let enter = send.clone();
     // The keyboard comes to it, the caret at the end, when another thread opens and when the chat
-    // is back from a page: to the first secret asked instead, if nothing is written (the Qt
-    // window's `focusEnd`). Not on each change of the thread's state (it would take the keyboard
+    // is back from a page: to the first secret asked instead, if nothing is written. Not on each change of the thread's state (it would take the keyboard
     // from elsewhere).
     {
         let (control, first_secret) = (control.clone(), first_secret.clone());
@@ -455,7 +454,7 @@ fn styling(text: &str) -> Vec<StyleRun> {
 }
 
 /// While the caret is in a first word that starts with `/`, the agent's commands (name, argument
-/// hint, description) that match what follows it, as the Qt window orders them: those that begin
+/// hint, description) that match what follows it: those that begin
 /// with it, then those that hold it, each by name. One that takes no argument is sent by Enter.
 fn slash(commands: Vec<(String, String, String)>, text: &str, caret: usize) -> Option<Suggestions> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
@@ -745,12 +744,12 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
         if tasks.is_empty() {
             return super::parts::nothing();
         }
-        // As the Qt window's: full width under a hairline, not a box of its own inset in it.
+        // Full width under a hairline, not a box of its own inset in it.
         AnyView::new(column((zax::separator(), column(lines))))
     })
 }
 
-/// The model picker, as the Qt window's: the agent (its logo and name), then its model, each of
+/// The model picker: the agent (its logo and name), then its model, each of
 /// the model's options (its effort), and how much it may do without asking, each a button
 /// opening a menu. Another agent picked takes the model last picked for it here, else its first.
 fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Signal<bool>, tight: T) -> impl View + use<T> {

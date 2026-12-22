@@ -31,8 +31,8 @@ pub(crate) enum UiEvent {
 
 /// `thread`'s rows, built on the service's thread when it was read, so that
 /// opening a long thread doesn't hold up the window; with what the window
-/// knows of it (`Ui::share_known`), so that they needn't be built again on
-/// the Qt thread. Should that have changed by the time they are taken in,
+/// knows of it (`Win::known_open`), so that they needn't be built again on
+/// its thread. Should that have changed by the time they are taken in,
 /// what changed is rendered anew there.
 pub(crate) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
     let known = match &*known_open.lock().unwrap() {

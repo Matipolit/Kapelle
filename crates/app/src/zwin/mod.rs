@@ -1,5 +1,5 @@
-//! Kapelle's window drawn with zax (`--zax`), without Qt: the same service and the same rules
-//! as the Qt window (`ui`), on Wayland and Vulkan, doing nothing at all while nothing changes.
+//! Kapelle's window, drawn with zax on Wayland and Vulkan, doing nothing at all while nothing
+//! changes.
 //!
 //! `state` is what the window knows and how the service's events change it; the rest are its
 //! views: `sidebar`, `chat` (the rows of the open thread), `composer` (with the model picker),
@@ -129,8 +129,7 @@ fn swiss_signal_theme() -> Theme {
 pub fn run() -> ! {
     let start = start::START.lock().unwrap().take().expect("start::START must be set before the window runs");
     timing("the window starts");
-    // `KAPELLE_ZAX_SIZE=WxH`, or `--shot-width` and `--shot-height` as the Qt window takes them:
-    // another size to open at (a narrow window, for pictures).
+    // `KAPELLE_ZAX_SIZE=WxH`, or `--shot-width` and `--shot-height`: another size to open at (a narrow window, for pictures).
     let size = std::env::var("KAPELLE_ZAX_SIZE").ok().and_then(|size| {
         let (w, h) = size.split_once('x')?;
         Some((w.parse().ok()?, h.parse().ok()?))
@@ -213,7 +212,7 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
     // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>; and the
-    // Qt window's flags: `--settings`, `--machines`, `--import-t3`, `--add-on <machine>`.
+    // flags `--settings`, `--machines`, `--import-t3`, `--add-on <machine>`.
     let flag = |name: &str| std::env::args().any(|arg| arg == name);
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
@@ -233,7 +232,7 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
         win.shown.drawer_open.set(true);
     }
     // `--shot <file.png>`: a picture of the window after `--shot-delay <ms>` (3 s unless given),
-    // then Kapelle quits (tools/shot.sh).
+    // then Kapelle quits.
     if let Some(path) = argument("--shot") {
         let delay = argument("--shot-delay").and_then(|ms| ms.parse().ok()).unwrap_or(3000);
         let window = cx.window();
@@ -319,8 +318,7 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
     let hidden = win.shown.sidebar_hidden;
     let width = win.shown.sidebar_width;
     let drawer = win.shown.drawer_open;
-    // The window's size: below 40 grid units the sidebar is a drawer over the chat, as the Qt
-    // window's is.
+    // The window's size: below 40 grid units the sidebar is a drawer over the chat.
     let window_size = win.shown.window_size;
     let narrow = move || window_size.with(|size| size.0 > 0.0 && size.0 < 40.0 * parts::GRID);
     *win.narrow.borrow_mut() = Some(Rc::new(narrow));
@@ -454,8 +452,8 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
                 std::thread::spawn(move || sender.send(composer::read_paths(paths)));
             })
     };
-    // A page (settings, the reader, …) is a screen over the whole window, the sidebar too, as the
-    // Qt window's are; its head leads back to the chat. The chat stays built under it, its rows
+    // A page (settings, the reader, …) is a screen over the whole window, the sidebar too;
+    // its head leads back to the chat. The chat stays built under it, its rows
     // and its place kept.
     let pages = {
         let win = win.clone();
@@ -496,7 +494,7 @@ fn keys(cx: &mut Cx, win: &Shared) {
                 win.new_scratch_chat();
                 true
             }
-            // F9 (as Dolphin and the Qt window toggle their sidebars), and Ctrl+B: the drawer in a
+            // F9 (as Dolphin toggles its sidebar), and Ctrl+B: the drawer in a
             // narrow window.
             (Key::Other(0xffc6), m) | (Key::Char('b'), m) if m == Mods::NONE && ev.key == Key::Other(0xffc6) || m == ctrl && ev.key == Key::Char('b') => {
                 if win.is_narrow() {

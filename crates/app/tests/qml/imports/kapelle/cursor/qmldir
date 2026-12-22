@@ -1,2 +1,0 @@
-module kapelle.cursor
-singleton Blink 1.0 Blink.qml
