@@ -2,6 +2,7 @@ mod activities;
 mod add_project;
 mod clipboard;
 mod composer_style;
+mod images;
 mod instance;
 mod login_env;
 mod qml_cache;

@@ -207,7 +207,7 @@ pub(super) fn held_files(files: &[AttachedFile]) -> Value {
 /// `{images, files, problem}`. Those `image` encodes are images, as if
 /// pasted; any other file is read whole, unless it is a folder, too large
 /// or can't be read, which `problem` says, a line each.
-pub(crate) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::clipboard::Encoded>) -> Value {
+pub(crate) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::images::Encoded>) -> Value {
     let (mut images, mut files, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -232,7 +232,7 @@ pub(crate) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl
 }
 
 /// An image off the clipboard, as the composer holds it.
-pub(super) fn pasted_image(encoded: crate::clipboard::Encoded) -> Value {
+pub(super) fn pasted_image(encoded: crate::images::Encoded) -> Value {
     held_image(&encoded.media_type, &files::base64(&encoded.bytes))
 }
 

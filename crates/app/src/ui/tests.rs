@@ -52,7 +52,7 @@ fn picked_files_are_images_or_files_or_a_problem() {
     std::fs::write(&notes, b"foo").unwrap();
     std::fs::File::create(&big).unwrap().set_len(attached::MAX_BYTES as u64 + 1).unwrap();
     std::fs::create_dir(&folder).unwrap();
-    let image = |path: &Path| (path.extension()? == "png").then(|| crate::clipboard::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() });
+    let image = |path: &Path| (path.extension()? == "png").then(|| crate::images::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() });
     let held = attach_paths([shot, notes, big, folder, dir.path().join("gone.txt"), PathBuf::from("/dev/null")], image);
     assert_eq!(held["images"], json!([{"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}]));
     assert_eq!(held["files"], json!([{"name": "notes.txt", "size": "3 B", "data": "Zm9v"}]));

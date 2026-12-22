@@ -619,7 +619,7 @@ backend! {
     #[qslot]
     fn attach_files(&self, urls: Value) -> Value {
         let urls = urls.as_array().cloned().unwrap_or_default();
-        attach_paths(urls.iter().filter_map(Value::as_str).map(path_from_url), crate::clipboard::image_file)
+        attach_paths(urls.iter().filter_map(Value::as_str).map(path_from_url), crate::images::image_file)
     }
 
     /// The files Kapelle was started to attach (`--attach`), once: paths,

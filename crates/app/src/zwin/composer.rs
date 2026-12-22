@@ -539,10 +539,10 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
     })
 }
 
-/// An image held, base64, as a thumbnail's pixels (Qt reads it, shrunk to 256 pixels a side).
+/// An image held, base64, as a thumbnail's pixels (shrunk to 256 pixels a side).
 fn thumbnail(data: &str) -> Option<ImageData> {
     let bytes = kapelle_core::files::base64_decode(data)?;
-    let (w, h, pixels) = crate::clipboard::decode(&bytes, 256)?;
+    let (w, h, pixels) = crate::images::decode(&bytes, 256)?;
     Some(ImageData::from_premultiplied(w, h, pixels))
 }
 
@@ -555,7 +555,7 @@ fn decoded_size(data: &str) -> u64 {
 /// Files read for a message (`ui::attach_paths`'s rules): images as if pasted, other files
 /// whole; and what couldn't be, a line each.
 pub fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, String) {
-    let mut read = crate::ui::attach_paths(paths, crate::clipboard::image_file);
+    let mut read = crate::ui::attach_paths(paths, crate::images::image_file);
     let problem = read["problem"].as_str().unwrap_or_default().to_string();
     (crate::ui::pasted_images(read["images"].take()), crate::ui::attached_files(read["files"].take()), problem)
 }
@@ -568,7 +568,7 @@ pub fn read_paths(paths: Vec<PathBuf>) -> (Vec<PastedImage>, Vec<AttachedFile>, 
 fn paste_image(win: &Shared, bytes: Vec<u8>) {
     let Some(sender) = win.files_picked.borrow().clone() else { return };
     std::thread::spawn(move || {
-        let held = match crate::clipboard::image_bytes(&bytes) {
+        let held = match crate::images::image_bytes(&bytes) {
             Some(encoded) => (vec![PastedImage { media_type: encoded.media_type, data: kapelle_core::files::base64(&encoded.bytes) }], Vec::new(), String::new()),
             None => (Vec::new(), Vec::new(), "Kapelle couldn't read the image pasted.".to_string()),
         };

@@ -125,12 +125,12 @@ pub enum Picture {
     Problem(String),
 }
 
-/// A `data:<type>;base64,…` URL's picture, decoded as Qt reads it (at most 2048 pixels a side:
+/// A `data:<type>;base64,…` URL's picture, decoded (at most 2048 pixels a side:
 /// the chat shows it smaller, the reader at most that).
 pub fn decode_url(url: &str) -> Option<zax::ImageData> {
     let (_, data) = url.split_once(";base64,")?;
     let bytes = kapelle_core::files::base64_decode(data)?;
-    let (w, h, pixels) = crate::clipboard::decode(&bytes, 2048)?;
+    let (w, h, pixels) = crate::images::decode(&bytes, 2048)?;
     Some(zax::ImageData::from_premultiplied(w, h, pixels))
 }
 
