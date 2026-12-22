@@ -246,6 +246,11 @@ fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
     (projects, threads)
 }
 
+/// An active thread of `project`'s, for the window's tests.
+pub(super) fn thread_in(project: Id, title: &str) -> ThreadView {
+    ThreadView { thread: thread(project, title.into(), 1), state: ThreadState::Active, needs_user: false, failed: false, turn_running: false, jobs_running: 0 }
+}
+
 struct Timing {
     name: String,
     samples: Vec<Duration>,
@@ -284,7 +289,7 @@ fn rss_kb() -> String {
 }
 
 /// A window of `size` (logical) at `scale`, with no service.
-fn driver(dir: &std::path::Path) -> (Driver, Shared) {
+pub(super) fn driver(dir: &std::path::Path) -> (Driver, Shared) {
     let mut kept = None;
     let ui_file = dir.join("ui.json");
     let d = Driver::new(1.25, (1375, 900), Theme::plasma(), |cx| {

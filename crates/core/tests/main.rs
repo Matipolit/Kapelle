@@ -43,6 +43,7 @@ mod service_machine_turns;
 mod service_requests;
 mod service_scratch;
 mod service_secrets;
+mod service_sections;
 mod service_tasks;
 mod service_turns;
 mod service_usability;

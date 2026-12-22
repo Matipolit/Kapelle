@@ -692,6 +692,137 @@ impl Command {
             _ => {}
         }
     }
+
+    /// The thread it is about, if it is about one: a window showing several computers sends it
+    /// where that thread is. Every command is named, so that a new one is decided on.
+    pub fn thread(&self) -> Option<Id> {
+        match self {
+            Command::MoveThread { thread, .. }
+            | Command::OpenThread { thread }
+            | Command::OpenThreadEnd { thread, .. }
+            | Command::ReadItems { thread, .. }
+            | Command::Send { thread, .. }
+            | Command::Stop { thread }
+            | Command::AnswerQuestion { thread, .. }
+            | Command::AnswerApproval { thread, .. }
+            | Command::GiveSecret { thread, .. }
+            | Command::RefuseSecret { thread, .. }
+            | Command::SetThreadOptions { thread, .. }
+            | Command::RenameThread { thread, .. }
+            | Command::RegenerateTitle { thread }
+            | Command::Settle { thread }
+            | Command::Unsettle { thread }
+            | Command::DeleteThread { thread }
+            | Command::SendQueuedNow { thread, .. }
+            | Command::RemoveQueued { thread, .. }
+            | Command::StopJob { thread, .. }
+            | Command::ShowJob { thread, .. }
+            | Command::WatchJob { thread, .. } => Some(*thread),
+            Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } => *thread,
+            Command::AddProject { .. }
+            | Command::RenameProject { .. }
+            | Command::SetProjectColor { .. }
+            | Command::RemoveProject { .. }
+            | Command::MoveProject { .. }
+            | Command::AddProfile { .. }
+            | Command::RenameProfile { .. }
+            | Command::RemoveProfile { .. }
+            | Command::SetProfileActivity { .. }
+            | Command::CloseThread
+            | Command::SetTitleModel { .. }
+            | Command::ListCommands { .. }
+            | Command::SetTextSize { .. }
+            | Command::SetUsageShown { .. }
+            | Command::ReconnectMachine { .. }
+            | Command::AddMachine { .. }
+            | Command::EditMachine { .. }
+            | Command::RemoveMachine { .. }
+            | Command::AcceptMachine { .. }
+            | Command::TestMachine { .. }
+            | Command::ListFolders { .. }
+            | Command::ListT3Chats
+            | Command::ImportT3Chats { .. }
+            | Command::SetRemoteAccess { .. }
+            | Command::SetRelayPassword { .. }
+            | Command::PairDevice { .. }
+            | Command::SetAllows { .. }
+            | Command::CancelPairing
+            | Command::RemoveDevice { .. }
+            | Command::PairWithHost { .. }
+            | Command::RemoveRemoteHost { .. }
+            | Command::CheckComputers
+            | Command::StopService { .. }
+            | Command::SetKeepRunning { .. }
+            | Command::EnableLinger
+            | Command::Shutdown => None,
+        }
+    }
+
+    /// The project it is about, if it names one; as `thread`, for a thread not known yet and for
+    /// what is done to a project.
+    pub fn project(&self) -> Option<Id> {
+        match self {
+            Command::RenameProject { project, .. }
+            | Command::SetProjectColor { project, .. }
+            | Command::RemoveProject { project }
+            | Command::MoveProject { project, .. }
+            | Command::Send { project, .. }
+            | Command::ReadFile { project, .. }
+            | Command::ReadImage { project, .. }
+            | Command::ListCommands { project } => Some(*project),
+            Command::AddProject { .. }
+            | Command::MoveThread { .. }
+            | Command::AddProfile { .. }
+            | Command::RenameProfile { .. }
+            | Command::RemoveProfile { .. }
+            | Command::SetProfileActivity { .. }
+            | Command::OpenThread { .. }
+            | Command::OpenThreadEnd { .. }
+            | Command::ReadItems { .. }
+            | Command::CloseThread
+            | Command::Stop { .. }
+            | Command::AnswerQuestion { .. }
+            | Command::AnswerApproval { .. }
+            | Command::GiveSecret { .. }
+            | Command::RefuseSecret { .. }
+            | Command::SetThreadOptions { .. }
+            | Command::RenameThread { .. }
+            | Command::RegenerateTitle { .. }
+            | Command::Settle { .. }
+            | Command::Unsettle { .. }
+            | Command::DeleteThread { .. }
+            | Command::SendQueuedNow { .. }
+            | Command::RemoveQueued { .. }
+            | Command::SetTitleModel { .. }
+            | Command::SetTextSize { .. }
+            | Command::SetUsageShown { .. }
+            | Command::ReconnectMachine { .. }
+            | Command::AddMachine { .. }
+            | Command::EditMachine { .. }
+            | Command::RemoveMachine { .. }
+            | Command::AcceptMachine { .. }
+            | Command::TestMachine { .. }
+            | Command::ListFolders { .. }
+            | Command::StopJob { .. }
+            | Command::ShowJob { .. }
+            | Command::WatchJob { .. }
+            | Command::ListT3Chats
+            | Command::ImportT3Chats { .. }
+            | Command::SetRemoteAccess { .. }
+            | Command::SetRelayPassword { .. }
+            | Command::PairDevice { .. }
+            | Command::SetAllows { .. }
+            | Command::CancelPairing
+            | Command::RemoveDevice { .. }
+            | Command::PairWithHost { .. }
+            | Command::RemoveRemoteHost { .. }
+            | Command::CheckComputers
+            | Command::StopService { .. }
+            | Command::SetKeepRunning { .. }
+            | Command::EnableLinger
+            | Command::Shutdown => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -722,6 +853,34 @@ mod tests {
         assert_eq!(open, Some(second), "a remote client opens with only the end");
         Command::CloseThread.follow_open(&mut open);
         assert_eq!(open, None);
+    }
+
+    #[test]
+    fn every_thread_command_names_its_thread() {
+        let (thread, project) = (id(), id());
+        let send = Command::Send {
+            thread,
+            project,
+            text: "hi".into(),
+            images: Vec::new(),
+            files: Vec::new(),
+            model: choice("claude", "haiku", &[]),
+            permission_mode: PermissionMode::Ask,
+            profile: None,
+        };
+        let commands = [
+            send.clone(),
+            Command::Stop { thread },
+            Command::OpenThread { thread },
+            Command::ShowJob { thread, job: id() },
+            Command::GiveSecret { thread, ask: id(), value: Secret("s".into()) },
+            Command::ReadFile { request: id(), project, thread: Some(thread), target: "a".into() },
+        ];
+        assert!(commands.iter().all(|command| command.thread() == Some(thread)), "{commands:?}");
+        assert_eq!(Command::SetTextSize { size: None }.thread(), None);
+        assert_eq!((send.project(), Command::Stop { thread }.project()), (Some(project), None));
+        assert_eq!(Command::ReadImage { project, thread: None, target: "a".into() }.project(), Some(project));
+        assert_eq!(Command::RemoveProject { project }.project(), Some(project));
     }
 
     #[test]

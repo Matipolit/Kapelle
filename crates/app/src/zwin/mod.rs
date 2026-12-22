@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use kapelle_core::protocol::{Event, FileBody};
 use kapelle_core::service::{self, EventSink};
+use kapelle_core::window::computers::{ComputersSink, Origin};
 use kapelle_core::window::reader::reader_rows;
 use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, rich, row, span, switch};
 
@@ -24,6 +25,7 @@ mod bench;
 mod activities;
 mod chat;
 mod composer;
+mod computers;
 mod dialogs;
 mod import;
 mod logos;
@@ -142,6 +144,7 @@ pub fn run() -> ! {
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
+        drop(win.computers.borrow_mut().take());
         drop(win.commands.borrow_mut().take());
     }
     match result {
@@ -161,6 +164,9 @@ fn shown(cx: &mut Cx) -> Shown {
         chat: Rows::new([]),
         thread: cx.signal(ThreadShown::default()),
         providers: cx.signal(Vec::new()),
+        thread_providers: cx.signal(Vec::new()),
+        thread_machines: cx.signal(Vec::new()),
+        computers: cx.signal(Vec::new()),
         picked: cx.signal(None),
         problem: cx.signal(String::new()),
         service: cx.signal(String::new()),
@@ -252,24 +258,37 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     // What the service says reaches `Win::handle` on this thread.
     let handler = win.clone();
     let sender = cx.channel(move |event: UiEvent| handler.handle(event));
-    let sink: EventSink = {
-        let sender = sender.clone();
+    // Rows are built where they are read, off the window's thread.
+    let taken_in = {
         let known_open = win.known_open.clone();
+        move |event: Event| match event {
+            Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
+            Event::FileOpened { request, path, display, line, markdown, body } => {
+                let rows = match &body {
+                    FileBody::Text { text } if markdown => reader_rows(text),
+                    _ => Vec::new(),
+                };
+                UiEvent::File { request, path, display, line, markdown, body, rows }
+            }
+            event => UiEvent::Service(event),
+        }
+    };
+    let sink: EventSink = {
+        let (sender, taken_in) = (sender.clone(), taken_in.clone());
         Arc::new(move |event| {
-            let event = match event {
-                Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
-                Event::FileOpened { request, path, display, line, markdown, body } => {
-                    let rows = match &body {
-                        FileBody::Text { text } if markdown => reader_rows(text),
-                        _ => Vec::new(),
-                    };
-                    UiEvent::File { request, path, display, line, markdown, body, rows }
-                }
-                event => UiEvent::Service(event),
-            };
-            sender.send(event);
+            sender.send(taken_in(event));
         })
     };
+    // The paired computers whose projects are shown say theirs beside it, each under its key.
+    if let Some(identity_file) = start.identity_file {
+        let sender = sender.clone();
+        let sink: ComputersSink = Arc::new(move |origin, event| {
+            if let Origin::Computer(key) = origin {
+                sender.send(UiEvent::Computer { key, event: Box::new(taken_in(event)) });
+            }
+        });
+        *win.connecting.borrow_mut() = Some(computers::Connecting { identity_file, sink });
+    }
     let started = match start.service {
         Backing::Local(config) => service::spawn(config, sink),
         Backing::Remote { host, identity, name } => {
@@ -463,6 +482,7 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
             Page::Computers => zax::AnyView::new(machines::page(win.clone()).grow(1.0)),
             Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
             Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
+            Page::ShowProjects { .. } => parts::nothing(),
             Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine).grow(1.0)),
         })
     };

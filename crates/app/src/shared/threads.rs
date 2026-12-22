@@ -12,6 +12,8 @@ use crate::instance;
 
 pub(crate) enum UiEvent {
     Service(Event),
+    /// The same from the paired computer with this key.
+    Computer { key: String, event: Box<UiEvent> },
     /// A thread was read: its rows, built where they were read.
     Opened { thread: Id, view: Box<ChatView> },
     /// A file was read: what the service said, and for a Markdown file

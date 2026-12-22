@@ -754,7 +754,7 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
 /// opening a menu. Another agent picked takes the model last picked for it here, else its first.
 fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Signal<bool>, tight: T) -> impl View + use<T> {
     let picked = win.shown.picked;
-    let providers = win.shown.providers;
+    let providers = win.shown.thread_providers;
     let theme = theme.clone();
     // The model last picked per agent, while the window is open.
     let last: Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Rc::default();

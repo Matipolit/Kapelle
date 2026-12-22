@@ -25,6 +25,9 @@ pub enum Backing {
 
 pub struct Start {
     pub service: Backing,
+    /// This Kapelle's key, for connecting to the paired computers whose projects are shown;
+    /// `None` in a window on another Kapelle.
+    pub identity_file: Option<PathBuf>,
     /// Where what is folded in the sidebar is kept.
     pub ui_file: PathBuf,
     /// Hears from later Kapelles asking for the window; none for another Kapelle's.

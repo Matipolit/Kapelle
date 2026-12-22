@@ -19,7 +19,7 @@ use serde_json::json;
 const WAIT: Duration = Duration::from_secs(20);
 
 /// A free port on this computer's loopback.
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
@@ -61,20 +61,20 @@ fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
 }
 
 /// A host taking clients on `port`, with `devices` paired.
-fn host(port: u16, devices: &[&Identity]) -> Harness {
+pub(crate) fn host(port: u16, devices: &[&Identity]) -> Harness {
     let devices: Vec<_> = devices.iter().map(|me| json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })).collect();
     let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": devices } });
     Harness::with_config("turn", config, service::ssh_dialer())
 }
 
-fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
+pub(crate) fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
     match h.seen_or_wait(|event| matches!(event, Event::RemoteAccess { view } if wanted(view))) {
         Event::RemoteAccess { view } => view,
         _ => unreachable!(),
     }
 }
 
-fn host_key(h: &Harness) -> kapelle_core::access::Key {
+pub(crate) fn host_key(h: &Harness) -> kapelle_core::access::Key {
     view(h, |view| view.key.is_some()).key.unwrap().parse().unwrap()
 }
 
@@ -833,7 +833,7 @@ fn a_stream_connection_is_refused_not_piped() {
 
 /// This computer's machine service for `h`'s data, as `id`, on a thread of its own until the
 /// sender is dropped.
-fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
+pub(crate) fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
     let mut config = kapelle_core::machine::server::ServerConfig::new(h.paths(), id);
     crate::machine_common::stand_in_screens(&mut config, screens);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

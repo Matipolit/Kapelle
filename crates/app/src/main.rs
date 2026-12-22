@@ -314,6 +314,7 @@ fn main() {
         let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         *start::START.lock().unwrap() = Some(start::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
+            identity_file: None,
             service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
             instance: None,
             open_newest: args.shot || args.open_newest,
@@ -333,6 +334,7 @@ fn main() {
                 *start::START.lock().unwrap() = Some(start::Start {
                     ui_file: paths.config_file.with_file_name("ui.json"),
                     service: start::Backing::Service { socket },
+                    identity_file: Some(paths.data_dir.join("remote-access/key")),
                     instance: None,
                     open_newest: args.shot || args.open_newest,
                     open_file: args.open_file.clone(),
@@ -440,6 +442,7 @@ fn main() {
     }
     *start::START.lock().unwrap() = Some(start::Start {
         ui_file,
+        identity_file: Some(service.paths.data_dir.join("remote-access/key")),
         service: start::Backing::Local(service),
         instance: Some(listener),
         open_newest: args.shot || args.open_newest,

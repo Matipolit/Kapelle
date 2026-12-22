@@ -1273,7 +1273,7 @@ pub fn away(win: Shared) -> impl View + use<> {
 fn away_line(win: Shared) -> impl View + use<> {
     let theme = super::theme_now();
     let thread = win.shown.thread;
-    let machines = win.shown.machines;
+    let machines = win.shown.thread_machines;
     let name = move || thread.with(|shown| shown.machine.clone());
     // When it went and why it was refused; `None`: it isn't in the settings.
     let known = move || {
@@ -1299,7 +1299,8 @@ fn away_line(win: Shared) -> impl View + use<> {
     });
     let reconnect = when(move || known().is_some(), move || {
         let win = win.clone();
-        button("Reconnect").small().on_click(move || win.send(Command::ReconnectMachine { name: name() }))
+        // Asked of the computer whose machine it is.
+        button("Reconnect").small().on_click(move || win.send_to(&win.open_origin(), Command::ReconnectMachine { name: name() }))
     });
     row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), said.grow(1.0).min_width(0.0), reconnect))
         .gap(space::S)
@@ -1315,7 +1316,7 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
     let theme = super::theme_now();
     let thread = win.shown.thread;
     let outputs = win.shown.job_outputs;
-    let machines = win.shown.machines;
+    let machines = win.shown.thread_machines;
     let id = job.id;
     let away = move || thread.with(|shown| shown.machine_away);
     let machine = move || thread.with(|shown| shown.machine.clone());
