@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.1 — 2026-12-22
+
+- The window's lines, margins and edges agree: the top bar is one height
+  on the sidebar, the chat and every page, what is in the chat has one
+  margin, and spacing is on a 4 px grid.
+- With zax beside it up to date, lines are equally thick at a scale of
+  1.25, and a table's frame goes around its head too.
+
 ## 0.10.0 — 2026-12-22
 
 - Several computers in one window: the sidebar has a section for each
