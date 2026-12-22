@@ -383,7 +383,7 @@ fun KapelleTheme(useSystemColors: Boolean = false, content: @Composable () -> Un
     }
 }
 
-/** The hues of Kapelle's eight project colours (LetterTile.qml). */
+/** The hues of Kapelle's eight project colours (`zwin/parts.rs`'s). */
 private val HUES = listOf(0f, 25f, 48f, 110f, 172f, 212f, 272f, 328f)
 
 /** How many project colours there are (`model::PROJECT_COLORS`). */

@@ -50,8 +50,11 @@ went wrong on the way and what to watch for.
 
 ## qtbridge 0.4.1
 
-(The window drawn with Qt is gone since 0.9.6. This section, the next and
-what is said of QML files elsewhere are kept for what was learned.)
+(The window drawn with Qt is gone since 0.9.6, and with it its QML files,
+`tools/shot.sh`, `tools/qml-smoke.sh`, `tools/qml-tests.sh`,
+`tools/perf/typing.sh`, `--shot-up` and `kapelle.notifyrc`. This section,
+the next and what is said of those elsewhere are kept for what was
+learned.)
 
 - A model's row (`QModelItem`) has **at most 15 fields**. The chat row keeps
   what only some rows need in one JSON field, `extra`.
@@ -189,9 +192,6 @@ what is said of QML files elsewhere are kept for what was learned.)
   a whole frame whether styled or not: not the styling's doing.
 
 ## Tests
-
-- QML units are tested with Qt's `qmltestrunner`: `tools/qml-tests.sh`
-  (on the desktop, or with `QT_QPA_PLATFORM=offscreen`).
 
 - The fake `claude` (`crates/core/tests/fake_claude.py`) follows a scenario
   and replays the recordings in `tests/fixtures/claude/`. Its log has the
@@ -1400,14 +1400,13 @@ What was seen live and what wasn't:
 
 ## Notifications (2026-12-14)
 
-- **A development build shows nothing without the notifyrc.** KNotification
+- **The Qt window's showed nothing without the notifyrc** (the window drawn
+  with zax asks the notification service itself and needs none). KNotification
   looks the event up in `kapelle.notifyrc` and, not finding it, prints
   `kf.notifications: No event config could be found for event id
   "finished" under notifyrc file for app "kapelle"` and sends nothing to
   `org.freedesktop.Notifications`. With `data/kapelle.notifyrc` copied to
-  `~/.local/share/knotifications6/` the `Notify` call appears (README,
-  Developing, has the line); the packages install it to
-  `/usr/share/knotifications6/`. So the per-event switches in System
+  `~/.local/share/knotifications6/` the `Notify` call appeared. So the per-event switches in System
   Settings come from that file, and so does the existence of the events.
 - **Seen with `dbus-monitor --session "interface='org.freedesktop.Notifications'"`**
   on Plasma/Wayland, against the fake claude, on a throwaway `--data

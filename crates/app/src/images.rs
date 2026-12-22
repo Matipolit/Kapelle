@@ -1,13 +1,17 @@
 //! Images attached to a message or pasted, ready to go with it: scaled down to what Claude looks
 //! at and encoded small enough for it to take. And images decoded, for the window to draw.
 
+use std::collections::HashSet;
 use std::io::{BufRead, Cursor, Seek};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage, RgbaImage};
+use resvg::usvg::fontdb;
+use resvg::{tiny_skia, usvg};
 
 /// The longest edge an image is sent with; larger ones are scaled down.
 const MAX_EDGE: u32 = 2000;
@@ -45,15 +49,64 @@ pub fn image_bytes(bytes: &[u8]) -> Option<Encoded> {
 }
 
 /// An image file's bytes as pixels to draw (premultiplied RGBA, row after row), shrunk to
-/// `max_edge` pixels a side unless 0: a thumbnail needs no more on the GPU.
+/// `max_edge` pixels a side unless 0: a thumbnail needs no more on the GPU. An SVG is drawn.
 pub fn decode(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let mut image = read(ImageReader::new(Cursor::new(bytes)), MAX_ALLOC)?.into_rgba8();
+    let Some(image) = read(ImageReader::new(Cursor::new(bytes)), MAX_ALLOC) else { return draw_svg(bytes, max_edge) };
+    let mut image = image.into_rgba8();
     premultiply(&mut image);
     let image = match max_edge {
         0 => image,
         edge => fit(image.into(), edge).into_rgba8(),
     };
     Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// An SVG drawn at the size it gives itself, or at `max_edge` pixels a side (0: `MAX_EDGE`) if
+/// that is larger, as `decode` gives pixels.
+fn draw_svg(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// Looked up when an SVG first has words.
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| usvg::FontdbResolver::new(system_fonts));
+    let source = std::str::from_utf8(bytes).ok()?;
+    let mut resolvers = usvg::Resolvers::default();
+    // What it holds itself is drawn; another file of the disk, which it may name, is not.
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    if source.contains("<text") {
+        resolvers.font = &*FONTS;
+    }
+    let tree = usvg::Tree::from_str(source, &usvg::Options::default(), &resolvers).ok()?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let edge = if max_edge == 0 { MAX_EDGE } else { max_edge };
+    let scale = (edge as f32 / width.max(height)).min(1.0);
+    let pixels = |length: f32| ((length * scale).round() as u32).clamp(1, edge);
+    let mut drawn = tiny_skia::Pixmap::new(pixels(width), pixels(height))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut drawn.as_mut());
+    Some((drawn.width(), drawn.height(), drawn.take()))
+}
+
+/// The computer's fonts. What "serif" and the like stand for is read from fontconfig's files,
+/// which may name a font that isn't there; one that is stands in for it, or words asking for
+/// nothing else wouldn't be drawn.
+fn system_fonts() -> fontdb::Database {
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    let installed: HashSet<String> = fonts.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect();
+    let stand_in = |family: fontdb::Family, known: [&str; 3]| {
+        let missing = !installed.contains(fonts.family_name(&family));
+        missing.then(|| known.into_iter().find(|name| installed.contains(*name)).or(installed.iter().min().map(String::as_str))).flatten().map(str::to_string)
+    };
+    let serif = stand_in(fontdb::Family::Serif, ["Noto Serif", "DejaVu Serif", "Liberation Serif"]);
+    let sans = stand_in(fontdb::Family::SansSerif, ["Noto Sans", "DejaVu Sans", "Liberation Sans"]);
+    let monospace = stand_in(fontdb::Family::Monospace, ["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"]);
+    if let Some(name) = serif {
+        fonts.set_serif_family(name);
+    }
+    if let Some(name) = sans {
+        fonts.set_sans_serif_family(name);
+    }
+    if let Some(name) = monospace {
+        fonts.set_monospace_family(name);
+    }
+    fonts
 }
 
 /// The image, turned as its camera says, unless its pixels take more than `max_alloc` bytes. What
@@ -250,6 +303,43 @@ mod tests {
         let (w, h, _) = decode(&jpeg, 0).expect("pixels");
         assert_eq!((w, h), (20, 40));
         assert_eq!(png_size(&image_bytes(&jpeg).expect("an image").bytes), (20, 40));
+    }
+
+    #[test]
+    fn an_svg_is_drawn() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="20" height="20" fill="#f00" fill-opacity="0.5"/></svg>"##;
+        let (w, h, pixels) = decode(svg, 0).expect("pixels");
+        assert_eq!((w, h, &pixels[..4], &pixels[pixels.len() - 4..]), (40, 20, &[128, 0, 0, 128][..], &[0; 4][..]));
+        let (w, h, _) = decode(svg, 10).expect("pixels");
+        assert_eq!((w, h), (10, 5));
+        // In a message it is a file, text an agent reads.
+        assert!(image_bytes(svg).is_none());
+    }
+
+    #[test]
+    fn an_svgs_words_are_drawn() {
+        for family in ["", r#"font-family="sans-serif""#, r#"font-family="monospace""#, r#"font-family="No Such Font""#] {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><text y="15" {family}>Kapelle</text></svg>"#);
+            let (_, _, pixels) = decode(svg.as_bytes(), 0).expect("pixels");
+            assert!(pixels.iter().any(|value| *value > 0), "nothing was drawn: {family}");
+        }
+    }
+
+    #[test]
+    fn an_svg_that_claims_to_be_huge_is_drawn_small() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1000000" height="500000"/>"#;
+        assert_eq!(decode(svg, 0).map(|(w, h, _)| (w, h)), Some((MAX_EDGE, MAX_EDGE / 2)));
+    }
+
+    /// An agent's SVG mustn't put another file of the disk into the picture.
+    #[test]
+    fn an_svg_takes_in_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.svg");
+        std::fs::write(&other, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#).unwrap();
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="{}"/></svg>"#, other.display());
+        let (_, _, pixels) = decode(svg.as_bytes(), 0).expect("pixels");
+        assert!(pixels.iter().all(|value| *value == 0), "the other file was drawn");
     }
 
     #[test]
