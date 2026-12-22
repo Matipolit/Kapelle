@@ -13,7 +13,7 @@ use zax::reactive::{effect, signal, untrack};
 use kapelle_core::window::computers::Origin;
 use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
-use super::parts::{CHAT_INSET, Pad, on_first_line, tinted, when, with_cx};
+use super::parts::{CHAT_INSET, Pad, on_first_line, panel_row, tinted, when, with_cx};
 use super::state::{Picture, Shared};
 
 pub fn chat(win: Shared) -> impl View + use<> {
@@ -581,10 +581,7 @@ fn choice<P: Fn() -> bool + Clone + 'static, C: FnMut() + 'static>(theme: &Theme
     } else {
         AnyView::new(column((text(label), text(description).dim().size(theme.type_scale.small.size))).gap(2.0).align_start().grow(1.0).min_width(0.0))
     };
-    row((icon(Icon::Check).size(14.0).color(accent).opacity(move || if picked2() { 1.0f32 } else { 0.0f32 }), words))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
+    panel_row((icon(Icon::Check).size(14.0).color(accent).opacity(move || if picked2() { 1.0f32 } else { 0.0f32 }), words))
         .radius(zax::radius::SMALL)
         .border(1.0, move || if picked() { accent } else { border })
         .background(move || if hovered.get() { on } else { off })

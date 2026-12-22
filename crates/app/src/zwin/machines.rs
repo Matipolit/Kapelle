@@ -18,7 +18,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
 use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, switch, text, text_input, toggle};
 
-use super::parts::{CHAT_INSET, MORE, compact_input, hairline_panel, nothing, page_head, section, section_overline, section_title, status_pill, tinted, typo, when};
+use super::parts::{CHAT_INSET, MORE, compact_input, hairline_panel, nothing, page_head, panel_row, section, section_overline, section_title, status_pill, tinted, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide a page's content grows, logical pixels.
@@ -164,7 +164,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
     let reach_hovered = signal(false);
     let reach_head = tinted(
         &theme,
-        row((
+        panel_row((
             column((
                 row((text("Network & relay").size(typo::UI.size), relay_badge)).gap(space::S).align_center(),
                 rich(move || vec![span(reach_summary()).mono()]).size(typo::META).color(theme.text_dim).elide(),
@@ -174,9 +174,6 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
             .min_width(0.0),
             chevron,
         ))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
         .cursor(zax::CursorShape::Pointer)
         .on_click(move || reach_open.update(|open| *open = !*open)),
         || false,
@@ -571,10 +568,7 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
             .tooltip("Remove device")
     };
 
-    let head = row((column((dot,)).padding_xy(0.0, 6.0), words, toggle_perms, open, remove))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S);
+    let head = panel_row((dot, words, toggle_perms, open, remove));
 
     // Expandable permissions rail + optional SSH twin.
     let drawer = {
@@ -1028,10 +1022,7 @@ fn machine_head(win: Shared, name: String, get: Rc<dyn Fn() -> Option<MachineVie
         });
         anchor
     };
-    row((column((dot,)).padding_xy(0.0, 6.0), words, reconnect, test, more))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
+    panel_row((dot, words, reconnect, test, more))
 }
 
 fn blank(name: &str) -> MachineView {
@@ -1149,10 +1140,7 @@ fn computer_away_line(win: Shared, said: String) -> impl View + use<> {
             win.retry_computer(&key);
         }
     });
-    row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), text(said).grow(1.0).min_width(0.0), retry))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
+    panel_row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), text(said).grow(1.0).min_width(0.0), retry))
         .background(Tone::Warning.soft(&theme))
         .radius(radius::MEDIUM)
 }
@@ -1191,10 +1179,7 @@ fn away_line(win: Shared) -> impl View + use<> {
         // Asked of the computer whose machine it is.
         button("Reconnect").small().on_click(move || win.send_to(&win.open_origin(), Command::ReconnectMachine { name: thread.with_untracked(|shown| shown.machine_there.clone()) }))
     });
-    row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), said.grow(1.0).min_width(0.0), reconnect))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
+    panel_row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), said.grow(1.0).min_width(0.0), reconnect))
         .background(Tone::Warning.soft(&theme))
         .radius(radius::MEDIUM)
 }

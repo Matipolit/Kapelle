@@ -8,7 +8,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, View, ViewExt, button, column, rich, row, space, span, spinner, switch, text, toggle};
 
 use super::machines::{page_body, page_frame};
-use super::parts::{hairline_panel, letter_tile, page_head, section, typo};
+use super::parts::{hairline_panel, letter_tile, page_head, panel_row, section, typo};
 use super::state::Shared;
 
 /// `key`: the computer.
@@ -86,5 +86,5 @@ fn project_line(win: &Shared, key: &str, project: Project) -> AnyView {
     let (title, colour) = (project.title.clone(), project.color.map_or(-1, i32::from));
     let path = project.path.display().to_string();
     let words = column((rich(vec![span(project.title.clone()).weight(500)]).size(typo::UI).elide(), text(path).size(typo::META.size).color(theme.text_dim).elide())).gap(1.0).grow(1.0).min_width(0.0);
-    AnyView::new(row((letter_tile(&theme, move || title.clone(), move || colour, 18.0), words, toggle(on))).gap(space::S).align_center().padding_xy(space::M, space::S))
+    AnyView::new(panel_row((letter_tile(&theme, move || title.clone(), move || colour, 18.0), words, toggle(on))))
 }

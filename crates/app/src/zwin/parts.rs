@@ -53,6 +53,16 @@ pub fn section<V: View>(title: &'static str, body: V) -> impl View + use<V> {
     column((section_title(title), body)).gap(space::S)
 }
 
+/// A bar across a column, `height` high and `inset` from its sides.
+pub fn bar<C: ViewSeq>(height: f32, inset: f32, children: C) -> impl View + use<C> {
+    row(children).gap(space::S).align_center().height(height).padding_xy(inset, 0.0)
+}
+
+/// A row of a panel: what it is, then what can be done with it.
+pub fn panel_row<C: ViewSeq>(children: C) -> impl View + use<C> {
+    row(children).gap(space::S).align_center().padding_xy(space::M, space::S)
+}
+
 /// Padding on each side, for any view.
 pub trait Pad: ViewExt {
     fn pad(self, left: f32, right: f32, top: f32, bottom: f32) -> zax::Styled<Self> {
@@ -192,17 +202,9 @@ pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static
 /// `page_head` with the page's own buttons at its end.
 pub fn page_head_with(win: super::state::Shared, title: impl Fn() -> String + 'static, actions: impl View + 'static) -> impl View {
     let theme = super::theme_now();
-    let head = row((
-        zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)"),
-        rich(move || vec![span(title()).weight(600)]).size(typo::TITLE).elide().grow(1.0).min_width(0.0),
-        actions,
-    ))
-    .gap(space::S)
-    .align_center()
-    .height(HEADER_HEIGHT)
-    .padding_xy(space::M, 0.0)
-    .background(theme.surface);
-    column((head, zax::separator()))
+    let back = zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)");
+    let title = rich(move || vec![span(title()).weight(600)]).size(typo::TITLE).elide().grow(1.0).min_width(0.0);
+    column((bar(HEADER_HEIGHT, space::M, (back, title, actions)).background(theme.surface), zax::separator()))
 }
 
 /// `view` at the end of a column `width` wide.

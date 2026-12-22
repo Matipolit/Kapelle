@@ -12,7 +12,7 @@ use kapelle_core::protocol::{Command, SettingsView};
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon, icon_button, rich, row, scroll, select, separator, space, span, switch, text, text_input, toggle};
 
-use super::parts::{Pad, compact_input, hairline_panel, page_head, section, typo, when};
+use super::parts::{Pad, compact_input, hairline_panel, page_head, panel_row, section, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide the settings grow, logical pixels.
@@ -151,7 +151,7 @@ fn category(win: Shared, at: usize) -> AnyView {
 
 /// A setting's row: what it sets on the left, its control on the right.
 fn setting<L: Into<String>, V: View>(label: L, control: V) -> impl View + use<L, V> {
-    row((text(label.into()).size(typo::UI.size).grow(1.0).min_width(0.0), control)).gap(space::L).align_center().padding_xy(space::M, space::S)
+    panel_row((text(label.into()).size(typo::UI.size).grow(1.0).min_width(0.0), control))
 }
 
 /// A row with a button that shows another page.
@@ -223,7 +223,7 @@ fn plasma_colors(win: Shared) -> impl View + use<> {
     .gap(2.0)
     .grow(1.0)
     .min_width(0.0);
-    row((label, toggle(on))).gap(space::L).align_center().padding_xy(space::M, space::S)
+    panel_row((label, toggle(on)))
 }
 
 /// Plasma's font size, in points (`kdeglobals`' `[General] font`), which the
@@ -251,7 +251,7 @@ fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&Set
         Some((glyph, tint)) => AnyView::new(icon(glyph).size(15.0).color(tint)),
         None => super::parts::nothing(),
     };
-    row((logo, text(name).size(typo::UI.size).grow(1.0).min_width(0.0), toggle(on))).gap(space::S).align_center().padding_xy(space::M, space::S)
+    panel_row((logo, text(name).size(typo::UI.size).grow(1.0).min_width(0.0), toggle(on)))
 }
 
 // ---- Chats
@@ -317,14 +317,11 @@ fn profiles(win: Shared) -> impl View + use<> {
         let head_bg: Color = [r, g, b, 0.02];
         let act_col = when(with_activities, move || rich(vec![span("Plasma activity").weight(600)]).size(typo::META).color(theme.text_faint).width(ACTIVITY));
         column((
-            row((
+            panel_row((
                 rich(vec![span("Name").weight(600)]).size(typo::META).color(theme.text_faint).grow(1.0).min_width(0.0),
                 act_col,
                 column(()).width(28.0),
             ))
-            .gap(space::S)
-            .align_center()
-            .padding_xy(space::M, space::S)
             .background(head_bg),
             separator(),
         ))
@@ -366,10 +363,7 @@ fn profiles(win: Shared) -> impl View + use<> {
         })
         .radius(theme.radii.small)
         .layout(compact_input);
-    let adding = row((field, button("Add").small().icon(Icon::Plus).enabled(move || !name.with(|name| name.trim().is_empty())).on_click(move || add())))
-        .gap(space::S)
-        .align_center()
-        .padding_xy(space::M, space::S)
+    let adding = panel_row((field, button("Add").small().icon(Icon::Plus).enabled(move || !name.with(|name| name.trim().is_empty())).on_click(move || add())))
         .background(theme.sunken);
     let said = move || {
         if with_activities() {
@@ -469,7 +463,7 @@ fn profile_row(win: Shared, profile: &Profile, all: &[Profile], activities: Opti
         win.ask(super::dialogs::Ask::new(title.clone(), subtitle.clone(), "Remove", move || doer.send(Command::RemoveProfile { profile: id })));
     })
     .tooltip("Remove");
-    row((row((field, save)).gap(space::XS).align_center().grow(1.0).min_width(0.0), activity, remove)).gap(space::S).align_center().padding_xy(space::M, space::S)
+    panel_row((row((field, save)).gap(space::XS).align_center().grow(1.0).min_width(0.0), activity, remove))
 }
 
 /// Plasma's activities, `(id, name)`, through its activity manager on the session bus (asked with

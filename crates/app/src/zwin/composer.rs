@@ -19,7 +19,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
 use zax::{AnyView, FieldControl, Fit, Icon, ImageData, Key, MenuItem, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, image, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
 
-use super::parts::{CHAT_INSET, FOOTER_HEIGHT, GRID, thousands, typo, when};
+use super::parts::{CHAT_INSET, FOOTER_HEIGHT, GRID, bar, thousands, typo, when};
 use super::state::{Page, Shared, ToComposer};
 
 /// The most base64 one message holds, images and files together, so that it fits in one frame
@@ -340,12 +340,8 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     });
     // Short of room, the picker gives way (its labels cut short); the meter, Stop and Send keep
     // their size.
-    let bar = row((attach, vsep(), picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button))
-        .gap(space::XS)
-        .align_center()
-        .height(FOOTER_HEIGHT)
-        .padding_xy(space::M, 0.0)
-        .background(theme.raised);
+    let tools = (attach, vsep(), picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button);
+    let foot = bar(FOOTER_HEIGHT, space::M, tools).gap(space::XS).background(theme.raised);
     let focused = control.focused();
     let (accent, rest) = (theme.accent, theme.border_strong);
     let frame_border = zax::motion::animated(
@@ -353,7 +349,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         theme.motion.quick,
     );
     let top_rule = column(()).height(1.0).background(move || frame_border.get());
-    let card = column((top_rule, held(images, files), field, zax::separator(), bar))
+    let card = column((top_rule, held(images, files), field, zax::separator(), foot))
         .background(theme.sunken)
         .measure(size);
 

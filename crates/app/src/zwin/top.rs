@@ -6,7 +6,7 @@ use kapelle_core::protocol::Command;
 use zax::reactive::signal;
 use zax::{AnyView, Icon, Status, Tone, View, ViewExt, banner, button, column, icon_button, rich, row, space, span, state_mark, text};
 
-use super::parts::{CHAT_INSET, HEADER_HEIGHT, rename_field, typo, when};
+use super::parts::{CHAT_INSET, HEADER_HEIGHT, bar, rename_field, typo, when};
 use super::state::Shared;
 
 pub fn top(win: Shared) -> impl View + use<> {
@@ -125,12 +125,8 @@ pub fn top(win: Shared) -> impl View + use<> {
             badge,
         ))
     };
-    let bar = row((sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions))
-        .gap(space::S)
-        .align_center()
-        .height(HEADER_HEIGHT)
-        .padding_xy(space::M, 0.0);
-    column((bar, zax::separator(), banners(win)))
+    let head = bar(HEADER_HEIGHT, space::M, (sidebar_button, back, column((title, under)).grow(1.0).min_width(0.0), mark, actions));
+    column((head, zax::separator(), banners(win)))
 }
 
 /// What is wrong: Kapelle's problem (put away by the user), and how the service is.
