@@ -12,7 +12,7 @@ use kapelle_core::protocol::{Command, SettingsView};
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, Cx, Icon, Key, Mods, NodeId, Signal, View, ViewExt, button, column, icon, icon_button, rich, row, scroll, select, separator, space, span, switch, text, text_input, toggle};
 
-use super::parts::{compact_input, hairline_panel, page_head, section_overline, typo, when};
+use super::parts::{Pad, compact_input, hairline_panel, page_head, section, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide the settings grow, logical pixels.
@@ -70,10 +70,7 @@ pub fn page(win: Shared) -> impl View + use<> {
                         .gap(space::S)
                         .align_center()
                         .height(28.0)
-                        .layout(|s| {
-                            use zax::taffy::{LengthPercentage as LP, Rect};
-                            s.padding = Rect { left: LP::length(space::M), right: LP::length(space::S), top: LP::length(0.0), bottom: LP::length(0.0) };
-                        })
+                        .pad(space::M, space::S, 0.0, 0.0)
                         .radius(theme.radii.small)
                         .background(move || if active() { picked_bg } else if hovered.get() { hover } else { [0.0; 4] })
                         .hovered(hovered)
@@ -150,11 +147,6 @@ fn category(win: Shared, at: usize) -> AnyView {
     // As wide as there is room for, up to `WIDTH`, centred (no wider than given, whatever its text).
     let body = row((column((content,)).max_width(WIDTH).grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),)).justify_center();
     AnyView::new(scroll(body.padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0))
-}
-
-/// A group of settings under its mono uppercase overline.
-fn section<V: View>(title: &'static str, body: V) -> impl View + use<V> {
-    column((section_overline(title).padding_xy(2.0, 0.0), body)).gap(space::S)
 }
 
 /// A setting's row: what it sets on the left, its control on the right.

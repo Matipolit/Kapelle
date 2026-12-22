@@ -19,7 +19,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
 use zax::{AnyView, FieldControl, Fit, Icon, ImageData, Key, MenuItem, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, image, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
 
-use super::parts::{FOOTER_HEIGHT, GRID, thousands, typo, when};
+use super::parts::{CHAT_INSET, FOOTER_HEIGHT, GRID, thousands, typo, when};
 use super::state::{Page, Shared, ToComposer};
 
 /// The most base64 one message holds, images and files together, so that it fits in one frame
@@ -254,7 +254,8 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
             let win = win.clone();
             move |_, bytes| paste_image(&win, bytes)
         })
-        .min_width(0.0);
+        .min_width(0.0)
+        .padding_xy(CHAT_INSET, space::S);
 
     let working = move || thread.with(|shown| shown.state == "working");
     // Stop while the agent works; Send, or Queue while it works (the message waits its turn).
@@ -345,7 +346,6 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         .height(FOOTER_HEIGHT)
         .padding_xy(space::M, 0.0)
         .background(theme.raised);
-    let bar_rule = column(()).height(1.0).background(theme.border_strong);
     let focused = control.focused();
     let (accent, rest) = (theme.accent, theme.border_strong);
     let frame_border = zax::motion::animated(
@@ -353,7 +353,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
         theme.motion.quick,
     );
     let top_rule = column(()).height(1.0).background(move || frame_border.get());
-    let card = column((top_rule, held(images, files), field, bar_rule, bar))
+    let card = column((top_rule, held(images, files), field, zax::separator(), bar))
         .background(theme.sunken)
         .measure(size);
 
@@ -363,7 +363,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
             return super::parts::nothing();
         }
         if !reason.is_empty() {
-            return AnyView::new(column((zax::separator(), column((text(reason).dim().size(typo::UI.size),)).padding_xy(space::M, space::M).background(super::theme_now().sunken))));
+            return AnyView::new(column((zax::separator(), column((text(reason).dim().size(typo::UI.size),)).padding_xy(CHAT_INSET, space::M).background(super::theme_now().sunken))));
         }
         super::parts::nothing()
     });
@@ -385,7 +385,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
                 .border(1.0, [r, g, b, 0.5])
                 .radius(theme.radii.small),
             ))
-            .padding_xy(space::M, space::XS)
+            .padding_xy(CHAT_INSET, space::XS)
         })
     };
     let shows_card = move || thread.with(|shown| shown.id.is_some() && shown.read_only.is_empty());
@@ -532,7 +532,7 @@ fn held(images: Signal<Vec<PastedImage>>, files: Signal<Vec<AttachedFile>>) -> i
                 let label = format!("{} · {}", file.name, attached::size_text(decoded_size(&file.data)));
                 views.push(AnyView::new(chip(label).icon(Icon::Paperclip).on_remove(move || files.update(|held| drop(held.remove(n))))));
             }
-            AnyView::new(row(views).gap(6.0).wrap().padding_xy(10.0, 7.0))
+            AnyView::new(row(views).gap(6.0).wrap().padding_xy(CHAT_INSET, space::S))
         });
         column((chips, zax::separator()))
     })
@@ -626,7 +626,7 @@ fn secrets<F: Fn() -> bool + 'static>(win: Shared, draft: Signal<String>, first:
         }
         let theme = super::theme_now();
         let cards: Vec<AnyView> = asks.into_iter().enumerate().map(|(n, ask)| AnyView::new(secret_card(&win, &theme, ask, focus == Some(n), (n == 0).then(|| first.clone())))).collect();
-        AnyView::new(column(cards).gap(space::S).padding_xy(space::M, space::S))
+        AnyView::new(column(cards).gap(space::S).padding_xy(CHAT_INSET, space::S))
     })
 }
 
@@ -721,7 +721,7 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 // A task opens its thread, a subagent its view; a command shows its row.
                 let opens = kind_name == "task" || item.is_some();
                 // As wide as the composer, its content in line with the message's text.
-                let line = row((mark, kind, label, tool, elapsed(since, true).size(small), stop)).gap(space::S).align_center().padding_xy(space::M, space::XS);
+                let line = row((mark, kind, label, tool, elapsed(since, true).size(small), stop)).gap(space::S).align_center().padding_xy(CHAT_INSET, space::XS);
                 if !opens {
                     return AnyView::new(line);
                 }

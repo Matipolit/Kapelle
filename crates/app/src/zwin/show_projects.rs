@@ -8,7 +8,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, View, ViewExt, button, column, rich, row, space, span, spinner, switch, text, toggle};
 
 use super::machines::{page_body, page_frame};
-use super::parts::{hairline_panel, letter_tile, page_head, section_overline, typo};
+use super::parts::{hairline_panel, letter_tile, page_head, section, typo};
 use super::state::Shared;
 
 /// `key`: the computer.
@@ -53,7 +53,7 @@ pub fn page(win: Shared, key: String) -> impl View + use<> {
             }
             projects.sort_by_key(|project| std::cmp::Reverse(project.last_used_at));
             let rows: Vec<AnyView> = projects.into_iter().map(|project| project_line(&win, &key, project)).collect();
-            AnyView::new(column((section_overline("SHOWN HERE"), hairline_panel(rows))).gap(space::S))
+            AnyView::new(section("SHOWN HERE", hairline_panel(rows)))
         })
     };
     page_frame(column((page_head(win, move || format!("Projects on {}", name())), page_body(body)))).background(theme.canvas)

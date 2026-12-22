@@ -13,7 +13,7 @@ use zax::reactive::{effect, signal, untrack};
 use kapelle_core::window::computers::Origin;
 use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
-use super::parts::{tinted, when, with_cx};
+use super::parts::{CHAT_INSET, Pad, on_first_line, tinted, when, with_cx};
 use super::state::{Picture, Shared};
 
 pub fn chat(win: Shared) -> impl View + use<> {
@@ -160,18 +160,8 @@ fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
         Stripe::User => AnyView::new(column((inner,)).pad(3.0 + space::M, 0.0, 0.0, 0.0).stripe(theme.accent)),
         Stripe::Agent | Stripe::None => inner,
     };
-    column((row_view,)).padding_xy(space::XL, 0.0)
+    column((row_view,)).padding_xy(CHAT_INSET, 0.0)
 }
-
-/// Padding on each side, for any view.
-trait Pad: ViewExt {
-    fn pad(self, left: f32, right: f32, top: f32, bottom: f32) -> zax::Styled<Self> {
-        let l = |v: f32| zax::taffy::LengthPercentage::length(v);
-        self.layout(move |s| s.padding = zax::taffy::Rect { left: l(left), right: l(right), top: l(top), bottom: l(bottom) })
-    }
-}
-
-impl<V: ViewExt> Pad for V {}
 
 /// The chat's body size: the text-size setting's (points), or the theme's.
 pub fn body_size(theme: &Theme, text_size: u32) -> TypeSize {
@@ -251,7 +241,7 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if chat.with(|row| row.open) { 90.0f32 } else { 0.0f32 }).opacity(move || if chat.with(|row| row.openable) { 1.0f32 } else { 0.0f32 });
             // The note wraps over as many lines as it needs, italic and dim.
             let note = rich(move || vec![span(chat.with(|row| row.text.clone())).italic()]).size(size).color(theme.text_dim).grow(1.0).min_width(0.0);
-            let inner = row((chevron, icon(Icon::Terminal).size(16.0).color(theme.text_dim), note))
+            let inner = row((on_first_line(chevron, size.line), on_first_line(icon(Icon::Terminal).size(16.0).color(theme.text_dim), size.line), note))
                 .gap(space::S)
                 .align_start()
                 .padding_xy(space::XS, space::XS)
@@ -295,14 +285,14 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
         RowKind::Question => AnyView::new(question(win, theme, chat)),
         RowKind::Approval => AnyView::new(approval(win, theme, chat)),
         RowKind::Error => AnyView::new(
-            row((icon(Icon::CircleAlert).size(16.0).color(theme.negative), text(field(|row| row.text.clone())).color(theme.negative).selectable().grow(1.0).min_width(0.0)))
+            row((on_first_line(icon(Icon::CircleAlert).size(16.0).color(theme.negative), theme.type_scale.body.line), text(field(|row| row.text.clone())).color(theme.negative).selectable().grow(1.0).min_width(0.0)))
                 .gap(space::S)
                 .align_start(),
         ),
         // A notice (compacting): italic and dim, a spinner while it is under way.
         RowKind::Notice => AnyView::new(
             row((
-                when(move || chat.with(|row| row.streaming), || spinner().size(16.0, 16.0)),
+                when(move || chat.with(|row| row.streaming), move || on_first_line(spinner().size(16.0, 16.0), size.line)),
                 rich(move || vec![span(chat.with(|row| row.text.clone())).italic()]).size(size).color(theme.text_dim).grow(1.0).min_width(0.0),
             ))
             .gap(space::S)

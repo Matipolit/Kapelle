@@ -20,6 +20,13 @@ pub mod typo {
     pub const TITLE: TypeSize = TypeSize { size: 15.0, line: 20.0 };
 }
 
+/// Exact height of the top bar on the sidebar, the chat and every page, so their hairlines are one
+/// line across the window. It fits the thread's title with a line under it.
+pub const HEADER_HEIGHT: f32 = 44.0;
+
+/// How far everything in the chat's column is from its sides, the text being written included.
+pub const CHAT_INSET: f32 = space::XL;
+
 /// Exact height of the bottom bar on both the sidebar (`Add project`) and the composer toolbar,
 /// so their top hairlines align cleanly into one unbroken horizontal line across the window.
 pub const FOOTER_HEIGHT: f32 = 40.0;
@@ -35,6 +42,26 @@ pub fn section_overline(title: &'static str) -> impl View {
     let theme = super::theme_now();
     rich(vec![span(title).weight(600)]).size(typo::OVERLINE).color(theme.text_faint)
 }
+
+/// `section_overline` over a panel, set in to clear the panel's rounded corner.
+pub fn section_title(title: &'static str) -> impl View {
+    section_overline(title).padding_xy(2.0, 0.0)
+}
+
+/// `body` under its title.
+pub fn section<V: View>(title: &'static str, body: V) -> impl View + use<V> {
+    column((section_title(title), body)).gap(space::S)
+}
+
+/// Padding on each side, for any view.
+pub trait Pad: ViewExt {
+    fn pad(self, left: f32, right: f32, top: f32, bottom: f32) -> zax::Styled<Self> {
+        let l = |v: f32| zax::taffy::LengthPercentage::length(v);
+        self.layout(move |s| s.padding = zax::taffy::Rect { left: l(left), right: l(right), top: l(top), bottom: l(bottom) })
+    }
+}
+
+impl<V: ViewExt> Pad for V {}
 
 /// A compact 28 px hairline input layout shared across Settings forms and filters.
 pub fn compact_input(s: &mut zax::taffy::Style) {
@@ -159,16 +186,33 @@ pub fn when<C: Fn() -> bool + 'static, V: View + 'static, B: Fn() -> V + 'static
 
 /// The head of a page shown in place of the chat: its title, and the way back to the chat.
 pub fn page_head(win: super::state::Shared, title: impl Fn() -> String + 'static) -> impl View {
+    page_head_with(win, title, nothing())
+}
+
+/// `page_head` with the page's own buttons at its end.
+pub fn page_head_with(win: super::state::Shared, title: impl Fn() -> String + 'static, actions: impl View + 'static) -> impl View {
     let theme = super::theme_now();
     let head = row((
         zax::icon_button(Icon::CornerDownLeft).small().on_click(move || win.leave_page()).tooltip("Back (Esc)"),
         rich(move || vec![span(title()).weight(600)]).size(typo::TITLE).elide().grow(1.0).min_width(0.0),
+        actions,
     ))
     .gap(space::S)
     .align_center()
-    .padding_xy(space::M, space::XS)
+    .height(HEADER_HEIGHT)
+    .padding_xy(space::M, 0.0)
     .background(theme.surface);
     column((head, zax::separator()))
+}
+
+/// `view` at the end of a column `width` wide.
+pub fn end<V: View + 'static>(view: V, width: f32) -> impl View {
+    row((view,)).width(width).layout(|s| s.justify_content = zax::taffy::JustifyContent::END)
+}
+
+/// `mark` in the middle of the first line, `line` high, of the text that wraps beside it.
+pub fn on_first_line<V: View + 'static>(mark: V, line: f32) -> impl View {
+    row((mark,)).align_center().height(line).layout(|s| s.flex_shrink = 0.0)
 }
 
 /// A view of nothing, taking no space and no gap.

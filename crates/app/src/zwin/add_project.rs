@@ -12,7 +12,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Icon, Signal, Tone, View, ViewExt, banner, button, column, icon, radius, rich, row, scroll, space, span, spinner, switch, text, text_input};
 
 use super::machines::{fit, on_enter, page_body, page_frame};
-use super::parts::{nothing, page_head, section_overline, tinted, typo, when};
+use super::parts::{nothing, page_head, section_title, tinted, typo, when};
 use super::state::{FoldersShown, Page, Shared, Win};
 
 /// How much of the folders shows at once, logical pixels.
@@ -310,12 +310,12 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
         button("Cancel").ghost().on_click(move || win.leave_page())
     };
     let body = column((
-        section_overline("WHERE IS THE FOLDER?"),
+        section_title("WHERE IS THE FOLDER?"),
         where_folder,
         row((field, browse)).gap(space::S).align_center(),
         fit(banner(problem).tone(Tone::Negative).shown(move || !problem().is_empty())),
         listing,
-        section_overline("WHERE DOES THE AGENT RUN?"),
+        section_title("WHERE DOES THE AGENT RUN?"),
         where_agent,
         row((column(()).grow(1.0), cancel, add)).gap(space::S).align_center(),
     ))

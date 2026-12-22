@@ -18,7 +18,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
 use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, switch, text, text_input, toggle};
 
-use super::parts::{MORE, compact_input, hairline_panel, nothing, page_head, section_overline, status_pill, tinted, typo, when};
+use super::parts::{CHAT_INSET, MORE, compact_input, hairline_panel, nothing, page_head, section, section_overline, section_title, status_pill, tinted, typo, when};
 use super::state::{Page, Shared};
 
 /// How wide a page's content grows, logical pixels.
@@ -233,11 +233,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
         })
     };
 
-    column((
-        section_overline("THIS COMPUTER").padding_xy(2.0, 0.0),
-        hairline_panel((service_row, remote_row, separator(), reach_head, reach_fields)),
-    ))
-    .gap(space::S)
+    section("THIS COMPUTER", hairline_panel((service_row, remote_row, separator(), reach_head, reach_fields)))
 }
 
 /// The relay's password: never shown, as the service never says it; Enter keeps what is typed.
@@ -310,7 +306,7 @@ fn paired_section(win: Shared) -> impl View + use<> {
         })
         .tooltip("Connect to another Kapelle using its pairing link");
 
-    let head = row((section_overline("PAIRED DEVICES").padding_xy(2.0, 0.0), column(()).grow(1.0), pair_btn, link_btn)).gap(space::XS).align_center();
+    let head = row((section_title("PAIRED DEVICES"), column(()).grow(1.0), pair_btn, link_btn)).gap(space::XS).align_center();
 
     // Inline Pair drawer (preset switches → QR + link).
     let (steer, files, projects) = (signal(true), signal(false), signal(true));
@@ -752,7 +748,7 @@ fn ssh_section(win: Shared) -> impl View + use<> {
     let machines = win.shown.machines;
     let add_open = signal(false);
     let head = row((
-        section_overline("SSH HOSTS").padding_xy(2.0, 0.0),
+        section_title("SSH HOSTS"),
         column(()).grow(1.0),
         button("Add SSH").small().ghost().icon(Icon::Plus).on_click(move || add_open.update(|o| *o = !*o)),
     ))
@@ -1139,8 +1135,8 @@ pub fn away(win: Shared) -> impl View + use<> {
     let thread = win.shown.thread;
     let what = move || thread.with(|shown| (shown.id.is_some(), shown.away.clone(), shown.machine_away));
     switch(what, move |(open, away, machine_away)| match (open, away.is_empty()) {
-        (true, false) => AnyView::new(column((computer_away_line(win.clone(), away),)).padding_xy(space::L, space::XS)),
-        (true, true) if machine_away => AnyView::new(column((away_line(win.clone()),)).padding_xy(space::L, space::XS)),
+        (true, false) => AnyView::new(column((computer_away_line(win.clone(), away),)).padding_xy(CHAT_INSET, space::S)),
+        (true, true) if machine_away => AnyView::new(column((away_line(win.clone()),)).padding_xy(CHAT_INSET, space::S)),
         _ => nothing(),
     })
 }
@@ -1276,7 +1272,8 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
     let head = row((
         icon(Icon::Terminal).size(14.0).color(theme.text_dim),
         text(job.label.clone()).elide().max_width(220.0),
-        rich(vec![span(job.command.clone()).mono()]).size(small).color(theme.text_dim).elide().grow(1.0).min_width(0.0),
+        // No width of its own: it gives way before how long it ran wraps.
+        rich(vec![span(job.command.clone()).mono()]).size(small).color(theme.text_dim).elide().grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),
         ran,
         watch,
         again,
@@ -1284,14 +1281,14 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
     ))
     .gap(space::S)
     .align_center()
-    .padding_xy(space::M, 2.0);
+    .padding_xy(CHAT_INSET, 2.0);
     // Its last lines, kept at the newest unless scrolled up.
     let output = when(move || outputs.with(|outputs| outputs.get(&id).is_some_and(|text| !text.is_empty())), move || {
         let tail = move || outputs.with(|outputs| outputs.get(&id).map(|text| last_lines(text, 40)).unwrap_or_default());
         scroll(rich(move || vec![span(tail()).mono().break_anywhere()]).size(small).selectable())
             .follow_end()
             .layout(|s| s.max_size.height = LengthPercentageAuto::length(200.0))
-            .padding_xy(space::M, space::XS)
+            .padding_xy(CHAT_INSET, space::XS)
             .layout(|s| s.margin.left = LengthPercentageAuto::length(14.0 + space::S))
     });
     column((head, output))

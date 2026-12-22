@@ -11,7 +11,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
 use super::dialogs::Ask;
-use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, MORE, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
+use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, HEADER_HEIGHT, MORE, Pad, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
 use super::state::{Page, Shared};
 use crate::shared::threads::id;
 
@@ -138,7 +138,7 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
             s.flex_grow = 1.0;
         });
     let search = row((field, search_icon, clear_btn)).align_center().grow(1.0).min_width(0.0);
-    let head = column((row((search, new_chat)).gap(6.0).align_center().padding_xy(space::S, space::S), separator()));
+    let head = column((row((search, new_chat)).gap(6.0).align_center().height(HEADER_HEIGHT).padding_xy(space::S, 0.0), separator()));
     let rows = win.shown.sidebar;
     let list = {
         let win = win.clone();
@@ -249,7 +249,7 @@ fn profiles(win: Shared) -> impl View + use<> {
                 .tooltip(tip),
             )
         };
-        AnyView::new(column((row((picker, waiting)).gap(space::XS).align_center().padding_xy(space::S, space::XS), separator())))
+        AnyView::new(column((row((picker, waiting)).gap(space::XS).align_center().height(HEADER_HEIGHT).padding_xy(space::S, 0.0), separator())))
     })
 }
 
@@ -265,9 +265,10 @@ fn footer(win: Shared) -> impl View + use<> {
     // The usage meter above the buttons, a hairline either side, matching the composer footer height.
     column((
         separator(),
-        column((super::usage::meter(win.clone()),)).padding_xy(space::S, space::XS),
+        column((super::usage::meter(win.clone()),)).padding_xy(space::L, space::XS),
         separator(),
-        row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().height(FOOTER_HEIGHT).padding_xy(space::S, 0.0),
+        // Add project's own padding brings its icon in line with the meter.
+        row((add, column(()).grow(1.0), settings)).gap(space::XS).align_center().height(FOOTER_HEIGHT).pad(space::XS, space::S, 0.0, 0.0),
     ))
 }
 
@@ -512,7 +513,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View +
     let inner = row((chevron, tile, title, machine, more, new_thread))
         .gap(6.0)
         .align_center()
-        .padding_xy(6.0, 0.0)
+        .pad(6.0, space::XS, 0.0, 0.0)
         .height(28.0)
         .radius(theme.radii.small)
         .background(move || if pressed.get() { down } else if hovered.get() { over } else { rest })

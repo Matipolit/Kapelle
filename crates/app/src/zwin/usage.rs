@@ -8,6 +8,7 @@ use kapelle_core::usage::Limit;
 use zax::reactive::{interval, signal};
 use zax::{AnyView, Color, Icon, Theme, TypeSize, View, ViewExt, column, icon, rich, row, separator, space, span, switch, text};
 
+use super::parts::end;
 use super::state::Shared;
 
 /// A section of the meter: an agent and its limits, each with the name its line shows.
@@ -40,7 +41,7 @@ pub fn meter(win: Shared) -> impl View + use<> {
         let mut parts: Vec<AnyView> = Vec::new();
         // The names' column as wide as the widest name of every section: the bars line up.
         let widest = sections.iter().flat_map(|section| section.rows.iter().map(|(name, _)| name.chars().count())).max().unwrap_or(0);
-        let name_width = (widest as f32 * theme.type_scale.caption.size * 0.6).ceil().max(24.0);
+        let name_width = (widest as f32 * theme.type_scale.caption.size * 0.6).ceil().max(32.0);
         for (n, section) in sections.iter().enumerate() {
             if n > 0 {
                 parts.push(AnyView::new(column((separator(),)).padding_xy(0.0, space::XS).opacity(0.6)));
@@ -197,11 +198,6 @@ fn details(usage: &UsageView, sections: &[Section], now: i64, stale: bool) -> St
     lines.push(String::new());
     lines.push(format!("{read}{failed}"));
     lines.join("\n")
-}
-
-/// `view` at the end of a column `width` wide.
-fn end<V: View + 'static>(view: V, width: f32) -> impl View {
-    row((view,)).width(width).layout(|s| s.justify_content = zax::taffy::JustifyContent::END)
 }
 
 /// A moment as `Mon 14:00`: a weekly limit's reset is days away.

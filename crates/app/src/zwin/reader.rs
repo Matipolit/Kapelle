@@ -15,7 +15,7 @@ use zax::taffy::{Dimension, LengthPercentageAuto, Position, Rect};
 use zax::{AnyView, Clipboard, Fit, Icon, ImageData, Rows, Signal, Theme, TypeSize, View, ViewExt, button, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, switch, text};
 
 use super::chat::{Palette, code_spans, open_link, xdg_open};
-use super::parts::{page_head, when, with_cx};
+use super::parts::{page_head_with, when, with_cx};
 use super::state::{ReaderShown, Shared};
 
 /// The width a Markdown file's column reads well at.
@@ -122,7 +122,6 @@ fn page_in(cx: &mut zax::Cx, win: Shared) -> impl View + use<> {
         ))
         .gap(space::XS)
         .align_center()
-        .padding_xy(space::L, 0.0)
         // The title gives way: the buttons keep their words on one line.
         .layout(|s| s.flex_shrink = 0.0)
     };
@@ -152,7 +151,7 @@ fn page_in(cx: &mut zax::Cx, win: Shared) -> impl View + use<> {
         }
     };
     cx.on_key(keys);
-    column((row((page_head(win, title).grow(1.0).min_width(0.0), actions)).align_center(), body.grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
+    column((page_head_with(win, title, actions), body.grow(1.0).min_height(0.0))).grow(1.0).min_width(0.0).min_height(0.0)
 }
 
 /// What the picture's view needs.
