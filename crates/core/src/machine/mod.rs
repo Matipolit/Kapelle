@@ -53,6 +53,21 @@ pub fn screen_report(name: &str, screen: Option<bool>, missing: &[String]) -> St
     }
 }
 
+/// What a computer's own machine service goes by in its Kapelle, among the machines' names: the
+/// one that projects there with a screen run through (`Project::screen`). No machine in the
+/// settings has it.
+pub const OWN_MACHINE: &str = "this computer";
+
+/// Whether `program` can be run: an executable file at its path, or on `PATH` if it is a bare name.
+pub fn program_there(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    if program.contains('/') {
+        std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    } else {
+        on_path(program)
+    }
+}
+
 /// Whether `program` is an executable file in one of `PATH`'s folders.
 pub fn on_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;

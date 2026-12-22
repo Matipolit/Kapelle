@@ -103,15 +103,16 @@ Remove those projects first. Removing a machine deletes nothing on it.
 ## Adding a project on the PC
 
 **From the window:** Add project, at the bottom of the sidebar, asks where
-once there are other machines: "On this computer…" or "On PC…". The second
-opens a list of the PC's folders, starting at its home:
+the folder is once there are other computers: pick PC, and "This computer"
+for where the agent runs. Browse lists the PC's folders, starting at its
+home:
 
 - Click a folder to go into it; Up and Home go back. The folders are
   listed as the PC names them, hidden ones last.
-- Or type a path in the field and press Enter: absolute, or starting with
-  `~/` for the PC's home.
-- **Add this folder** adds the folder shown. The project goes in the
-  profile shown, and appears in the sidebar with the PC's name beside it.
+- Or type a path in the field: absolute, or starting with `~/` for the
+  PC's home.
+- **Add** adds the folder in the field. The project goes in the profile
+  shown, and appears in the sidebar marked "files on PC".
 
 Each answer comes from the PC. If it doesn't come within 35 seconds, the
 list says `PC didn't answer in time.`, and adding says

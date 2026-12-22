@@ -4,33 +4,23 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Id, Project, ThreadState};
-use crate::protocol::{MachineView, Place, ThreadView, UNKNOWN_MACHINE, machine_away, place};
+use super::computers::{ComputerState, Reach, ShownProject};
+use crate::model::{Id, Project, ThreadState, Ts};
+use crate::profiles::{Profile, resolve};
+use crate::protocol::{MachineView, Place, ThreadView, UNKNOWN_MACHINE, UNKNOWN_MACHINE_PROBLEM, machine_away, place};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideKind {
     WorkingHeader,
     /// A working thread, in the section on top.
     Working,
+    /// A computer's section begins: this one's, or a paired one's.
+    Computer,
     Project,
     /// An active thread under its project.
     Thread,
     SettledHeader,
     Settled,
-}
-
-impl SideKind {
-    /// Its name in the window's QML.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SideKind::WorkingHeader => "workingHeader",
-            SideKind::Working => "working",
-            SideKind::Project => "project",
-            SideKind::Thread => "thread",
-            SideKind::SettledHeader => "settledHeader",
-            SideKind::Settled => "settled",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,14 +48,38 @@ pub struct SideRow {
     /// empty for this computer.
     pub machine: String,
     /// Project and Working: that machine is disconnected (`machine_away`),
-    /// or unknown.
+    /// or unknown. Any row but a header: the computer whose section it is in
+    /// can't be reached.
     pub away: bool,
+    /// Why it is `away`; empty when it isn't.
+    pub reason: String,
     /// Project and Working: the project's machine isn't in the settings
     /// (`Place::Unknown`); `machine` is `UNKNOWN_MACHINE`.
     pub unknown_machine: bool,
     /// Working: what it does, when it isn't the agent: `running on {name}`
     /// for a thread whose only work is its jobs on that machine.
     pub detail: String,
+    /// The paired computer whose section it is in, by key; `None`: this one.
+    pub computer: Option<String>,
+    /// That computer's name; empty for this one.
+    pub computer_name: String,
+    /// Computer: whether that computer can be reached; `None` for this one.
+    pub reach: Option<Reach>,
+    /// Project and Computer: a line parts it from what is above.
+    pub divided: bool,
+}
+
+impl SideRow {
+    /// Project: "files on PC" when its folder is on another computer than its agent.
+    pub fn mark(&self) -> String {
+        if self.machine.is_empty() { String::new() } else { format!("files on {}", self.machine) }
+    }
+
+    /// Working: what is under the thread's title: its computer when it is another, its project,
+    /// and what it does.
+    pub fn second_line(&self) -> String {
+        [&self.computer_name, &self.project_title, &self.detail].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// What is folded in the sidebar. Projects are open and "Settled" groups
@@ -146,6 +160,155 @@ pub fn stop_question(threads: &[ThreadView], paired: &[crate::protocol::PairedVi
 /// Tasks have no rows: each is shown in its parent, which works and waits
 /// for the user while it does.
 pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
+    let (working, projects) = section_rows(Section { projects, threads, here, machines }, folds, filter);
+    let mut rows = working_rows(working);
+    rows.extend(projects);
+    divide(rows)
+}
+
+/// The projects and threads of one computer, for its part of the sidebar: `sidebar`'s arguments.
+#[derive(Clone, Copy)]
+pub struct Section<'a> {
+    pub projects: &'a [Project],
+    pub threads: &'a [ThreadView],
+    pub here: Option<Id>,
+    pub machines: &'a [MachineView],
+}
+
+/// The sidebar's rows over several computers: what works on any of them first, then this
+/// computer's projects (`here`, already of the profile shown), then a section for each of
+/// `others` that has a project in `shown` listed in the profile shown (`profile`, one of
+/// `profiles`). With no such section, `sidebar`'s rows; with one, each begins with its header.
+///
+/// A computer that can't be reached keeps its section, its rows `away`; nothing there is said to
+/// work, as nobody knows. One not reached since the window opened has its projects as they were
+/// last seen. A filter leaves out the sections with no match.
+pub fn sections(here: Section, others: &[&ComputerState], shown: &[ShownProject], profiles: &[Profile], profile: Option<Id>, folds: &Folds, filter: &str) -> Vec<SideRow> {
+    let filtering = !filter.trim().is_empty();
+    let (mut working, projects) = section_rows(here, folds, filter);
+    let mut rest = Vec::new();
+    let mut any = false;
+    for computer in others {
+        let listed: Vec<&ShownProject> = shown.iter().filter(|shown| shown.computer == computer.key && resolve(profiles, shown.profile) == profile).collect();
+        let projects: Vec<Project> = if computer.seen {
+            computer.projects.iter().filter(|project| listed.iter().any(|shown| shown.project == project.id)).cloned().collect()
+        } else {
+            listed.iter().map(|shown| as_last_seen(shown)).collect()
+        };
+        if projects.is_empty() {
+            continue;
+        }
+        any = true;
+        let away = matches!(computer.reach, Reach::Unreachable(_));
+        let mut threads: Vec<ThreadView> = computer.threads.iter().filter(|view| projects.iter().any(|project| project.id == view.thread.project)).cloned().collect();
+        if away {
+            for view in &mut threads {
+                view.needs_user = false;
+                if view.state == ThreadState::Working {
+                    view.state = ThreadState::Active;
+                }
+            }
+        }
+        // Not known yet, its machines aren't said to be gone.
+        let section = Section { projects: &projects, threads: &threads, here: computer.here, machines: &computer.machines };
+        let (theirs, mut rows) = section_rows(section, folds, filter);
+        let mark = |row: &mut SideRow| {
+            row.computer = Some(computer.key.clone());
+            row.computer_name = computer.name.clone();
+            if away {
+                row.away = true;
+                row.reason = computer.unreachable();
+            }
+        };
+        working.extend(theirs.into_iter().map(|mut working| {
+            mark(&mut working.row);
+            working
+        }));
+        if filtering && rows.is_empty() {
+            continue;
+        }
+        rows.iter_mut().for_each(mark);
+        let mut header = header(format!("computer:{}", computer.key), SideKind::Computer, "", &computer.name, 0, true);
+        mark(&mut header);
+        header.reach = Some(computer.reach.clone());
+        rest.push(header);
+        rest.append(&mut rows);
+    }
+    let mut rows = working_rows(working);
+    if any && !(filtering && projects.is_empty()) {
+        rows.push(header("computer:".into(), SideKind::Computer, "", "THIS COMPUTER", 0, true));
+    }
+    rows.extend(projects);
+    rows.append(&mut rest);
+    divide(rows)
+}
+
+/// A computer's shown project before the computer said anything.
+fn as_last_seen(shown: &ShownProject) -> Project {
+    Project { id: shown.project, machine: shown.project, title: shown.title.clone(), path: "".into(), created_at: 0, last_used_at: 0, color: shown.color, scratch: false, profile: None, screen: false }
+}
+
+/// A working thread's row, with what orders it among those of other sections.
+struct WorkingRow {
+    last_activity_at: Ts,
+    row: SideRow,
+}
+
+/// "Working" and its rows: those that wait for the user first, then the newest.
+fn working_rows(mut working: Vec<WorkingRow>) -> Vec<SideRow> {
+    if working.is_empty() {
+        return Vec::new();
+    }
+    working.sort_by(|a, b| (!a.row.needs_user, b.last_activity_at, &a.row.thread).cmp(&(!b.row.needs_user, a.last_activity_at, &b.row.thread)));
+    let mut rows = vec![header("working".into(), SideKind::WorkingHeader, "", "Working", working.len(), true)];
+    rows.extend(working.into_iter().map(|working| working.row));
+    rows
+}
+
+fn header(id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool) -> SideRow {
+    SideRow {
+        id,
+        kind,
+        project: project.into(),
+        thread: String::new(),
+        title: title.into(),
+        needs_user: false,
+        failed: false,
+        count: count as u32,
+        open,
+        color: -1,
+        project_title: String::new(),
+        scratch: false,
+        machine: String::new(),
+        away: false,
+        reason: String::new(),
+        unknown_machine: false,
+        detail: String::new(),
+        computer: None,
+        computer_name: String::new(),
+        reach: None,
+        divided: false,
+    }
+}
+
+/// Which rows a line is above: each project and section but the list's first row, and a section's
+/// first project, which is under its header.
+fn divide(mut rows: Vec<SideRow>) -> Vec<SideRow> {
+    let mut above = None;
+    for row in &mut rows {
+        row.divided = match row.kind {
+            SideKind::Project => above.is_some_and(|above| above != SideKind::Computer),
+            SideKind::Computer => above.is_some(),
+            _ => false,
+        };
+        above = Some(row.kind);
+    }
+    rows
+}
+
+/// One computer's rows: its working threads, and its projects with their threads under them.
+fn section_rows(section: Section, folds: &Folds, filter: &str) -> (Vec<WorkingRow>, Vec<SideRow>) {
+    let Section { projects, threads, here, machines } = section;
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let filtering = !words.is_empty();
     // Tasks are shown in their parents, not here.
@@ -162,73 +325,43 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, m
             words.iter().all(|word| title.contains(word.as_str()) || project_title.contains(word.as_str()))
         })
         .collect();
-    // The machine a project is on, if it is another: its name, whether it
-    // is away, and whether it is unknown.
+    // The machine a project is on, if it is another: its name, why it is
+    // away (empty when it isn't), and whether it is unknown.
     let machine_of = |project: &Project| match place(project.machine, here, machines) {
-        Place::Here => (String::new(), false, false),
-        Place::On(machine) => (machine.name.clone(), machine_away(machine), false),
-        Place::Unknown => (UNKNOWN_MACHINE.to_owned(), true, true),
+        Place::Here => (String::new(), String::new(), false),
+        Place::On(machine) => (machine.name.clone(), if machine_away(machine) { format!("{} isn't reachable", machine.name) } else { String::new() }, false),
+        Place::Unknown => (UNKNOWN_MACHINE.to_owned(), UNKNOWN_MACHINE_PROBLEM.to_owned(), true),
     };
     let thread_row = |view: &ThreadView, kind: SideKind, prefix: &str| {
         let project = projects.iter().find(|project| project.id == view.thread.project).filter(|_| kind == SideKind::Working);
-        let (machine, away, unknown_machine) = project.map(machine_of).unwrap_or_default();
+        let (machine, reason, unknown_machine) = project.map(machine_of).unwrap_or_default();
         // Its jobs there are all that is going on.
         let only_jobs = view.jobs_running > 0 && !view.turn_running && !view.needs_user;
         SideRow {
-            id: format!("{prefix}:{}", view.thread.id),
-            kind,
-            project: view.thread.project.to_string(),
             thread: view.thread.id.to_string(),
-            title: view.thread.title.clone(),
             needs_user: view.needs_user,
             failed: view.failed,
-            count: 0,
-            open: false,
             color: project.and_then(|project| project.color).map_or(-1, i32::from),
             project_title: project.map(|project| project.title.clone()).unwrap_or_default(),
             scratch: projects.iter().any(|project| project.id == view.thread.project && project.scratch),
             detail: if only_jobs && !machine.is_empty() { format!("running on {machine}") } else { String::new() },
             machine,
-            away,
+            away: !reason.is_empty(),
+            reason,
             unknown_machine,
+            ..header(format!("{prefix}:{}", view.thread.id), kind, &view.thread.project.to_string(), &view.thread.title, 0, false)
         }
-    };
-    let header = |id: String, kind: SideKind, project: &str, title: &str, count: usize, open: bool| SideRow {
-        id,
-        kind,
-        project: project.into(),
-        thread: String::new(),
-        title: title.into(),
-        needs_user: false,
-        failed: false,
-        count: count as u32,
-        open,
-        color: -1,
-        project_title: String::new(),
-        scratch: false,
-        machine: String::new(),
-        away: false,
-        unknown_machine: false,
-        detail: String::new(),
     };
     let newest_first = |list: &mut Vec<&ThreadView>| {
         list.sort_by_key(|view| (std::cmp::Reverse(view.thread.last_activity_at), view.thread.id));
     };
-    let mut rows = Vec::new();
-
-    let mut working: Vec<&ThreadView> = threads
+    let working: Vec<WorkingRow> = threads
         .iter()
-        .copied()
         .filter(|view| view.state == ThreadState::Working && projects.iter().any(|project| project.id == view.thread.project))
+        .map(|view| WorkingRow { last_activity_at: view.thread.last_activity_at, row: thread_row(view, SideKind::Working, "working") })
         .collect();
-    if !working.is_empty() {
-        newest_first(&mut working);
-        // Those that wait for the user first; the sort is stable.
-        working.sort_by_key(|view| !view.needs_user);
-        rows.push(header("working".into(), SideKind::WorkingHeader, "", "Working", working.len(), true));
-        rows.extend(working.into_iter().map(|view| thread_row(view, SideKind::Working, "working")));
-    }
 
+    let mut rows = Vec::new();
     let mut projects: Vec<&Project> = projects.iter().collect();
     projects.sort_by_key(|project| (std::cmp::Reverse(project.last_used_at), project.id));
     for project in projects {
@@ -239,12 +372,13 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, m
         }
         let id = project.id.to_string();
         let open = filtering || !folds.closed_projects.contains(&project.id);
-        let (machine, away, unknown_machine) = machine_of(project);
+        let (machine, reason, unknown_machine) = machine_of(project);
         rows.push(SideRow {
             color: project.color.map_or(-1, i32::from),
             scratch: project.scratch,
             machine,
-            away,
+            away: !reason.is_empty(),
+            reason,
             unknown_machine,
             ..header(format!("project:{id}"), SideKind::Project, &id, &project.title, 0, open)
         });
@@ -267,7 +401,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, m
             }
         }
     }
-    rows
+    (working, rows)
 }
 
 #[cfg(test)]
@@ -277,10 +411,11 @@ mod tests {
 
     use crate::model::Ts;
     use crate::model::tests::thread_at;
-    use crate::profiles::{Profile, in_profile, waiting_by_profile};
+    use crate::profiles::{in_profile, waiting_by_profile};
+    use crate::protocol::Event;
 
     fn project(title: &str, used: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false, profile: None }
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false, profile: None, screen: false }
     }
 
     fn thread(project: &Project, title: &str, active: Ts, state: ThreadState, needs_user: bool) -> ThreadView {
@@ -384,6 +519,8 @@ mod tests {
             ]
         );
         assert!(rows[1].needs_user && !rows[2].needs_user);
+        assert_eq!(rows.iter().map(|row| row.divided).collect::<Vec<_>>(), [false, false, false, true, true, false, false, false]);
+        assert!(!sidebar(&[a.clone()], &[], None, &[], &Folds::default(), "")[0].divided, "nothing is above it");
         assert_eq!((rows[7].count, rows[7].open, rows[7].project.as_str()), (3, false, a.id.to_string().as_str()));
         assert!(rows[3].open && rows[4].open);
         assert_eq!(rows[5].thread, threads[3].thread.id.to_string());
@@ -623,5 +760,123 @@ mod tests {
         let flags: Vec<(&str, bool)> = rows.iter().map(|row| (row.title.as_str(), row.scratch)).collect();
         // A scratch chat says so too (its menu moves it between profiles).
         assert_eq!(flags, [("Scratch", true), ("tv", true), ("A", false), ("t", false)]);
+    }
+
+    fn here<'a>(projects: &'a [Project], threads: &'a [ThreadView], machines: &'a [MachineView]) -> Section<'a> {
+        Section { projects, threads, here: None, machines }
+    }
+
+    fn computer(name: &str, projects: &[Project], threads: &[ThreadView]) -> ComputerState {
+        let mut state = ComputerState::new(name, &name.to_lowercase());
+        state.take(&Event::RemoteHost { name: name.into(), connected: true, reason: None });
+        state.take(&Event::Sidebar { projects: projects.to_vec(), threads: threads.to_vec(), scratch: None, here: Some(Id::new()) });
+        state
+    }
+
+    fn shown_of(state: &ComputerState, project: &Project, profile: Option<Id>) -> ShownProject {
+        ShownProject { computer: state.key.clone(), project: project.id, profile, title: project.title.clone(), color: project.color }
+    }
+
+    #[test]
+    fn this_computers_header_shows_only_beside_another() {
+        let (a, gta) = (project("A", 1), project("gta 6", 2));
+        let threads = [thread(&a, "t", 1, ThreadState::Active, false)];
+        let (projects, pc_threads) = ([a.clone()], [thread(&gta, "Vulkan", 1, ThreadState::Active, false)]);
+        let alone = sections(here(&projects, &threads, &[]), &[], &[], &[], None, &Folds::default(), "");
+        assert_eq!(alone, sidebar(&projects, &threads, None, &[], &Folds::default(), ""));
+        let pc = computer("PC", std::slice::from_ref(&gta), &pc_threads);
+        // Paired, with nothing shown: no section.
+        assert_eq!(sections(here(&projects, &threads, &[]), &[&pc], &[], &[], None, &Folds::default(), ""), alone);
+        let shown = [shown_of(&pc, &gta, None)];
+        let rows = sections(here(&projects, &threads, &[]), &[&pc], &shown, &[], None, &Folds::default(), "");
+        use SideKind::*;
+        assert_eq!(shape(&rows), [(Computer, "THIS COMPUTER"), (Project, "A"), (Thread, "t"), (Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
+        let keys: Vec<Option<&str>> = rows.iter().map(|row| row.computer.as_deref()).collect();
+        assert_eq!(keys, [None, None, None, Some("pc"), Some("pc"), Some("pc")]);
+        assert_eq!((rows[0].reach.clone(), rows[3].reach.clone()), (None, Some(Reach::Connected)));
+        // A line parts the sections, and a section's projects from the second on.
+        assert_eq!(rows.iter().map(|row| row.divided).collect::<Vec<_>>(), [false, false, false, true, false, false]);
+        let ids: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids.len(), rows.len());
+    }
+
+    #[test]
+    fn a_section_holds_only_its_shown_projects_in_the_profile() {
+        let (p, q) = (Profile { id: Id::new(), name: "P".into(), activity: None }, Profile { id: Id::new(), name: "Q".into(), activity: None });
+        // Its own profile there says nothing here.
+        let (a, b) = (crate::model::Project { profile: Some(q.id), ..project("A", 1) }, project("B", 2));
+        let (other, gone) = (project("never shown", 3), project("in no profile left", 4));
+        let pc = computer("PC", &[a.clone(), b.clone(), other, gone.clone()], &[thread(&b, "b's", 1, ThreadState::Working, false)]);
+        let shown = [shown_of(&pc, &a, Some(p.id)), shown_of(&pc, &b, Some(q.id)), shown_of(&pc, &gone, Some(Id::new()))];
+        let profiles = [p.clone(), q.clone()];
+        let rows = |profile: Id| sections(here(&[], &[], &[]), &[&pc], &shown, &profiles, Some(profile), &Folds::default(), "");
+        use SideKind::*;
+        // One whose profile was removed is in the first, as any project.
+        assert_eq!(shape(&rows(p.id)), [(Computer, "THIS COMPUTER"), (Computer, "PC"), (Project, "in no profile left"), (Project, "A")]);
+        assert_eq!(shape(&rows(q.id)), [(WorkingHeader, "Working"), (Working, "b's"), (Computer, "THIS COMPUTER"), (Computer, "PC"), (Project, "B")]);
+    }
+
+    #[test]
+    fn working_lists_every_section_naming_the_computer() {
+        let (a, gta) = (project("A", 1), project("gta 6", 2));
+        let threads = [thread(&a, "older here", 1, ThreadState::Working, false), thread(&a, "newer here", 5, ThreadState::Working, false)];
+        let pc = computer("PC", std::slice::from_ref(&gta), &[thread(&gta, "Vulkan", 3, ThreadState::Working, false), thread(&gta, "asks", 0, ThreadState::Working, true)]);
+        let shown = [shown_of(&pc, &gta, None)];
+        let rows = sections(here(std::slice::from_ref(&a), &threads, &[]), &[&pc], &shown, &[], None, &Folds::default(), "");
+        assert_eq!((rows[0].kind, rows[0].count), (SideKind::WorkingHeader, 4));
+        let under: Vec<(&str, String)> = rows.iter().filter(|row| row.kind == SideKind::Working).map(|row| (row.title.as_str(), row.second_line())).collect();
+        assert_eq!(under, [("asks", "PC · gta 6".to_owned()), ("newer here", "A".into()), ("Vulkan", "PC · gta 6".into()), ("older here", "A".into())]);
+    }
+
+    #[test]
+    fn an_unreachable_section_greys_its_projects() {
+        let gta = project("gta 6", 2);
+        let mut pc = computer("PC", std::slice::from_ref(&gta), &[thread(&gta, "Vulkan", 3, ThreadState::Working, false)]);
+        pc.take(&Event::RemoteHost { name: "PC".into(), connected: false, reason: Some("no route".into()) });
+        let shown = [shown_of(&pc, &gta, None)];
+        let rows = sections(here(&[], &[], &[]), &[&pc], &shown, &[], None, &Folds::default(), "");
+        use SideKind::*;
+        // What works there isn't known: its thread is under its project.
+        assert_eq!(shape(&rows), [(Computer, "THIS COMPUTER"), (Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
+        assert_eq!(rows[1].reach, Some(Reach::Unreachable("no route".into())));
+        assert!(rows[2].away && rows[3].away && !rows[0].away);
+        assert_eq!(rows[2].reason, "PC isn't reachable");
+        // Never reached since the window opened: the projects as they were last seen.
+        let mut unseen = ComputerState::new("PC", "pc");
+        unseen.take(&Event::RemoteHost { name: "PC".into(), connected: false, reason: None });
+        let rows = sections(here(&[], &[], &[]), &[&unseen], &shown, &[], None, &Folds::default(), "");
+        assert_eq!(shape(&rows), [(Computer, "THIS COMPUTER"), (Computer, "PC"), (Project, "gta 6")]);
+        assert_eq!((rows[2].away, rows[2].color, rows[2].reason.as_str()), (true, 2, "PC isn't reachable"));
+    }
+
+    #[test]
+    fn a_project_gone_from_its_computer_isnt_listed() {
+        let (gta, gone) = (project("gta 6", 2), project("gone", 1));
+        let pc = computer("PC", std::slice::from_ref(&gta), &[]);
+        let list = |shown: &[ShownProject]| sections(here(&[], &[], &[]), &[&pc], shown, &[], None, &Folds::default(), "");
+        assert_eq!(list(&[shown_of(&pc, &gta, None), shown_of(&pc, &gone, None)]).len(), 3);
+        assert!(list(&[shown_of(&pc, &gone, None)]).is_empty());
+    }
+
+    #[test]
+    fn a_filter_leaves_out_the_sections_without_a_match() {
+        let (a, gta) = (project("A", 1), project("gta 6", 2));
+        let threads = [thread(&a, "t", 1, ThreadState::Active, false)];
+        let pc = computer("PC", std::slice::from_ref(&gta), &[thread(&gta, "Vulkan", 3, ThreadState::Active, false)]);
+        let shown = [shown_of(&pc, &gta, None)];
+        let list = |filter: &str| sections(here(std::slice::from_ref(&a), &threads, &[]), &[&pc], &shown, &[], None, &Folds::default(), filter);
+        use SideKind::*;
+        assert_eq!(shape(&list("vulkan")), [(Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
+        assert_eq!(shape(&list("t")), [(Computer, "THIS COMPUTER"), (Project, "A"), (Thread, "t"), (Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
+        assert!(list("nothing like it").is_empty());
+    }
+
+    #[test]
+    fn a_project_with_its_files_elsewhere_is_marked() {
+        let pc = Id::new();
+        let (render, local) = (Project { machine: pc, ..project("render", 2) }, project("Here", 1));
+        let machines = [machine("PC", pc)];
+        let rows = sections(here(&[render, local], &[], &machines), &[], &[], &[], None, &Folds::default(), "");
+        assert_eq!(rows.iter().map(SideRow::mark).collect::<Vec<_>>(), ["files on PC", ""]);
     }
 }

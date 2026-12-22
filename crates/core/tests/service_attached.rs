@@ -127,7 +127,7 @@ fn pc_config() -> serde_json::Value {
 
 /// The project in the PC's folder `work`, once added.
 fn project_on_pc(h: &Harness, pc: &crate::machine_common::Pc) -> Id {
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     projects.iter().find(|p| p.id != h.project()).unwrap().id

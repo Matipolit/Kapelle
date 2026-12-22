@@ -1,5 +1,5 @@
-//! Sessions of projects on other machines. Claude Code runs on this computer, in a stand-in
-//! folder, its tools the `kapelle` ones; each process waits until the machine has said what the
+//! Sessions of projects on other machines, and of those here that run through this computer's own
+//! machine service (`Project::screen`). Claude Code runs on this computer, in a stand-in folder, its tools the `kapelle` ones; each process waits until the machine has said what the
 //! project's instructions are, which go into its prompt. The message stays shown and the
 //! thread working meanwhile, as a message waits for any agent's start.
 //!
@@ -79,9 +79,25 @@ impl Held {
 }
 
 impl Service {
-    /// The project, if its folder is on another machine.
-    pub(super) fn remote_project(&self, project: Id) -> Option<Project> {
-        self.projects.iter().find(|known| known.id == project && known.is_remote(self.store.machine())).cloned()
+    /// The project, if it runs through a machine: the one its folder is on, or this one's own.
+    pub(super) fn machine_project(&self, project: Id) -> Option<Project> {
+        self.projects.iter().find(|known| known.id == project && known.through_machine(self.store.machine())).cloned()
+    }
+
+    /// `thread`'s project, if what goes on in the thread now goes through a machine: as its session
+    /// was started, or as one starting is, whatever the project's screen's switch says since; as
+    /// its jobs and commands there tell, with no session; else as its next session will.
+    pub(super) fn machine_project_of(&self, thread: Id) -> Option<Project> {
+        let known = self.threads.get(&thread)?;
+        let live = self.live.get(&thread);
+        let through = match live.and_then(|live| live.session.as_ref()) {
+            Some(session) if session.remote => true,
+            _ => live.is_some_and(|live| live.starting.is_some()) || !known.pc_jobs.is_empty() || !known.pc_calls.is_empty(),
+        };
+        if through {
+            return self.projects.iter().find(|project| project.id == known.project).cloned();
+        }
+        self.machine_project(known.project)
     }
 
     /// Starts the agent for a thread: at once, or, for a project on another machine, once the
@@ -90,7 +106,7 @@ impl Service {
     /// Says whether it started at once.
     pub(super) fn begin_session(&mut self, thread: Id, then: Then) -> Result<bool, AgentError> {
         let known = &self.threads[&thread];
-        let Some(project) = self.remote_project(known.project) else {
+        let Some(project) = self.machine_project(known.project) else {
             return self.start_session(thread, None, None).map(|()| true);
         };
         if self.adapter(&known.provider).is_none() {
@@ -183,7 +199,7 @@ impl Service {
     /// The name of the machine of `thread`'s project, and the project's folder there. If the
     /// project is gone, nothing: its session then fails to start.
     fn place_of(&self, thread: Id) -> (String, String) {
-        let project = self.threads.get(&thread).and_then(|known| self.remote_project(known.project));
+        let project = self.machine_project_of(thread);
         project.map(|project| (self.machine_name(project.machine), project.path.to_string_lossy().into_owned())).unwrap_or_default()
     }
 

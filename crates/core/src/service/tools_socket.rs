@@ -16,7 +16,7 @@ impl Service {
             }
             Err(err) => {
                 log::error!("couldn't listen on {}: {err}", socket.display());
-                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools and no thread can hand off a task: {err}", socket.display()) });
+                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other computers have no tools and no thread can hand off a task: {err}", socket.display()) });
             }
         }
     }
@@ -42,8 +42,10 @@ impl Service {
     pub(super) fn tools_route(&mut self, token: &str) -> Result<mcp::Route, String> {
         let thread = *self.mcp_tokens.get(token).ok_or("This session has ended in Kapelle.")?;
         let project = self.threads.get(&thread).map(|known| known.project).ok_or("This thread is gone.")?;
+        // A session keeps the tools it was started with, whatever its project's switch says since.
+        let started_with_them = self.live.get(&thread).and_then(|live| live.session.as_ref()).is_some_and(|session| session.remote);
         let project = self.projects.iter().find(|known| known.id == project).ok_or("This thread's project is gone.")?;
-        if !project.is_remote(self.store.machine()) {
+        if !project.through_machine(self.store.machine()) && !started_with_them {
             return Err("This thread's project is on this computer, where its agent's own tools work; of the kapelle tools, only the task tools are for it.".into());
         }
         let (machine, dir) = (project.machine, project.path.to_string_lossy().into_owned());

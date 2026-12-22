@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use kapelle_core::model::{Id, Item, ItemBody, ModelChoice, PermissionMode, Project, Thread, ThreadState, TitleSource, ToolKind, ToolStatus, Ts};
-use kapelle_core::protocol::{Event, ThreadView};
+use kapelle_core::protocol::{Command, Event, ThreadView};
 use kapelle_core::window::chat::{ChatView, Known};
 use zax::{Driver, Theme};
 
@@ -229,6 +229,7 @@ fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
             color: Some((p % 8) as u8),
             scratch: false,
             profile: None,
+            screen: false,
         };
         for t in 0..10 {
             let at = now - (p * 10 + t) as Ts * 600_000;
@@ -244,6 +245,19 @@ fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
         projects.push(project);
     }
     (projects, threads)
+}
+
+/// As `driver`, with what the window sends its service in a channel.
+pub(super) fn driver_with_commands(dir: &std::path::Path) -> (Driver, Shared, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let (d, win) = driver(dir);
+    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+    *win.commands.borrow_mut() = Some(kapelle_core::service::Handle::detached(sender, std::thread::spawn(|| ())));
+    (d, win, commands)
+}
+
+/// An active thread of `project`'s, for the window's tests.
+pub(super) fn thread_in(project: Id, title: &str) -> ThreadView {
+    ThreadView { thread: thread(project, title.into(), 1), state: ThreadState::Active, needs_user: false, failed: false, turn_running: false, jobs_running: 0 }
 }
 
 struct Timing {
@@ -284,12 +298,13 @@ fn rss_kb() -> String {
 }
 
 /// A window of `size` (logical) at `scale`, with no service.
-fn driver(dir: &std::path::Path) -> (Driver, Shared) {
+pub(super) fn driver(dir: &std::path::Path) -> (Driver, Shared) {
     let mut kept = None;
     let ui_file = dir.join("ui.json");
     let d = Driver::new(1.25, (1375, 900), Theme::plasma(), |cx| {
         let shown = super::shown(cx);
         let win: Shared = Rc::new(Win::new(shown, cx.window(), ui_file, false, None));
+        *win.this.borrow_mut() = Rc::downgrade(&win);
         kept = Some(win.clone());
         super::views(cx, &win)
     });
@@ -305,7 +320,7 @@ fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut 
     d.update();
     d.paint();
     let asked = start.elapsed();
-    let event = crate::shared::threads::opened(&win.known_open, thread, items.to_vec(), Vec::new());
+    let event = crate::shared::threads::opened(&win.known_open, thread, items.to_vec(), Vec::new(), false);
     let start = Instant::now();
     win.handle(event);
     d.update();

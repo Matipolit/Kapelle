@@ -239,6 +239,7 @@ impl Service {
             color: Some(next_project_color(&self.projects)),
             scratch: false,
             profile: None,
+            screen: false,
         };
         Place { project, new: true, folder: None }
     }

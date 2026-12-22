@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use kapelle_core::config::Paths;
 use kapelle_core::service::ServiceConfig;
 use kapelle_core::window::UiState;
 
@@ -25,6 +26,9 @@ pub enum Backing {
 
 pub struct Start {
     pub service: Backing,
+    /// Where this Kapelle keeps things, for connecting to the paired computers whose projects are
+    /// shown; `None` in a window on another Kapelle.
+    pub paths: Option<Paths>,
     /// Where what is folded in the sidebar is kept.
     pub ui_file: PathBuf,
     /// Hears from later Kapelles asking for the window; none for another Kapelle's.

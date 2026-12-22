@@ -399,7 +399,7 @@ impl Harness {
             codex,
             antigravity,
         };
-        harness.send(Command::AddProject { path: harness.project_dir(), profile: None, machine: None });
+        harness.send(Command::AddProject { path: harness.project_dir(), profile: None, machine: None, screen: false });
         let added = harness.wait(|event| matches!(event, Event::Sidebar { projects, .. } if !projects.is_empty()));
         let Event::Sidebar { projects, scratch, .. } = added else { unreachable!() };
         harness.project = projects[0].id;

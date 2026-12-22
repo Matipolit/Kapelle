@@ -1,6 +1,6 @@
 //! What the window shows, worked out without a window so that it can be tested: the chat's rows
-//! (`chat`), the sidebar's (`sidebar`), a Markdown file's in the reader (`reader`), and what the
-//! window keeps across restarts.
+//! (`chat`), the sidebar's (`sidebar`), a Markdown file's in the reader (`reader`), the other
+//! computers it shows (`computers`), and what the window keeps across restarts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Id;
 
+pub mod add_project;
 pub mod change;
 pub mod chat;
+pub mod computers;
 pub mod reader;
 pub mod sidebar;
 
+use computers::ShownProject;
 use sidebar::Folds;
 
 /// What the window keeps across restarts (`ui.json`): the folds, under
@@ -37,6 +40,9 @@ pub struct UiState {
     pub service_note_seen: bool,
     /// Use KDE Plasma's colour palette instead of Kapelle's Swiss Signal theme.
     pub use_plasma_colors: bool,
+    /// The projects of paired computers shown here, each in a section of its computer's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<ShownProject>,
 }
 
 #[cfg(test)]

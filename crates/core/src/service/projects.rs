@@ -3,15 +3,16 @@
 use super::*;
 
 impl Service {
-    pub(super) fn add_project(&mut self, path: PathBuf, profile: Option<Id>) {
+    pub(super) fn add_project(&mut self, path: PathBuf, profile: Option<Id>, screen: bool) {
         if !path.is_dir() {
             return self.emit(Event::Problem { message: format!("{} isn't a folder.", path.display()) });
         }
-        self.keep_project(self.store.machine(), path, profile);
+        self.keep_project(self.store.machine(), path, profile, screen);
     }
 
-    /// The project in the folder `path` on `machine`, made if it is new.
-    pub(super) fn keep_project(&mut self, machine: Id, path: PathBuf, profile: Option<Id>) {
+    /// The project in the folder `path` on `machine`, made if it is new, then with its programs on
+    /// an invisible screen if `screen`.
+    pub(super) fn keep_project(&mut self, machine: Id, path: PathBuf, profile: Option<Id>, screen: bool) {
         let now = self.clock.now();
         let project = match self.projects.iter_mut().find(|project| project.machine == machine && project.path == path) {
             // Added again where it isn't listed: it is wanted there.
@@ -35,6 +36,7 @@ impl Service {
                     color,
                     scratch: false,
                     profile,
+                    screen,
                 };
                 self.projects.push(project.clone());
                 project
@@ -63,6 +65,20 @@ impl Service {
         project.color = Some(color);
         self.sink.check(self.store.put_project(project));
         self.sidebar_dirty = true;
+    }
+
+    /// Whether a project here opens its programs on an invisible screen: its threads go on the
+    /// other way from their next message (`deliver`). What runs meanwhile goes on as it began.
+    pub(super) fn set_project_screen(&mut self, id: Id, on: bool) {
+        let here = self.store.machine();
+        let Some(project) = self.projects.iter_mut().find(|project| project.id == id && !project.scratch) else { return };
+        if project.screen == on || project.is_remote(here) {
+            return;
+        }
+        project.screen = on;
+        self.sink.check(self.store.put_project(project));
+        self.sidebar_dirty = true;
+        self.emit_machines();
     }
 
     pub(super) fn move_project(&mut self, id: Id, profile: Id) {
@@ -97,9 +113,8 @@ impl Service {
         for thread in &gone {
             self.forget_thread(*thread);
         }
-        if self.projects.iter().any(|project| project.id == id && project.is_remote(self.store.machine())) {
-            self.remove_stand_in(id);
-        }
+        // One whose screen was turned off since may still have a stand-in.
+        self.remove_stand_in(id);
         self.projects.retain(|project| project.id != id);
         self.commands.remove(&id);
         self.sink.check(self.store.delete_project(id));

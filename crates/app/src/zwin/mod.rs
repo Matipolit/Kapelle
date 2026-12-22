@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use kapelle_core::protocol::{Event, FileBody};
 use kapelle_core::service::{self, EventSink};
+use kapelle_core::window::computers::{ComputersSink, Origin};
 use kapelle_core::window::reader::reader_rows;
 use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, rich, row, span, switch};
 
@@ -22,8 +23,10 @@ use crate::shared::threads::{UiEvent, opened};
 #[cfg(test)]
 mod bench;
 mod activities;
+mod add_project;
 mod chat;
 mod composer;
+mod computers;
 mod dialogs;
 mod import;
 mod logos;
@@ -32,10 +35,13 @@ pub(crate) mod notify;
 mod parts;
 mod reader;
 mod settings;
+mod show_projects;
 mod sidebar;
 mod state;
 mod top;
 mod usage;
+#[cfg(test)]
+mod words_test;
 
 use state::{Page, Shared, Shown, ThreadShown, Win};
 
@@ -142,6 +148,7 @@ pub fn run() -> ! {
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
+        drop(win.computers.borrow_mut().take());
         drop(win.commands.borrow_mut().take());
     }
     match result {
@@ -161,6 +168,10 @@ fn shown(cx: &mut Cx) -> Shown {
         chat: Rows::new([]),
         thread: cx.signal(ThreadShown::default()),
         providers: cx.signal(Vec::new()),
+        thread_providers: cx.signal(Vec::new()),
+        thread_machines: cx.signal(Vec::new()),
+        computers: cx.signal(Vec::new()),
+        shown_projects: cx.signal(Vec::new()),
         picked: cx.signal(None),
         problem: cx.signal(String::new()),
         service: cx.signal(String::new()),
@@ -190,7 +201,7 @@ fn shown(cx: &mut Cx) -> Shown {
         folded_usage: cx.signal(Default::default()),
         pictures: cx.signal(0),
         scroll_to: cx.signal((0, 0, 0.0)),
-        adding_project: cx.signal(false),
+        folder_chosen: cx.signal((0, String::new())),
         remote_host: cx.signal(String::new()),
         remote_state: cx.signal(String::new()),
         service_note: cx.signal(false),
@@ -209,22 +220,24 @@ fn shown(cx: &mut Cx) -> Shown {
 fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     let shown = shown(cx);
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
+    *win.this.borrow_mut() = Rc::downgrade(&win);
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
-    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, or remote:<machine>; and the
-    // flags `--settings`, `--machines`, `--import-t3`, `--add-on <machine>`.
+    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, add, or add:<computer>; and the
+    // flags `--settings`, `--machines`, `--import-t3`, `--add-on <computer>`.
     let flag = |name: &str| std::env::args().any(|arg| arg == name);
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
         "computers" => win.show_page(Page::Computers),
         "import" => win.show_page(Page::Import),
-        other if other.starts_with("remote:") => win.show_page(Page::RemoteFolder { machine: other["remote:".len()..].to_string() }),
+        "add" => win.show_page(Page::AddProject { on: None }),
+        other if other.starts_with("add:") => win.show_page(Page::AddProject { on: Some(other["add:".len()..].to_string()) }),
         _ if flag("--settings") => win.show_page(Page::Settings),
         _ if flag("--machines") => win.show_page(Page::Computers),
         _ if flag("--import-t3") => win.show_page(Page::Import),
         _ => {
-            if let Some(machine) = argument("--add-on") {
-                win.show_page(Page::RemoteFolder { machine });
+            if let Some(computer) = argument("--add-on") {
+                win.show_page(Page::AddProject { on: Some(computer) });
             }
         }
     }
@@ -252,24 +265,37 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     // What the service says reaches `Win::handle` on this thread.
     let handler = win.clone();
     let sender = cx.channel(move |event: UiEvent| handler.handle(event));
-    let sink: EventSink = {
-        let sender = sender.clone();
+    // Rows are built where they are read, off the window's thread.
+    let taken_in = {
         let known_open = win.known_open.clone();
+        move |event: Event| match event {
+            Event::ThreadOpened { thread, items, queue, earlier } => opened(&known_open, thread, items, queue, earlier),
+            Event::FileOpened { request, path, display, line, markdown, body } => {
+                let rows = match &body {
+                    FileBody::Text { text } if markdown => reader_rows(text),
+                    _ => Vec::new(),
+                };
+                UiEvent::File { request, path, display, line, markdown, body, rows }
+            }
+            event => UiEvent::Service(event),
+        }
+    };
+    let sink: EventSink = {
+        let (sender, taken_in) = (sender.clone(), taken_in.clone());
         Arc::new(move |event| {
-            let event = match event {
-                Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
-                Event::FileOpened { request, path, display, line, markdown, body } => {
-                    let rows = match &body {
-                        FileBody::Text { text } if markdown => reader_rows(text),
-                        _ => Vec::new(),
-                    };
-                    UiEvent::File { request, path, display, line, markdown, body, rows }
-                }
-                event => UiEvent::Service(event),
-            };
-            sender.send(event);
+            sender.send(taken_in(event));
         })
     };
+    // The paired computers whose projects are shown say theirs beside it, each under its key.
+    if let Some(paths) = start.paths {
+        let sender = sender.clone();
+        let sink: ComputersSink = Arc::new(move |origin, event| {
+            if let Origin::Computer(key) = origin {
+                sender.send(UiEvent::Computer { key, event: Box::new(taken_in(event)) });
+            }
+        });
+        *win.connecting.borrow_mut() = Some(computers::Connecting { paths, sink });
+    }
     let started = match start.service {
         Backing::Local(config) => service::spawn(config, sink),
         Backing::Remote { host, identity, name } => {
@@ -300,7 +326,7 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     }
     {
         let adder = win.clone();
-        *win.folder_picked.borrow_mut() = Some(cx.channel(move |path: std::path::PathBuf| adder.add_local_project(path)));
+        *win.folder_picked.borrow_mut() = Some(cx.channel(move |path: std::path::PathBuf| adder.folder_was_picked(path)));
         let attacher = win.clone();
         *win.files_picked.borrow_mut() = Some(cx.channel(move |(images, files, problem)| attacher.attach(images, files, problem)));
     }
@@ -463,7 +489,8 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
             Page::Computers => zax::AnyView::new(machines::page(win.clone()).grow(1.0)),
             Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
             Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
-            Page::RemoteFolder { machine } => zax::AnyView::new(machines::remote_folder(win.clone(), machine).grow(1.0)),
+            Page::ShowProjects { computer } => zax::AnyView::new(show_projects::page(win.clone(), computer).grow(1.0)),
+            Page::AddProject { on } => zax::AnyView::new(add_project::page(win.clone(), on).grow(1.0)),
         })
     };
     let leaving = win.clone();

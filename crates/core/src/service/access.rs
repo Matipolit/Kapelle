@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::{EventSink, Internal, Service};
 use crate::access::host::{Admitted, ClientId, Host, Places, Tell, ToService, WINDOW, WorkPlace};
 use crate::access::pairing::{self, PairingLink, host_name, qr_png};
-use crate::access::{Hello, Identity, Key, PROTOCOL, Purpose, Welcome};
+use crate::access::{Hello, Identity, Key, PROTOCOL, Purpose, Show, Welcome};
 use crate::config::{Allows, Device, RemoteHost};
 use crate::model::Id;
 use crate::protocol::{Command, Event, PairedView, PairingView, RemoteAccessView};
@@ -206,8 +206,25 @@ pub(super) struct Access {
     paired_with_host: Option<String>,
     /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
     said: HashMap<Key, String>,
-    /// The `work` connections, each with what closes it when dropped.
-    work: HashMap<ClientId, UnboundedSender<Event>>,
+    /// The `work` and `stream` connections, each with what closes it when dropped and the switch
+    /// it needs.
+    carrying: HashMap<ClientId, (UnboundedSender<Event>, Needed)>,
+}
+
+/// The switch a connection needs to stay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Needed {
+    Steer,
+    Files,
+}
+
+impl Needed {
+    fn of(hello: &Hello) -> Needed {
+        match (hello.purpose, &hello.show) {
+            (Purpose::Steer, _) | (Purpose::Stream, Some(Show::Job { .. })) => Needed::Steer,
+            (Purpose::Work | Purpose::Stream, _) => Needed::Files,
+        }
+    }
 }
 
 impl Access {
@@ -399,9 +416,19 @@ impl Service {
         // Checked once the key is paired, also when it paired in this hello: a link's switches
         // say what its device may do from the first connection on.
         let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may).unwrap_or_default();
-        if hello.purpose != Purpose::Steer && !hello.asking && !may.files {
+        let needs = Needed::of(&hello);
+        if needs == Needed::Files && !hello.asking && !may.files {
             return Err(format!("{} doesn't let this computer use its files and commands; turn that on in Settings → Computers there.", host_name()));
         }
+        let show = match (hello.purpose, &hello.show) {
+            (Purpose::Stream, _) if hello.asking => None,
+            (Purpose::Stream, None) => return Err(crate::access::STREAM_REFUSED.into()),
+            (Purpose::Stream, Some(_)) if needs == Needed::Steer && !may.steer => {
+                return Err(format!("{} doesn't let this computer see its threads; turn that on in Settings → Computers there.", host_name()));
+            }
+            (Purpose::Stream, Some(what)) => Some(self.place_to_show(what)?),
+            _ => None,
+        };
         if let Some(reach) = &hello.reach {
             self.keep_reach(key, &hello.name, reach);
         }
@@ -417,10 +444,13 @@ impl Service {
                 self.sink.clients.insert(client, events);
                 None
             }
-            Purpose::Stream => return Err(crate::access::STREAM_REFUSED.into()),
-            // Nothing is sent to it; dropping `events` ends it.
+            // Nothing is sent to these; dropping `events` ends them.
+            Purpose::Stream => {
+                self.access.carrying.insert(client, (events, needs));
+                None
+            }
             Purpose::Work => {
-                self.access.work.insert(client, events);
+                self.access.carrying.insert(client, (events, needs));
                 Some(WorkPlace { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() })
             }
         };
@@ -436,7 +466,7 @@ impl Service {
             id: Some(self.store.machine()),
             allows: may,
         };
-        Ok(Admitted { client, events: receiver, welcome, work })
+        Ok(Admitted { client, events: receiver, welcome, work, show })
     }
 
     /// What a client just let in is told first: what the window is told at the start.
@@ -456,7 +486,7 @@ impl Service {
             return;
         }
         self.sink.clients.remove(&client);
-        self.access.work.remove(&client);
+        self.access.carrying.remove(&client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }
@@ -513,12 +543,15 @@ impl Service {
             }
         }
         self.save_config();
-        // What needs a switch turned off ends now: steering, or work.
+        // What needs a switch turned off ends now: steering, work, or a program shown.
         let gone: Vec<ClientId> = self
             .access
             .clients
             .iter()
-            .filter(|(client, connected)| **connected == key && if self.access.work.contains_key(client) { !may.files } else { !may.steer })
+            .filter(|(client, connected)| **connected == key && match self.access.carrying.get(client) {
+                Some((_, Needed::Files)) => !may.files,
+                _ => !may.steer,
+            })
             .map(|(client, _)| *client)
             .collect();
         for client in gone {

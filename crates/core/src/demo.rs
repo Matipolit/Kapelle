@@ -54,7 +54,7 @@ fn item(thread: Id, parent: Option<Id>, at: Ts, body: ItemBody) -> Item {
 /// one of them settled. Returns the project's and the long thread's ids.
 pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
     let project =
-        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None };
+        Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None, screen: false };
     store.put_project(&project)?;
     let thread = |title: &str, at: Ts, settled: bool| Thread { settled_at: settled.then_some(at), ..made_up_thread(project.id, title, at) };
 
@@ -131,7 +131,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
 /// Returns the thread's id.
 pub fn seed_pc(store: &Store, now: Ts, machine: Id) -> StoreResult<Id> {
     let project =
-        Project { id: Id::new(), machine, title: "render".into(), path: "/home/me/render".into(), created_at: now, last_used_at: now, color: Some(3), scratch: false, profile: None };
+        Project { id: Id::new(), machine, title: "render".into(), path: "/home/me/render".into(), created_at: now, last_used_at: now, color: Some(3), scratch: false, profile: None, screen: false };
     store.put_project(&project)?;
     let job = |label: &str, command: &str, started_at: Ts| PcJob { id: Id::new(), label: label.into(), command: command.into(), started_at, ended: false };
     let train = job("train", "python train.py --epochs 40", now - 2 * HOUR);

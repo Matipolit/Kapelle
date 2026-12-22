@@ -12,6 +12,8 @@ use crate::instance;
 
 pub(crate) enum UiEvent {
     Service(Event),
+    /// The same from the paired computer with this key.
+    Computer { key: String, event: Box<UiEvent> },
     /// A thread was read: its rows, built where they were read.
     Opened { thread: Id, view: Box<ChatView> },
     /// A file was read: what the service said, and for a Markdown file
@@ -33,13 +35,13 @@ pub(crate) enum UiEvent {
 /// opening a long thread doesn't hold up the window; with what the window
 /// knows of it (`Win::known_open`), so that they needn't be built again on
 /// its thread. Should that have changed by the time they are taken in,
-/// what changed is rendered anew there.
-pub(crate) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
+/// what changed is rendered anew there. `earlier`: the thread has rows before these.
+pub(crate) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>, earlier: bool) -> UiEvent {
     let known = match &*known_open.lock().unwrap() {
         Some((open, known)) if *open == thread => known.clone(),
         _ => Known::default(),
     };
-    UiEvent::Opened { thread, view: Box::new(ChatView::open_with(known, items, queue)) }
+    UiEvent::Opened { thread, view: Box::new(ChatView::open_end(known, items, queue, earlier)) }
 }
 
 /// Whether an item asks the user something: a question or an approval.

@@ -63,7 +63,7 @@ impl Service {
             (None, _, _) => Err("request_secret needs a label: what the secret is, in a few words (\"sudo password for alice\").".to_owned()),
             (_, None, _) => Err("request_secret needs a reason: why you need the secret, in a sentence.".to_owned()),
             (_, _, Some(name)) => Err(format!("request_secret's {name} is too long: the user reads it on a card, so keep it to {MAX_SHOWN} characters at most.")),
-            _ if self.secrets_dir.is_none() && self.machine_of(thread).is_none() => Err(NO_RUNTIME_DIR.to_owned()),
+            _ if self.secrets_dir.is_none() && self.threads.get(&thread).is_none_or(|known| self.remote_machine_of(known.project).is_none()) => Err(NO_RUNTIME_DIR.to_owned()),
             (Some(label), Some(reason), None) => Ok((label, reason)),
         };
         let (label, reason) = match asked {
@@ -93,7 +93,7 @@ impl Service {
     pub(super) fn give_secret(&mut self, thread: Id, ask: Id, value: Secret) {
         let Some(wait) = self.take_secret(thread, ask) else { return };
         if !wait.reply.is_closed() {
-            match self.threads.get(&thread).and_then(|known| self.remote_project(known.project)) {
+            match self.threads.get(&thread).and_then(|known| self.machine_project(known.project)).filter(|project| project.is_remote(self.store.machine())) {
                 Some(project) => self.put_secret_on(thread, project.machine, wait, value),
                 None => self.write_secret(thread, wait, value),
             }

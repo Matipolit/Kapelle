@@ -78,6 +78,13 @@ pub fn meter(win: Shared) -> impl View + use<> {
     })
 }
 
+/// Every limit of another computer's usage, a line each: what hovering it says.
+pub fn said(usage: &UsageView) -> String {
+    let now = unix_now();
+    let sections = sections(usage, (true, true, true));
+    if sections.is_empty() { String::new() } else { details(usage, &sections, now, usage.fetched_at.is_none_or(|at| now - at > 1200)) }
+}
+
 /// One limit: its name, a bar, how full, and how long until it resets.
 fn limit_row(theme: &Theme, name: &str, limit: &Limit, now: i64, name_width: f32) -> impl View + use<> {
     let small = TypeSize { size: theme.type_scale.caption.size, line: theme.type_scale.caption.line };

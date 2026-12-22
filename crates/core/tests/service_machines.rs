@@ -62,20 +62,20 @@ fn config_with(machines: Value) -> Value {
 }
 
 fn add_on(h: &Harness, path: &Path, machine: &str) {
-    h.send(Command::AddProject { path: path.to_path_buf(), profile: None, machine: Some(machine.into()) });
+    h.send(Command::AddProject { path: path.to_path_buf(), profile: None, machine: Some(machine.into()), screen: false });
 }
 
 /// The machines as the next `Machines` event that `wanted` accepts shows them.
 fn machines(h: &Harness, wanted: impl Fn(&[MachineView]) -> bool) -> Vec<MachineView> {
-    let event = h.wait(|e| matches!(e, Event::Machines { machines } if wanted(machines)));
-    let Event::Machines { machines } = event else { unreachable!() };
+    let event = h.wait(|e| matches!(e, Event::Machines { machines, .. } if wanted(machines)));
+    let Event::Machines { machines, .. } = event else { unreachable!() };
     machines
 }
 
 /// The machines as the newest `Machines` event that `wanted` accepts shows them, seen or to come.
 fn machines_seen(h: &Harness, wanted: impl Fn(&[MachineView]) -> bool) -> Vec<MachineView> {
-    let event = h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if wanted(machines)));
-    let Event::Machines { machines } = event else { unreachable!() };
+    let event = h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if wanted(machines)));
+    let Event::Machines { machines, .. } = event else { unreachable!() };
     machines
 }
 
@@ -109,7 +109,7 @@ fn add_project_on_machine_checks_folder_on_pc() {
     let h = Harness::with_config("turn", config, ways.dialer());
     // Through a link: the PC answers with the folder's real path, which is the one kept.
     let given = pc.dir.path().join("work/link");
-    h.send(Command::AddProject { path: given, profile: Some(work), machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: given, profile: Some(work), machine: Some("PC".into()), screen: false });
     let projects = projects(&h, 2);
     let added = projects.iter().find(|p| p.id != h.project()).unwrap();
     assert_eq!(added.machine, MACHINE);
@@ -136,7 +136,7 @@ fn add_project_on_missing_folder_is_a_problem() {
     assert!(message.starts_with(&format!("{} isn't a folder on ", missing.display())), "{message}");
     // A machine Kapelle doesn't know of.
     add_on(&h, pc.dir.path(), "Lab");
-    assert_eq!(problem(&h), "No machine is named Lab in Kapelle's settings.");
+    assert_eq!(problem(&h), "No computer is named Lab in Kapelle's settings.");
     assert_eq!(ways.asked("pc"), 1);
     assert_eq!(h.sidebar().0.len(), 1);
 }
@@ -568,25 +568,25 @@ fn machine_settings_are_checked() {
     let add = |name: &str, ssh: &str, data: Option<&str>| Command::AddMachine { name: name.into(), ssh: ssh.into(), data: data.map(str::to_owned) };
     let edit = |new_name: &str, ssh: &str, data: Option<&str>| Command::EditMachine { name: "PC".into(), new_name: new_name.into(), ssh: ssh.into(), data: data.map(str::to_owned) };
     let checks = [
-        (add(" ", "box", None), "A machine needs a name."),
-        (add("a:b", "box", None), "A machine's name can't have \":\" in it."),
-        (add("Lab", "box", None), "There is already a machine named Lab."),
+        (add(" ", "box", None), "A computer needs a name."),
+        (add("a:b", "box", None), "A computer's name can't have \":\" in it."),
+        (add("Lab", "box", None), "There is already a computer named Lab."),
         (add("Box", "-x", None), "\"-x\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."),
-        (add("Box", "box", Some("a b")), "A profile used on another machine is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
-        (edit("", "pc", None), "A machine needs a name."),
-        (edit("a:b", "pc", None), "A machine's name can't have \":\" in it."),
-        (edit("Lab", "pc", None), "There is already a machine named Lab."),
+        (add("Box", "box", Some("a b")), "A profile used on another computer is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
+        (edit("", "pc", None), "A computer needs a name."),
+        (edit("a:b", "pc", None), "A computer's name can't have \":\" in it."),
+        (edit("Lab", "pc", None), "There is already a computer named Lab."),
         (edit("PC", "-x", None), "\"-x\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."),
-        (edit("PC", "pc", Some("a b")), "A profile used on another machine is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
-        (Command::EditMachine { name: "Gone".into(), new_name: "Gone".into(), ssh: "gone".into(), data: None }, "No machine is named Gone in Kapelle's settings."),
-        (Command::RemoveMachine { name: "Gone".into() }, "No machine is named Gone in Kapelle's settings."),
+        (edit("PC", "pc", Some("a b")), "A profile used on another computer is named with letters A to Z, digits, - and _ only; \"a b\" isn't."),
+        (Command::EditMachine { name: "Gone".into(), new_name: "Gone".into(), ssh: "gone".into(), data: None }, "No computer is named Gone in Kapelle's settings."),
+        (Command::RemoveMachine { name: "Gone".into() }, "No computer is named Gone in Kapelle's settings."),
     ];
     for (command, copy) in checks {
         h.send(command);
         assert_eq!(problem(&h), copy);
     }
     assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
-    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines.len() != 2 || machines[0].name != "PC")));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines, .. } if machines.len() != 2 || machines[0].name != "PC")));
 }
 
 #[test]
@@ -755,7 +755,7 @@ fn test_reports_what_the_machine_says() {
     let shown = machines_seen(&h, |m| m[0].lingering.is_some());
     assert_eq!(shown[0].lingering, Some(check.lingering));
     h.send(Command::TestMachine { name: "Lab".into() });
-    assert_eq!(tested(&h, "Lab"), (None, Some("No machine is named Lab in Kapelle's settings.".into())));
+    assert_eq!(tested(&h, "Lab"), (None, Some("No computer is named Lab in Kapelle's settings.".into())));
 }
 
 #[test]
@@ -851,7 +851,7 @@ fn a_machine_taken_as_the_computer_that_answers_now_keeps_its_projects() {
     let after = projects(&h, 2).into_iter().find(|p| p.id == project).unwrap();
     assert_eq!(after.machine, OTHER);
     assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
-    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines[0].refused)));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines, .. } if machines[0].refused)));
 }
 
 #[test]
@@ -903,7 +903,7 @@ fn only_a_machine_refused_as_another_computer_is_taken_as_it() {
     let newer = Newer::new(Cut::new(&pc.paths));
     let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), newer.dialer());
     h.send(Command::AcceptMachine { name: "Lab".into() });
-    assert_eq!(problem(&h), "No machine is named Lab in Kapelle's settings.");
+    assert_eq!(problem(&h), "No computer is named Lab in Kapelle's settings.");
     let nothing = "PC wasn't refused for answering as a different computer, so there is nothing to change.";
     h.send(Command::AcceptMachine { name: "PC".into() });
     assert_eq!(problem(&h), nothing);
@@ -1047,7 +1047,7 @@ fn folders_on_a_refused_machine_say_why() {
     assert_eq!(ways.cut("pc").dials(), 1);
     // A machine Kapelle doesn't know of.
     let request = ask_folders(&h, "Lab", "");
-    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No machine is named Lab in Kapelle's settings.".into())));
+    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No computer is named Lab in Kapelle's settings.".into())));
 }
 
 #[test]
@@ -1059,7 +1059,7 @@ fn folders_asked_of_a_removed_machine_are_answered() {
     let request = ask_folders(&h, "PC", "");
     machines(&h, |m| m[0].linked);
     h.send(Command::RemoveMachine { name: "PC".into() });
-    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No machine is named PC in Kapelle's settings.".into())));
+    assert_eq!(folders_of(&h, request), (String::new(), Vec::new(), Some("No computer is named PC in Kapelle's settings.".into())));
     machines_seen(&h, |m| m.is_empty());
 }
 

@@ -23,7 +23,7 @@ fn service(pc: &Pc) -> Harness {
 
 /// A project in `folder` on the PC, once added.
 fn project_on_pc(h: &Harness, folder: &std::path::Path) -> Id {
-    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let added: &Project = projects.iter().find(|p| p.id != h.project()).unwrap();
@@ -122,7 +122,7 @@ fn mcp_call_on_a_machine_no_longer_configured_is_an_error() {
     let mut client = Client::connect(&h, &h.mcp_token(thread));
     client.initialize();
     let read = client.call(2, "Read", json!({ "file_path": folder.join("notes.txt") }));
-    let text = "This project's machine isn't in Kapelle's settings any more.";
+    let text = "This project's computer isn't in Kapelle's settings any more.";
     assert_eq!(read, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
 }
 
@@ -233,7 +233,7 @@ fn swapped_service(pc: &Pc, swap: &std::sync::Arc<Swap>) -> (Harness, Id) {
 
 /// Waits for the PC to be refused.
 fn refusal(h: &Harness) {
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(ANOTHER)));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].reason.as_deref() == Some(ANOTHER)));
 }
 
 #[test]

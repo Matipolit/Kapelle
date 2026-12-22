@@ -30,6 +30,7 @@ use super::Service;
 use super::machines::Asked;
 use crate::model::{Id, PcCall, PcJob, Ts};
 use crate::protocol::Event;
+use crate::machine::OWN_MACHINE;
 use crate::machine::wire::{CallId, Outcome, Reply, Request};
 use crate::machine::job::{JobId, JobInfo, JobStatus};
 
@@ -218,7 +219,7 @@ impl Service {
             return;
         }
         self.emit_machines();
-        let machine = self.threads.get(&thread).and_then(|known| self.remote_project(known.project)).map(|project| project.machine);
+        let machine = self.machine_project_of(thread).map(|project| project.machine);
         match machine.map(|machine| self.link(machine)) {
             Some(Ok(link)) => stopping.into_iter().for_each(|call| link.cancel(call)),
             Some(Err(err)) => log::warn!("couldn't stop the commands of thread {thread}: {err}"),
@@ -232,9 +233,11 @@ impl Service {
         (!self.machine_connected(&machine)).then_some(machine)
     }
 
-    /// The name of the machine `thread`'s project is on, if it isn't this one.
+    /// The name of the machine `thread` runs through, if it does (`machine_project_of`): this
+    /// one's own (`OWN_MACHINE`) for a project here with a screen.
     pub(super) fn machine_of(&self, thread: Id) -> Option<String> {
-        self.remote_machine_of(self.threads.get(&thread)?.project)
+        let project = self.machine_project_of(thread)?;
+        Some(self.machine_name(project.machine))
     }
 
     /// `thread` has `info` running on its machine.
@@ -319,7 +322,11 @@ impl Service {
         let (mut restored, mut owed, mut lost, mut machines) = (Vec::new(), Vec::new(), Vec::new(), Vec::<String>::new());
         for thread in self.threads.values().filter(|thread| !thread.pc_jobs.is_empty() || !thread.pc_calls.is_empty()) {
             let project = self.projects.iter().find(|project| project.id == thread.project);
-            let machine = project.and_then(|project| self.config.machines.iter().find(|known| known.id == Some(project.machine)));
+            // One here: they are this computer's own machine service's, whatever its screen's switch says since.
+            let machine = project.and_then(|project| match project.is_remote(self.store.machine()) {
+                true => self.config.machines.iter().find(|known| known.id == Some(project.machine)).map(|known| known.name.clone()),
+                false => Some(OWN_MACHINE.to_owned()),
+            });
             let (Some(project), Some(machine)) = (project, machine) else {
                 lost.push(thread.id);
                 continue;
@@ -337,13 +344,13 @@ impl Service {
                     foreground: false,
                     cwd: None,
                 };
-                restored.push(Running { thread: thread.id, machine: machine.name.clone(), info, ended: job.ended });
+                restored.push(Running { thread: thread.id, machine: machine.clone(), info, ended: job.ended });
             }
             if let Some(sent_at) = thread.pc_calls.iter().map(|call| call.sent_at).min() {
                 owed.push((thread.id, sent_at));
             }
-            if !machines.contains(&machine.name) {
-                machines.push(machine.name.clone());
+            if !machines.contains(&machine) {
+                machines.push(machine);
             }
         }
         for thread in lost {

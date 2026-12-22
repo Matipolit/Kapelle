@@ -5,8 +5,9 @@ use super::*;
 impl Service {
     pub(super) fn command(&mut self, command: Command) {
         match command {
-            Command::AddProject { path, profile, machine: Some(machine) } => self.add_project_on(path, profile, machine),
-            Command::AddProject { path, profile, machine: None } => self.add_project(path, profile),
+            Command::AddProject { path, profile, machine: Some(machine), .. } => self.add_project_on(path, profile, machine),
+            Command::AddProject { path, profile, machine: None, screen } => self.add_project(path, profile, screen),
+            Command::SetProjectScreen { project, on } => self.set_project_screen(project, on),
             Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
                 if self.projects.iter().any(|known| known.id == project && known.scratch) =>
             {
@@ -159,6 +160,7 @@ impl Service {
             Internal::Link { link, event } => self.link_event(link, event),
             Internal::Answered { call, outcome } => self.answered(call, outcome),
             Internal::ShowMeEnded { key, ok } => self.show_me_ended(key, ok),
+            Internal::ShowMeStreamed { key, refused, said } => self.show_me_streamed(key, refused, said),
             Internal::McpHello { token, reply } => {
                 let _ = reply.send(self.mcp_tokens.get(&token).map(|thread| self.offer(*thread)));
             }
@@ -216,6 +218,7 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RenameProject { .. }
         | Command::SetProjectColor { .. }
         | Command::RemoveProject { .. }
+        | Command::SetProjectScreen { .. }
         | Command::MoveProject { .. }
         | Command::ListFolders { .. }
         | Command::AddProfile { .. }

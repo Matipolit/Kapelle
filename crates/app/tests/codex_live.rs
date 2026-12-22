@@ -57,7 +57,7 @@ fn codex_calls_agents_in_ask_mode() {
     .expect("the service starts");
     let live = Live { _dir: dir, handle: Some(handle), events, seen: RefCell::default() };
 
-    live.send(Command::AddProject { path: project, profile: None, machine: None });
+    live.send(Command::AddProject { path: project, profile: None, machine: None, screen: false });
     let Event::Sidebar { projects, .. } = live.wait(|e| matches!(e, Event::Sidebar { projects, .. } if !projects.is_empty())) else { unreachable!() };
     let project = projects[0].id;
     let Event::Providers { providers } = live.wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| !p.models.is_empty())))

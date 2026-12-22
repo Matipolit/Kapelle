@@ -19,12 +19,12 @@ use serde_json::json;
 const WAIT: Duration = Duration::from_secs(20);
 
 /// A free port on this computer's loopback.
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// A window of another Kapelle on this one: its handle and what it was sent.
-struct Client {
+pub(crate) struct Client {
     handle: Handle,
     events: Receiver<Event>,
     seen: Vec<Event>,
@@ -51,7 +51,7 @@ impl Client {
         }
     }
 
-    fn send(&self, command: Command) {
+    pub(crate) fn send(&self, command: Command) {
         self.handle.send(command);
     }
 }
@@ -61,20 +61,20 @@ fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
 }
 
 /// A host taking clients on `port`, with `devices` paired.
-fn host(port: u16, devices: &[&Identity]) -> Harness {
+pub(crate) fn host(port: u16, devices: &[&Identity]) -> Harness {
     let devices: Vec<_> = devices.iter().map(|me| json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })).collect();
     let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": devices } });
     Harness::with_config("turn", config, service::ssh_dialer())
 }
 
-fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
+pub(crate) fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
     match h.seen_or_wait(|event| matches!(event, Event::RemoteAccess { view } if wanted(view))) {
         Event::RemoteAccess { view } => view,
         _ => unreachable!(),
     }
 }
 
-fn host_key(h: &Harness) -> kapelle_core::access::Key {
+pub(crate) fn host_key(h: &Harness) -> kapelle_core::access::Key {
     view(h, |view| view.key.is_some()).key.unwrap().parse().unwrap()
 }
 
@@ -151,7 +151,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default() })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default(), show: None })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -445,13 +445,13 @@ fn host_allowing(port: u16, me: &Identity, may: Allows) -> Harness {
 }
 
 /// A client of `h` that has been told the sidebar.
-fn connected(h: &Harness, port: u16, me: Identity) -> Client {
+pub(crate) fn connected(h: &Harness, port: u16, me: Identity) -> Client {
     let mut c = Client::connect(host_of(host_key(h), port), me);
     c.wait(|e| matches!(e, Event::Sidebar { .. }));
     c
 }
 
-fn refused(c: &mut Client) -> String {
+pub(crate) fn refused(c: &mut Client) -> String {
     match c.wait(|e| matches!(e, Event::Problem { message } if message.contains("doesn't let this"))) {
         Event::Problem { message } => message,
         _ => unreachable!(),
@@ -466,7 +466,7 @@ fn a_paired_key_may_only_what_it_is_allowed() {
     let h = host_allowing(port, &me, Allows { steer: true, files: false, projects: false });
     let mut c = connected(&h, port, me);
     // Adding a project needs its switch; settings and pairing are never a paired key's.
-    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None, screen: false });
     assert!(refused(&mut c).contains("add projects"));
     c.send(Command::SetTextSize { size: Some(23) });
     refused(&mut c);
@@ -487,7 +487,7 @@ fn a_paired_key_may_only_what_it_is_allowed() {
     let port = free_port();
     let h = host_allowing(port, &me, Allows { steer: true, files: true, projects: true });
     let mut c = connected(&h, port, me);
-    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None });
+    c.send(Command::AddProject { path: folder.path().into(), profile: None, machine: None, screen: false });
     h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder.path())));
     c.send(Command::SetAllows { key: Identity::generate().key().to_string(), may: Allows::PHONE });
     refused(&mut c);
@@ -632,7 +632,7 @@ fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default() };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         (welcome, receiver.recv().await)
@@ -740,7 +740,7 @@ async fn raw_hello(port: u16, me: &Identity, purpose: kapelle_core::access::Purp
     let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
     let (r, w) = tokio::io::split(stream);
     let (mut receiver, mut sender) = noise::split(transport, r, w);
-    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose };
+    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose, show: None };
     sender.send(&Message::Hello(hello)).await.unwrap();
     match receiver.recv().await.unwrap() {
         Some(Incoming::Message(Message::Welcome(_))) => Ok((receiver, sender)),
@@ -833,7 +833,7 @@ fn a_stream_connection_is_refused_not_piped() {
 
 /// This computer's machine service for `h`'s data, as `id`, on a thread of its own until the
 /// sender is dropped.
-fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
+pub(crate) fn machine_service_of(h: &Harness, id: Id, screens: &std::path::Path) -> tokio::sync::oneshot::Sender<()> {
     let mut config = kapelle_core::machine::server::ServerConfig::new(h.paths(), id);
     crate::machine_common::stand_in_screens(&mut config, screens);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -865,8 +865,8 @@ fn a_project_folder_on_a_paired_computer() {
     let laptop = host(free_port(), &[]);
     laptop.send(Command::PairWithHost { link: link.to_url() });
     // It lets this computer use its files: it is a computer that holds folders here.
-    let machines = laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.id == Some(pc_id))));
-    let Event::Machines { machines } = machines else { unreachable!() };
+    let machines = laptop.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.id == Some(pc_id))));
+    let Event::Machines { machines, .. } = machines else { unreachable!() };
     let name = machines.iter().find(|m| m.id == Some(pc_id)).unwrap().name.clone();
     let config = Config::load(&laptop.config_file());
     let machine = config.machines.iter().find(|m| m.name == name).unwrap();
@@ -876,7 +876,7 @@ fn a_project_folder_on_a_paired_computer() {
     laptop.send(Command::ListFolders { request, machine: name.clone(), path: pc.project_dir().display().to_string() });
     let listed = laptop.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
     assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|f| f == "sub")), "{listed:?}");
-    laptop.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some(name) });
+    laptop.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some(name), screen: false });
     laptop.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder && p.machine == pc_id)));
 }
 
@@ -913,7 +913,7 @@ fn a_phone_link_doesnt_open_files_to_a_work_hello() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work, show: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         receiver.recv().await.unwrap()
     });
@@ -937,7 +937,7 @@ fn a_computer_that_lets_only_files_is_learned_by_a_check() {
     pc.send(Command::SetAllows { key: laptop_key, may: Allows { steer: false, files: true, projects: false } });
     laptop.send(Command::CheckComputers);
     view(&laptop, |view| view.paired.iter().any(|p| p.key == pc_key.to_string() && p.allows == Some(Allows { steer: false, files: true, projects: false }) && p.said.is_none()));
-    laptop.seen_or_wait(|e| matches!(e, Event::Machines { machines } if !machines.is_empty()));
+    laptop.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if !machines.is_empty()));
     assert!(Config::load(&laptop.config_file()).machines.iter().any(|m| m.paired == Some(pc_key)));
 }
 
@@ -947,7 +947,7 @@ fn editing_a_computer_keeps_its_paired_way() {
     let config = json!({ "machines": [{ "name": "PC", "ssh": "rtx", "paired": key.to_string() }] });
     let h = Harness::with_config("turn", config, service::ssh_dialer());
     h.send(Command::EditMachine { name: "PC".into(), new_name: "Desk".into(), ssh: "rtx".into(), data: None });
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "Desk")));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "Desk")));
     let kept = Config::load(&h.config_file()).machines;
     assert_eq!((kept[0].name.as_str(), kept[0].paired), ("Desk", Some(key)));
 }
@@ -982,6 +982,6 @@ fn a_new_pairing_reaches_a_link_already_made() {
     laptop.send(Command::PairWithHost { link: link.to_url() });
     view(&laptop, |view| view.paired_with_host.as_deref().is_some_and(|said| said.starts_with("Paired")));
     laptop.send(Command::ReconnectMachine { name: "PC".into() });
-    laptop.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    laptop.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && m.connected)));
     assert!(matches!(list(&laptop), Event::Folders { problem: None, .. }));
 }

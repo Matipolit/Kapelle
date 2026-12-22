@@ -91,6 +91,23 @@ pub async fn connect_to(socket: &std::path::Path, starter: Option<Arc<dyn Starte
     connect_or_start(socket, start).await
 }
 
+/// Reaches this computer's own machine service: what a project here with a screen runs through.
+pub struct LocalDial {
+    pub socket: PathBuf,
+    /// Starts it when it isn't running; `None`: it must be.
+    pub starter: Option<Arc<dyn Starter>>,
+}
+
+impl super::link::Dial for LocalDial {
+    fn dial(&self) -> std::pin::Pin<Box<dyn Future<Output = io::Result<super::link::Streams>> + Send>> {
+        let (socket, starter) = (self.socket.clone(), self.starter.clone());
+        Box::pin(async move {
+            let (r, w) = connect_to(&socket, starter).await?.into_split();
+            Ok((Box::new(r) as Box<dyn AsyncRead + Unpin + Send>, Box::new(w) as Box<dyn AsyncWrite + Unpin + Send>))
+        })
+    }
+}
+
 async fn connect_or_start(socket: &std::path::Path, start: Option<impl Future<Output = io::Result<()>>>) -> io::Result<UnixStream> {
     let first = UnixStream::connect(socket).await;
     let Some(start) = start else {

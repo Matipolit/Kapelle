@@ -16,12 +16,17 @@ use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, 
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::window::reader::ReaderRow;
 use kapelle_core::protocol as places;
+use kapelle_core::machine::OWN_MACHINE;
 use kapelle_core::service::Handle;
 use kapelle_core::window::UiState;
+use kapelle_core::window::add_project::Lister;
+use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject, runs_at};
 use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speakers, SubagentState};
 use kapelle_core::window::sidebar::{self, SideRow};
 use zax::{Rows, Signal, WindowControl};
 
+use super::add_project::{Adding, Awaited};
+use super::computers::{ComputerShown, Connecting};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
@@ -47,9 +52,20 @@ pub struct ThreadShown {
     pub subagent_agent: String,
     /// A Kapelle task's thread: shown as a subagent, but its own thread (renamable).
     pub is_task: bool,
-    /// The project's machine, when it is another computer: its name, and whether it is away.
+    /// The machine its commands run on, when they go through one: its name, and whether it is
+    /// away. The project's folder is there, on another computer than its agent's (`elsewhere`), or
+    /// on the agent's own, its programs on an invisible screen.
     pub machine: String,
     pub machine_away: bool,
+    pub elsewhere: bool,
+    /// What the computer its agent is on calls that machine: its own goes by another name there.
+    pub machine_there: String,
+    /// The paired computer it lives on, by name; empty for this one.
+    pub computer: String,
+    /// Where it runs, when that isn't all on this computer: "gta 6 · on PC".
+    pub runs_at: String,
+    /// "PC isn't reachable": that computer is away, and nothing can be sent there; else empty.
+    pub away: String,
     /// Its jobs on that machine that haven't ended, and how many of its jobs run there.
     pub jobs: Vec<PcJob>,
     pub jobs_running: u32,
@@ -69,8 +85,11 @@ pub enum Page {
     Reader,
     /// Importing T3 Code's chats.
     Import,
-    /// Adding a project on another machine: its folders, from `path` on.
-    RemoteFolder { machine: String },
+    /// Adding a project: where its folder is, and where its agent runs; `on`: the computer picked
+    /// at first, by name.
+    AddProject { on: Option<String> },
+    /// Which projects of the paired computer with this key are shown here.
+    ShowProjects { computer: String },
 }
 
 /// A file read for the reader, as the service said.
@@ -93,7 +112,8 @@ pub struct ReaderShown {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FoldersShown {
     pub request: Option<Id>,
-    pub machine: String,
+    /// Who was asked.
+    pub from: Option<Lister>,
     pub path: String,
     pub folders: Vec<String>,
     /// Why they couldn't be listed; empty when they were.
@@ -180,6 +200,13 @@ pub struct Shown {
     pub chat: Rows<ChatRow>,
     pub thread: Signal<ThreadShown>,
     pub providers: Signal<Vec<ProviderInfo>>,
+    /// The agents of the computer the open thread is on, and the machines its projects may be on.
+    pub thread_providers: Signal<Vec<ProviderInfo>>,
+    pub thread_machines: Signal<Vec<MachineView>>,
+    /// The paired computers the window is connected to.
+    pub computers: Signal<Vec<ComputerShown>>,
+    /// Which projects of theirs are listed here.
+    pub shown_projects: Signal<Vec<ShownProject>>,
     /// The model and mode the open thread's next message goes with.
     pub picked: Signal<Option<(ModelChoice, PermissionMode)>>,
     /// Why Kapelle can't do its job; empty when it can.
@@ -238,8 +265,9 @@ pub struct Shown {
     /// A row the chat is asked to bring into view: a count (each ask is new), its index, and
     /// where (0 the top, 0.5 the middle).
     pub scroll_to: Signal<(u64, usize, f32)>,
-    /// The footer's Add project menu (on which machine) is open.
-    pub adding_project: Signal<bool>,
+    /// The folder last picked in the desktop's dialog for the Add project page; the number tells
+    /// one from the next.
+    pub folder_chosen: Signal<(u64, String)>,
     /// A window on another Kapelle: its host's name, and why it can't reach it.
     pub remote_host: Signal<String>,
     pub remote_state: Signal<String>,
@@ -261,6 +289,17 @@ pub struct Shown {
     pub use_plasma_colors: Signal<bool>,
 }
 
+/// How many of a thread's rows are read at a time: its last as it opens, and those before as the
+/// view comes near its first.
+const ROWS: u32 = 150;
+
+/// Those before are asked for as one of this many first rows comes within a screen of what
+/// shows: they are there before the user is.
+pub const NEAR_FIRST: usize = 40;
+
+/// How long rows put in above the first have to get their places: a few frames.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A place in the window going back from a subagent's view returns to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Back {
@@ -273,8 +312,32 @@ pub struct Win {
     pub shown: Shown,
     pub window: WindowControl,
     pub commands: RefCell<Option<Handle>>,
+    /// Paired computers whose projects are shown: how to connect to them (`None` in a window on
+    /// another Kapelle), the connections, and what each last said.
+    pub connecting: RefCell<Option<Connecting>>,
+    pub computers: RefCell<Option<Computers>>,
+    pub(super) states: RefCell<Vec<ComputerState>>,
+    /// Whose each thread and project is.
+    pub(super) router: RefCell<Router>,
+    /// Whose the open thread is.
+    pub(super) open_origin: RefCell<Origin>,
+    /// The project being added, and those added on other computers that haven't said so yet.
+    pub(super) adding: RefCell<Option<Adding>>,
+    pub(super) awaited: RefCell<Vec<Awaited>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
+    /// The rows asked for, before the first there is: of which thread, and that row's item.
+    reading_earlier: Cell<Option<(Id, Id)>>,
+    /// Rows were just put in above the first; and the new first's view was made meanwhile.
+    settling: Cell<bool>,
+    first_made: Cell<bool>,
+    /// Which row was the first before the last ones were put in, while it is seen whether the
+    /// view was held there.
+    held_at: Cell<Option<usize>>,
+    /// This window's state, for its timers.
+    pub this: RefCell<std::rc::Weak<Win>>,
+    /// An item to go to once it is read.
+    wanted_item: Cell<Option<Id>>,
     /// The open thread and what is known of it, shared with the service's thread (`shared::threads::opened`).
     pub known_open: Arc<Mutex<Option<(Id, Known)>>>,
     open: Cell<Option<Id>>,
@@ -285,20 +348,23 @@ pub struct Win {
     scratch: Cell<Option<Id>>,
     here: Cell<Option<Id>>,
     new_threads: RefCell<NewThreads>,
-    projects: RefCell<Vec<Project>>,
-    threads: RefCell<Vec<ThreadView>>,
+    /// This Kapelle's own; a paired computer's are in `states`.
+    pub(super) projects: RefCell<Vec<Project>>,
+    pub(super) threads: RefCell<Vec<ThreadView>>,
     pub(super) state: RefCell<UiState>,
     /// A new chat not sent to yet, by the profile it is in, while another profile is shown.
     unsent_open: RefCell<HashMap<Id, (Id, Id)>>,
     /// Says whether the window is narrow (set when the window is built).
     pub narrow: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     ui_file: PathBuf,
-    settings: RefCell<Option<SettingsView>>,
+    /// This computer's own machine service, once a project here runs through it.
+    pub(super) own: RefCell<Option<MachineView>>,
+    pub(super) settings: RefCell<Option<SettingsView>>,
     picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
     open_newest: Cell<bool>,
     send_first: RefCell<Option<String>>,
     slash: RefCell<HashMap<Id, Vec<SlashCommand>>>,
-    slash_asked: RefCell<std::collections::HashSet<Id>>,
+    pub(super) slash_asked: RefCell<std::collections::HashSet<Id>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     task_tools: RefCell<HashMap<Id, String>>,
@@ -306,10 +372,10 @@ pub struct Win {
     restarting: Cell<bool>,
     /// The file the reader asked for last, in which project, and as written (for reading it
     /// again): an answer to an earlier asking is dropped.
-    reading: RefCell<Option<(Id, Id, String)>>,
+    pub(super) reading: RefCell<Option<(Id, Id, String)>>,
     /// The chat's pictures, by where they were read (project, a thread's own folder) and the
     /// path the Markdown wrote: asked, decoded, or why they can't be shown.
-    images: RefCell<HashMap<((Id, Option<Id>), String), Picture>>,
+    pub(super) images: RefCell<HashMap<((Id, Option<Id>), String), Picture>>,
     /// Where a folder picked for a new project goes (`pick_local_folder`).
     pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
     /// Where files picked for a message go, read (`composer::pick_files`).
@@ -341,12 +407,26 @@ impl Win {
             shown.sidebar_width.set(width as f32);
         }
         shown.folded_usage.set(state.folded_usage.clone());
+        shown.shown_projects.set(state.shown.clone());
         shown.use_plasma_colors.set(state.use_plasma_colors);
         Win {
             shown,
             window,
             commands: RefCell::default(),
+            connecting: RefCell::default(),
+            computers: RefCell::default(),
+            states: RefCell::default(),
+            router: RefCell::default(),
+            open_origin: RefCell::new(Origin::Here),
+            adding: RefCell::default(),
+            awaited: RefCell::default(),
             view: RefCell::new(ChatView::new("")),
+            reading_earlier: Cell::new(None),
+            settling: Cell::new(false),
+            first_made: Cell::new(false),
+            held_at: Cell::new(None),
+            this: RefCell::default(),
+            wanted_item: Cell::new(None),
             known_open: Arc::default(),
             open: Cell::new(None),
             back: Cell::new(None),
@@ -361,6 +441,7 @@ impl Win {
             narrow: RefCell::default(),
             unsent_open: RefCell::default(),
             ui_file,
+            own: RefCell::default(),
             settings: RefCell::default(),
             picked: RefCell::default(),
             open_newest: Cell::new(open_newest),
@@ -384,12 +465,6 @@ impl Win {
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
             came_from: RefCell::default(),
-        }
-    }
-
-    pub fn send(&self, command: Command) {
-        if let Some(service) = &*self.commands.borrow() {
-            service.send(command);
         }
     }
 
@@ -420,6 +495,8 @@ impl Win {
                 }
                 self.refresh_background();
                 super::timing("a thread's rows taken in");
+                self.reading_earlier.set(None);
+                self.read_what_is_wanted();
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
                 let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
@@ -431,12 +508,13 @@ impl Win {
                 let token = match request {
                     crate::instance::Request::Show { activation_token } => activation_token,
                     crate::instance::Request::AddProject { machine, path, profile, activation_token } => {
-                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine) });
+                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine), screen: false });
                         activation_token
                     }
                 };
                 self.window.show(token);
             }
+            UiEvent::Computer { key, event } => self.computer_said(key, *event),
             UiEvent::Service(event) => {
                 let known_changes = matches!(event, Event::Sidebar { .. } | Event::Providers { .. } | Event::Background { .. });
                 self.service_event(event);
@@ -447,33 +525,46 @@ impl Win {
         }
     }
 
-    fn service_event(&self, event: Event) {
+    /// The thread the open one is a task of.
+    pub(super) fn open_parent(&self) -> Option<Id> {
+        let open = self.open.get()?;
+        self.thread(open)?.thread.task.map(|task| task.parent)
+    }
+
+    /// The threads of the open one's computer changed: its tasks' rows follow, and with the open
+    /// one gone, a task of `parent`, that is shown instead. True when another was opened.
+    pub(super) fn threads_changed(&self, parent: Option<Id>) -> bool {
+        self.refresh_tasks();
+        if let (Some(open), Some(parent)) = (self.open.get(), parent)
+            && !self.exists(open)
+        {
+            if self.exists(parent) {
+                self.open_thread(parent);
+            } else {
+                self.close_thread();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn service_event(&self, event: Event) {
         let open = self.open.get();
         match event {
-            Event::Sidebar { projects, threads, scratch, here } => {
+            Event::Sidebar { .. } => {
+                self.router.borrow_mut().take(&Origin::Here, &event);
+                let Event::Sidebar { projects, threads, scratch, here } = event else { return };
                 if self.threads.borrow().is_empty() {
                     super::timing("the sidebar taken in");
                 }
-                let parent = open.and_then(|open| self.threads.borrow().iter().find(|view| view.thread.id == open)?.thread.task.as_ref().map(|task| task.parent));
+                let parent = self.open_parent();
                 self.scratch.set(scratch);
                 self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
-                {
-                    let threads = self.threads.borrow();
-                    crate::zwin::notify::close_stale(|thread| threads.iter().find(|view| view.thread.id == thread).map(|view| view.needs_user));
-                }
                 self.apply_start_activity();
                 self.refresh_sidebar();
-                self.refresh_tasks();
-                if let (Some(open), Some(parent)) = (open, parent)
-                    && !self.exists(open)
-                {
-                    if self.exists(parent) {
-                        self.open_thread(parent);
-                    } else {
-                        self.close_thread();
-                    }
+                if self.threads_changed(parent) {
                     return;
                 }
                 if self.open_newest.take() {
@@ -500,13 +591,33 @@ impl Win {
                 }
                 self.refresh_thread();
             }
-            Event::ThreadOpened { .. } | Event::ItemsRead { .. } | Event::FileOpened { .. } => {}
+            Event::ThreadOpened { .. } | Event::FileOpened { .. } => {}
+            Event::ItemsRead { thread, items, earlier } => {
+                // What was asked for, unless the thread was opened anew since.
+                let wanted = Some((thread, self.view.borrow().first()));
+                if Some(thread) != open || self.reading_earlier.get().map(|(thread, before)| (thread, Some(before))) != wanted {
+                    return;
+                }
+                self.reading_earlier.set(None);
+                let before = self.shown.chat.len_untracked();
+                let ops = self.view.borrow_mut().prepend(items, earlier);
+                self.apply(ops);
+                // On the way to an item, the view goes there, not back.
+                let put_in = self.shown.chat.len_untracked().saturating_sub(before);
+                self.settle(Some(put_in).filter(|_| self.wanted_item.get().is_none()));
+                self.refresh_background();
+                self.read_what_is_wanted();
+            }
             Event::ItemAdded { item } if Some(item.thread) == open => {
-                let asks = asks(&item.body);
+                let (asks, id) = (asks(&item.body), item.id);
                 let ops = self.view.borrow_mut().item_added(item);
                 self.apply(ops);
                 if asks {
                     self.refresh_background();
+                    // Under a row not read yet: it can't be answered unseen.
+                    if !self.view.borrow().knows(id) {
+                        self.read_until(id);
+                    }
                 }
             }
             Event::ItemChanged { item } if Some(item.thread) == open => {
@@ -618,7 +729,8 @@ impl Win {
                 });
                 self.send(Command::ListT3Chats);
             }
-            Event::Machines { machines } => {
+            Event::Machines { machines, own } => {
+                *self.own.borrow_mut() = own.map(|own| *own);
                 // A machine renamed (the same id) takes its Test along; one removed lets go of it.
                 let followed = follow_tests(&self.machines.borrow(), &machines, self.shown.tests.get_untracked());
                 if !self.shown.tests.with_untracked(|tests| *tests == followed) {
@@ -638,9 +750,13 @@ impl Win {
                     tests.insert(name, Some(tested));
                 });
             }
-            Event::Folders { request, machine, path, folders, problem } => {
+            Event::Folders { request, path, folders, problem, .. } => {
                 if self.shown.folders.with_untracked(|shown| shown.request == Some(request)) {
-                    self.shown.folders.set(FoldersShown { request: Some(request), machine, path, folders, problem: problem.unwrap_or_default(), waiting: false });
+                    let found = problem.is_none().then(|| path.clone());
+                    self.shown.folders.update(|shown| *shown = FoldersShown { request: Some(request), from: shown.from.take(), path, folders, problem: problem.unwrap_or_default(), waiting: false });
+                    if let Some(found) = found {
+                        self.folder_found(request, &found);
+                    }
                 }
             }
             Event::JobOutput { thread, job, text } if Some(thread) == open => {
@@ -655,7 +771,10 @@ impl Win {
                 }
             }
             Event::JobOutput { .. } => {}
-            Event::RemoteAccess { view } => self.shown.remote_access.set(Some(view)),
+            Event::RemoteAccess { view } => {
+                self.shown.remote_access.set(Some(view));
+                self.sync_computers();
+            }
             Event::Notify { thread, kind, title, body } => crate::zwin::notify::notify(self, thread, kind, title, body),
             Event::Stopping { restart: true } => {
                 self.restarting.set(true);
@@ -701,17 +820,25 @@ impl Win {
     // ---- What is known
 
     pub fn exists(&self, thread: Id) -> bool {
-        self.threads.borrow().iter().any(|view| view.thread.id == thread)
+        let origin = self.router.borrow().thread(thread);
+        self.with(&origin, |_, threads| threads.iter().any(|view| view.thread.id == thread))
     }
 
-    /// A thread as the service last said.
+    /// A thread as its computer last said.
     pub fn thread(&self, thread: Id) -> Option<ThreadView> {
-        self.threads.borrow().iter().find(|view| view.thread.id == thread).cloned()
+        let origin = self.router.borrow().thread(thread);
+        self.with(&origin, |_, threads| threads.iter().find(|view| view.thread.id == thread).cloned())
     }
 
-    /// A project as the service last said.
+    /// A project as its computer last said.
     pub fn project(&self, project: Id) -> Option<Project> {
-        self.projects.borrow().iter().find(|known| known.id == project).cloned()
+        let origin = self.router.borrow().project(project);
+        self.with(&origin, |projects, _| projects.iter().find(|known| known.id == project).cloned())
+    }
+
+    /// The threads of the computer the open one is on, as it last said them.
+    fn with_threads<R>(&self, read: impl FnOnce(&[ThreadView]) -> R) -> R {
+        self.with(&self.open_origin(), |_, threads| read(threads))
     }
 
     pub fn open(&self) -> Option<Id> {
@@ -721,7 +848,7 @@ impl Win {
     /// The open thread's project, made or not.
     pub fn open_project(&self) -> Option<Id> {
         let open = self.open.get()?;
-        self.threads.borrow().iter().find(|view| view.thread.id == open).map(|view| view.thread.project).or(self.new_in.get())
+        self.with_threads(|threads| threads.iter().find(|view| view.thread.id == open).map(|view| view.thread.project)).or(self.new_in.get())
     }
 
     pub fn profiles(&self) -> Vec<Profile> {
@@ -737,7 +864,7 @@ impl Win {
         self.here()
     }
 
-    fn here(&self) -> Option<Id> {
+    pub(super) fn here(&self) -> Option<Id> {
         if let Some(here) = self.here.get() {
             return Some(here);
         }
@@ -745,53 +872,56 @@ impl Win {
         self.projects.borrow().iter().find(|project| project.id == scratch).map(|project| project.machine)
     }
 
-    /// Whether `project` is on another machine than this computer.
+    /// Whether `project`'s folder is on another machine than this computer.
     pub fn on_another_machine(&self, project: Id) -> bool {
+        if self.router.borrow().project(project) != Origin::Here {
+            return true;
+        }
         let Some(machine) = self.project(project).map(|project| project.machine) else { return false };
         places::place(machine, self.here(), &self.other_machines()) != places::Place::Here
     }
 
-    /// The projects, as the service last said.
+    /// This Kapelle's projects, as its service last said.
     pub fn projects(&self) -> Vec<Project> {
         self.projects.borrow().clone()
     }
 
-    /// The threads, as the service last said.
+    /// This Kapelle's threads, as its service last said.
     pub fn threads(&self) -> Vec<ThreadView> {
         self.threads.borrow().clone()
     }
 
-    fn other_machines(&self) -> Vec<MachineView> {
+    pub(super) fn other_machines(&self) -> Vec<MachineView> {
         let here = self.here();
         self.machines.borrow().iter().filter(|machine| machine.id.is_some() && machine.id != here).cloned().collect()
     }
 
-    /// The name an agent goes by: its provider's, or its id for one Kapelle doesn't have.
+    /// The name an agent of the open thread's computer goes by: its provider's, or its id for one
+    /// that Kapelle doesn't have.
     fn provider_name(&self, provider: &str) -> String {
-        self.shown.providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone()))
+        self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone()))
     }
 
     fn speakers(&self) -> Speakers {
         let name = |provider: &str| self.provider_name(provider);
         let open = self.open.get();
-        let threads = self.threads.borrow();
-        match threads.iter().find(|view| Some(view.thread.id) == open) {
+        self.with_threads(|threads| match threads.iter().find(|view| Some(view.thread.id) == open) {
             Some(view) => {
                 let parent = view.thread.task.as_ref().and_then(|task| threads.iter().find(|known| known.thread.id == task.parent));
                 let first_message = parent.map(|parent| Speakers::of(&parent.thread, name).at(view.thread.created_at).to_string());
                 Speakers { first_message, ..Speakers::of(&view.thread, name) }
             }
             None => Speakers { until: Vec::new(), first_message: None, now: self.picked.borrow().as_ref().map(|(model, _)| name(&model.provider)).unwrap_or_default() },
-        }
+        })
     }
 
     fn open_known(&self) -> Known {
         let open = self.open.get();
-        let running = self.threads.borrow().iter().any(|view| Some(view.thread.id) == open && view.turn_running);
+        let running = self.with_threads(|threads| threads.iter().any(|view| Some(view.thread.id) == open && view.turn_running));
         Known { speakers: self.speakers(), tasks: self.task_states(), running }
     }
 
-    fn share_known(&self) {
+    pub(super) fn share_known(&self) {
         let known = self.open.get().map(|thread| (thread, self.open_known()));
         *self.known_open.lock().unwrap() = known;
     }
@@ -799,9 +929,7 @@ impl Win {
     fn task_states(&self) -> HashMap<Id, SubagentState> {
         let Some(open) = self.open.get() else { return HashMap::new() };
         let tools = self.task_tools.borrow();
-        self.threads
-            .borrow()
-            .iter()
+        self.with_threads(|threads| threads.iter()
             .filter_map(|view| {
                 let link = view.thread.task.as_ref().filter(|link| link.parent == open)?;
                 let state = if view.needs_user {
@@ -821,7 +949,7 @@ impl Win {
                 let last_tool = tools.get(&view.thread.id).cloned().unwrap_or_default();
                 Some((link.item?, SubagentState { state: state.into(), agent, last_tool }))
             })
-            .collect()
+            .collect())
     }
 
     // ---- Refreshing what is shown
@@ -871,18 +999,32 @@ impl Win {
     pub fn refresh_sidebar(&self) {
         let profiles = self.profiles();
         let shown = self.shown_profile();
+        let states = self.states.borrow();
+        let kept = self.state.borrow();
         let rows = {
             let (projects, threads) = profiles::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            self.shown.filter.with_untracked(|filter| sidebar::sidebar(&projects, &threads, self.here(), &self.other_machines(), &self.state.borrow().folds, filter))
+            let here = sidebar::Section { projects: &projects, threads: &threads, here: self.here(), machines: &self.other_machines() };
+            let others: Vec<&ComputerState> = states.iter().collect();
+            self.shown.filter.with_untracked(|filter| sidebar::sections(here, &others, &kept.shown, &profiles, shown, &kept.folds, filter))
         };
         sync_rows(self.shown.sidebar, rows, |row| row.id.clone());
-        let waiting = profiles::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
+        let mut waiting = profiles::waiting_by_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles);
+        // The paired computers' threads shown here, in whatever profile.
+        let elsewhere: Vec<(&ThreadView, Option<Id>)> = states.iter().flat_map(|state| state.listed(&kept.shown, &profiles)).collect();
+        for (_, profile) in elsewhere.iter().filter(|(view, _)| view.needs_user) {
+            if let Some(profile) = profile {
+                *waiting.entry(*profile).or_insert(0) += 1;
+            }
+        }
+        // A notification that no longer says anything true goes.
+        crate::zwin::notify::close_stale(|thread| self.thread(thread).map(|view| view.needs_user));
         let listed = profiles.iter().map(|profile| ProfileShown { id: profile.id, name: profile.name.clone(), waiting: waiting.get(&profile.id).copied().unwrap_or(0) }).collect();
         self.shown.profiles.set(listed);
         self.shown.profile.set(shown);
         let threads = self.threads.borrow();
-        let working = threads.iter().filter(|view| view.state == ThreadState::Working && !view.is_task()).count() as u32;
-        let waiting = threads.iter().filter(|view| view.needs_user && !view.is_task()).count() as u32;
+        let all = || threads.iter().filter(|view| !view.is_task()).chain(elsewhere.iter().map(|(view, _)| *view));
+        let working = all().filter(|view| view.state == ThreadState::Working).count() as u32;
+        let waiting = all().filter(|view| view.needs_user).count() as u32;
         self.shown.counts.set((working, waiting));
         self.shown.quit_question.set(sidebar::quit_question(&threads, &self.machines.borrow()));
     }
@@ -890,8 +1032,11 @@ impl Win {
     /// What is shown of the open thread, from what is known of it.
     pub fn refresh_thread(&self) {
         let known = self.open.get().and_then(|id| self.thread(id));
-        let defaults = self.settings.borrow().as_ref().map(|s| (s.default_model.clone(), s.default_permission_mode));
-        let mut shown = ThreadShown::default();
+        let origin = self.open_origin();
+        let defaults = self.settings_of(&origin).map(|s| (s.default_model, s.default_permission_mode));
+        self.shown.thread_providers.set(self.providers_of(&origin));
+        let computer = self.of_computer(&origin, |state| state.name.clone()).unwrap_or_default();
+        let mut shown = ThreadShown { computer, away: self.unreachable(&origin), ..ThreadShown::default() };
         let options = match (&known, self.open.get()) {
             (Some(view), _) => {
                 self.new_in.set(None);
@@ -930,9 +1075,8 @@ impl Win {
         self.refresh_speakers();
         self.refresh_commands();
         // Who it is from, and whether it takes messages.
-        let threads = self.threads.borrow();
         let view = self.view.borrow();
-        let read_only_provider = known.as_ref().is_some_and(|view| self.shown.providers.with_untracked(|providers| !providers.is_empty() && !providers.iter().any(|known| known.id == view.thread.provider)));
+        let read_only_provider = known.as_ref().is_some_and(|view| self.shown.thread_providers.with_untracked(|providers| !providers.is_empty() && !providers.iter().any(|known| known.id == view.thread.provider)));
         match (view.focused(), &known) {
             (Some(call), Some(thread)) => {
                 let agent = self.speakers().at(call.created_at).to_string();
@@ -942,7 +1086,7 @@ impl Win {
             }
             (None, Some(thread)) => {
                 if let Some(task) = &thread.thread.task {
-                    shown.subagent_of = threads.iter().find(|known| known.thread.id == task.parent).map(|parent| parent.thread.title.clone()).unwrap_or_default();
+                    shown.subagent_of = self.thread(task.parent).map(|parent| parent.thread.title).unwrap_or_default();
                     shown.subagent_agent = self.provider_name(&thread.thread.provider);
                     shown.is_task = true;
                 }
@@ -952,21 +1096,37 @@ impl Win {
             }
             _ => {}
         }
-        drop((threads, view));
+        drop(view);
         // The machine it works on, when it is another.
-        let machine = shown.project.and_then(|project| self.project(project)).map(|project| project.machine);
-        let others = self.other_machines();
-        match machine.map(|machine| places::place(machine, self.here(), &others)) {
+        let project = shown.project.and_then(|project| self.project(project));
+        let (here, mut others) = self.machines_of(&origin);
+        match project.as_ref().map(|project| places::place(project.machine, here, &others)) {
             Some(places::Place::On(machine)) => {
                 shown.machine = machine.name.clone();
                 shown.machine_away = places::machine_away(machine);
+                shown.elsewhere = true;
             }
             Some(places::Place::Unknown) => {
                 shown.machine = places::UNKNOWN_MACHINE.to_owned();
                 shown.machine_away = true;
+                shown.elsewhere = true;
+            }
+            // Its agent's own computer, by the name it has here.
+            // With jobs there from before its screen was turned off, too.
+            Some(places::Place::Here) if project.is_some_and(|project| project.screen) || !shown.jobs.is_empty() => {
+                shown.machine = if shown.computer.is_empty() { OWN_MACHINE.to_owned() } else { shown.computer.clone() };
+                if let Some(own) = self.own_machine_of(&origin) {
+                    let own = MachineView { name: shown.machine.clone(), ..own };
+                    shown.machine_away = places::machine_away(&own);
+                    others.push(own);
+                }
             }
             _ => {}
         }
+        let title = shown.project.and_then(|project| self.project(project)).map(|project| project.title).unwrap_or_default();
+        shown.runs_at = runs_at(&title, &shown.computer, if shown.elsewhere { &shown.machine } else { "" });
+        shown.machine_there = if shown.elsewhere { shown.machine.clone() } else { OWN_MACHINE.to_owned() };
+        self.shown.thread_machines.set(others);
         self.shown.thread.set(shown);
     }
 
@@ -1006,6 +1166,104 @@ impl Win {
         }
     }
 
+    /// The view of the chat's row `at` was made, as it came near what shows: one of the first
+    /// asks for those before them.
+    ///
+    /// As rows are put in above, the list first makes those near where the view was, the new
+    /// first among them, and only then moves the view along with what it showed. Those say
+    /// nothing of where the user is: they are made anew once that is over (`settled`), when they
+    /// do.
+    pub fn row_made(&self, at: usize) {
+        if at >= NEAR_FIRST {
+            return;
+        }
+        if self.settling.get() {
+            self.first_made.set(true);
+        } else if at == 0
+            && let Some(row) = self.held_at.take()
+        {
+            // The view was at the very start, where a list doesn't hold it: it is at the start
+            // of the new rows. Back to where it was.
+            let n = self.shown.scroll_to.get_untracked().0 + 1;
+            self.shown.scroll_to.set((n, row, 0.0));
+            self.first_made.set(true);
+            self.settle(None);
+        } else if self.view.borrow().focus().is_none() {
+            self.read_earlier();
+        }
+    }
+
+    /// Rows are being put in above the first, which is row `held_at` then: until they have their
+    /// places, what is made of them asks for nothing.
+    fn settle(&self, held_at: Option<usize>) {
+        self.settling.set(true);
+        if let Some(win) = self.this.borrow().upgrade() {
+            let _ = zax::reactive::timeout(SETTLE, move || win.settled(held_at));
+        }
+    }
+
+    /// They have their places. The first of them, made meanwhile, are made anew, so that they say
+    /// when they come near again; and if the very first is at once, the view wasn't held.
+    fn settled(&self, held_at: Option<usize>) {
+        self.settling.set(false);
+        let chat = self.shown.chat;
+        if !self.first_made.take() || !self.view.borrow().earlier() {
+            return;
+        }
+        for at in [NEAR_FIRST - 1, 0].into_iter().filter(|at| *at < chat.len_untracked()) {
+            let row = chat.get_untracked(at);
+            chat.remove(at);
+            chat.insert(at, row);
+        }
+        // Only when they fill more than what is near the view: else the first is near anyway.
+        self.held_at.set(held_at.filter(|rows| *rows > NEAR_FIRST));
+        if let Some(win) = self.this.borrow().upgrade() {
+            let _ = zax::reactive::timeout(SETTLE, move || win.held_at.set(None));
+        }
+    }
+
+    /// Asks for the rows before the first, once at a time.
+    fn read_earlier(&self) {
+        let Some(thread) = self.open.get() else { return };
+        let before = {
+            let view = self.view.borrow();
+            view.first().filter(|_| view.earlier())
+        };
+        let Some(before) = before.filter(|_| self.reading_earlier.get().is_none()) else { return };
+        self.reading_earlier.set(Some((thread, before)));
+        self.send(Command::ReadItems { thread, before: Some(before), rows: ROWS });
+    }
+
+    /// Reads back until `item` is there (`reveal`, an approval's).
+    fn read_until(&self, item: Id) {
+        self.wanted_item.set(Some(item));
+        self.read_what_is_wanted();
+    }
+
+    /// Reads back while something isn't there that must be: the item looked for, or what the
+    /// thread waits for the user with.
+    fn read_what_is_wanted(&self) {
+        let (found, more, asks) = {
+            let view = self.view.borrow();
+            (self.wanted_item.get().filter(|item| view.knows(*item)), view.earlier(), view.asks())
+        };
+        if let Some(item) = found {
+            self.wanted_item.set(None);
+            self.reveal(&item.to_string());
+        } else if !more {
+            self.wanted_item.set(None);
+        }
+        // A secret it asks for, and what a task of it waits with, aren't among its rows.
+        let waits = || {
+            let Some(open) = self.open.get() else { return false };
+            let by_task = || self.with_threads(|threads| threads.iter().any(|view| view.needs_user && view.thread.task.as_ref().is_some_and(|task| task.parent == open)));
+            self.thread(open).is_some_and(|view| view.needs_user) && !self.secrets.borrow().contains_key(&open) && !by_task()
+        };
+        if more && (self.wanted_item.get().is_some() || !asks && waits()) {
+            self.read_earlier();
+        }
+    }
+
     // ---- Threads
 
     /// Shows a thread: its rows come when the service has read it.
@@ -1014,6 +1272,12 @@ impl Win {
         self.focus_when_open.set(None);
         self.new_in.set(None);
         *self.picked.borrow_mut() = None;
+        let origin = self.router.borrow().thread(thread);
+        let before = self.open_origin.replace(origin.clone());
+        // Each computer sends its open thread's items: the one left is told that none is.
+        if before != origin && self.open.get().is_some() {
+            self.send_to(&before, Command::CloseThread);
+        }
         self.open.set(Some(thread));
         *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
@@ -1021,7 +1285,9 @@ impl Win {
         self.refresh_background();
         self.refresh_secrets();
         self.share_known();
-        self.send(Command::OpenThread { thread });
+        self.reading_earlier.set(None);
+        self.wanted_item.set(None);
+        self.send(Command::OpenThreadEnd { thread, rows: ROWS });
         crate::zwin::notify::unnotify(thread);
     }
 
@@ -1047,6 +1313,9 @@ impl Win {
         self.refresh_thread();
         self.share_known();
         self.send(Command::CloseThread);
+        if self.open_origin.replace(Origin::Here) != Origin::Here {
+            self.refresh_thread();
+        }
     }
 
     /// An empty chat in a project; the thread is made by its first message.
@@ -1055,10 +1324,8 @@ impl Win {
             Some(profile) if self.scratch.get() == Some(project) => profile,
             _ => project,
         };
-        let thread = {
-            let threads = self.threads.borrow();
-            self.new_threads.borrow_mut().for_project(key, |thread| threads.iter().any(|view| view.thread.id == thread))
-        };
+        let thread = self.new_threads.borrow_mut().for_project(key, |thread| self.exists(thread));
+        self.router.borrow_mut().expect(thread, project);
         self.open_thread(thread);
         self.new_in.set(Some(project));
         self.refresh_thread();
@@ -1067,7 +1334,8 @@ impl Win {
     /// How many threads a project has, for the question before removing it: those the sidebar
     /// shows, its tasks going with their parents.
     pub fn threads_in(&self, project: Id) -> usize {
-        self.threads.borrow().iter().filter(|view| view.thread.project == project && !view.is_task()).count()
+        let origin = self.router.borrow().project(project);
+        self.with(&origin, |_, threads| threads.iter().filter(|view| view.thread.project == project && !view.is_task()).count())
     }
 
     pub fn new_scratch_chat(&self) {
@@ -1077,6 +1345,10 @@ impl Win {
     }
 
     pub fn delete_thread(&self, thread: Id) {
+        let away = self.not_connected(&self.router.borrow().thread(thread));
+        if !away.is_empty() {
+            return self.set_problem(away);
+        }
         if self.open.get() == Some(thread) {
             self.close_thread();
         }
@@ -1092,12 +1364,7 @@ impl Win {
     pub fn open_subagent(&self, item: &str) {
         let Some(item) = id(item) else { return };
         let Some(here) = self.shown_place() else { return };
-        let task = self
-            .threads
-            .borrow()
-            .iter()
-            .find(|view| view.thread.task.as_ref().is_some_and(|task| task.parent == here.thread && task.item == Some(item)))
-            .map(|view| view.thread.id);
+        let task = self.with_threads(|threads| threads.iter().find(|view| view.thread.task.as_ref().is_some_and(|task| task.parent == here.thread && task.item == Some(item))).map(|view| view.thread.id));
         if let Some(task) = task {
             self.open_thread(task);
             self.back.set(Some(here));
@@ -1120,8 +1387,7 @@ impl Win {
         let Some(here) = self.shown_place() else { return };
         let kept = self.back.take().filter(|back| back.thread == here.thread || self.exists(back.thread));
         let parent = || {
-            let threads = self.threads.borrow();
-            let task = threads.iter().find(|view| view.thread.id == here.thread)?.thread.task.as_ref()?;
+            let task = self.thread(here.thread)?.thread.task?;
             self.exists(task.parent).then_some(Back { thread: task.parent, focus: None })
         };
         let Some(back) = kept.or_else(|| here.focus.map(|_| Back { thread: here.thread, focus: None })).or_else(parent) else { return };
@@ -1205,6 +1471,10 @@ impl Win {
         if !reason.is_empty() {
             return Err(reason);
         }
+        let away = self.unreachable(&self.open_origin());
+        if !away.is_empty() {
+            return Err(away);
+        }
         if let Some(local) = local_command(&text) {
             if !images.is_empty() || !files.is_empty() {
                 let command = text.split_whitespace().next().unwrap_or_default();
@@ -1213,7 +1483,7 @@ impl Win {
             }
             return self.run_local(thread, local);
         }
-        let project = self.threads.borrow().iter().find(|view| view.thread.id == thread).map(|view| view.thread.project).or(self.new_in.get());
+        let project = self.open_project();
         let picked = self.picked.borrow().clone();
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
@@ -1236,7 +1506,7 @@ impl Win {
             Local::Model(name) => {
                 let Some((current, mode)) = picked else { return Err("Kapelle isn't ready yet.".into()) };
                 let wanted = name.to_lowercase();
-                let found = self.shown.providers.with_untracked(|providers| {
+                let found = self.shown.thread_providers.with_untracked(|providers| {
                     providers
                         .iter()
                         .filter(|provider| provider.id == current.provider)
@@ -1258,7 +1528,7 @@ impl Win {
             }
             Local::Effort(level) => {
                 let Some((mut current, mode)) = picked else { return Err("Kapelle isn't ready yet.".into()) };
-                let option = self.shown.providers.with_untracked(|providers| {
+                let option = self.shown.thread_providers.with_untracked(|providers| {
                     providers
                         .iter()
                         .filter(|provider| provider.id == current.provider)
@@ -1313,7 +1583,7 @@ impl Win {
     pub fn open_task(&self, task: &str) {
         let Some(task) = id(task) else { return };
         let Some(here) = self.shown_place() else { return };
-        let ours = self.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread));
+        let ours = self.with_threads(|threads| threads.iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread)));
         if ours {
             self.open_thread(task);
             self.back.set(Some(here));
@@ -1325,6 +1595,14 @@ impl Win {
     /// now. (Scrolling the chat to it is the chat's.)
     pub fn reveal(&self, item: &str) {
         let Some(item) = id(item) else { return };
+        // Further back than what was read of the thread.
+        let missing = {
+            let view = self.view.borrow();
+            !view.knows(item) && view.earlier()
+        };
+        if missing {
+            return self.read_until(item);
+        }
         let place = if self.view.borrow().row_of(item).is_some() { None } else { self.view.borrow().focus_of(item) };
         if let Some(place) = place {
             let here = self.shown_place();
@@ -1342,7 +1620,7 @@ impl Win {
     pub fn stop_task(&self, task: &str) {
         let Some(task) = id(task) else { return };
         let open = self.open.get();
-        let ours = self.threads.borrow().iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| Some(link.parent) == open));
+        let ours = self.with_threads(|threads| threads.iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| Some(link.parent) == open)));
         if ours {
             self.send(Command::Stop { thread: task });
         }
@@ -1458,13 +1736,6 @@ impl Win {
         }
     }
 
-    /// Asks for the folders in `path` on `machine` (`Shown::folders` has them once they come).
-    pub fn list_folders(&self, machine: String, path: String) {
-        let request = Id::new();
-        self.shown.folders.set(FoldersShown { request: Some(request), machine: machine.clone(), path: path.clone(), folders: Vec::new(), problem: String::new(), waiting: true });
-        self.send(Command::ListFolders { request, machine, path });
-    }
-
     /// Runs a machine's Test (`Shown::tests` has what it found).
     pub fn test_machine(&self, name: String) {
         self.shown.tests.update(|tests| {
@@ -1486,8 +1757,7 @@ impl Win {
         self.send(Command::WatchJob { thread, job, watch });
     }
 
-    /// Asks for a folder on this computer (Plasma's dialog, else GTK's) and adds it as a project
-    /// to the profile shown.
+    /// Asks for a folder on this computer (Plasma's dialog, else GTK's): `folder_was_picked`.
     pub fn pick_local_folder(&self) {
         let Some(sender) = self.folder_picked.borrow().clone() else { return };
         std::thread::spawn(move || {
@@ -1509,22 +1779,30 @@ impl Win {
         });
     }
 
-    /// A folder picked on this computer: it becomes a project of the profile shown.
-    pub fn add_local_project(&self, path: PathBuf) {
-        self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None });
+    /// A folder picked on this computer: it goes in the Add project page's field, or, picked
+    /// without that page, becomes a project of the profile shown.
+    pub fn folder_was_picked(&self, path: PathBuf) {
+        if self.shown.page.with_untracked(|page| matches!(page, Page::AddProject { .. })) {
+            let n = self.shown.folder_chosen.with_untracked(|(n, _)| n + 1);
+            return self.shown.folder_chosen.set((n, path.to_string_lossy().into_owned()));
+        }
+        self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None, screen: false });
     }
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
-        if page == Page::Computers {
+        if matches!(page, Page::Computers | Page::AddProject { .. }) {
             self.send(Command::CheckComputers);
         }
         let before = self.shown.page.get_untracked();
         if before != page {
+            *self.adding.borrow_mut() = None;
             *self.page_back.borrow_mut() = None;
             *self.came_from.borrow_mut() = before;
         }
         self.shown.page.set(page);
+        // A page about a computer connects to it while it shows.
+        self.sync_computers();
     }
 
     /// The page shown before this one.
@@ -1692,18 +1970,26 @@ impl Win {
 
     /// The profile a thread is listed in.
     pub fn profile_of_thread(&self, thread: Id) -> Option<Id> {
-        let threads = self.threads.borrow();
-        let view = threads.iter().find(|view| view.thread.id == thread)?;
+        let view = self.thread(thread)?;
+        if self.router.borrow().thread(thread) != Origin::Here {
+            return self.profile_of_shown(view.thread.project);
+        }
         let projects = self.projects.borrow();
         profiles::of_thread(&self.profiles(), &view.thread, projects.iter().find(|project| project.id == view.thread.project))
+    }
+
+    /// The profile a paired computer's project is listed in here, if it is.
+    fn profile_of_shown(&self, project: Id) -> Option<Id> {
+        let state = self.state.borrow();
+        let shown = state.shown.iter().find(|shown| shown.project == project)?;
+        profiles::resolve(&self.profiles(), shown.profile)
     }
 
     /// `thread`, or if it is a task its parent (a task isn't opened from a profile's memory);
     /// `None` when the parent is gone.
     fn outside_tasks(&self, thread: Id) -> Option<Id> {
-        let threads = self.threads.borrow();
-        match threads.iter().find(|view| view.thread.id == thread).and_then(|view| view.thread.task.as_ref()) {
-            Some(task) => threads.iter().any(|view| view.thread.id == task.parent).then_some(task.parent),
+        match self.thread(thread).and_then(|view| view.thread.task) {
+            Some(task) => self.exists(task.parent).then_some(task.parent),
             None => Some(thread),
         }
     }
@@ -1711,6 +1997,9 @@ impl Win {
     /// The profile a new thread, not sent to yet, will be in: its project's, or for a scratch
     /// chat the one shown.
     fn profile_of_unsent(&self, project: Id) -> Option<Id> {
+        if self.router.borrow().project(project) != Origin::Here {
+            return self.profile_of_shown(project);
+        }
         let projects = self.projects.borrow();
         match projects.iter().find(|known| known.id == project) {
             Some(known) if !known.scratch => profiles::of_project(&self.profiles(), known),
@@ -1718,7 +2007,7 @@ impl Win {
         }
     }
 
-    fn save_state(&self) {
+    pub(super) fn save_state(&self) {
         let text = serde_json::to_string_pretty(&*self.state.borrow()).unwrap_or_default();
         let saved = self.ui_file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.ui_file, text));
         if let Err(err) = saved {
@@ -1741,7 +2030,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
     vec![
         format!("Kapelle {}", check.kapelle),
         format!("{}, {} CPUs, {gpus}", check.os, check.cpus),
-        format!("Machine id {}", check.id),
+        format!("Its id {}", check.id),
         lingering.to_owned(),
         waypipe,
         kapelle_core::machine::screen_report(name, check.screen_there, &check.screen_missing),

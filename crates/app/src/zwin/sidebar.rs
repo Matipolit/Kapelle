@@ -4,7 +4,8 @@
 //! project and Settings. A row's menu opens on its ⋯ button or a right press.
 
 use kapelle_core::model::Id;
-use kapelle_core::protocol::{Command, UNKNOWN_MACHINE_PROBLEM};
+use kapelle_core::protocol::Command;
+use kapelle_core::window::computers::Reach;
 use kapelle_core::window::sidebar::{SideKind, SideRow};
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
@@ -159,7 +160,7 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
                     column((
                         rich(vec![span("No projects yet").weight(600)]).size(theme.type_scale.title),
                         text("A project is a folder your agents work in.").dim(),
-                        button("Add project").icon(Icon::Plus).primary().on_click(move || add_project(&add)),
+                        button("Add project").icon(Icon::Plus).primary().on_click(move || add.add_project()),
                         button("Import from T3 Code…").ghost().icon(Icon::Download).on_click(move || import.show_page(Page::Import)),
                     ))
                     .gap(space::M)
@@ -252,34 +253,10 @@ fn profiles(win: Shared) -> impl View + use<> {
     })
 }
 
-/// A folder picked for a new project: on this computer straight away, or, with other machines,
-/// which one first (a menu).
-fn add_project(win: &Shared) {
-    if win.shown.machines.with_untracked(Vec::is_empty) {
-        win.pick_local_folder();
-    } else {
-        win.shown.adding_project.set(true);
-    }
-}
-
 fn footer(win: Shared) -> impl View + use<> {
-    let adding = win.shown.adding_project;
     let add = {
-        let menu_win = win.clone();
-        let items = move || {
-            let win = menu_win.clone();
-            let mut items = Vec::new();
-            let here = win.clone();
-            items.push(item("On this computer…").icon(Icon::Monitor).on_select(move || here.pick_local_folder()));
-            for machine in win.shown.machines.get_untracked() {
-                let there = win.clone();
-                let name = machine.name.clone();
-                items.push(item(format!("On {}…", machine.name)).icon(Icon::Globe).on_select(move || there.show_page(Page::RemoteFolder { machine: name.clone() })));
-            }
-            items
-        };
         let opener = win.clone();
-        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || add_project(&opener)).menu(adding, items)
+        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || opener.add_project())
     };
     let settings = {
         let win = win.clone();
@@ -297,18 +274,94 @@ fn footer(win: Shared) -> impl View + use<> {
 /// One row of the sidebar: a header, a project, or a thread.
 fn side_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
     let theme = theme.clone();
-    // The first row of the list has no divider above it.
-    let first = win.shown.sidebar.len_untracked() > 0 && side.with_untracked(|row| row.id == win.shown.sidebar.get_untracked(0).id);
     switch(move || side.with(|row| row.kind), move |kind| match kind {
         SideKind::WorkingHeader => AnyView::new(header("ACTIVE", &theme)),
+        SideKind::Computer => AnyView::new(computer_header(win.clone(), &theme, side)),
         SideKind::SettledHeader => AnyView::new(settled_header(win.clone(), &theme, side)),
-        SideKind::Project => AnyView::new(project_row(win.clone(), &theme, side, first)),
+        SideKind::Project => AnyView::new(project_row(win.clone(), &theme, side)),
         SideKind::Working | SideKind::Thread | SideKind::Settled => AnyView::new(thread_row(win.clone(), &theme, side, kind)),
     })
 }
 
 fn header(title: &'static str, theme: &Theme) -> impl View + use<> {
     column((rich(vec![span(title).weight(600)]).size(typo::OVERLINE).color(theme.text_faint),)).padding_xy(space::S, space::XS)
+}
+
+/// A computer's section begins: its name, and for a paired one whether it is reached, its usage
+/// on hover, and a menu.
+fn computer_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
+    let hovered = signal(false);
+    let menu_open = signal(false);
+    let name = rich(move || vec![span(side.with(|row| row.title.clone())).weight(600)]).size(typo::OVERLINE).color(theme.text_faint).elide().grow(1.0).min_width(0.0);
+    let state = {
+        let (win, theme) = (win.clone(), theme.clone());
+        switch(move || side.with(|row| (row.computer.clone(), row.reach.clone())), move |(computer, reach)| {
+            let (Some(key), Some(reach)) = (computer, reach) else { return nothing() };
+            let small = typo::META.size;
+            match reach {
+                Reach::Connected => AnyView::new(row((text("●").size(8.0).color(theme.positive), text("connected").size(small).color(theme.text_faint))).gap(4.0).align_center()),
+                Reach::Connecting => AnyView::new(row((spinner().size(10.0, 10.0), text("connecting…").size(small).color(theme.text_faint))).gap(4.0).align_center()),
+                Reach::Unreachable(why) => {
+                    let win = win.clone();
+                    let hovered = signal(false);
+                    let (link, brighter) = (theme.link, theme.text);
+                    let retry = text("Retry").size(small).color(move || if hovered.get() { brighter } else { link }).hovered(hovered).cursor(zax::CursorShape::Pointer).on_click(move || win.retry_computer(&key));
+                    AnyView::new(row((text("○").size(8.0).color(theme.text_faint), text("not reachable ·").size(small).color(theme.text_faint), retry)).gap(4.0).align_center().tooltip(why))
+                }
+            }
+        })
+    };
+    let items = {
+        let win = win.clone();
+        move || computer_menu(&win, side)
+    };
+    let more = {
+        let (theme, items) = (theme.clone(), items.clone());
+        when(move || (hovered.get() || menu_open.get()) && side.with(|row| row.computer.is_some()), move || {
+            micro_button(MORE, 18.0, 12.0, &theme).on_click(move || menu_open.set(true)).menu(menu_open, items.clone()).tooltip("More")
+        })
+    };
+    let usage = {
+        let computers = win.shown.computers;
+        move || {
+            let key = side.with(|row| row.computer.clone());
+            computers.with(|all| all.iter().find(|computer| Some(&computer.key) == key.as_ref()).and_then(|computer| computer.usage.as_ref()).map(super::usage::said).unwrap_or_default())
+        }
+    };
+    let line = row((name.tooltip(usage), state, more)).gap(space::S).align_center().height(24.0).padding_xy(space::S, 0.0).hover_within(hovered).context_menu(items);
+    divided(theme, side, line)
+}
+
+/// A paired computer's header's menu; this one's has none.
+fn computer_menu(win: &Shared, side: Signal<SideRow>) -> Vec<MenuItem> {
+    let Some(key) = side.with_untracked(|row| row.computer.clone()) else { return Vec::new() };
+    let mut items = Vec::new();
+    {
+        let (win, computer) = (win.clone(), key.clone());
+        items.push(item("Show projects…").icon(Icon::Folder).on_select(move || win.show_page(Page::ShowProjects { computer: computer.clone() })));
+    }
+    if side.with_untracked(|row| matches!(row.reach, Some(Reach::Unreachable(_)))) {
+        let win = win.clone();
+        items.push(item("Retry").icon(Icon::RefreshCw).on_select(move || win.retry_computer(&key)));
+    }
+    items
+}
+
+/// `line` with a hairline above it while its row says so (`SideRow::divided`).
+fn divided<V: View + 'static>(theme: &Theme, side: Signal<SideRow>, line: V) -> impl View + use<V> {
+    let border = theme.border;
+    let divider = when(move || side.with(|row| row.divided), move || {
+        column(()).height(1.0).background(border).opacity(0.65).layout(|s| {
+            use zax::taffy::{LengthPercentageAuto as L, Rect};
+            s.margin = Rect { left: L::length(2.0), right: L::length(2.0), top: L::length(5.0), bottom: L::length(5.0) };
+        })
+    });
+    column((divider, line))
+}
+
+/// How much a row shows: less in the section of a computer that can't be reached.
+fn greyed(side: Signal<SideRow>) -> impl Fn() -> f32 + Copy {
+    move || if side.with(|row| row.away && row.computer.is_some()) { 0.45 } else { 1.0 }
 }
 
 /// The continuous 1 px vertical guide rail running beneath a project's chevron.
@@ -346,21 +399,13 @@ fn settled_header(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl Vie
         .hovered(hovered)
         .cursor(zax::CursorShape::Pointer)
         .on_click(move || win.toggle_fold(&side.with_untracked(|row| row.id.clone())))
+        .opacity(greyed(side))
 }
 
 /// The text's colour at `share`, laid over the surface: a project's band.
 fn band(theme: &Theme, share: f32) -> Color {
     let [r, g, b, _] = theme.text;
     [r, g, b, share]
-}
-
-/// Why a project's machine is marked: disconnected, or not in the settings; empty when it isn't.
-fn away_reason(row: &SideRow) -> String {
-    match (row.away, row.unknown_machine) {
-        (_, true) => UNKNOWN_MACHINE_PROBLEM.to_owned(),
-        (true, false) => format!("{} is disconnected", row.machine),
-        (false, false) => String::new(),
-    }
 }
 
 /// "Move to <profile>" for each profile other than the one shown, with two or more.
@@ -380,7 +425,7 @@ fn move_items(win: &Shared, what: impl Fn(Id) -> Option<Command> + Clone + 'stat
         .collect()
 }
 
-fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -> impl View + use<> {
+fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>) -> impl View + use<> {
     let hovered = signal(false);
     let pressed = signal(false);
     let menu_open = signal(false);
@@ -422,7 +467,7 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -
     // else dim; a long title gives way to it, and a long name of its own is cut.
     let machine = {
         let theme = theme.clone();
-        switch(move || side.with(|row| (row.machine.clone(), away_reason(row))), move |(name, away)| {
+        switch(move || side.with(|row| (row.mark(), row.reason.clone())), move |(name, away)| {
             if name.is_empty() {
                 return nothing();
             }
@@ -477,21 +522,14 @@ fn project_row(win: Shared, theme: &Theme, side: Signal<SideRow>, first: bool) -
         .cursor(zax::CursorShape::Pointer)
         .on_click(move || toggle.toggle_fold(&side.with_untracked(|row| row.id.clone())))
         .context_menu(items);
-    // Crisp 1 px architectural hairline separating each project section after the first row.
-    if first {
-        AnyView::new(column((inner,)))
-    } else {
-        let divider = column(()).height(1.0).background(theme.border).opacity(0.65).layout(|s| {
-            use zax::taffy::{LengthPercentageAuto as L, Rect};
-            s.margin = Rect { left: L::length(2.0), right: L::length(2.0), top: L::length(5.0), bottom: L::length(5.0) };
-        });
-        AnyView::new(column((divider, inner)))
-    }
+    divided(theme, side, inner.opacity(greyed(side)))
 }
 
 /// A project's menu: Scratch has only "New scratch chat".
 fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> Vec<MenuItem> {
     let (scratch, project, colour_now, title) = side.with_untracked(|row| (row.scratch, id(&row.project), row.color, row.title.clone()));
+    let (computer, computer_name, away) = side.with_untracked(|row| (row.computer.clone(), row.computer_name.clone(), row.away && row.computer.is_some()));
+    let known = project.and_then(|project| win.project(project));
     let mut items: Vec<MenuItem> = Vec::new();
     if scratch {
         let w = win.clone();
@@ -504,7 +542,13 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
             w.new_thread(project);
         }
     }));
-    items.push(item("Rename").icon(Icon::Pencil).on_select(move || renaming.set(true)));
+    // Its computer does all this: away, it can't be asked.
+    items.push(item("Rename").icon(Icon::Pencil).enabled(!away).on_select(move || renaming.set(true)));
+    // Where its folder is on its agent's own computer.
+    if let Some(known) = known.clone().filter(|_| side.with_untracked(|row| row.machine.is_empty())) {
+        let w = win.clone();
+        items.push(item("Open its programs on an invisible screen").checked(known.screen).enabled(!away).on_select(move || w.send(Command::SetProjectScreen { project: known.id, on: !known.screen })));
+    }
     items.push(MenuItem::separator());
     // Its colours, each a swatch; the one it has checked.
     let theme = super::theme_now();
@@ -514,7 +558,7 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
         if colour_now == index as i32 {
             entry = entry.bold();
         }
-        items.push(entry.on_select(move || {
+        items.push(entry.enabled(!away).on_select(move || {
             if let Some(project) = project {
                 w.send(Command::SetProjectColor { project, color: index as u8 });
             }
@@ -526,13 +570,17 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
         items.extend(moves);
     }
     items.push(MenuItem::separator());
+    if let (Some(key), Some(known)) = (computer, known) {
+        let w = win.clone();
+        items.push(item("Don't show here").icon(Icon::EyeOff).on_select(move || w.show_project(&key, &known, false)));
+    }
     let w = win.clone();
-    items.push(item("Remove").icon(Icon::Trash).on_select(move || {
+    items.push(item("Remove").icon(Icon::Trash).enabled(!away).on_select(move || {
         let Some(project) = project else { return };
         let threads = w.threads_in(project);
         let what = if threads == 1 { "its thread".to_string() } else { format!("its {threads} threads") };
         let doer = w.clone();
-        w.ask(Ask::new(format!("Remove \u{201c}{title}\u{201d}?"), format!("This project and {what} are removed from Kapelle. Nothing in the folder is touched."), "Remove", move || doer.send(Command::RemoveProject { project })));
+        w.ask(Ask::new(format!("Remove \u{201c}{title}\u{201d}?"), format!("This project and {what} are removed from Kapelle{}. Nothing in the folder is touched.", if computer_name.is_empty() { String::new() } else { format!(" on {computer_name}") }), "Remove", move || doer.send(Command::RemoveProject { project })));
     }));
     items
 }
@@ -591,12 +639,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 if kind != SideKind::Working {
                     return AnyView::new(column((line,)).min_width(0.0));
                 }
-                let under = rich(move || {
-                    side.with(|row| {
-                        let said = if row.detail.is_empty() { row.project_title.clone() } else { format!("{} · {}", row.project_title, row.detail) };
-                        vec![span(said)]
-                    })
-                })
+                let under = rich(move || vec![span(side.with(SideRow::second_line))])
                 .elide()
                 .size(TypeSize { size: 11.5, line: 15.0 })
                 .color(dim);
@@ -610,7 +653,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
     // Returns `nothing()` when empty so idle threads keep full title width with zero dead gap.
     let marks = {
         let theme = theme.clone();
-        switch(move || side.with(|row| (row.needs_user, row.failed, away_reason(row))), move |(waiting, failed, away)| {
+        switch(move || side.with(|row| (row.needs_user, row.failed, row.reason.clone())),move |(waiting, failed, away)| {
             let mut parts: Vec<AnyView> = Vec::new();
             if waiting {
                 parts.push(AnyView::new(status_pill("ASK", theme.warning, 0.16).tooltip("Waiting for you")));
@@ -717,6 +760,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
     AnyView::new(
         row((guide_rail(theme), active_bar, pill))
             .align_center()
+            .opacity(greyed(side))
             // Within, not only on the row itself: the pointer on its ⋯ keeps it shown.
             .hover_within(hovered)
             .cursor(zax::CursorShape::Pointer)
@@ -732,16 +776,18 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
 /// A thread's menu.
 fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> Vec<MenuItem> {
     let (thread, settled, working, scratch, title) = side.with_untracked(|row| (id(&row.thread), row.kind == SideKind::Settled, row.kind == SideKind::Working, row.scratch, row.title.clone()));
+    // Its computer does all this: away, it can't be asked.
+    let away = side.with_untracked(|row| row.away && row.computer.is_some());
     let (w1, w2, w3) = (win.clone(), win.clone(), win.clone());
     let mut items = vec![
-        item("Rename").icon(Icon::Pencil).on_select(move || renaming.set(true)),
-        item("Regenerate title").icon(Icon::Sparkles).on_select(move || {
+        item("Rename").icon(Icon::Pencil).enabled(!away).on_select(move || renaming.set(true)),
+        item("Regenerate title").icon(Icon::Sparkles).enabled(!away).on_select(move || {
             if let Some(thread) = thread {
                 w1.send(Command::RegenerateTitle { thread });
             }
         }),
         // A working thread isn't settled.
-        item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(settled || !working).on_select(move || {
+        item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(!away && (settled || !working)).on_select(move || {
             if let Some(thread) = thread {
                 w2.send(if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
             }
@@ -755,7 +801,7 @@ fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> V
         }
     }
     items.push(MenuItem::separator());
-    items.push(item("Delete").icon(Icon::Trash).on_select(move || {
+    items.push(item("Delete").icon(Icon::Trash).enabled(!away).on_select(move || {
         let Some(thread) = thread else { return };
         let doer = w3.clone();
         w3.ask(Ask::new(format!("Delete \u{201c}{title}\u{201d}?"), "Its conversation is gone for good.", "Delete", move || doer.delete_thread(thread)));

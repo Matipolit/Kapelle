@@ -11,6 +11,7 @@ use super::prompt::{KAPELLE_PROMPT, TASKS_PROMPT};
 use super::MachineSession;
 use crate::model::{PermissionMode, ToolKind};
 use crate::machine::wire::InstructionFile;
+use crate::machine::OWN_MACHINE;
 use crate::machine::status::MachineStatus;
 use crate::machine::tools::resolve;
 
@@ -38,8 +39,9 @@ pub fn session(prompt: String, hook: String) -> MachineSession {
     MachineSession { tools: TOOLS.into(), prompt, hook }
 }
 
-/// Where the session works: the folder `dir` on `machine`. `status` is what
-/// the machine said of itself, if known.
+/// Where the session works: the folder `dir` on `machine`, or here, through
+/// this computer's own machine service (`OWN_MACHINE`). `status` is what the
+/// machine said of itself, if known.
 fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> String {
     let what = match status {
         Some(status) => {
@@ -48,6 +50,17 @@ fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> Stri
         }
         None => String::new(),
     };
+    if machine == OWN_MACHINE {
+        let screen = match status.and_then(|status| status.screen) {
+            Some(false) => " There is no invisible screen on it: an app with a window opens on its desktop, if someone is logged in, and Screenshot shows that desktop.",
+            _ => " Apps with a window that your commands start open on the project's invisible screen, not on the user's desktop; Screenshot shows it to you.",
+        };
+        return format!(
+            "You are working on this computer{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot), which work there. \
+The folder you were started in is a stand-in; don't use it.{screen}"
+        );
+    }
     // Apps with a window open on the project's invisible screen, unless the machine said it has none.
     let screen = match status.and_then(|status| status.screen) {
         Some(false) => " There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop.",

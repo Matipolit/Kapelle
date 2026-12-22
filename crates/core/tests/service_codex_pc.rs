@@ -30,7 +30,7 @@ fn service_on(codex: &str) -> (Pc, Harness, Id, PathBuf) {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), codex);
     let folder = pc.folder("work");
-    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
@@ -245,7 +245,7 @@ fn a_pc_thread_codex_couldnt_start_says_why_and_only_that() {
     // It never began: no "Codex stopped unexpectedly" before the reason.
     assert_eq!(
         message,
-        "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+        "Codex can't work in a project on another computer here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
 so Kapelle can't take its `apply_patch` tool away (it has no `models` list)."
     );
     h.wait_thread(thread, |view| !view.turn_running);

@@ -55,7 +55,9 @@ impl Service {
         if files.is_empty() {
             return false;
         }
-        let Some(project) = self.threads.get(&thread).and_then(|known| self.remote_project(known.project)) else { return false };
+        // A folder here, whichever tools read it: they are where Kapelle keeps them.
+        let project = self.threads.get(&thread).and_then(|known| self.machine_project(known.project)).filter(|project| project.is_remote(self.store.machine()));
+        let Some(project) = project else { return false };
         let name = self.machine_name(project.machine);
         let link = match self.machine_refused(&name) {
             Some(reason) => Err(reason.to_owned()),
@@ -130,10 +132,15 @@ impl Service {
     }
 
     /// Whether `tool` with `input` is `thread`'s agent reading a file attached to one of its
-    /// messages where it was copied, on the machine the project is on: never asked of the user.
+    /// messages where it was copied, on the machine the project is on, or, for a folder here,
+    /// where Kapelle keeps it: never asked of the user.
     pub(super) fn reads_attached(&self, thread: Id, tool: &str, input: &Value) -> bool {
         tool.strip_prefix(TOOL_PREFIX) == Some("Read")
-            && input["file_path"].as_str().is_some_and(|path| self.live.get(&thread).is_some_and(|live| live.placed_files.contains(path)))
+            && input["file_path"].as_str().is_some_and(|path| {
+                let placed = self.live.get(&thread).is_some_and(|live| live.placed_files.contains(path));
+                let here = self.threads.get(&thread).is_some_and(|known| self.remote_machine_of(known.project).is_none());
+                placed || here && crate::files::is_within(&self.paths.attached_dir(), Path::new(path), true)
+            })
     }
 
     /// The user stopped a thread whose message waits for its files to be copied: it is never

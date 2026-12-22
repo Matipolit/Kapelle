@@ -10,6 +10,7 @@ use kapelle_core::markdown::{FILE_SCHEME, code_link, link_target};
 use kapelle_core::window::chat::{ChatRow, Panel, RowKind, Stripe};
 use serde_json::Value;
 use zax::reactive::{effect, signal, untrack};
+use kapelle_core::window::computers::Origin;
 use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
 use super::parts::{tinted, when, with_cx};
@@ -120,6 +121,11 @@ struct Shape {
 }
 
 fn chat_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<> {
+    // A row's view is made as it comes near what shows: the first ones ask for those before them.
+    let rows = win.shown.chat;
+    if let Some(at) = (0..rows.len_untracked().min(super::state::NEAR_FIRST)).find(|at| rows.row(*at) == chat) {
+        win.row_made(at);
+    }
     let theme = theme.clone();
     let shape = move || chat.with(|row| Shape { kind: row.kind, stripe: row.stripe, panel: row.panel });
     switch(shape, move |shape| {
@@ -842,7 +848,13 @@ pub(super) fn open_link(win: &Shared, target: &str) {
 
 /// Opens a file the chat names, as the agent wrote it: relative to the open thread's project,
 /// with any `:line` after it left off.
-fn open_path(win: &Shared, written: &str) {
+///
+/// In a thread on another computer the path is that computer's: it is read from there, never
+/// opened here, where something else may be at it.
+pub(super) fn open_path(win: &Shared, written: &str) {
+    if win.open_origin() != Origin::Here {
+        return win.read_file(written.to_string());
+    }
     let written = written.strip_prefix("file://").unwrap_or(written);
     let mut path = written;
     for _ in 0..2 {
@@ -932,5 +944,96 @@ fn turn_time(ms: i64) -> String {
         1..=6 => format!("{} {time}", DAYS[at.tm_wday.rem_euclid(7) as usize]),
         _ if at.tm_year == now.tm_year => format!("{} {} {time}", at.tm_mday, MONTHS[at.tm_mon.rem_euclid(12) as usize]),
         _ => format!("{} {} {} {time}", at.tm_mday, MONTHS[at.tm_mon.rem_euclid(12) as usize], at.tm_year + 1900),
+    }
+}
+
+#[cfg(test)]
+mod paging {
+    use kapelle_core::model::{Id, Item, ItemBody, Project};
+    use kapelle_core::protocol::{Command, Event};
+
+    use super::super::bench::{driver_with_commands, thread_in};
+    use crate::shared::threads::{UiEvent, opened};
+
+    fn messages(thread: Id, n: usize, from: usize) -> Vec<Item> {
+        let body = |i: usize| ItemBody::UserMessage { text: format!("Message {i}, some words long, so that its row is a line or two.") };
+        (from..from + n).map(|i| Item { id: Id::new(), thread, parent: None, created_at: i as i64, updated_at: i as i64, body: body(i) }).collect()
+    }
+
+    #[test]
+    fn a_thread_is_read_back_as_its_first_row_comes_near() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, win, mut commands) = driver_with_commands(dir.path());
+        let project: Project = serde_json::from_value(serde_json::json!({"id": Id::new(), "machine": Id::new(), "title": "p", "path": "/w", "createdAt": 0, "lastUsedAt": 0})).unwrap();
+        let view = thread_in(project.id, "Long");
+        let thread = view.thread.id;
+        // Some frames, and the time what waits for a few of them does.
+        let frames = |d: &mut zax::Driver| {
+            for _ in 0..2 {
+                for _ in 0..4 {
+                    d.update();
+                    d.paint();
+                }
+                d.run_timers(std::time::Instant::now() + std::time::Duration::from_millis(200));
+            }
+        };
+        let mut asked = || std::iter::from_fn(|| commands.try_recv().ok()).filter(|command| matches!(command, Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::OpenThread { .. })).collect::<Vec<_>>();
+        win.handle(UiEvent::Service(Event::Sidebar { projects: vec![project], threads: vec![view], scratch: None, here: None }));
+        win.open_thread(thread);
+        assert_eq!(asked(), [Command::OpenThreadEnd { thread, rows: 150 }]);
+        let items = messages(thread, 450, 0);
+        win.handle(opened(&win.known_open, thread, items[300..].to_vec(), Vec::new(), true));
+        frames(&mut d);
+        assert_eq!(asked(), [], "the first row is far above what shows");
+
+        // Scrolled straight to the start: the rows before are asked for, once.
+        let ask = |before: usize| Command::ReadItems { thread, before: Some(items[before].id), rows: 150 };
+        d.pointer_move(700.0, 300.0);
+        for _ in 0..40 {
+            d.scroll_jump(0.0, -2000.0);
+            frames(&mut d);
+        }
+        assert_eq!(asked(), [ask(300)]);
+        // They come in above, and the view is brought back to what it showed: the row that was
+        // the first, under the line between turns it has now.
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: items[150..300].to_vec(), earlier: true }));
+        frames(&mut d);
+        assert_eq!(win.shown.chat.len_untracked(), 300 * 3 - 1, "a header, the text, and a line between turns, each");
+        assert_eq!((asked(), win.shown.scroll_to.get_untracked()), (vec![], (1, 150 * 3, 0.0)));
+        // An answer to an asking before the thread was opened anew is nothing to it.
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: messages(thread, 5, 0), earlier: false }));
+        assert_eq!(win.shown.chat.len_untracked(), 300 * 3 - 1);
+        // Scrolled a little at a time, they are asked for before the start is there, and what
+        // shows stays by itself.
+        let mut steps = 0;
+        let again = loop {
+            d.scroll_jump(0.0, -300.0);
+            frames(&mut d);
+            steps += 1;
+            let asked = asked();
+            if !asked.is_empty() || steps > 200 {
+                break asked;
+            }
+        };
+        assert_eq!(again, [ask(150)]);
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: items[..150].to_vec(), earlier: false }));
+        frames(&mut d);
+        assert_eq!(win.shown.scroll_to.get_untracked().0, 1, "not moved");
+        for _ in 0..40 {
+            d.scroll_jump(0.0, -2000.0);
+            frames(&mut d);
+        }
+        assert_eq!(asked(), [], "there is nothing before them");
+        assert_eq!(win.shown.chat.len_untracked(), 450 * 3 - 1);
+
+        // An item further back than what was read: read until it is there.
+        win.handle(opened(&win.known_open, thread, items[300..].to_vec(), Vec::new(), true));
+        frames(&mut d);
+        win.reveal(&items[10].id.to_string());
+        assert_eq!(asked(), [ask(300)]);
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: items[150..300].to_vec(), earlier: true }));
+        assert_eq!(asked(), [ask(150)]);
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: items[..150].to_vec(), earlier: false }));
+        assert_eq!((asked(), win.shown.scroll_to.get_untracked().1), (vec![], 10 * 3), "and gone to");
     }
 }

@@ -84,6 +84,11 @@ pub struct Project {
     /// The profile it is in (`profiles::of_project`); `None`: the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Id>,
+    /// "Open its programs on an invisible screen": its folder is here, and it
+    /// runs through this computer's own machine service, with jobs, that
+    /// screen and Screenshot, as a project whose folder is elsewhere does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
 }
 
 impl Project {
@@ -91,6 +96,12 @@ impl Project {
     /// folder is there, not here.
     pub fn is_remote(&self, local: Id) -> bool {
         self.machine != local
+    }
+
+    /// Whether its commands and files go through a machine service: that of
+    /// the machine it lives on, or this one's own (`screen`).
+    pub fn through_machine(&self, local: Id) -> bool {
+        self.is_remote(local) || self.screen
     }
 }
 
@@ -613,7 +624,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn project(color: Option<u8>) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color, scratch: false, profile: None }
+        Project { id: Id::new(), machine: Id::new(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color, scratch: false, profile: None, screen: false }
     }
 
     #[test]

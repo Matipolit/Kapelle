@@ -454,8 +454,8 @@ async fn a_pc_thread_with_a_model_new_to_codex_waits_for_the_pc_process_to_be_fr
     assert_eq!(detail, "");
     assert_eq!(
         reason,
-        "Codex can't start a thread with `gpt-7-sol` in a project on another machine yet: Codex's process for those projects was started before it listed that model, \
-and other Codex threads on another machine are on it. Kapelle will pick the model up once they have ended."
+        "Codex can't start a thread with `gpt-7-sol` in a project on another computer yet: Codex's process for those projects was started before it listed that model, \
+and other Codex threads on another computer are on it. Kapelle will pick the model up once they have ended."
     );
     assert_eq!(codex_processes(&log), 1);
     assert_eq!(catalog_slugs(&log), ["gpt-6-luna"]);
@@ -494,7 +494,7 @@ async fn a_catalog_kapelle_doesnt_know_starts_no_pc_thread() {
     assert_eq!(detail, "");
     assert_eq!(
         reason,
-        "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+        "Codex can't work in a project on another computer here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
 so Kapelle can't take its `apply_patch` tool away (it has no `models` list)."
     );
     assert_eq!(codex_processes(&log), 0);

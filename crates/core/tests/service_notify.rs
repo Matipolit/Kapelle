@@ -133,7 +133,7 @@ fn a_pc_project_whose_link_drops_mid_turn_is_not_finished() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);
     let h = Harness::with_config("long_turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), gate.dialer());
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
@@ -143,7 +143,7 @@ fn a_pc_project_whose_link_drops_mid_turn_is_not_finished() {
     // The PC goes away and stays away, while the agent, which runs here, goes on with its turn.
     gate.close();
     gate.cut.cut();
-    h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     let view = h.wait_thread(t, |v| v.turn_running);
     assert_eq!(view.state, ThreadState::Working);
     assert_eq!(notified(&h), []);

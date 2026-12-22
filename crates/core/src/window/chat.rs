@@ -323,6 +323,8 @@ pub struct ChatView {
     opened: HashSet<Id>,
     /// Tool calls whose output is shown whole.
     whole: HashSet<Id>,
+    /// The thread has rows before these, not read yet (`prepend`).
+    earlier: bool,
 }
 
 impl ChatView {
@@ -340,6 +342,11 @@ impl ChatView {
     /// as `open` followed by `set_speakers`, `set_tasks` and `set_running`,
     /// without rendering it again for each.
     pub fn open_with(known: Known, items: Vec<Item>, queue: Vec<QueuedMessage>) -> ChatView {
+        ChatView::open_end(known, items, queue, false)
+    }
+
+    /// As `open_with`, of the end of a thread when it has rows before `items` (`earlier`).
+    pub fn open_end(known: Known, items: Vec<Item>, queue: Vec<QueuedMessage>, earlier: bool) -> ChatView {
         let Known { speakers, tasks, running } = known;
         let mut view = ChatView {
             speakers,
@@ -360,6 +367,7 @@ impl ChatView {
             tasks,
             opened: HashSet::new(),
             whole: HashSet::new(),
+            earlier,
         };
         for item in items {
             view.place(item);
@@ -599,7 +607,8 @@ impl ChatView {
     /// Who is named over the user message at `at`: the user, but for the
     /// thread's first when someone else wrote it.
     fn sender_of(&self, at: usize) -> &str {
-        let Some(name) = &self.speakers.first_message else { return "You" };
+        // The thread's first isn't here while there are rows before these.
+        let Some(name) = self.speakers.first_message.as_ref().filter(|_| !self.earlier) else { return "You" };
         let first = self.roots.iter().find(|root| matches!(self.items[**root].body, ItemBody::UserMessage { .. }));
         if first == Some(&at) { name } else { "You" }
     }
@@ -713,9 +722,87 @@ impl ChatView {
         &self.rows
     }
 
+    /// Whether the thread has rows before these.
+    pub fn earlier(&self) -> bool {
+        self.earlier
+    }
+
+    /// The first row's item: what is read before it is `prepend`ed.
+    pub fn first(&self) -> Option<Id> {
+        self.roots.first().map(|at| self.items[*at].id)
+    }
+
+    pub fn knows(&self, item: Id) -> bool {
+        self.index.contains_key(&item)
+    }
+
+    /// Whether a question or an approval here waits for the user.
+    pub fn asks(&self) -> bool {
+        let pending = |body: &ItemBody| matches!(body, ItemBody::Approval { state: ApprovalState::Pending, .. } | ItemBody::Question { state: RequestState::Pending, .. });
+        self.items.iter().rev().any(|item| pending(&item.body))
+    }
+
+    /// Takes in the rows before the first, `items`, each row with what is under it; `earlier`:
+    /// there are more before those. Only rows are put in above and changed: none goes, so that
+    /// what the user looks at is still there to be kept in its place.
+    pub fn prepend(&mut self, items: Vec<Item>, earlier: bool) -> Vec<RowOp> {
+        self.earlier = earlier;
+        let items: Vec<Item> = items.into_iter().filter(|item| !self.index.contains_key(&item.id)).collect();
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let n = items.len();
+        self.index.values_mut().for_each(|at| *at += n);
+        self.children.values_mut().flatten().for_each(|at| *at += n);
+        self.roots.iter_mut().for_each(|at| *at += n);
+        self.tops.iter_mut().for_each(|at| *at += n);
+        let mut roots = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            self.index.insert(item.id, at);
+            match item.parent.filter(|parent| self.index.contains_key(parent)) {
+                Some(parent) => self.children.entry(parent).or_default().push(at),
+                None => roots.push(at),
+            }
+        }
+        self.items.splice(0..0, items);
+        let new = roots.len();
+        self.roots.splice(0..0, roots.iter().copied());
+        if self.focus.is_some() {
+            // The thread's rows kept aside are out of step: rendered when they show again.
+            if let Some(kept) = &mut self.kept {
+                kept.all = true;
+            }
+            return Vec::new();
+        }
+        self.tops = self.roots.clone();
+        self.layouts.splice(0..0, vec![Layout::default(); new]);
+        self.counts.splice(0..0, vec![0; new]);
+        // The new rows' turns, the last of which may be the first one's here.
+        let mut changed = BTreeSet::new();
+        let mut group = 0;
+        while group < new {
+            let end = self.turn_of(group).end;
+            changed.extend(self.relayout(group));
+            group = end;
+        }
+        // The first row here has another before it now: its line, who says it.
+        changed.insert(new);
+        let mut ops = Vec::new();
+        for group in (0..new).chain(changed.range(new..).copied()) {
+            if group < self.tops.len() {
+                ops.extend(self.rerender_group(group));
+            }
+        }
+        ops
+    }
+
     pub fn item_added(&mut self, item: Item) -> Vec<RowOp> {
         if self.index.contains_key(&item.id) {
             return self.item_changed(item);
+        }
+        // Under a row not read yet: it comes with it.
+        if self.earlier && item.parent.is_some_and(|parent| !self.index.contains_key(&parent)) {
+            return Vec::new();
         }
         let at = self.place(item);
         if self.tops.last() != Some(&at) {
@@ -1056,6 +1143,9 @@ impl ChatView {
         // included).
         let speaker = match &item.body {
             ItemBody::UserMessage { .. } => Some(self.sender_of(at)),
+            // The first row of a thread's end: who was speaking before it isn't known yet, and a
+            // header can be put above it then, but not taken from under the user's eyes.
+            body if speaks(body) && before.is_none() && self.earlier && self.focus.is_none() && self.roots.first() == Some(&at) => None,
             body if speaks(body) && !before.is_some_and(|before| speaks(&self.items[before].body)) => Some(self.speaker_at(item.created_at)),
             _ => None,
         };
