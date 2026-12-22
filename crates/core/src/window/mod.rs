@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Id;
 
+pub mod add_project;
 pub mod change;
 pub mod chat;
 pub mod computers;

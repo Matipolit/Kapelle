@@ -13,9 +13,10 @@ use common::*;
 use kapelle_core::access::pairing::PairingLink;
 use kapelle_core::access::Identity;
 use kapelle_core::config::{Allows, Config, RemoteHost};
-use kapelle_core::model::{Id, ItemBody, ThreadState};
+use kapelle_core::model::{Id, ItemBody, Project, ThreadState};
 use kapelle_core::protocol::{Command, Event};
-use kapelle_core::window::computers::{Computers, Origin, Router};
+use kapelle_core::window::add_project::existing;
+use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject, show_project};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -155,4 +156,60 @@ fn a_computer_is_tried_again_when_asked() {
     window.computers.retry(&host.key.to_string());
     window.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
     assert!(asked.elapsed() < Duration::from_secs(3), "took {:?}", asked.elapsed());
+}
+
+/// What the page does with the folder `path` on the PC and its agent there: the project is added
+/// over the PC's connection, and shown here once the PC says it has it.
+fn add_there(window: &mut Window, key: &str, add: Command, path: &str) -> (Vec<ShownProject>, Project) {
+    window.computers.send(key, add);
+    let mut pc = ComputerState::new("PC", key);
+    let (_, sidebar) = window.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == std::path::Path::new(path))));
+    pc.take(&sidebar);
+    let project = existing(&pc, path).expect("the project it has there now");
+    let project = pc.projects.iter().find(|known| known.id == project).unwrap().clone();
+    let mut shown = Vec::new();
+    assert!(show_project(&mut shown, key, &project, None, &[], true));
+    (shown, project)
+}
+
+#[test]
+fn adding_with_the_agent_on_pc_shows_the_project_here() {
+    let Two { pc, laptop, host, me } = paired(Allows::PHONE);
+    let mut window = Window::new(me);
+    window.computers.sync(std::slice::from_ref(&host));
+    let folder = pc.project_dir().with_file_name("code");
+    std::fs::create_dir(&folder).unwrap();
+    let key = host.key.to_string();
+    // The folder is listed by the PC itself: this computer needn't be let use its files.
+    let request = Id::new();
+    window.computers.send(&key, Command::ListFolders { request, machine: String::new(), path: pc.project_dir().parent().unwrap().display().to_string() });
+    let (_, listed) = window.wait(|e| matches!(e, Event::Folders { request: r, .. } if *r == request));
+    assert!(matches!(&listed, Event::Folders { folders, problem: None, .. } if folders.iter().any(|name| name == "code")), "{listed:?}");
+
+    let add = Command::AddProject { path: folder.clone(), profile: None, machine: None, screen: true };
+    let (shown, project) = add_there(&mut window, &key, add, folder.to_str().unwrap());
+    assert!(project.screen, "its programs open on the invisible screen there");
+    assert_eq!((shown[0].computer.as_str(), shown[0].project, shown[0].title.as_str()), (key.as_str(), project.id, "code"));
+    assert!(!laptop.sidebar().0.iter().any(|p| p.id == project.id));
+}
+
+#[test]
+fn an_older_pc_ignores_screen() {
+    /// The command as Kapelle 0.9 reads it.
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+    enum Older {
+        AddProject { path: std::path::PathBuf, profile: Option<Id>, machine: Option<String> },
+    }
+    let Two { pc, laptop: _laptop, host, me } = paired(Allows::PHONE);
+    let mut window = Window::new(me);
+    window.computers.sync(std::slice::from_ref(&host));
+    let folder = pc.project_dir().with_file_name("code");
+    std::fs::create_dir(&folder).unwrap();
+    let sent = serde_json::to_value(Command::AddProject { path: folder.clone(), profile: None, machine: None, screen: true }).unwrap();
+    let Older::AddProject { path, profile, machine } = serde_json::from_value(sent).expect("an older Kapelle reads it");
+    let (shown, project) = add_there(&mut window, &host.key.to_string(), Command::AddProject { path, profile, machine, screen: false }, folder.to_str().unwrap());
+    assert!(!project.screen && shown.len() == 1);
+    // Nor does its project say anything of a screen, which reads here as none.
+    assert!(serde_json::to_value(&project).unwrap().get("screen").is_none());
 }

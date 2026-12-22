@@ -40,6 +40,29 @@ pub struct ShownProject {
     pub color: Option<u8>,
 }
 
+fn is_entry(entry: &ShownProject, computer: &str, project: Id, profile: Option<Id>, profiles: &[Profile]) -> bool {
+    entry.computer == computer && entry.project == project && resolve(profiles, entry.profile) == resolve(profiles, profile)
+}
+
+/// Whether the project of the computer with the key `computer` is listed in `profile` here.
+pub fn is_shown(shown: &[ShownProject], computer: &str, project: Id, profile: Option<Id>, profiles: &[Profile]) -> bool {
+    shown.iter().any(|entry| is_entry(entry, computer, project, profile, profiles))
+}
+
+/// Lists `project` of the computer with the key `computer` in `profile` here, or no longer does;
+/// in another profile it stays as it is. Whether that changed anything.
+pub fn show_project(shown: &mut Vec<ShownProject>, computer: &str, project: &Project, profile: Option<Id>, profiles: &[Profile], on: bool) -> bool {
+    if is_shown(shown, computer, project.id, profile, profiles) == on {
+        return false;
+    }
+    if on {
+        shown.push(ShownProject { computer: computer.into(), project: project.id, profile, title: project.title.clone(), color: project.color });
+    } else {
+        shown.retain(|entry| !is_entry(entry, computer, project.id, profile, profiles));
+    }
+    true
+}
+
 /// Whether a computer can be reached now.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reach {
@@ -515,6 +538,29 @@ mod tests {
         // Nobody knows while it is away.
         pc.take(&Event::RemoteHost { name: "PC".into(), connected: false, reason: None });
         assert!(listed(&pc).is_empty());
+    }
+
+    #[test]
+    fn showing_a_project_keeps_it_in_the_profile_shown() {
+        let (work, home) = (Profile { id: Id::new(), name: "Work".into(), activity: None }, Profile { id: Id::new(), name: "Home".into(), activity: None });
+        let profiles = [work.clone(), home.clone()];
+        let gta = Project { title: "gta 6".into(), color: Some(3), ..project(None) };
+        let mut shown = Vec::new();
+        let mut show = |profile: Id, on: bool| {
+            let changed = show_project(&mut shown, "k", &gta, Some(profile), &profiles, on);
+            (changed, shown.iter().map(|shown| shown.profile).collect::<Vec<_>>())
+        };
+        assert_eq!(show(work.id, true), (true, vec![Some(work.id)]));
+        assert_eq!(show(work.id, true), (false, vec![Some(work.id)]), "once");
+        assert_eq!(show(home.id, true), (true, vec![Some(work.id), Some(home.id)]));
+        assert_eq!(show(work.id, false), (true, vec![Some(home.id)]));
+        assert_eq!(show(work.id, false), (false, vec![Some(home.id)]));
+        assert_eq!((shown[0].computer.as_str(), shown[0].title.as_str(), shown[0].color), ("k", "gta 6", Some(3)));
+        assert!(is_shown(&shown, "k", gta.id, Some(home.id), &profiles) && !is_shown(&shown, "k", gta.id, Some(work.id), &profiles));
+        // One of a profile since removed is in the first, and is taken from there.
+        shown[0].profile = Some(Id::new());
+        assert!(is_shown(&shown, "k", gta.id, Some(work.id), &profiles));
+        assert!(show_project(&mut shown, "k", &gta, Some(work.id), &profiles, false) && shown.is_empty());
     }
 
     #[test]

@@ -19,11 +19,13 @@ use kapelle_core::protocol as places;
 use kapelle_core::machine::OWN_MACHINE;
 use kapelle_core::service::Handle;
 use kapelle_core::window::UiState;
-use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router};
+use kapelle_core::window::add_project::Lister;
+use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject};
 use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speakers, SubagentState};
 use kapelle_core::window::sidebar::{self, SideRow};
 use zax::{Rows, Signal, WindowControl};
 
+use super::add_project::{Adding, Awaited};
 use super::computers::{ComputerShown, Connecting};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
@@ -79,8 +81,9 @@ pub enum Page {
     Reader,
     /// Importing T3 Code's chats.
     Import,
-    /// Adding a project on another machine: its folders, from `path` on.
-    RemoteFolder { machine: String },
+    /// Adding a project: where its folder is, and where its agent runs; `on`: the computer picked
+    /// at first, by name.
+    AddProject { on: Option<String> },
     /// Which projects of the paired computer with this key are shown here.
     ShowProjects { computer: String },
 }
@@ -105,7 +108,8 @@ pub struct ReaderShown {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FoldersShown {
     pub request: Option<Id>,
-    pub machine: String,
+    /// Who was asked.
+    pub from: Option<Lister>,
     pub path: String,
     pub folders: Vec<String>,
     /// Why they couldn't be listed; empty when they were.
@@ -197,6 +201,8 @@ pub struct Shown {
     pub thread_machines: Signal<Vec<MachineView>>,
     /// The paired computers the window is connected to.
     pub computers: Signal<Vec<ComputerShown>>,
+    /// Which projects of theirs are listed here.
+    pub shown_projects: Signal<Vec<ShownProject>>,
     /// The model and mode the open thread's next message goes with.
     pub picked: Signal<Option<(ModelChoice, PermissionMode)>>,
     /// Why Kapelle can't do its job; empty when it can.
@@ -255,8 +261,9 @@ pub struct Shown {
     /// A row the chat is asked to bring into view: a count (each ask is new), its index, and
     /// where (0 the top, 0.5 the middle).
     pub scroll_to: Signal<(u64, usize, f32)>,
-    /// The footer's Add project menu (on which machine) is open.
-    pub adding_project: Signal<bool>,
+    /// The folder last picked in the desktop's dialog for the Add project page; the number tells
+    /// one from the next.
+    pub folder_chosen: Signal<(u64, String)>,
     /// A window on another Kapelle: its host's name, and why it can't reach it.
     pub remote_host: Signal<String>,
     pub remote_state: Signal<String>,
@@ -299,6 +306,9 @@ pub struct Win {
     pub(super) router: RefCell<Router>,
     /// Whose the open thread is.
     pub(super) open_origin: RefCell<Origin>,
+    /// The project being added, and those added on other computers that haven't said so yet.
+    pub(super) adding: RefCell<Option<Adding>>,
+    pub(super) awaited: RefCell<Vec<Awaited>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
     /// The open thread and what is known of it, shared with the service's thread (`shared::threads::opened`).
@@ -370,6 +380,7 @@ impl Win {
             shown.sidebar_width.set(width as f32);
         }
         shown.folded_usage.set(state.folded_usage.clone());
+        shown.shown_projects.set(state.shown.clone());
         shown.use_plasma_colors.set(state.use_plasma_colors);
         Win {
             shown,
@@ -380,6 +391,8 @@ impl Win {
             states: RefCell::default(),
             router: RefCell::default(),
             open_origin: RefCell::new(Origin::Here),
+            adding: RefCell::default(),
+            awaited: RefCell::default(),
             view: RefCell::new(ChatView::new("")),
             known_open: Arc::default(),
             open: Cell::new(None),
@@ -682,9 +695,13 @@ impl Win {
                     tests.insert(name, Some(tested));
                 });
             }
-            Event::Folders { request, machine, path, folders, problem } => {
+            Event::Folders { request, path, folders, problem, .. } => {
                 if self.shown.folders.with_untracked(|shown| shown.request == Some(request)) {
-                    self.shown.folders.set(FoldersShown { request: Some(request), machine, path, folders, problem: problem.unwrap_or_default(), waiting: false });
+                    let found = problem.is_none().then(|| path.clone());
+                    self.shown.folders.update(|shown| *shown = FoldersShown { request: Some(request), from: shown.from.take(), path, folders, problem: problem.unwrap_or_default(), waiting: false });
+                    if let Some(found) = found {
+                        self.folder_found(request, &found);
+                    }
                 }
             }
             Event::JobOutput { thread, job, text } if Some(thread) == open => {
@@ -1548,13 +1565,6 @@ impl Win {
         }
     }
 
-    /// Asks for the folders in `path` on `machine` (`Shown::folders` has them once they come).
-    pub fn list_folders(&self, machine: String, path: String) {
-        let request = Id::new();
-        self.shown.folders.set(FoldersShown { request: Some(request), machine: machine.clone(), path: path.clone(), folders: Vec::new(), problem: String::new(), waiting: true });
-        self.send(Command::ListFolders { request, machine, path });
-    }
-
     /// Runs a machine's Test (`Shown::tests` has what it found).
     pub fn test_machine(&self, name: String) {
         self.shown.tests.update(|tests| {
@@ -1576,8 +1586,7 @@ impl Win {
         self.send(Command::WatchJob { thread, job, watch });
     }
 
-    /// Asks for a folder on this computer (Plasma's dialog, else GTK's) and adds it as a project
-    /// to the profile shown.
+    /// Asks for a folder on this computer (Plasma's dialog, else GTK's): `folder_was_picked`.
     pub fn pick_local_folder(&self) {
         let Some(sender) = self.folder_picked.borrow().clone() else { return };
         std::thread::spawn(move || {
@@ -1599,18 +1608,24 @@ impl Win {
         });
     }
 
-    /// A folder picked on this computer: it becomes a project of the profile shown.
-    pub fn add_local_project(&self, path: PathBuf) {
+    /// A folder picked on this computer: it goes in the Add project page's field, or, picked
+    /// without that page, becomes a project of the profile shown.
+    pub fn folder_was_picked(&self, path: PathBuf) {
+        if self.shown.page.with_untracked(|page| matches!(page, Page::AddProject { .. })) {
+            let n = self.shown.folder_chosen.with_untracked(|(n, _)| n + 1);
+            return self.shown.folder_chosen.set((n, path.to_string_lossy().into_owned()));
+        }
         self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None, screen: false });
     }
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
-        if page == Page::Computers {
+        if matches!(page, Page::Computers | Page::AddProject { .. }) {
             self.send(Command::CheckComputers);
         }
         let before = self.shown.page.get_untracked();
         if before != page {
+            *self.adding.borrow_mut() = None;
             *self.page_back.borrow_mut() = None;
             *self.came_from.borrow_mut() = before;
         }

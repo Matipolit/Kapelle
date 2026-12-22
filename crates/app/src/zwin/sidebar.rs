@@ -159,7 +159,7 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
                     column((
                         rich(vec![span("No projects yet").weight(600)]).size(theme.type_scale.title),
                         text("A project is a folder your agents work in.").dim(),
-                        button("Add project").icon(Icon::Plus).primary().on_click(move || add_project(&add)),
+                        button("Add project").icon(Icon::Plus).primary().on_click(move || add.add_project()),
                         button("Import from T3 Code…").ghost().icon(Icon::Download).on_click(move || import.show_page(Page::Import)),
                     ))
                     .gap(space::M)
@@ -252,34 +252,10 @@ fn profiles(win: Shared) -> impl View + use<> {
     })
 }
 
-/// A folder picked for a new project: on this computer straight away, or, with other machines,
-/// which one first (a menu).
-fn add_project(win: &Shared) {
-    if win.shown.machines.with_untracked(Vec::is_empty) {
-        win.pick_local_folder();
-    } else {
-        win.shown.adding_project.set(true);
-    }
-}
-
 fn footer(win: Shared) -> impl View + use<> {
-    let adding = win.shown.adding_project;
     let add = {
-        let menu_win = win.clone();
-        let items = move || {
-            let win = menu_win.clone();
-            let mut items = Vec::new();
-            let here = win.clone();
-            items.push(item("On this computer…").icon(Icon::Monitor).on_select(move || here.pick_local_folder()));
-            for machine in win.shown.machines.get_untracked() {
-                let there = win.clone();
-                let name = machine.name.clone();
-                items.push(item(format!("On {}…", machine.name)).icon(Icon::Globe).on_select(move || there.show_page(Page::RemoteFolder { machine: name.clone() })));
-            }
-            items
-        };
         let opener = win.clone();
-        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || add_project(&opener)).menu(adding, items)
+        button("Add project").small().ghost().icon(Icon::Plus).on_click(move || opener.add_project())
     };
     let settings = {
         let win = win.clone();

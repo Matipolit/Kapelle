@@ -1,8 +1,7 @@
 //! Settings → Computers: this computer's service (keep running without a window, lingering),
 //! who is let in and how this computer is reached, the paired phones and computers with what each
-//! may do, pairing, and the machines reached over ssh (add, edit, test, remove, reconnect). Then
-//! adding a project on another machine by walking its folders, and in the chat the open thread's
-//! jobs on its machine, with a line while that machine is away.
+//! may do, pairing, and the machines reached over ssh (add, edit, test, remove, reconnect). And in
+//! the chat, the open thread's jobs on its machine, with a line while that machine is away.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,10 +15,10 @@ use kapelle_core::secrets::Secret;
 use zax::components::describe;
 use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
-use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input, toggle};
+use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, switch, text, text_input, toggle};
 
 use super::parts::{MORE, compact_input, hairline_panel, nothing, page_head, section_overline, status_pill, tinted, typo, when};
-use super::state::{Page, Shared};
+use super::state::Shared;
 
 /// How wide a page's content grows, logical pixels.
 const WIDTH: f32 = 720.0;
@@ -1088,144 +1087,6 @@ fn machine_fields(win: Shared, machine: MachineView, editing: Signal<bool>) -> i
     .background(theme.sunken)
 }
 
-// ---- A project on another machine
-
-/// Adding a project on `machine`: its folders from home on (or from where this page was last),
-/// a path can be typed, a folder opens on a click, and "Add this folder" adds the one shown.
-pub fn remote_folder(win: Shared, machine: String) -> impl View + use<> {
-    let theme = super::theme_now();
-    let folders = win.shown.folders;
-    let ours = {
-        let machine = machine.clone();
-        move || folders.with(|shown| shown.machine == machine)
-    };
-    // What the path field says; something was typed into it since the last asking.
-    let path = signal(String::new());
-    let typing = signal(false);
-    let list: Rc<dyn Fn(String)> = {
-        let (win, machine) = (win.clone(), machine.clone());
-        Rc::new(move |at: String| {
-            typing.set(false);
-            win.list_folders(machine.clone(), at);
-        })
-    };
-    let start = folders.with_untracked(|shown| if shown.machine == machine && shown.problem.is_empty() { shown.path.clone() } else { String::new() });
-    list(start);
-    // Each answer: its path as the machine has it, to go on from, unless something else is typed.
-    {
-        let ours = ours.clone();
-        effect(move || {
-            let (mine, waiting, at) = folders.with(|shown| (ours(), shown.waiting, shown.path.clone()));
-            if mine && !waiting && !at.is_empty() && !untrack(|| typing.get()) {
-                untrack(|| path.set(at));
-            }
-        });
-    }
-    effect(move || {
-        let typed = path.get();
-        untrack(|| {
-            if folders.with(|shown| shown.path != typed) {
-                typing.set(true);
-            }
-        });
-    });
-    let waiting = {
-        let ours = ours.clone();
-        move || ours() && folders.with(|shown| shown.waiting)
-    };
-    // The folder shown, as the machine names it; empty while asked and when it couldn't be listed.
-    let shown_path = {
-        let ours = ours.clone();
-        move || if ours() { folders.with(|shown| if shown.waiting || !shown.problem.is_empty() { String::new() } else { shown.path.clone() }) } else { String::new() }
-    };
-    let problem = {
-        let ours = ours.clone();
-        move || if ours() { folders.with(|shown| shown.problem.clone()) } else { String::new() }
-    };
-
-    let typed = move || path.get().trim().to_string();
-    let go = {
-        let list = list.clone();
-        on_enter(move || list(path.get_untracked().trim().to_string()))
-    };
-    let home = {
-        let list = list.clone();
-        button("Home").small().ghost().on_click(move || list(String::new()))
-    };
-    let up = {
-        let list = list.clone();
-        button("Up").small().ghost().enabled(move || parent_folder(&typed()) != typed()).on_click(move || list(parent_folder(&path.get_untracked().trim().to_string())))
-    };
-    let field = text_input().value(path).placeholder(format!("A folder on {machine}: /home/me/project or ~/project")).autofocus(true).on_key(go).grow(1.0).min_width(0.0);
-    let top = column((
-        row((field, home, up)).gap(space::S).align_center(),
-        fit(banner(problem.clone()).tone(Tone::Negative).shown(move || !problem().is_empty())),
-    ))
-    .gap(space::S)
-    .padding_xy(space::L, space::XS);
-
-    let listing = {
-        let (list, machine) = (list.clone(), machine.clone());
-        let theme = theme.clone();
-        let shown_path = shown_path.clone();
-        switch(move || (waiting(), shown_path(), folders.with(|shown| shown.folders.clone())), move |(waiting, at, names)| {
-            if waiting {
-                return AnyView::new(row((spinner(), text(format!("Asking {machine}…")).dim())).gap(space::S).align_center().justify_center().padding(space::XL));
-            }
-            if at.is_empty() {
-                return nothing();
-            }
-            if names.is_empty() {
-                return AnyView::new(row((text("No folders here").dim(),)).justify_center().padding(space::XL));
-            }
-            let rows: Vec<AnyView> = names
-                .into_iter()
-                .map(|name| {
-                    let list = list.clone();
-                    let into = if at.ends_with('/') { format!("{at}{name}") } else { format!("{at}/{name}") };
-                    let hovered = signal(false);
-                    let inner = row((icon(Icon::Folder).size(16.0).color(theme.text_dim), text(name).elide().grow(1.0).min_width(0.0)))
-                        .gap(space::S)
-                        .align_center()
-                        .padding_xy(space::M, space::S);
-                    AnyView::new(tinted(&theme, inner, || false, hovered).cursor(zax::CursorShape::Pointer).on_click(move || list(into.clone())))
-                })
-                .collect();
-            AnyView::new(column(rows).gap(2.0))
-        })
-    };
-    let add = {
-        let win = win.clone();
-        let shown_path = shown_path.clone();
-        let shown_path2 = shown_path.clone();
-        button("Add this folder").primary().icon(Icon::Plus).enabled(move || !shown_path2().is_empty()).on_click(move || {
-            let at = shown_path();
-            if at.is_empty() {
-                return;
-            }
-            let machine = folders.with_untracked(|shown| shown.machine.clone());
-            win.send(Command::AddProject { path: at.into(), profile: win.shown_profile(), machine: Some(machine), screen: false });
-            win.show_page(Page::Chat);
-        })
-    };
-    let foot = row((text(move || shown_path()).dim().elide().grow(1.0).min_width(0.0), add)).gap(space::M).align_center().padding_xy(space::L, space::S).border(1.0, theme.border);
-    page_frame(column((page_head(win, move || format!("Add a project on {machine}")), top, page_body(listing), foot))).background(theme.canvas)
-}
-
-/// The folder `path` is in: `/a/b` → `/a`.
-fn parent_folder(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    match trimmed.rfind('/') {
-        Some(at) => match trimmed[..at].trim_end_matches('/') {
-            "" => "/".to_owned(),
-            parent => parent.to_owned(),
-        },
-        // `/` itself.
-        None if path.starts_with('/') => "/".to_owned(),
-        None => trimmed.to_owned(),
-    }
-}
-
 // ---- The open thread's jobs on another machine
 
 /// Over the composer: a line while the open thread's machine is away, and its jobs there that
@@ -1433,12 +1294,12 @@ fn at(ms: Ts) -> SystemTime {
 // ---- Parts
 
 /// A page filling the room it is given, and no more: its scroll area takes what is left.
-fn page_frame(page: impl View + 'static) -> impl View {
+pub(super) fn page_frame(page: impl View + 'static) -> impl View {
     page.grow(1.0)
 }
 
 /// A page's content under its head, scrolling, at most `WIDTH` wide and centred.
-fn page_body(content: impl View + 'static) -> impl View {
+pub(super) fn page_body(content: impl View + 'static) -> impl View {
     let centred = row((content.max_width(WIDTH).grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),)).justify_center();
     scroll(centred.padding_xy(space::XL, space::L)).grow(1.0).min_width(0.0)
 }
@@ -1446,7 +1307,7 @@ fn page_body(content: impl View + 'static) -> impl View {
 /// `view` as wide as it is given in a column, and no wider whatever its text: a page is laid
 /// over the chat in a box that zax widens to its content's unwrapped width, past the window
 /// (so `page_body`'s content has no width of its own either, only what it grows to).
-fn fit(view: impl View + 'static) -> impl View {
+pub(super) fn fit(view: impl View + 'static) -> impl View {
     row((view.grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),))
 }
 
@@ -1484,7 +1345,7 @@ fn dot(colour: impl zax::IntoProp<Color>) -> impl View {
 }
 
 /// A key handler: Enter alone runs `act`.
-fn on_enter(act: impl Fn() + 'static) -> impl FnMut(&KeyEvent) -> bool + 'static {
+pub(super) fn on_enter(act: impl Fn() + 'static) -> impl FnMut(&KeyEvent) -> bool + 'static {
     move |ev| {
         if ev.key == Key::Enter && ev.mods == Mods::NONE {
             act();

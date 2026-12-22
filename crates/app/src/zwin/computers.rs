@@ -8,7 +8,7 @@ use kapelle_core::access::{Identity, Key};
 use kapelle_core::config::{Paths, RemoteHost};
 use kapelle_core::model::{Id, Project, ProviderInfo};
 use kapelle_core::protocol::{Command, Event, MachineView, PairedView, SettingsView, ThreadView, UsageView};
-use kapelle_core::window::computers::{ComputerState, Computers, ComputersSink, Origin, Reach};
+use kapelle_core::window::computers::{ComputerState, Computers, ComputersSink, Origin, Reach, show_project};
 
 use super::state::{Page, Win};
 use crate::shared::threads::UiEvent;
@@ -40,6 +40,10 @@ impl Win {
             Command::CloseThread => self.open_origin.borrow().clone(),
             command => self.router.borrow().origin_of(command),
         };
+        // Which profile lists a paired computer's project is this window's own business.
+        if let (Origin::Computer(key), Command::MoveProject { project, profile }) = (&origin, &command) {
+            return self.move_shown(key, *project, *profile);
+        }
         self.send_to(&origin, command);
     }
 
@@ -138,11 +142,15 @@ impl Win {
         let Some(paired) = self.shown.remote_access.with_untracked(|access| access.as_ref().map(|access| access.paired.clone())) else { return };
         let asked = |key: &str| self.shown.page.with_untracked(|page| match page {
             Page::ShowProjects { computer } => computer == key,
+            // Any of them may be picked.
+            Page::AddProject { .. } => true,
             _ => false,
         });
         let wanted: Vec<RemoteHost> = {
             let state = self.state.borrow();
-            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || asked(&paired.key)).filter_map(host_of).collect()
+            // One that lets nothing of its threads be seen would refuse, whatever is asked.
+            let may = |paired: &PairedView| paired.allows.is_none_or(|allows| allows.steer);
+            paired.iter().filter(|paired| may(paired)).filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || asked(&paired.key)).filter_map(host_of).collect()
         };
         if self.computers.borrow().is_none() {
             if wanted.is_empty() {
@@ -224,6 +232,7 @@ impl Win {
         match event {
             Event::Sidebar { .. } => {
                 self.router.borrow_mut().take(&origin, &event);
+                self.show_awaited(&key);
                 self.keep_titles(&key);
                 if changed {
                     self.computers_changed();
@@ -261,6 +270,40 @@ impl Win {
         }
     }
 
+    /// Lists `project` of the computer with `key` in the profile shown, or no longer does.
+    pub fn show_project(&self, key: &str, project: &Project, on: bool) {
+        self.show_project_in(key, project, self.shown_profile(), on);
+    }
+
+    pub(super) fn show_project_in(&self, key: &str, project: &Project, profile: Option<Id>, on: bool) {
+        if show_project(&mut self.state.borrow_mut().shown, key, project, profile, &self.profiles(), on) {
+            self.shown_changed();
+        }
+    }
+
+    /// Lists `project` of the computer with `key` in `profile` instead of the one shown.
+    fn move_shown(&self, key: &str, project: Id, profile: Id) {
+        let Some(project) = self.project(project) else { return };
+        let (profiles, now) = (self.profiles(), self.shown_profile());
+        let changed = {
+            let shown = &mut self.state.borrow_mut().shown;
+            let added = show_project(shown, key, &project, Some(profile), &profiles, true);
+            show_project(shown, key, &project, now, &profiles, false) || added
+        };
+        if changed {
+            self.shown_changed();
+        }
+    }
+
+    /// Which projects of other computers are shown changed: kept, and their computers connected
+    /// to, or no longer.
+    fn shown_changed(&self) {
+        self.shown.shown_projects.set(self.state.borrow().shown.clone());
+        self.save_state();
+        self.sync_computers();
+        self.refresh_sidebar();
+    }
+
     /// The titles and colours kept for listing the computer's projects before it is reached.
     fn keep_titles(&self, key: &str) {
         let changed = {
@@ -296,6 +339,7 @@ mod tests {
     use kapelle_core::model::{ModelChoice, PermissionMode};
     use kapelle_core::protocol::RemoteAccessView;
     use kapelle_core::service::Handle;
+    use kapelle_core::window::add_project::FolderPlace;
     use kapelle_core::window::computers::ShownProject;
     use kapelle_core::window::sidebar::SideKind;
 
@@ -427,6 +471,52 @@ mod tests {
         assert_eq!(s.rows(), [(SideKind::Project, "Kapelle".to_string())]);
         // Kept, with its title, for when it is paired again.
         assert_eq!(s.win.state.borrow().shown[0].title, "gta 6");
+    }
+
+    #[test]
+    fn a_project_added_on_the_pc_is_shown_once_it_has_it() {
+        let mut s = sections(|_, _| Default::default());
+        s.win.show_page(Page::AddProject { on: None });
+        let pc = FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None };
+        s.win.add_folder(pc, true, "~/code".into());
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        // The PC says which folder that is.
+        let answer = |path: &str, problem: Option<&str>| UiEvent::Service(Event::Folders { request, machine: String::new(), path: path.into(), folders: Vec::new(), problem: problem.map(String::from) });
+        s.win.computer_said(s.pc.clone(), answer("/home/me/code", None));
+        assert_eq!(s.win.shown.page.get_untracked(), Page::Chat);
+        assert_eq!(s.win.state.borrow().shown.len(), 1, "not until it has it");
+        let code = Project { path: "/home/me/code".into(), machine: s.theirs.machine, ..project("code") };
+        s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Sidebar { projects: vec![s.theirs.clone(), code.clone()], threads: Vec::new(), scratch: None, here: Some(code.machine) }));
+        assert!(s.rows().contains(&(SideKind::Project, "code".to_string())), "{:?}", s.rows());
+        assert!(s.win.state.borrow().shown.iter().any(|shown| shown.project == code.id && shown.computer == s.pc));
+        assert!(!std::iter::from_fn(|| s.commands.try_recv().ok()).any(|command| matches!(command, Command::AddProject { .. })), "it is the PC's, not this service's");
+    }
+
+    #[test]
+    fn a_folder_that_isnt_there_keeps_the_page_and_says_so() {
+        let s = sections(|_, _| Default::default());
+        s.win.show_page(Page::AddProject { on: None });
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/nope".into());
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: String::new(), folders: Vec::new(), problem: Some("/nope isn't a folder on PC.".into()) }));
+        assert!(matches!(s.win.shown.page.get_untracked(), Page::AddProject { .. }));
+        assert_eq!(s.win.shown.folders.with_untracked(|shown| shown.problem.clone()), "/nope isn't a folder on PC.");
+    }
+
+    #[test]
+    fn moving_a_project_of_the_pcs_to_another_profile_is_told_to_nobody() {
+        let mut s = sections(|_, _| Default::default());
+        let profiles = ["Work", "Home"].map(|name| kapelle_core::profiles::Profile { id: Id::new(), name: name.into(), activity: None });
+        let settings = serde_json::json!({"titleModel": null, "defaultModel": {"provider": "claude", "model": "haiku", "options": {}}, "defaultPermissionMode": "ask", "profiles": profiles});
+        s.win.handle(UiEvent::Service(Event::Settings { settings: serde_json::from_value(settings).unwrap() }));
+        assert!(s.rows().iter().any(|(_, title)| title == "gta 6"), "in the first, naming none");
+        while s.commands.try_recv().is_ok() {}
+        s.win.send(Command::MoveProject { project: s.theirs.id, profile: profiles[1].id });
+        assert!(!s.rows().iter().any(|(_, title)| title == "gta 6"));
+        assert_eq!(s.win.state.borrow().shown.iter().map(|shown| shown.profile).collect::<Vec<_>>(), [Some(profiles[1].id)]);
+        assert!(s.commands.try_recv().is_err());
+        s.win.show_profile(profiles[1].id);
+        assert!(s.rows().iter().any(|(_, title)| title == "gta 6"));
     }
 
     #[test]
