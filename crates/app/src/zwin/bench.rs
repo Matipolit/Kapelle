@@ -24,10 +24,10 @@ const LONG: usize = 5_000;
 const MEDIUM: usize = 1_260;
 
 /// xorshift: the same made-up data on every run.
-struct Rng(std::cell::Cell<u64>);
+pub(super) struct Rng(std::cell::Cell<u64>);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub(super) fn new(seed: u64) -> Rng {
         Rng(std::cell::Cell::new(seed))
     }
 
@@ -140,7 +140,7 @@ fn item(thread: Id, parent: Option<Id>, at: Ts, body: ItemBody) -> Item {
 
 /// `n` items in the proportions of the longest real threads: 54% tool calls, 36% reasoning (most
 /// of it empty), 8% replies, a user message now and then; a quarter of them a subagent's.
-fn items(rng: &Rng, thread: Id, n: usize) -> Vec<Item> {
+pub(super) fn items(rng: &Rng, thread: Id, n: usize) -> Vec<Item> {
     let mut items = Vec::with_capacity(n);
     let mut subagent: Option<(Id, usize)> = None;
     for i in 0..n {
@@ -213,7 +213,7 @@ fn thread(project: Id, title: String, at: Ts) -> Thread {
 }
 
 /// The sidebar as the service says it: 18 projects, 10 threads each, a few working.
-fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
+pub(super) fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
     let machine = Id::new();
     let now = 1_790_000_000_000;
     let mut projects = Vec::new();
@@ -314,7 +314,7 @@ pub(super) fn driver(dir: &std::path::Path) -> (Driver, Shared) {
 /// Opens `thread` as a click in the sidebar does, timed: the window asks, the service's thread
 /// builds the rows (with what the window knows, as `shared::threads::opened` does; not timed, it is off the
 /// window's thread), and the window takes them in. Each time is pushed to `samples`.
-fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut Vec<Duration>) {
+pub(super) fn open(d: &mut Driver, win: &Shared, thread: Id, items: &[Item], samples: &mut Vec<Duration>) {
     let start = Instant::now();
     win.open_thread(thread);
     d.update();

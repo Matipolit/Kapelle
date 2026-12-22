@@ -28,6 +28,8 @@ mod chat;
 mod composer;
 mod computers;
 mod dialogs;
+#[cfg(test)]
+mod grid_test;
 mod import;
 mod logos;
 mod machines;

@@ -278,7 +278,7 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
                     .map(|name| {
                         let list = list.clone();
                         let into = if shown.path.ends_with('/') { format!("{}{name}", shown.path) } else { format!("{}/{name}", shown.path) };
-                        let inner = row((icon(Icon::Folder).size(15.0).color(theme.text_dim), text(name).elide().grow(1.0).min_width(0.0))).gap(space::S).align_center().padding_xy(space::S, space::XS);
+                        let inner = row((icon(Icon::Folder).size(16.0).color(theme.text_dim), text(name).elide().grow(1.0).min_width(0.0))).gap(space::S).align_center().padding_xy(space::S, space::XS);
                         AnyView::new(tinted(&theme, inner, || false, signal(false)).cursor(zax::CursorShape::Pointer).on_click(move || list(into.clone())))
                     })
                     .collect();
@@ -352,7 +352,7 @@ fn choices_view<T: Clone + PartialEq + 'static>(win: &Shared, choices: Vec<Choic
             let label = rich(vec![span(choice.label.clone()).weight(500)]).size(typo::UI).color(if can { theme.text } else { faint });
             let said = choice.why.clone().unwrap_or_else(|| choice.detail.clone());
             let under: AnyView = if said.is_empty() { nothing() } else { AnyView::new(fit(text(said).size(typo::META.size).color(if can { theme.text_dim } else { faint }))) };
-            let words = column((label, under)).gap(1.0).grow(1.0).min_width(0.0);
+            let words = column((label, under)).gap(2.0).grow(1.0).min_width(0.0);
             let retry: AnyView = match (&choice.why, &choice.place) {
                 (Some(why), FolderPlace::There { key: Some(key), .. }) if !why.starts_with("A folder here") => {
                     let (win, key) = (win.clone(), key.clone());

@@ -85,6 +85,6 @@ fn project_line(win: &Shared, key: &str, project: Project) -> AnyView {
     }
     let (title, colour) = (project.title.clone(), project.color.map_or(-1, i32::from));
     let path = project.path.display().to_string();
-    let words = column((rich(vec![span(project.title.clone()).weight(500)]).size(typo::UI).elide(), text(path).size(typo::META.size).color(theme.text_dim).elide())).gap(1.0).grow(1.0).min_width(0.0);
-    AnyView::new(panel_row((letter_tile(&theme, move || title.clone(), move || colour, 18.0), words, toggle(on))))
+    let words = column((rich(vec![span(project.title.clone()).weight(500)]).size(typo::UI).elide(), text(path).size(typo::META.size).color(theme.text_dim).elide())).gap(2.0).grow(1.0).min_width(0.0);
+    AnyView::new(panel_row((letter_tile(&theme, move || title.clone(), move || colour, 16.0), words, toggle(on))))
 }

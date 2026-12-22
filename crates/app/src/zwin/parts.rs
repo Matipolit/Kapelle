@@ -89,7 +89,7 @@ pub fn status_pill(label: impl Into<String>, colour: Color, fill_alpha: f32) -> 
     let [r, g, b, _] = colour;
     let theme = super::theme_now();
     column((rich(vec![span(label.into()).weight(600)]).size(typo::OVERLINE).color(colour),))
-        .padding_xy(6.0, 2.0)
+        .padding_xy(space::S, 2.0)
         .radius(theme.radii.small)
         .background([r, g, b, fill_alpha])
 }

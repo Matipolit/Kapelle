@@ -60,7 +60,7 @@ pub fn page(win: Shared) -> impl View + use<> {
                     .layout(|s| {
                         use zax::taffy::{LengthPercentageAuto as L, Position, Rect};
                         s.position = Position::Absolute;
-                        s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(5.0), bottom: L::length(5.0) };
+                        s.inset = Rect { left: L::length(0.0), right: L::auto(), top: L::length(space::XS), bottom: L::length(space::XS) };
                     });
                 let label = rich(move || vec![span(*name).weight(if active() { 500 } else { 400 })])
                     .size(typo::UI)
@@ -90,7 +90,7 @@ pub fn page(win: Shared) -> impl View + use<> {
     };
     let title = move || if narrow() && opened.get() { CATEGORIES[picked.get()].0.to_string() } else { "Settings".to_string() };
     let nav_divider = column(()).width(1.0).background(theme.border);
-    let list_column = row((column((list,)).width(11.0 * super::parts::GRID).background(theme.surface), nav_divider)).visible(move || !narrow());
+    let list_column = row((column((list,)).width(200.0).background(theme.surface), nav_divider)).visible(move || !narrow());
     let narrow_list = when(move || narrow() && !opened.get(), {
         let theme = theme.clone();
         move || list_clone(picked, opened, &theme)
@@ -248,7 +248,7 @@ fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&Set
     let settings = settings_now(&win);
     let on = bound(move || settings().as_ref().is_none_or(shows), move |shown| win.send(Command::SetUsageShown { provider: provider.to_string(), shown }));
     let logo: AnyView = match super::logos::logo(provider) {
-        Some((glyph, tint)) => AnyView::new(icon(glyph).size(15.0).color(tint)),
+        Some((glyph, tint)) => AnyView::new(icon(glyph).size(16.0).color(tint)),
         None => super::parts::nothing(),
     };
     panel_row((logo, text(name).size(typo::UI.size).grow(1.0).min_width(0.0), toggle(on)))

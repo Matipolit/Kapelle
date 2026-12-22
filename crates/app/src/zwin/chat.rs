@@ -79,7 +79,7 @@ pub fn chat(win: Shared) -> impl View + use<> {
         let control = control.clone();
         let hovered = signal(false);
         let border = super::theme_now().border;
-        column((icon(Icon::ChevronDown).size(18.0).color(accent),))
+        column((icon(Icon::ChevronDown).size(16.0).color(accent),))
             .size(36.0, 36.0)
             .radius(zax::radius::FULL)
             .align_center()
@@ -144,7 +144,7 @@ fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
         Panel::Only => Some(PanelPart::Only),
     };
     let vertical = match shape.kind {
-        RowKind::Tool | RowKind::JobNote | RowKind::Thinking => 1.0,
+        RowKind::Tool | RowKind::JobNote | RowKind::Thinking => 2.0,
         RowKind::Turn => space::M,
         _ => space::XS,
     };
@@ -157,7 +157,7 @@ fn frame(theme: &Theme, shape: Shape, content: AnyView) -> impl View + use<> {
         None => AnyView::new(column((content,)).pad(0.0, 0.0, vertical, vertical)),
     };
     let row_view: AnyView = match shape.stripe {
-        Stripe::User => AnyView::new(column((inner,)).pad(3.0 + space::M, 0.0, 0.0, 0.0).stripe(theme.accent)),
+        Stripe::User => AnyView::new(column((inner,)).pad(space::L, 0.0, 0.0, 0.0).stripe(theme.accent)),
         Stripe::Agent | Stripe::None => inner,
     };
     column((row_view,)).padding_xy(CHAT_INSET, 0.0)
@@ -383,15 +383,15 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
         AnyView::new(
             row((
                 column((rich(vec![span(format!("+{added}")).mono().weight(600)]).size(pill_size).color(positive),))
-                    .padding_xy(6.0, 1.0)
+                    .padding_xy(space::S, 2.0)
                     .radius(4.0)
                     .background([pr, pg, pb, 0.14]),
                 column((rich(vec![span(format!("−{removed}")).mono().weight(600)]).size(pill_size).color(negative),))
-                    .padding_xy(6.0, 1.0)
+                    .padding_xy(space::S, 2.0)
                     .radius(4.0)
                     .background([nr, ng, nb, 0.14]),
             ))
-            .gap(4.0)
+            .gap(space::XS)
             .align_center(),
         )
     });

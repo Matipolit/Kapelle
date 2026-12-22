@@ -160,7 +160,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
             },
         )
     };
-    let chevron = icon(Icon::ChevronRight).size(13.0).color(theme.text_faint).rotation(move || if reach_open.get() { 90.0f32 } else { 0.0f32 });
+    let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if reach_open.get() { 90.0f32 } else { 0.0f32 });
     let reach_hovered = signal(false);
     let reach_head = tinted(
         &theme,
@@ -536,14 +536,14 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
             .gap(space::XS)
         })
     };
-    let chevron = icon(Icon::ChevronRight).size(13.0).color(theme.text_faint).rotation(move || if expanded.get() { 90.0f32 } else { 0.0f32 });
+    let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(move || if expanded.get() { 90.0f32 } else { 0.0f32 });
     let toggle_perms = {
         let hovered = signal(false);
         let hover = theme.hover;
         row((perm_chips, chevron))
             .gap(space::XS)
             .align_center()
-            .padding_xy(6.0, space::XS)
+            .padding_xy(space::S, space::XS)
             .radius(theme.radii.small)
             .background(move || if hovered.get() { hover } else { [0.0; 4] })
             .hovered(hovered)
@@ -1355,7 +1355,7 @@ fn field(label: &'static str, input: impl View + 'static) -> impl View {
 
 /// A round mark of a machine's or a device's state.
 fn dot(colour: impl zax::IntoProp<Color>) -> impl View {
-    column(()).size(7.0, 7.0).radius(radius::FULL).background(colour)
+    column(()).size(8.0, 8.0).radius(radius::FULL).background(colour)
 }
 
 /// A key handler: Enter alone runs `act`.

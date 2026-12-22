@@ -164,7 +164,7 @@ fn group_row(theme: &Theme, group: Group, open: bool, picked: Signal<BTreeSet<St
             }
         })
         .tooltip("Pick this project's chats, or none of them");
-    let chevron = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).rotation(if open { 90.0f32 } else { 0.0f32 });
+    let chevron = icon(Icon::ChevronRight).size(12.0).color(theme.text_faint).rotation(if open { 90.0f32 } else { 0.0f32 });
     let title = group.title.clone();
     let count = {
         let here = here.clone();
@@ -220,7 +220,7 @@ fn chat_row(theme: &Theme, chat: ChatInfo, picked: Signal<BTreeSet<String>>, t3:
     .gap(space::S)
     .align_center()
     // Its box under its project's, past the arrow.
-    .pad(space::S + 14.0 + space::S, space::S, space::XS, space::XS)
+    .pad(space::S + 12.0 + space::S, space::S, space::XS, space::XS)
     .opacity(move || if imported || importing() { 0.5f32 } else { 1.0f32 })
     .on_click(move || {
         if !imported && !importing() {
