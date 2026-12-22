@@ -179,6 +179,49 @@ fn a_thread_goes_on_the_other_way_once_the_screen_is_switched() {
     eventually("a process with Kapelle's tools", || session_argvs(&h.log()).last().is_some_and(|argv| argv.iter().any(|arg| arg == "--tools")));
 }
 
+/// `project` no longer opens its programs on an invisible screen.
+fn screen_off(h: &Harness, project: Id) {
+    h.send(Command::SetProjectScreen { project, on: false });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.id == project && !p.screen)));
+}
+
+#[test]
+fn stop_stops_a_command_begun_before_the_screen_was_switched() {
+    let h = Harness::new("pc_jobs");
+    let _jobs = stop_jobs_of(&h);
+    let _own = own_machine(&h);
+    let project = add_with_screen(&h);
+    let (thread, _, mut client) = begin(&h, project.id);
+    client.start_bash(3, json!({ "command": "echo $$ > pid; until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done", "description": "long" }));
+    let pid = || std::fs::read_to_string(project.path.join("pid")).ok().and_then(|text| text.trim().parse::<i32>().ok());
+    eventually("it runs", || pid().is_some());
+    screen_off(&h, project.id);
+    h.send(Command::Stop { thread });
+    let pid = pid().unwrap();
+    eventually("the command is stopped", || !machine_common::alive(pid));
+}
+
+#[test]
+fn a_job_begun_after_the_screen_was_switched_is_the_threads() {
+    let mut h = Harness::new("pc_jobs");
+    let _jobs = stop_jobs_of(&h);
+    let _own = own_machine(&h);
+    let project = add_with_screen(&h);
+    let (thread, approval, mut client) = begin(&h, project.id);
+    screen_off(&h, project.id);
+    // The turn goes on with the tools it began with.
+    let job = client.background(3, "wait", WAIT_FOR_GO);
+    approve(&h, thread, approval);
+    let view = h.wait_thread(thread, |view| view.jobs_running == 1);
+    assert_eq!(view.thread.pc_jobs.iter().map(|job| job.id).collect::<Vec<_>>(), [job]);
+    // Nor is it lost with Kapelle closed.
+    h.restart();
+    h.wait(|e| matches!(e, Event::Sidebar { .. }));
+    h.wait_thread(thread, |view| view.jobs_running == 1);
+    std::fs::write(project.path.join("go"), "").unwrap();
+    h.wait_thread(thread, |view| view.jobs_running == 0);
+}
+
 // ---- Show me
 
 /// Stand-ins for waypipe: the server's end says what it was asked to run, over two connections,

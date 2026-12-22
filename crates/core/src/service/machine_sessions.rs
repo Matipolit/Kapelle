@@ -84,6 +84,22 @@ impl Service {
         self.projects.iter().find(|known| known.id == project && known.through_machine(self.store.machine())).cloned()
     }
 
+    /// `thread`'s project, if what goes on in the thread now goes through a machine: as its session
+    /// was started, or as one starting is, whatever the project's screen's switch says since; as
+    /// its jobs and commands there tell, with no session; else as its next session will.
+    pub(super) fn machine_project_of(&self, thread: Id) -> Option<Project> {
+        let known = self.threads.get(&thread)?;
+        let live = self.live.get(&thread);
+        let through = match live.and_then(|live| live.session.as_ref()) {
+            Some(session) if session.remote => true,
+            _ => live.is_some_and(|live| live.starting.is_some()) || !known.pc_jobs.is_empty() || !known.pc_calls.is_empty(),
+        };
+        if through {
+            return self.projects.iter().find(|project| project.id == known.project).cloned();
+        }
+        self.machine_project(known.project)
+    }
+
     /// Starts the agent for a thread: at once, or, for a project on another machine, once the
     /// machine has said what the project's instructions are, for `then`. A conversation carried on
     /// waits too: the prompt is given anew to every process, and its folder here has none of them.
@@ -183,7 +199,7 @@ impl Service {
     /// The name of the machine of `thread`'s project, and the project's folder there. If the
     /// project is gone, nothing: its session then fails to start.
     fn place_of(&self, thread: Id) -> (String, String) {
-        let project = self.threads.get(&thread).and_then(|known| self.machine_project(known.project));
+        let project = self.machine_project_of(thread);
         project.map(|project| (self.machine_name(project.machine), project.path.to_string_lossy().into_owned())).unwrap_or_default()
     }
 

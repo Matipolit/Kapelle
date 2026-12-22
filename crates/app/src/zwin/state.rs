@@ -58,6 +58,8 @@ pub struct ThreadShown {
     pub machine: String,
     pub machine_away: bool,
     pub elsewhere: bool,
+    /// What the computer its agent is on calls that machine: its own goes by another name there.
+    pub machine_there: String,
     /// The paired computer it lives on, by name; empty for this one.
     pub computer: String,
     /// Where it runs, when that isn't all on this computer: "gta 6 · on PC".
@@ -362,7 +364,7 @@ pub struct Win {
     open_newest: Cell<bool>,
     send_first: RefCell<Option<String>>,
     slash: RefCell<HashMap<Id, Vec<SlashCommand>>>,
-    slash_asked: RefCell<std::collections::HashSet<Id>>,
+    pub(super) slash_asked: RefCell<std::collections::HashSet<Id>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     task_tools: RefCell<HashMap<Id, String>>,
@@ -370,10 +372,10 @@ pub struct Win {
     restarting: Cell<bool>,
     /// The file the reader asked for last, in which project, and as written (for reading it
     /// again): an answer to an earlier asking is dropped.
-    reading: RefCell<Option<(Id, Id, String)>>,
+    pub(super) reading: RefCell<Option<(Id, Id, String)>>,
     /// The chat's pictures, by where they were read (project, a thread's own folder) and the
     /// path the Markdown wrote: asked, decoded, or why they can't be shown.
-    images: RefCell<HashMap<((Id, Option<Id>), String), Picture>>,
+    pub(super) images: RefCell<HashMap<((Id, Option<Id>), String), Picture>>,
     /// Where a folder picked for a new project goes (`pick_local_folder`).
     pub folder_picked: RefCell<Option<zax::Sender<PathBuf>>>,
     /// Where files picked for a message go, read (`composer::pick_files`).
@@ -1110,7 +1112,8 @@ impl Win {
                 shown.elsewhere = true;
             }
             // Its agent's own computer, by the name it has here.
-            Some(places::Place::Here) if project.is_some_and(|project| project.screen) => {
+            // With jobs there from before its screen was turned off, too.
+            Some(places::Place::Here) if project.is_some_and(|project| project.screen) || !shown.jobs.is_empty() => {
                 shown.machine = if shown.computer.is_empty() { OWN_MACHINE.to_owned() } else { shown.computer.clone() };
                 if let Some(own) = self.own_machine_of(&origin) {
                     let own = MachineView { name: shown.machine.clone(), ..own };
@@ -1122,6 +1125,7 @@ impl Win {
         }
         let title = shown.project.and_then(|project| self.project(project)).map(|project| project.title).unwrap_or_default();
         shown.runs_at = runs_at(&title, &shown.computer, if shown.elsewhere { &shown.machine } else { "" });
+        shown.machine_there = if shown.elsewhere { shown.machine.clone() } else { OWN_MACHINE.to_owned() };
         self.shown.thread_machines.set(others);
         self.shown.thread.set(shown);
     }
@@ -1341,6 +1345,10 @@ impl Win {
     }
 
     pub fn delete_thread(&self, thread: Id) {
+        let away = self.not_connected(&self.router.borrow().thread(thread));
+        if !away.is_empty() {
+            return self.set_problem(away);
+        }
         if self.open.get() == Some(thread) {
             self.close_thread();
         }

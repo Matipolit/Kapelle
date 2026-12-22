@@ -776,16 +776,18 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
 /// A thread's menu.
 fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> Vec<MenuItem> {
     let (thread, settled, working, scratch, title) = side.with_untracked(|row| (id(&row.thread), row.kind == SideKind::Settled, row.kind == SideKind::Working, row.scratch, row.title.clone()));
+    // Its computer does all this: away, it can't be asked.
+    let away = side.with_untracked(|row| row.away && row.computer.is_some());
     let (w1, w2, w3) = (win.clone(), win.clone(), win.clone());
     let mut items = vec![
-        item("Rename").icon(Icon::Pencil).on_select(move || renaming.set(true)),
-        item("Regenerate title").icon(Icon::Sparkles).on_select(move || {
+        item("Rename").icon(Icon::Pencil).enabled(!away).on_select(move || renaming.set(true)),
+        item("Regenerate title").icon(Icon::Sparkles).enabled(!away).on_select(move || {
             if let Some(thread) = thread {
                 w1.send(Command::RegenerateTitle { thread });
             }
         }),
         // A working thread isn't settled.
-        item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(settled || !working).on_select(move || {
+        item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(!away && (settled || !working)).on_select(move || {
             if let Some(thread) = thread {
                 w2.send(if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
             }
@@ -799,7 +801,7 @@ fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> V
         }
     }
     items.push(MenuItem::separator());
-    items.push(item("Delete").icon(Icon::Trash).on_select(move || {
+    items.push(item("Delete").icon(Icon::Trash).enabled(!away).on_select(move || {
         let Some(thread) = thread else { return };
         let doer = w3.clone();
         w3.ask(Ask::new(format!("Delete \u{201c}{title}\u{201d}?"), "Its conversation is gone for good.", "Delete", move || doer.delete_thread(thread)));

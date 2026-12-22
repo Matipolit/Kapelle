@@ -187,7 +187,7 @@ impl Client {
     }
 
     /// Starts a Bash call without waiting for its answer.
-    fn start_bash(&mut self, id: u64, arguments: Value) {
+    pub(crate) fn start_bash(&mut self, id: u64, arguments: Value) {
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "Bash", "arguments": arguments } }));
     }
 

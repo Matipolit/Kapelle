@@ -10,7 +10,7 @@ use kapelle_core::model::{Id, Project, ProviderInfo};
 use kapelle_core::protocol::{Command, Event, MachineView, PairedView, SettingsView, ThreadView, UsageView};
 use kapelle_core::window::computers::{ComputerState, Computers, ComputersSink, Origin, Reach, show_project};
 
-use super::state::{Page, Win};
+use super::state::{Page, Picture, Win};
 use crate::shared::threads::UiEvent;
 
 /// A computer the window is connected to, as its pages show it.
@@ -43,6 +43,16 @@ impl Win {
         // Which profile lists a paired computer's project is this window's own business.
         if let (Origin::Computer(key), Command::MoveProject { project, profile }) = (&origin, &command) {
             return self.move_shown(key, *project, *profile);
+        }
+        // It would be lost on the way with no word. A message says so itself (`send_message`),
+        // and a thread opened is opened there once it is back.
+        let by_itself = matches!(
+            command,
+            Command::OpenThreadEnd { .. } | Command::CloseThread | Command::Send { .. } | Command::ReadItems { .. } | Command::ListCommands { .. } | Command::ReadImage { .. }
+        );
+        let away = self.not_connected(&origin);
+        if !by_itself && !away.is_empty() {
+            return self.set_problem(away);
         }
         self.send_to(&origin, command);
     }
@@ -134,6 +144,17 @@ impl Win {
         self.of_computer(origin, |state| if matches!(state.reach, Reach::Unreachable(_)) { state.unreachable() } else { String::new() }).unwrap_or_default()
     }
 
+    /// Why nothing can be asked of `origin` this moment: it isn't reachable, or not yet; empty
+    /// when it can.
+    pub fn not_connected(&self, origin: &Origin) -> String {
+        self.of_computer(origin, |state| match state.reach {
+            Reach::Connected => String::new(),
+            Reach::Connecting => format!("Still connecting to {}; try again in a moment.", state.name),
+            Reach::Unreachable(_) => state.unreachable(),
+        })
+        .unwrap_or_default()
+    }
+
     /// The paired computers this Kapelle can open changed, or which of them are shown: connects
     /// to those whose projects are shown here, or that the page shown is about, and lets the
     /// others go.
@@ -150,7 +171,9 @@ impl Win {
             let state = self.state.borrow();
             // One that lets nothing of its threads be seen would refuse: not dialled for a page.
             let may = |paired: &PairedView| paired.allows.is_none_or(|allows| allows.steer);
-            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || asked(&paired.key) && may(paired)).filter_map(host_of).collect()
+            // One a project was just added on says so yet.
+            let awaited = |key: &str| self.awaited.borrow().iter().any(|awaited| awaited.key == key);
+            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || awaited(&paired.key) || asked(&paired.key) && may(paired)).filter_map(host_of).collect()
         };
         if self.computers.borrow().is_none() {
             if wanted.is_empty() {
@@ -180,6 +203,11 @@ impl Win {
             if self.open_origin() == *origin {
                 self.close_thread();
             }
+        }
+        {
+            let states = self.states.borrow();
+            let paired: Vec<&str> = states.iter().map(|state| state.key.as_str()).collect();
+            self.router.borrow_mut().shown(&self.state.borrow().shown, &paired);
         }
         if let Some(computers) = &mut *self.computers.borrow_mut() {
             computers.sync(&wanted);
@@ -243,12 +271,17 @@ impl Win {
                 }
             }
             Event::Machines { .. } | Event::RemoteHost { .. } | Event::Providers { .. } | Event::Settings { .. } | Event::Usage { .. } => {
+                if matches!(event, Event::RemoteHost { connected: true, .. }) {
+                    self.forget_unanswered(&origin);
+                }
                 self.computers_changed();
                 if self.open_origin() == origin {
                     self.share_known();
                 }
             }
             Event::Problem { message } => {
+                // Why a project wasn't added, most likely: said once.
+                self.awaited.borrow_mut().iter_mut().filter(|awaited| awaited.key == key).for_each(|awaited| awaited.answered = true);
                 let name = self.of_computer(&origin, |state| state.name.clone()).unwrap_or_default();
                 self.set_problem(format!("{name}: {message}"));
             }
@@ -268,6 +301,16 @@ impl Win {
                 }
             }
         }
+    }
+
+    /// A computer is reached again: what the window asked it for by itself and wasn't answered is
+    /// asked for anew.
+    fn forget_unanswered(&self, origin: &Origin) {
+        let router = self.router.borrow();
+        let theirs = |project: &Id| router.project(*project) == *origin;
+        self.slash_asked.borrow_mut().retain(|project| !theirs(project));
+        self.images.borrow_mut().retain(|((project, _), _), picture| !(theirs(project) && *picture == Picture::Asked));
+        self.shown.pictures.update(|n| *n += 1);
     }
 
     /// Lists `project` of the computer with `key` in the profile shown, or no longer does.
@@ -371,20 +414,30 @@ mod tests {
     }
 
     fn sections(threads: impl Fn(&Project, &Project) -> (Vec<ThreadView>, Vec<ThreadView>)) -> Sections {
+        let s = not_reached_yet(true);
+        let (here, there) = threads(&s.ours, &s.theirs);
+        s.win.handle(sidebar(&s.ours, &here));
+        s.reached(true);
+        s.win.computer_said(s.pc.clone(), sidebar(&s.theirs, &there));
+        s
+    }
+
+    /// The PC paired, and nothing heard from it since the window opened; `shown`: its project is
+    /// one shown here.
+    fn not_reached_yet(shown: bool) -> Sections {
         let dir = tempfile::tempdir().unwrap();
         let (driver, win, commands) = super::super::bench::driver_with_commands(dir.path());
         let key = Identity::generate().key();
         let pc = key.to_string();
         *win.connecting.borrow_mut() = Some(Connecting { paths: Paths { data_dir: dir.path().into(), config_file: dir.path().join("config.json"), runtime_dir: dir.path().join("run") }, sink: Arc::new(|_, _| ()) });
         let (ours, theirs) = (project("Kapelle"), project("gta 6"));
-        win.state.borrow_mut().shown = vec![ShownProject { computer: pc.clone(), project: theirs.id, profile: None, title: String::new(), color: None }];
+        if shown {
+            win.state.borrow_mut().shown = vec![ShownProject { computer: pc.clone(), project: theirs.id, profile: None, title: "gta 6".into(), color: None }];
+        }
         let paired = serde_json::json!({"name": "PC", "key": pc, "computer": true, "connected": 0, "paired": 0, "may": {}, "allows": null, "direct": ["127.0.0.1:1"], "relay": null, "host": true, "machine": null});
         let view = RemoteAccessView { paired: vec![serde_json::from_value(paired).unwrap()], ..Default::default() };
         win.handle(UiEvent::Service(Event::RemoteAccess { view }));
-        let (here, there) = threads(&ours, &theirs);
-        win.handle(sidebar(&ours, &here));
-        win.computer_said(pc.clone(), UiEvent::Service(Event::RemoteHost { name: "PC".into(), connected: true, reason: None }));
-        win.computer_said(pc.clone(), sidebar(&theirs, &there));
+        win.handle(sidebar(&ours, &[]));
         Sections { _driver: driver, win, commands, ours, theirs, pc, _dir: dir }
     }
 
@@ -397,6 +450,12 @@ mod tests {
         fn rows(&self) -> Vec<(SideKind, String)> {
             let rows = self.win.shown.sidebar;
             (0..rows.len_untracked()).map(|at| rows.get_untracked(at)).map(|row| (row.kind, row.title)).collect()
+        }
+
+        /// The PC is reached, or lost.
+        fn reached(&self, connected: bool) {
+            let reason = (!connected).then(|| "no route".to_string());
+            self.win.computer_said(self.pc.clone(), UiEvent::Service(Event::RemoteHost { name: "PC".into(), connected, reason }));
         }
 
         fn pc(&self) -> Origin {
@@ -490,6 +549,87 @@ mod tests {
     }
 
     #[test]
+    fn the_first_project_added_on_a_pc_is_shown_too() {
+        let s = not_reached_yet(false);
+        s.win.show_page(Page::AddProject { on: None });
+        s.reached(true);
+        s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Sidebar { projects: Vec::new(), threads: Vec::new(), scratch: None, here: Some(s.theirs.machine) }));
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into());
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: "/w".into(), folders: Vec::new(), problem: None }));
+        // The page is gone, and nothing of the PC's is shown yet: still connected, to hear of it.
+        assert_eq!(s.win.shown.page.get_untracked(), Page::Chat);
+        assert_eq!(s.win.shown.computers.with_untracked(|all| all.len()), 1);
+        s.win.computer_said(s.pc.clone(), sidebar(&s.theirs, &[]));
+        assert!(s.rows().contains(&(SideKind::Project, "gta 6".to_string())), "{:?}", s.rows());
+    }
+
+    #[test]
+    fn a_project_the_pc_never_adds_is_given_up() {
+        let s = not_reached_yet(false);
+        s.win.show_page(Page::AddProject { on: None });
+        s.reached(true);
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into());
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: "/w".into(), folders: Vec::new(), problem: None }));
+        zax::reactive::run_timers(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert_eq!(s.win.shown.problem.get_untracked(), "PC didn't say that it added /w. Try again, or look in Show projects….");
+        assert_eq!(s.win.shown.computers.with_untracked(|all| all.len()), 0, "let go of");
+    }
+
+    #[test]
+    fn a_new_thread_on_a_pc_not_reached_yet_is_still_the_pcs() {
+        for gone in [false, true] {
+            let mut s = not_reached_yet(true);
+            if gone {
+                s.reached(false);
+            }
+            s.sent_here();
+            assert!(s.rows().contains(&(SideKind::Project, "gta 6".to_string())));
+            s.win.new_thread(s.theirs.id);
+            assert_eq!(s.win.open_origin(), s.pc());
+            assert_eq!(s.win.shown.thread.with_untracked(|shown| shown.away.is_empty()), !gone);
+            assert!(s.win.send_message("hi".into(), Vec::new(), Vec::new()).is_err());
+            assert_eq!(s.sent_here(), [], "none of it is this service's");
+        }
+    }
+
+    #[test]
+    fn what_cant_reach_the_pc_is_said_not_lost() {
+        let s = sections(|_, theirs| (Vec::new(), vec![thread(theirs, "Vulkan")]));
+        let there = s.win.with(&s.pc(), |_, threads| threads[0].thread.id);
+        s.win.open_thread(there);
+        s.reached(false);
+        assert_eq!(s.win.shown.problem.get_untracked(), "");
+        for command in [Command::RenameThread { thread: there, title: "x".into() }, Command::AnswerApproval { thread: there, item: Id::new(), allow: true }] {
+            s.win.set_problem(String::new());
+            s.win.send(command);
+            assert_eq!(s.win.shown.problem.get_untracked(), "PC isn't reachable");
+        }
+        s.win.delete_thread(there);
+        assert_eq!(s.win.open(), Some(there), "it isn't deleted");
+        // What the window asks for by itself says nothing.
+        s.win.set_problem(String::new());
+        s.win.send(Command::ListCommands { project: s.theirs.id });
+        s.win.close_thread();
+        assert_eq!(s.win.shown.problem.get_untracked(), "");
+    }
+
+    #[test]
+    fn what_was_asked_for_while_the_pc_was_away_is_asked_again() {
+        let s = sections(|_, theirs| (Vec::new(), vec![thread(theirs, "Vulkan")]));
+        s.reached(false);
+        s.win.open_thread(s.win.with(&s.pc(), |_, threads| threads[0].thread.id));
+        assert_eq!(s.win.picture("a.png"), Picture::Asked);
+        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id));
+        let before = s.win.shown.pictures.get_untracked();
+        s.reached(true);
+        assert!(s.win.shown.pictures.get_untracked() > before, "the picture's view asks again");
+        assert!(s.win.images.borrow().is_empty());
+        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id), "its commands have been asked for anew");
+    }
+
+    #[test]
     fn a_folder_that_isnt_there_keeps_the_page_and_says_so() {
         let s = sections(|_, _| Default::default());
         s.win.show_page(Page::AddProject { on: None });
@@ -514,6 +654,24 @@ mod tests {
         assert!(s.commands.try_recv().is_err());
         s.win.show_profile(profiles[1].id);
         assert!(s.rows().iter().any(|(_, title)| title == "gta 6"));
+    }
+
+    #[test]
+    fn a_file_named_in_a_thread_on_the_pc_is_read_from_the_pc() {
+        let s = sections(|_, theirs| (Vec::new(), vec![thread(theirs, "Vulkan")]));
+        s.win.open_thread(s.win.with(&s.pc(), |_, threads| threads[0].thread.id));
+        super::super::chat::open_path(&s.win, "/no/such/file");
+        assert!(s.win.reading.borrow().as_ref().is_some_and(|(_, project, target)| *project == s.theirs.id && target == "/no/such/file"));
+    }
+
+    #[test]
+    fn the_pcs_own_machine_is_reconnected_by_the_name_it_has_there() {
+        let s = sections(|_, _| Default::default());
+        let there = Project { screen: true, ..s.theirs.clone() };
+        let view = thread(&there, "Vulkan");
+        s.win.computer_said(s.pc.clone(), sidebar(&there, std::slice::from_ref(&view)));
+        s.win.open_thread(view.thread.id);
+        assert_eq!(s.win.shown.thread.with_untracked(|shown| (shown.machine.clone(), shown.machine_there.clone())), ("PC".to_string(), "this computer".to_string()));
     }
 
     #[test]

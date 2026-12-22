@@ -1193,7 +1193,7 @@ fn away_line(win: Shared) -> impl View + use<> {
     let reconnect = when(move || known().is_some(), move || {
         let win = win.clone();
         // Asked of the computer whose machine it is.
-        button("Reconnect").small().on_click(move || win.send_to(&win.open_origin(), Command::ReconnectMachine { name: name() }))
+        button("Reconnect").small().on_click(move || win.send_to(&win.open_origin(), Command::ReconnectMachine { name: thread.with_untracked(|shown| shown.machine_there.clone()) }))
     });
     row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), said.grow(1.0).min_width(0.0), reconnect))
         .gap(space::S)

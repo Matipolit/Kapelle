@@ -219,7 +219,7 @@ impl Service {
             return;
         }
         self.emit_machines();
-        let machine = self.threads.get(&thread).and_then(|known| self.machine_project(known.project)).map(|project| project.machine);
+        let machine = self.machine_project_of(thread).map(|project| project.machine);
         match machine.map(|machine| self.link(machine)) {
             Some(Ok(link)) => stopping.into_iter().for_each(|call| link.cancel(call)),
             Some(Err(err)) => log::warn!("couldn't stop the commands of thread {thread}: {err}"),
@@ -233,10 +233,10 @@ impl Service {
         (!self.machine_connected(&machine)).then_some(machine)
     }
 
-    /// The name of the machine `thread`'s project runs through, if it does: this one's own
-    /// (`OWN_MACHINE`) for a project here with a screen.
+    /// The name of the machine `thread` runs through, if it does (`machine_project_of`): this
+    /// one's own (`OWN_MACHINE`) for a project here with a screen.
     pub(super) fn machine_of(&self, thread: Id) -> Option<String> {
-        let project = self.machine_project(self.threads.get(&thread)?.project)?;
+        let project = self.machine_project_of(thread)?;
         Some(self.machine_name(project.machine))
     }
 

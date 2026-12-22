@@ -11,7 +11,8 @@
 # open, on a PC ssh never reaches; SHOT_PC=here adds a PC that is this computer, through the tests'
 # fake ssh, with a made-up home (its folders aren't yours); SHOT_PC=paired adds a second Kapelle
 # without a window, paired as "PC", whose project is shown here (SHOT_PC_STOP=1 stops it before the
-# picture; SHOT_PC_MAY, a JSON object, is what it lets this one do). SHOT_CONFIG=FILE is Kapelle's
+# picture; SHOT_PC_SHOWN= shows none of it; SHOT_PC_MAY, a JSON object, is what it lets this one
+# do). SHOT_CONFIG=FILE is Kapelle's
 # config.json for the shot (paired devices, remote access), `@SSH@` in it standing for the fake ssh.
 # The data is thrown away afterwards and the agent is the fake `claude`.
 set -e
@@ -75,7 +76,7 @@ for _ in range(100):
         run --pair "$link" > /dev/null
         kill $pc; wait $pc 2> /dev/null || true
         # It goes by "PC", with a project of another name, which this one shows.
-        python3 -I - "$tmp" "${SHOT_PC_MAY:-{\"steer\": true, \"files\": true, \"projects\": true\}}" "$port" <<'E'
+        python3 -I - "$tmp" "${SHOT_PC_MAY:-{\"steer\": true, \"files\": true, \"projects\": true\}}" "$port" "${SHOT_PC_SHOWN-1}" <<'E'
 import json, sqlite3, sys
 tmp, may, port = sys.argv[1], json.loads(sys.argv[2].replace("\\}", "}")), sys.argv[3]
 theirs = f"{tmp}/config/kapelle/profiles/pc/config.json"
@@ -95,7 +96,7 @@ for device in config["remoteAccess"]["devices"]:
     device["name"] = "PC"
 json.dump(config, open(ours, "w"))
 shown = [{"computer": host["key"], "project": project, "title": "gta 6", "color": 4}]
-json.dump({"shown": shown}, open(f"{tmp}/config/kapelle/ui.json", "w"))
+json.dump({"shown": shown if sys.argv[4] else []}, open(f"{tmp}/config/kapelle/ui.json", "w"))
 E
         start_pc
         ;;

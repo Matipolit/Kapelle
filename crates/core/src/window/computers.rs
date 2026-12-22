@@ -190,6 +190,8 @@ pub struct Router {
     computers: HashMap<String, Known>,
     /// Threads opened with "+" and not sent to yet, which no computer knows: each with its project.
     new: HashMap<Id, Id>,
+    /// Projects listed here as last seen, with their computer's key.
+    shown: HashMap<Id, String>,
 }
 
 #[derive(Default)]
@@ -212,6 +214,12 @@ impl Router {
         }
     }
 
+    /// The projects written down as shown here, of the computers `paired`: theirs before they
+    /// have said anything.
+    pub fn shown(&mut self, shown: &[ShownProject], paired: &[&str]) {
+        self.shown = shown.iter().filter(|entry| paired.contains(&entry.computer.as_str())).map(|entry| (entry.project, entry.computer.clone())).collect();
+    }
+
     /// `thread` is new in `project`: it goes with it until a computer says it has it.
     pub fn expect(&mut self, thread: Id, project: Id) {
         self.new.insert(thread, project);
@@ -231,7 +239,7 @@ impl Router {
     /// neither, or one nobody has, is this Kapelle's.
     pub fn origin_of(&self, command: &Command) -> Origin {
         let of_thread = command.thread().and_then(|thread| self.known_thread(thread));
-        of_thread.or_else(|| command.project().and_then(|project| self.find(|known| known.projects.contains(&project)))).unwrap_or(Origin::Here)
+        of_thread.or_else(|| command.project().map(|project| self.project(project))).unwrap_or(Origin::Here)
     }
 
     /// Whose `thread` is; this Kapelle's when nobody has it.
@@ -241,7 +249,7 @@ impl Router {
 
     /// Whose `project` is; this Kapelle's when nobody has it.
     pub fn project(&self, project: Id) -> Origin {
-        self.find(|known| known.projects.contains(&project)).unwrap_or(Origin::Here)
+        self.find(|known| known.projects.contains(&project)).or_else(|| self.shown.get(&project).cloned().map(Origin::Computer)).unwrap_or(Origin::Here)
     }
 
     /// Whether what `origin` says in `event` is its to say: a paired computer speaks of its own
@@ -506,6 +514,25 @@ mod tests {
         assert_eq!(router.origin_of(&Command::Stop { thread: t.id }), Origin::Here);
         router.forget(&pc);
         assert_eq!(router.origin_of(&Command::RemoveProject { project: theirs.id }), Origin::Here);
+    }
+
+    #[test]
+    fn a_project_shown_is_its_computers_before_it_said_so() {
+        let pc = Origin::Computer("k".into());
+        let (ours, theirs) = (project(None), project(None));
+        let entry = |project: &Project| ShownProject { computer: "k".into(), project: project.id, profile: None, title: String::new(), color: None };
+        let mut router = Router::default();
+        router.shown(&[entry(&theirs), entry(&ours)], &["k"]);
+        assert_eq!(router.project(theirs.id), pc);
+        let new = Id::new();
+        router.expect(new, theirs.id);
+        assert_eq!(router.origin_of(&say(new, theirs.id)), pc);
+        // What this computer has is its own, whatever is written down.
+        router.take(&Origin::Here, &sidebar(&[&ours], &[]));
+        assert_eq!(router.project(ours.id), Origin::Here);
+        // One no longer paired has nothing.
+        router.shown(&[entry(&theirs)], &[]);
+        assert_eq!(router.project(theirs.id), Origin::Here);
     }
 
     #[test]

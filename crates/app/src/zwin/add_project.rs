@@ -28,10 +28,15 @@ pub struct Adding {
 
 /// A project being added on a paired computer, shown here once that computer says it has it.
 pub struct Awaited {
-    key: String,
+    pub(super) key: String,
     path: String,
     profile: Option<Id>,
+    /// The computer said something was wrong since.
+    pub(super) answered: bool,
 }
+
+/// How long a computer has to say that it has a project it was asked to add.
+const ADDED_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Win {
     /// "Add project": the two questions, once there is another computer to ask them of; else a
@@ -79,16 +84,35 @@ impl Win {
         let add = |machine: Option<String>| Command::AddProject { path: path.into(), profile, machine, screen: false };
         match adding.folder {
             FolderPlace::There { key: Some(key), .. } if adding.agent_there => {
-                self.awaited.borrow_mut().push(Awaited { key: key.clone(), path: path.to_owned(), profile });
+                self.awaited.borrow_mut().push(Awaited { key: key.clone(), path: path.to_owned(), profile, answered: false });
                 // One it has already is shown, not added again.
                 if !self.show_awaited(&key) {
-                    self.send_to(&Origin::Computer(key), Command::AddProject { path: path.into(), profile: None, machine: None, screen: true });
+                    self.send_to(&Origin::Computer(key.clone()), Command::AddProject { path: path.into(), profile: None, machine: None, screen: true });
+                    if let Some(win) = self.this.borrow().upgrade() {
+                        let path = path.to_owned();
+                        let _ = zax::reactive::timeout(ADDED_WAIT, move || win.give_up_awaited(&key, &path));
+                    }
                 }
             }
             FolderPlace::There { machine, .. } => self.send_to(&Origin::Here, add(machine)),
             FolderPlace::Here => self.send_to(&Origin::Here, add(None)),
         }
         self.show_page(Page::Chat);
+    }
+
+    /// The computer with `key` never said it has the project in `path`.
+    fn give_up_awaited(&self, key: &str, path: &str) {
+        let given_up = {
+            let mut awaited = self.awaited.borrow_mut();
+            let at = awaited.iter().position(|awaited| awaited.key == key && awaited.path == path);
+            at.map(|at| awaited.remove(at))
+        };
+        let Some(given_up) = given_up else { return };
+        if !given_up.answered {
+            let name = self.of_computer(&Origin::Computer(key.to_owned()), |state| state.name.clone()).unwrap_or_default();
+            self.set_problem(format!("{name} didn't say that it added {path}. Try again, or look in Show projects…."));
+        }
+        self.sync_computers();
     }
 
     /// Shows the projects added on the computer with `key` that it has by now; whether any was.
