@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a native Kapelle package for Arch Linux using the system's Qt.
+"""Build a native Kapelle package for Arch Linux.
 
 Like tools/build-deb.py: cargo builds the program, then makepkg packs it
 with its desktop entry and icon. Run it on the Arch machine the package is
@@ -17,22 +17,25 @@ from versioning import package_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# What the program links against or loads at run time (QML modules and Qt
-# plugins aren't visible in the ELF, so they are listed by hand).
+# What the program links against or loads at run time (the Vulkan loader, the
+# Wayland client library and `gdbus` aren't visible in the ELF, so they are
+# listed by hand).
 DEPENDS = (
+    "fontconfig",
     "gcc-libs",
+    "glib2",
     "glibc",
     "hicolor-icon-theme",
-    "kirigami",
-    "kirigami-addons",
-    "knotifications",
-    "qt6-base",
-    "qt6-svg",
-    "syntax-highlighting",
+    "libxkbcommon",
+    "vulkan-icd-loader",
+    "wayland",
 )
 OPTDEPENDS = (
-    "qt6-wayland: the native Wayland window",
     "claude-code: the agent Kapelle runs",
+    "kdialog: picking files and folders",
+    "waypipe: showing programs that run on another computer",
+    "xdg-utils: opening links",
+    "zenity: picking files and folders, without kdialog",
 )
 
 PKGBUILD = """\
@@ -49,7 +52,6 @@ options=('!debug' '!strip')
 package() {{
     install -Dm755 "$KAPELLE_BINARY" "$pkgdir/usr/bin/kapelle"
     install -Dm644 "$KAPELLE_ROOT/data/kapelle.desktop" "$pkgdir/usr/share/applications/kapelle.desktop"
-    install -Dm644 "$KAPELLE_ROOT/data/kapelle.notifyrc" "$pkgdir/usr/share/knotifications6/kapelle.notifyrc"
     install -Dm644 "$KAPELLE_ROOT/crates/app/src/icons/kapelle.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/kapelle.svg"
 }}
 """
@@ -69,24 +71,18 @@ def main():
     arch = output(["uname", "-m"])
     # Every build newer than the last, so that installing it upgrades.
     pkgver = package_version(app["version"], ROOT)
-    # The QML cache hook uses private declarative types: the package is for
-    # exactly the Qt Declarative it was built against.
-    qt_qml_version = output(["pkg-config", "--modversion", "Qt6Qml"])
     target = Path(metadata["target_directory"])
-    # Named to build.rs, so that a new Qt compiles the QML again.
-    cargo_environment = dict(os.environ, KAPELLE_QT_VERSION=qt_qml_version)
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, env=cargo_environment, check=True)
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, check=True)
 
     os.umask(0o022)
     destination = target / "arch"
     destination.mkdir(parents=True, exist_ok=True)
-    depends = (*DEPENDS, f"qt6-declarative={qt_qml_version}")
     with tempfile.TemporaryDirectory(dir=destination) as directory:
         work = Path(directory)
         (work / "PKGBUILD").write_text(PKGBUILD.format(
             pkgver=pkgver,
             arch=arch,
-            depends=quoted(depends),
+            depends=quoted(DEPENDS),
             optdepends=quoted(OPTDEPENDS),
         ))
         environment = dict(
