@@ -69,7 +69,8 @@ for fdinfo in glob.glob(f"/proc/{pid}/fdinfo/*"):
         if line.startswith("drm-client-id:"):
             client = line.split()[1]
         elif line.startswith("drm-total-system0:"):
-            v, unit = line.split()[1:3]
+            # A 0 comes without a unit.
+            v, unit = (line.split() + [""])[1:3]
             total = int(v) * {"KiB": 1 / 1024, "MiB": 1, "GiB": 1024}.get(unit, 1 / 1024 / 1024)
     if client and total is not None:
         gpu[client] = total
