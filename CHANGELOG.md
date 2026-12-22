@@ -3,6 +3,25 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.0 — 2026-12-22
+
+- Several computers in one window: the sidebar has a section for each
+  paired computer whose projects are shown here ("Show projects…" picks
+  them), with its threads, agents and notifications. One that goes away is
+  greyed, with Retry, and its open thread comes back by itself.
+- Add project asks where the folder is and where the agent runs: here, or
+  on the paired computer the folder is on.
+- A project on its agent's own computer can open its programs on an
+  invisible screen ("Open its programs on an invisible screen" in its
+  menu), with jobs that outlive Kapelle and Screenshot; one added from
+  another computer does from the start.
+- Show me needs no ssh: it goes over the paired connection. Both computers
+  need this version for it; an older one is still shown over ssh, where it
+  can be reached so.
+- Threads open at their last 150 rows and read earlier ones as you scroll
+  up.
+- What the window says is "computer" everywhere.
+
 ## 0.9.6 — 2026-12-22
 
 - The Qt window is gone, and `--qt` with it: Kapelle has one window, drawn
