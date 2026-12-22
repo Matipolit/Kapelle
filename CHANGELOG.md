@@ -3,6 +3,16 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.9.6 — 2026-12-22
+
+- The Qt window is gone, and `--qt` with it: Kapelle has one window, drawn
+  with zax. The flag and `KAPELLE_QT=1` are still taken and do nothing, so
+  that an older Kapelle restarts into this one. Building and running need
+  no Qt, and the packages no longer fit one version of it only.
+- Pictures attached, pasted and shown are read without Qt, by the same
+  rules; SVGs are drawn by resvg.
+- `--shot-up` and the typing probe (`tools/perf/typing.sh`) went with it.
+
 ## 0.9.5 — 2026-12-21
 
 - Fixes in the window drawn with zax:
