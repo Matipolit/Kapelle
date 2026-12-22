@@ -50,6 +50,9 @@ went wrong on the way and what to watch for.
 
 ## qtbridge 0.4.1
 
+(The window drawn with Qt is gone since 0.9.6. This section, the next and
+what is said of QML files elsewhere are kept for what was learned.)
+
 - A model's row (`QModelItem`) has **at most 15 fields**. The chat row keeps
   what only some rows need in one JSON field, `extra`.
 - QML reads a model's roles by the **Rust field names** (`needs_user`), and
@@ -1044,7 +1047,7 @@ decided on the way, and what was left.
   for listing folders and reading files. Tests that hold a job open
   (`until [ -e go ]` loops) left dozens of them running when they failed;
   a test PC's folder now stops every job started in it when it is dropped.
-- **Pictures:** `tools/shot.sh` takes `SHOT_PC=away` (`--seed-pc false`: a
+- **Pictures:** `tools/zax-shot.sh` takes `SHOT_PC=away` (`--seed-pc false`: a
   PC thread with jobs, on a PC that never answers) and `SHOT_PC=here` (the
   PC is this computer through `fake_ssh.sh`, with its own data `pc` and a
   made-up home). `--seed-pc` writes the PC's id itself, so with the fake
@@ -1592,15 +1595,15 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
   link frame (16 MiB). The composer holds at most 14 MiB of base64
   (images and files together), so one `Send` from a remote window fits a
   frame too.
-- **Images picked or dropped** go through `clipboard::image_file` (Qt's
-  `QImageReader`, turned as the camera says, then the pasted images'
-  scaling and encoding) when the name says png/jpg/jpeg/gif/webp/bmp and Qt
-  reads it; an SVG, or a `.png` that isn't one, is attached as a file.
+- **Images picked or dropped** go through `images::image_file` (the
+  `image` crate, turned as the camera says, then the pasted images'
+  scaling and encoding) when the name says png/jpg/jpeg/gif/webp/bmp and it
+  reads as one; an SVG, or a `.png` that isn't one, is attached as a file.
 - **Pictures:** `--attach <file>` (repeatable) puts files in the first
   composer shown, as if picked, e.g.
-  `SHOT_ARGS="--attach /tmp/a.log --attach /tmp/b.png" tools/shot.sh out.png`.
+  `SHOT_ARGS="--attach /tmp/a.log --attach /tmp/b.png" tools/zax-shot.sh out.png`.
   The demo thread has a message with a file, so the smoke test and
-  `tools/shot.sh` show the row of chips.
+  `tools/zax-shot.sh` show the row of chips.
 
 ### Left for later
 

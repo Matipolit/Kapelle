@@ -60,17 +60,10 @@ over the tree. Match the surrounding code by hand.
 README.md's "Where things are" maps the crates. Two conventions keep it
 that way:
 
-- A new window property is one line in `crates/app/src/ui/session.rs`
-  (under the signal that says it changed), and a slot that only sends a
-  command is one line in `ui/backend.rs`'s `commands`. The test
-  `what_qml_uses_exists` fails if the QML uses a slot or property the Rust
-  side doesn't have.
-- The window drawn with zax (`crates/app/src/zwin/`, the default; the Qt
-  window is `--qt`) keeps what
-  its views read in `state.rs`'s `Shown` (a signal each, set only when it
-  changed) and what only its logic reads in `Win`. Its rules are the Qt
-  window's (`ui::state`): a change to one belongs in the other too, until
-  the Qt window goes.
+- The window (`crates/app/src/zwin/`) keeps what its views read in
+  `state.rs`'s `Shown`: a new property is a signal there, set only when it
+  changed. What only its logic reads goes in `Win`. Logic that needs no
+  drawing goes in `crates/app/src/shared/` or `kapelle_core::window`.
 - "machine" names projects on another computer over ssh
   (`core::machine`, `service/machine_*`); "remote" names remote access
   only (`core::access`). Keep new names to that.

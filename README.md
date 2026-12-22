@@ -1,8 +1,8 @@
 # Kapelle
 
-A desktop app for working with coding agents, in Rust with a Qt Quick
-interface through [qtbridge](https://crates.io/crates/qtbridge) and KDE's
-Kirigami. It runs the agent tools already installed on the machine itself
+A desktop app for working with coding agents, in Rust, its window drawn
+with [zax](../zax), a small toolkit for Wayland and Vulkan. It runs the
+agent tools already installed on the machine itself
 (Claude Code, Codex and Google Antigravity); there is no server to start and nothing to sign up
 for, and Kapelle sends nothing anywhere of its own but one question: it
 asks Anthropic for your Claude plan's usage, with Claude Code's sign-in,
@@ -29,19 +29,13 @@ cargo run -p kapelle -- --help        # all options
   until Ctrl+C. Starting Kapelle again on the same data opens a window
   onto it (see "Without a window"); it also takes a project to add
   (`--add-project`, under "Another machine").
-- The window is drawn with zax (see "The window drawn with zax"); `--qt`
-  (or `KAPELLE_QT=1`) draws the Qt window instead, as before 0.9.
 
-### The window drawn with zax
+### The window
 
-Kapelle's window since 0.9 (the Qt one is `--qt`): the same window without
-Qt, drawn with [zax](../zax), a Wayland and Vulkan toolkit that does no work while
-nothing changes (measured: no CPU time and no wake-ups at all in 8 s of
-a window at rest). It is a second client of the same service, so it
-opens onto everything the Qt window does, and the two can be switched
-between from one start to the next.
-
-It does what the Qt window does:
+It does no work while nothing changes (measured: no CPU time and no
+wake-ups at all in 8 s of a window at rest), and it is a client of the
+service like any other. (Until 0.9.5 a second one, drawn with Qt, could be
+had with `--qt`; the flag is still taken, and does nothing.) It has:
 
 - **The sidebar**: the profile picker with chats waiting elsewhere, the
   filter (Ctrl+K, Escape clears it), what is working, projects in their
@@ -49,8 +43,7 @@ It does what the Qt window does:
   Move to another profile, menus on ⋯ or a right press, questions in a
   dialog; dragged wider or narrower (kept), hidden with F9 or Ctrl+B, a
   drawer over the chat in a narrow window (swiped out from the edge).
-- **The chat**: every kind of row as the Qt window draws it, pictures read
-  through the service (from another machine too) and opened in the
+- **The chat**: every kind of row, pictures read through the service (from another machine too) and opened in the
   reader, tables, code coloured by `kapelle_core::highlight`, one
   selection across the rows (put in the primary selection, Copy and Copy
   message on a right press), a reply's end mark while it streams, the
@@ -67,15 +60,16 @@ It does what the Qt window does:
   numbered, a picture fitted, zoomed (Ctrl and the wheel, Ctrl+=, Ctrl+-)
   and dragged, Mention (Ctrl+M) quoting the lines selected.
 - Settings in their categories, Computers, importing T3 Code's chats,
-  notifications (over D-Bus, a click opening the thread in its profile), profiles that follow Plasma's activity (through `gdbus`), the
-  window's title, full screen (F11), and the questions before quitting or
-  restarting the service. `--shot`, `--settings`, `--machines`,
-  `--import-t3` and `--add-on` work as for the Qt window.
+  notifications (over D-Bus, a click opening the thread in its profile),
+  profiles that follow Plasma's activity (through `gdbus`), the window's
+  title, full screen (F11), and the questions before quitting or
+  restarting the service. For pictures, `--shot <file>` saves one of the window and quits;
+  `--settings`, `--machines`, `--import-t3` and `--add-on <machine>` open
+  it on that page.
 
 Not yet: Plasma's own file dialog through the desktop portal (it asks
-`kdialog`, Plasma's dialog all the same, or `zenity`), notifications'
-settings in System Settings (they go to the notification service
-directly, not through KNotification), and `--shot-up`.
+`kdialog`, Plasma's dialog all the same, or `zenity`), and turning one
+kind of notification off, or changing its sound, in System Settings.
 
 `tools/zax-shot.sh OUT.png` takes a picture of it with made-up threads,
 in a KWin with no monitor (zax's `tools/headless.sh`); `SHOT_POKE` drives
@@ -110,10 +104,8 @@ Kapelle; **Restart now** switches over at once when nothing is working.
 
 ### Debian package
 
-Build on a Debian or Ubuntu release with Qt 6.10 or newer using the
-distribution's Qt build dependencies listed below, plus `dpkg-dev`,
-`pkg-config`, and Python 3. The package uses Qt private APIs, so build it
-against the same Qt version as the destination system.
+Build on Debian or Ubuntu with what is listed under "What it needs", plus
+`dpkg-dev` and Python 3, on the release it is for or an older one.
 
 ```sh
 tools/build-deb.py
@@ -127,10 +119,7 @@ from the Plasma application launcher or run `kapelle` from a terminal.
 
 ### Arch Linux package
 
-The same, on Arch with the system's Qt (`qt6-base`, `qt6-declarative`,
-`kirigami`, `kirigami-addons`, `knotifications`, `syntax-highlighting`,
-plus `base-devel` for `makepkg`). Build it on the machine it is for: the
-package depends on the exact Qt Declarative it was built against.
+The same, on Arch, with `base-devel` for `makepkg`.
 
 ```sh
 tools/build-arch.py
@@ -139,14 +128,13 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 
 ## What works
 
-- **Notifications** (Plasma's, through KNotification) when a thread starts
+- **Notifications** (the desktop's) when a thread starts
   waiting for your answer or approval ("Waiting for you") and when its
   agent ends its turn ("Turn finished"), unless it is the thread open in
   the window while the window is in front. The title is the thread's, the
   text what it waits on or the start of the reply; clicking one opens the
   thread. Only your own threads notify, not their subagents. It goes away
-  when you open the thread or the thread stops waiting. Turn either off,
-  or change its sound, in System Settings → Notifications → Kapelle.
+  when you open the thread or the thread stops waiting.
 - **Projects** are folders: add one, rename it, remove it (nothing in the
   folder is touched). Each has a letter tile in its own colour (Change
   colour in its menu), which working threads carry too, with the project's
@@ -284,13 +272,11 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 - **Text size** for the chat, the composer and the reader (Settings).
 - **Colours:** Kapelle's own palette (Swiss Signal: greys and a vermilion
   accent, light or dark as Plasma is), or Plasma's colour scheme with Use
-  Plasma colours (Settings); the window drawn with zax takes it when it
-  opens again.
+  Plasma colours (Settings), taken when the window opens again.
 - **Working, active, settled:** what is working is listed on top; a thread
   settles when you settle it or after 7 days left alone, and a message
   wakes it.
-- **Markdown** with code highlighted by KDE's KSyntaxHighlighting (what
-  Kate uses); the composer takes Markdown and colours it as you type.
+- **Markdown** with its code highlighted; the composer takes Markdown and colours it as you type.
 - **The model, its effort and the permission mode** are picked under the
   composer, per thread.
 - **Questions and permission prompts** from an agent are answered in the
@@ -448,7 +434,7 @@ bytes it can't read.
   of their own, everything done there done on the host. It says when it
   isn't connected and reconnects by itself; a message sent meanwhile comes
   back to the composer.
-- **The relay:** `kapelle-relay`, a program of its own with no Qt (it
+- **The relay:** `kapelle-relay`, a program of its own with no window (it
   needs only the C library), for a server both can reach. Build it with
   `cargo build --release -p kapelle-relay` and copy
   `target/release/kapelle-relay` there; it listens on `0.0.0.0:47101` unless
@@ -485,13 +471,13 @@ encoding and one deflate stream, about 0.6% of the JSON during a turn.
 
 ## What it needs
 
-To build: Rust, Qt ≥ 6.10 with `qmake` on `PATH`, Qt's private headers and
-`qmlcachegen` (Debian/Ubuntu: `qt6-base-dev qt6-base-private-dev
-qt6-declarative-dev qt6-declarative-private-dev qt6-declarative-dev-tools`).
+To build: Rust, zax checked out beside this folder (`../zax`), and the
+development files of fontconfig and xkbcommon (Debian/Ubuntu:
+`pkg-config libfontconfig-dev libxkbcommon-dev`).
 
-To run: the QML modules `org.kde.kirigami`, `org.kde.kirigamiaddons` and
-`org.kde.syntaxhighlighting` (on Plasma they are there already), and
-`claude` on `PATH`, logged in.
+To run: Wayland, a Vulkan driver, and `claude` on `PATH`, logged in.
+`gdbus` tells it Plasma's activity, `kdialog` or `zenity` picks files, and
+`waypipe` shows a program that runs on another computer.
 
 Linux only for now.
 
@@ -505,7 +491,7 @@ agents; windows and phones are clients of it. They speak `Command`s and
 remote access, and from the Android app.
 
 ```
-crates/core/src/            everything that isn't Qt (kapelle-core)
+crates/core/src/            everything but the window (kapelle-core)
   protocol.rs, model.rs     what the service and its clients say, and the stored data
   service/                  the actor: mod.rs has its loop, deadlines and command table;
                             each file adds one concern (turns, queue, tasks, machines, …)
@@ -523,13 +509,12 @@ crates/core/src/            everything that isn't Qt (kapelle-core)
   store.rs, config.rs       the database and the settings file
 crates/app/src/             the window and the command line (kapelle)
   main.rs, windowless.rs    the flags; the modes that run without a window
-  ui/                       the Qt binding: session.rs (one line a property),
-                            backend.rs (one line a slot that sends a command),
-                            state.rs (what the window knows), models.rs, bridge.rs
-  qml/                      the window itself
-  zwin/                     the window drawn with zax (the default): state.rs (what it
-                            knows, in signals: `Shown`), then a file a part
-                            (sidebar, chat, composer, top, reader, settings, …)
+  shared/                   the window's logic that needs no drawing: how it starts,
+                            what it holds for a message, what it hears of threads
+  images.rs                 images attached or pasted, read, shrunk and encoded
+  zwin/                     the window: state.rs (what it knows, in signals: `Shown`),
+                            then a file a part (sidebar, chat, composer, top, reader,
+                            settings, …)
 crates/relay/               kapelle-relay, the relay for remote access
 android/                    the Android client
 ```
@@ -539,18 +524,9 @@ is reaching this Kapelle from elsewhere.
 
 ```sh
 cargo test --workspace          # no test runs the real claude
-tools/qml-smoke.sh              # the window, the settings and the reader load without QML complaints
-tools/shot.sh out.png           # a picture of the window with made-up threads
-SHOT_PC=away tools/shot.sh out.png --open-newest   # a thread on a PC that is away, with jobs running there
+tools/zax-shot.sh out.png       # a picture of the window with made-up threads
+SHOT_PC=away tools/zax-shot.sh out.png   # a thread on a PC that is away, with jobs running there
 tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
-```
-
-Notifications need `data/kapelle.notifyrc` where KNotification looks: the
-packages install it, a development build doesn't, and without it nothing
-is shown ("No event config could be found"). Once:
-
-```sh
-install -Dm644 data/kapelle.notifyrc ~/.local/share/knotifications6/kapelle.notifyrc
 ```
 
 After Claude Code updates:
