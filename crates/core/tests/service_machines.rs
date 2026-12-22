@@ -62,20 +62,20 @@ fn config_with(machines: Value) -> Value {
 }
 
 fn add_on(h: &Harness, path: &Path, machine: &str) {
-    h.send(Command::AddProject { path: path.to_path_buf(), profile: None, machine: Some(machine.into()) });
+    h.send(Command::AddProject { path: path.to_path_buf(), profile: None, machine: Some(machine.into()), screen: false });
 }
 
 /// The machines as the next `Machines` event that `wanted` accepts shows them.
 fn machines(h: &Harness, wanted: impl Fn(&[MachineView]) -> bool) -> Vec<MachineView> {
-    let event = h.wait(|e| matches!(e, Event::Machines { machines } if wanted(machines)));
-    let Event::Machines { machines } = event else { unreachable!() };
+    let event = h.wait(|e| matches!(e, Event::Machines { machines, .. } if wanted(machines)));
+    let Event::Machines { machines, .. } = event else { unreachable!() };
     machines
 }
 
 /// The machines as the newest `Machines` event that `wanted` accepts shows them, seen or to come.
 fn machines_seen(h: &Harness, wanted: impl Fn(&[MachineView]) -> bool) -> Vec<MachineView> {
-    let event = h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if wanted(machines)));
-    let Event::Machines { machines } = event else { unreachable!() };
+    let event = h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if wanted(machines)));
+    let Event::Machines { machines, .. } = event else { unreachable!() };
     machines
 }
 
@@ -109,7 +109,7 @@ fn add_project_on_machine_checks_folder_on_pc() {
     let h = Harness::with_config("turn", config, ways.dialer());
     // Through a link: the PC answers with the folder's real path, which is the one kept.
     let given = pc.dir.path().join("work/link");
-    h.send(Command::AddProject { path: given, profile: Some(work), machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: given, profile: Some(work), machine: Some("PC".into()), screen: false });
     let projects = projects(&h, 2);
     let added = projects.iter().find(|p| p.id != h.project()).unwrap();
     assert_eq!(added.machine, MACHINE);
@@ -586,7 +586,7 @@ fn machine_settings_are_checked() {
         assert_eq!(problem(&h), copy);
     }
     assert_eq!(std::fs::read_to_string(h.config_file()).unwrap(), before);
-    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines.len() != 2 || machines[0].name != "PC")));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines, .. } if machines.len() != 2 || machines[0].name != "PC")));
 }
 
 #[test]
@@ -851,7 +851,7 @@ fn a_machine_taken_as_the_computer_that_answers_now_keeps_its_projects() {
     let after = projects(&h, 2).into_iter().find(|p| p.id == project).unwrap();
     assert_eq!(after.machine, OTHER);
     assert_eq!(opened(&h, project, "notes.md").4, FileBody::Text { text: "# Notes\n".into() });
-    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines[0].refused)));
+    assert!(!h.history().iter().any(|e| matches!(e, Event::Machines { machines, .. } if machines[0].refused)));
 }
 
 #[test]

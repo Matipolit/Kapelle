@@ -124,7 +124,7 @@ fn a_task_tool_is_never_asked_about() {
 fn a_task_tool_is_never_asked_about_on_another_machine() {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config("task_approval", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
@@ -317,7 +317,7 @@ fn delegate_task_in_a_project_on_another_machine_hands_codex_the_task() {
     let pc = Pc::start(MACHINE);
     // The task's turn hangs, so its session lives on with the token it was started with.
     let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service_hang");
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
@@ -382,7 +382,7 @@ fn delegate_task_in_a_project_on_another_machine_hands_antigravity_the_task() {
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config_and_antigravity("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), program);
-    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: pc.folder("work"), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;

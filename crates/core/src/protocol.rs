@@ -30,7 +30,13 @@ pub enum Command {
         profile: Option<Id>,
         #[serde(default)]
         machine: Option<String>,
+        /// A project here opens its programs on an invisible screen (`Project::screen`): asked
+        /// for by the window of another computer. One that is a project already stays as it is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        screen: bool,
     },
+    /// Whether a project whose folder is here opens its programs on an invisible screen.
+    SetProjectScreen { project: Id, on: bool },
     RenameProject { project: Id, title: String },
     /// `color`: one of `model::PROJECT_COLORS`.
     SetProjectColor { project: Id, color: u8 },
@@ -363,8 +369,13 @@ pub enum Event {
     /// The import is over: `imported` chats came in, `failed` didn't.
     T3ImportDone { imported: usize, failed: Vec<ImportFailure> },
     /// Every machine in the settings, sent at the start and when one
-    /// connects, disconnects or is refused.
-    Machines { machines: Vec<MachineView> },
+    /// connects, disconnects or is refused. `own`: this computer's own machine service, once a
+    /// project here runs through it (`Project::screen`).
+    Machines {
+        machines: Vec<MachineView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<Box<MachineView>>,
+    },
     /// What `TestMachine` found: what the machine says of itself, or why
     /// it couldn't be asked.
     MachineTested {
@@ -723,6 +734,7 @@ impl Command {
             | Command::RenameProject { .. }
             | Command::SetProjectColor { .. }
             | Command::RemoveProject { .. }
+            | Command::SetProjectScreen { .. }
             | Command::MoveProject { .. }
             | Command::AddProfile { .. }
             | Command::RenameProfile { .. }
@@ -765,6 +777,7 @@ impl Command {
             Command::RenameProject { project, .. }
             | Command::SetProjectColor { project, .. }
             | Command::RemoveProject { project }
+            | Command::SetProjectScreen { project, .. }
             | Command::MoveProject { project, .. }
             | Command::Send { project, .. }
             | Command::ReadFile { project, .. }
@@ -887,10 +900,11 @@ mod tests {
     fn every_command_round_trips() {
         let model = choice("claude", "haiku", &[("effort", "low")]);
         let commands = [
-            Command::AddProject { path: "/w/proj".into(), profile: Some(id()), machine: Some("PC".into()) },
+            Command::AddProject { path: "/w/proj".into(), profile: Some(id()), machine: Some("PC".into()), screen: false },
             Command::RenameProject { project: id(), title: "p".into() },
             Command::SetProjectColor { project: id(), color: 3 },
             Command::RemoveProject { project: id() },
+            Command::SetProjectScreen { project: id(), on: true },
             Command::MoveProject { project: id(), profile: id() },
             Command::MoveThread { thread: id(), profile: id() },
             Command::AddProfile { name: "Work".into() },
@@ -966,10 +980,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 59 variants (six of them twice).
+        // One of each of the 60 variants (six of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 59);
+        assert_eq!(names.len(), 60);
         commands.iter().for_each(round_trip);
     }
 
@@ -1010,7 +1024,7 @@ mod tests {
         };
         let queued = QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3, note: None };
         let project =
-            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false, profile: None };
+            Project { id: id(), machine: id(), title: "p".into(), path: "/w/p".into(), created_at: 1, last_used_at: 2, color: Some(1), scratch: false, profile: None, screen: false };
         let provider = ProviderInfo {
             id: "claude".into(),
             name: "Claude".into(),
@@ -1150,6 +1164,7 @@ mod tests {
                         show_me: String::new(),
                     },
                 ],
+                own: None,
             },
             Event::MachineTested {
                 name: "PC".into(),
@@ -1262,7 +1277,7 @@ mod tests {
         let sidebar: Event = serde_json::from_value(serde_json::json!({"type": "sidebar", "projects": [], "threads": []})).unwrap();
         assert_eq!(sidebar, Event::Sidebar { projects: vec![], threads: vec![], scratch: None, here: None });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addProject", "path": "/w/p"})).unwrap();
-        assert_eq!(add, Command::AddProject { path: "/w/p".into(), profile: None, machine: None });
+        assert_eq!(add, Command::AddProject { path: "/w/p".into(), profile: None, machine: None, screen: false });
     }
 
     #[test]
@@ -1272,7 +1287,7 @@ mod tests {
         ]}))
         .unwrap();
         let shown = MachineView { name: "PC".into(), id: None, connected: false, since: 5, reason: None, jobs_running: 0, ssh: String::new(), data: None, linked: false, refused: false, lingering: None, calls_running: 0, other_id_answered: false, show_me: String::new() };
-        assert_eq!(machines, Event::Machines { machines: vec![shown] });
+        assert_eq!(machines, Event::Machines { machines: vec![shown], own: None });
         let add: Command = serde_json::from_value(serde_json::json!({"type": "addMachine", "name": "PC", "ssh": "pc"})).unwrap();
         assert_eq!(add, Command::AddMachine { name: "PC".into(), ssh: "pc".into(), data: None });
         let tested: Event = serde_json::from_value(serde_json::json!({"type": "machineTested", "name": "PC"})).unwrap();

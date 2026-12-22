@@ -9,9 +9,9 @@ impl Service {
         if let Some(commands) = self.commands.get(&project) {
             return self.emit(Event::Commands { project, commands: commands.clone() });
         }
-        // A project on another machine has those its sessions take, in its
-        // stand-in folder here: its own `.claude` there isn't loaded.
-        let (folder, made) = match self.remote_machine_of(project) {
+        // A project run through a machine has those its sessions take, in its
+        // stand-in folder here: its own `.claude` isn't loaded.
+        let (folder, made) = match self.machine_project(project) {
             Some(_) => (self.paths.stand_in(project), true),
             None => match self.folder(project, None) {
                 Some(folder) => {

@@ -254,11 +254,12 @@ impl Service {
             }
             return Err("The message couldn't be saved.".into());
         }
-        // A process started with another model or mode is ended: the next one
-        // carries the conversation on with what is picked now.
+        // A process started with another model or mode, or before the project's screen was
+        // switched, is ended: the next one carries the conversation on with what is picked now.
+        let through_machine = self.threads.get(&thread).is_some_and(|known| self.machine_project(known.project).is_some());
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut())
             && !session.closing
-            && session.started_with != picked
+            && (session.started_with != picked || session.remote != through_machine)
         {
             session.closing = true;
             session.handle.send(SessionCommand::Close);
@@ -375,9 +376,9 @@ impl Service {
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
-        // Its folder isn't here: it works in a stand-in, and its tools are
-        // the `kapelle` ones.
-        let remote = self.remote_project(known.project);
+        // It runs through a machine: the agent works in a stand-in, and its
+        // tools are the `kapelle` ones.
+        let remote = self.machine_project(known.project);
         if let Some(project) = &remote {
             spec.remote = Some(self.remote_session(project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);

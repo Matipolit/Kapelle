@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 /// What the background jobs here run: they wait for `go` in the project's folder, then write 30 lines.
 /// Each loop waiting for a file also ends once the folder is gone, so a test that fails leaves none.
-const WAIT_FOR_GO: &str = "until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 1 30";
+pub(crate) const WAIT_FOR_GO: &str = "until [ -e go ] || [ ! -d \"$PWD\" ]; do sleep 0.02; done; seq 1 30";
 
 fn config() -> Value {
     json!({ "machines": [{ "name": "PC", "ssh": "pc" }] })
@@ -62,7 +62,7 @@ impl Setup {
 
     fn with(pc: Pc, h: Harness) -> Setup {
         let folder = pc.folder("work");
-        h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()) });
+        h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()), screen: false });
         let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
         let Event::Sidebar { projects, .. } = event else { unreachable!() };
         let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
@@ -118,11 +118,11 @@ impl Setup {
     }
 
     fn machine_jobs(&self, count: u32) {
-        self.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if machines[0].jobs_running == count));
+        self.h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].jobs_running == count));
     }
 }
 
-fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
+pub(crate) fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
     matches!(event, Event::ItemAdded { item } if wanted(&item.body))
 }
 
@@ -140,7 +140,7 @@ fn last_queue(h: &Harness) -> Vec<QueuedMessage> {
 }
 
 /// Waits up to 5 s for `done`.
-fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(Instant::now() < deadline, "never happened: {what}");
@@ -149,13 +149,13 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
 }
 
 /// A connection to the MCP socket that showed `token`.
-struct Client {
+pub(crate) struct Client {
     lines: BufReader<UnixStream>,
     stream: UnixStream,
 }
 
 impl Client {
-    fn connect(h: &Harness, token: &str) -> Client {
+    pub(crate) fn connect(h: &Harness, token: &str) -> Client {
         let mut stream = UnixStream::connect(h.mcp_socket()).expect("the service listens for MCP");
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         writeln!(stream, "{token}").unwrap();
@@ -173,14 +173,14 @@ impl Client {
         serde_json::from_str(&line).unwrap()
     }
 
-    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+    pub(crate) fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let response = self.read();
         assert_eq!(response["id"], json!(id), "{response}");
         response
     }
 
-    fn initialize(&mut self) {
+    pub(crate) fn initialize(&mut self) {
         let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1.332" } });
         self.request(1, "initialize", params);
         self.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -197,12 +197,12 @@ impl Client {
     }
 
     /// A round trip: what was sent before has been read.
-    fn ping(&mut self, id: u64) {
+    pub(crate) fn ping(&mut self, id: u64) {
         assert_eq!(self.request(id, "ping", json!({}))["result"], json!({}));
     }
 
     /// Calls the tool `name`: the text it answers.
-    fn call(&mut self, id: u64, name: &str, arguments: Value) -> String {
+    pub(crate) fn call(&mut self, id: u64, name: &str, arguments: Value) -> String {
         let result = self.request(id, "tools/call", json!({ "name": name, "arguments": arguments }))["result"].clone();
         result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{result}")).to_owned()
     }
@@ -213,7 +213,7 @@ impl Client {
     }
 
     /// Starts `command` in the background as `label`; its job.
-    fn background(&mut self, id: u64, label: &str, command: &str) -> Id {
+    pub(crate) fn background(&mut self, id: u64, label: &str, command: &str) -> Id {
         let result = self.request(id, "tools/call", json!({ "name": "Bash", "arguments": { "command": command, "description": label, "run_in_background": true } }))["result"].clone();
         let text = result["content"][0]["text"].as_str().unwrap();
         let id = text.split_once("ID: ").and_then(|(_, rest)| rest.split_once('.')).map(|(id, _)| id).unwrap_or_else(|| panic!("{text}"));
@@ -223,7 +223,7 @@ impl Client {
 
 /// A note's title and text for one job of `WAIT_FOR_GO` labelled `label` that ended well: its
 /// duration is the one the title gives.
-fn one_job_note(title: &str, label: &str, job: Id) -> String {
+pub(crate) fn one_job_note(title: &str, label: &str, job: Id) -> String {
     let duration = title.strip_prefix(&format!("job `{label}` ended, exit 0, ")).unwrap_or_else(|| panic!("{title}"));
     assert!(duration.ends_with(" s"), "{title}");
     let lines: Vec<String> = (11..=30).map(|n| n.to_string()).collect();
@@ -587,7 +587,7 @@ fn jobs_after_reconnect_from_list() {
     s.approve(thread, approval);
     gate.close();
     gate.cut.cut();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     // It ends while the laptop is away: no one hears of it then.
     s.go();
     eventually("the job ends on the PC", || s.pc_job(job).status != JobStatus::Running);
@@ -609,7 +609,7 @@ fn a_job_moved_and_ended_while_away_is_told_after_reconnecting() {
     let job = s.pc_jobs()[0].id;
     gate.close();
     gate.cut.cut();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     // Moved to the background at its timeout, and ended, while the laptop is away: the answer
     // saying it runs waits for the laptop, and its end went to no one.
     eventually("the command is moved to the background", || !s.pc_job(job).foreground);
@@ -638,7 +638,7 @@ fn a_call_given_up_while_disconnected_says_so_then_becomes_a_note() {
     eventually("the command runs on the PC", || s.pc_jobs().iter().any(|job| job.status == JobStatus::Running));
     gate.close();
     gate.cut.cut();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     // The call waits; given up on, it says why, if it still can.
     client.cancel(5);
     let answer = json!({ "jsonrpc": "2.0", "id": 5, "result": { "content": [{ "type": "text", "text": "PC disconnected." }], "isError": true } });
@@ -661,7 +661,7 @@ fn a_job_whose_thread_is_deleted_is_forgotten() {
     s.approve(thread, approval);
     s.machine_jobs(1);
     s.h.send(Command::DeleteThread { thread });
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].jobs_running == 0));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].jobs_running == 0));
     s.go();
     s.h.settle(Duration::from_millis(2500));
     assert!(!s.noted());
@@ -690,7 +690,7 @@ fn jobs_survive_a_restart() {
     assert_eq!(restored.thread.pc_jobs.len(), 1);
     assert_eq!((restored.thread.pc_jobs[0].id, restored.thread.pc_jobs[0].ended), (job, false));
     // The PC is reached for them, with nothing asked of it.
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].connected));
     s.h.send(Command::OpenThread { thread });
     s.go();
     let (title, text) = s.note();
@@ -862,13 +862,13 @@ fn a_command_running_as_kapelle_quit_is_noted_when_it_ends() {
     let mut s = Setup::new();
     let (thread, job) = command_in_flight(&s);
     // The settings count it, for the quit question: a command waited for, not a job.
-    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (1, 0)));
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if (machines[0].calls_running, machines[0].jobs_running) == (1, 0)));
     s.h.restart();
     s.h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.id == thread && view.thread.held)));
     s.h.send(Command::OpenThread { thread });
     // No call waits for it any more: it is the thread's job now.
     let running = s.h.wait_thread(thread, |view| view.jobs_running == 1);
-    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if (machines[0].calls_running, machines[0].jobs_running) == (0, 1)));
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if (machines[0].calls_running, machines[0].jobs_running) == (0, 1)));
     assert_eq!(running.thread.pc_jobs.iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>(), [(job, false)]);
     s.go();
     let (queued, text) = held_note(&s.h);
@@ -903,13 +903,13 @@ fn commands_waited_for_on_the_computer_before_are_dropped_when_another_is_used()
     s.h.stop();
     swap.to(&other);
     s.h.restart();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].refused && machines[0].other_id_answered));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].refused && machines[0].other_id_answered));
     s.h.wait_thread(thread, |view| !view.thread.pc_calls.is_empty());
     // Taken as the computer that answers, which isn't reached after: the command lived on the
     // one before, and is dropped.
     flaky.set_down(true);
     s.h.send(Command::AcceptMachine { name: "PC".into() });
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].refused));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].refused));
     s.h.wait_thread(thread, |view| view.thread.pc_calls.is_empty());
 }
 
@@ -931,7 +931,7 @@ fn a_note_owed_from_before_a_restart_is_no_job_running() {
     assert_eq!((restored.state, restored.jobs_running), (ThreadState::Working, 0));
     assert_eq!(restored.thread.pc_jobs.iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>(), [(job, true)]);
     s.machine_jobs(0);
-    assert!(!s.h.history().iter().any(|e| matches!(e, Event::Machines { machines } if machines[0].jobs_running > 0)));
+    assert!(!s.h.history().iter().any(|e| matches!(e, Event::Machines { machines, .. } if machines[0].jobs_running > 0)));
     s.h.send(Command::OpenThread { thread });
     gate.open();
     let (title, text) = s.note();
@@ -999,7 +999,7 @@ fn stopping_a_job_from_its_row() {
 
 /// A stand-in waypipe where the service looks for it: it writes its pid and then its arguments,
 /// one a line, to `waypipe.args` beside it, and then runs `body`.
-fn stand_in_waypipe(h: &Harness, body: &str) -> PathBuf {
+pub(crate) fn stand_in_waypipe(h: &Harness, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let (path, args) = (h.waypipe(), h.waypipe().with_extension("args"));
     let _ = std::fs::remove_file(&args);
@@ -1018,7 +1018,7 @@ fn show_me_starts_the_jobs_command_again_through_waypipe() {
     // No waypipe on this computer: the machine's page and the button say so, and so does asking.
     s.h.send(Command::ShowJob { thread, job });
     s.h.wait(|e| matches!(e, Event::Problem { message } if message == "Show me can't start `wait`: waypipe isn't installed on this computer."));
-    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines } if machines[0].show_me == "waypipe isn't installed on this computer"));
+    s.h.seen_or_wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].show_me == "waypipe isn't installed on this computer"));
 
     // With waypipe: the job's command, in its folder, through ssh to the machine.
     let args = stand_in_waypipe(&s.h, "exec sleep 60");
@@ -1160,8 +1160,8 @@ fn an_older_pc_shows_the_end_of_what_it_last_listed() {
     eventually("the job writes", || s.folder.join("written").exists());
     // Listed again on connecting: with what it has written so far.
     gate.cut.cut();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].connected));
     s.h.settle(Duration::from_millis(500));
     // The PC doesn't say how long the output is: it is shown from the end of what it listed.
     s.h.send(Command::WatchJob { thread, job, watch: true });
@@ -1201,7 +1201,7 @@ fn a_watch_ends_when_the_pc_no_longer_knows_the_job() {
     // Its record goes while the laptop is away.
     gate.close();
     gate.cut.cut();
-    s.h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    s.h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     JobStore::open(&s.pc.paths.remote_database()).unwrap().forget_job(job).unwrap();
     gate.open();
     s.h.wait_thread(thread, |view| view.jobs_running == 0);

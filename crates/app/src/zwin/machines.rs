@@ -1204,7 +1204,7 @@ pub fn remote_folder(win: Shared, machine: String) -> impl View + use<> {
                 return;
             }
             let machine = folders.with_untracked(|shown| shown.machine.clone());
-            win.send(Command::AddProject { path: at.into(), profile: win.shown_profile(), machine: Some(machine) });
+            win.send(Command::AddProject { path: at.into(), profile: win.shown_profile(), machine: Some(machine), screen: false });
             win.show_page(Page::Chat);
         })
     };
@@ -1358,11 +1358,7 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
             .small()
             .ghost()
             .enabled(move || !away() && show_me().is_empty())
-            .on_click(move || {
-                if let Some(thread) = win.open() {
-                    win.send(Command::ShowJob { thread, job: id });
-                }
-            })
+            .on_click(move || win.show_job(id))
             .tooltip(move || if away() { format!("{} is disconnected", machine()) } else if show_me().is_empty() { format!("Start this command again on {}, with its window here", machine()) } else { format!("Show me: {}", show_me()) })
     };
     // Asked in a dialog: stop it, or keep it running.

@@ -3,11 +3,9 @@
 //! thread or project it names is. What can be worked out without a window is in
 //! `kapelle_core::window::computers`.
 
-use std::path::PathBuf;
-
 use kapelle_core::access::pairing::host_name;
 use kapelle_core::access::{Identity, Key};
-use kapelle_core::config::RemoteHost;
+use kapelle_core::config::{Paths, RemoteHost};
 use kapelle_core::model::{Id, Project, ProviderInfo};
 use kapelle_core::protocol::{Command, Event, MachineView, PairedView, SettingsView, ThreadView, UsageView};
 use kapelle_core::window::computers::{ComputerState, Computers, ComputersSink, Origin, Reach};
@@ -29,8 +27,8 @@ pub struct ComputerShown {
 
 /// What the window needs to connect to paired computers.
 pub struct Connecting {
-    /// This Kapelle's key, made by its service.
-    pub identity_file: PathBuf,
+    /// Where this Kapelle keeps things: its key, made by its service.
+    pub paths: Paths,
     pub sink: ComputersSink,
 }
 
@@ -98,6 +96,25 @@ impl Win {
         }
     }
 
+    /// `origin`'s own machine service, once a project there runs through it.
+    pub(super) fn own_machine_of(&self, origin: &Origin) -> Option<MachineView> {
+        match origin {
+            Origin::Here => self.own.borrow().clone(),
+            other => self.of_computer(other, |state| state.own.clone()).flatten(),
+        }
+    }
+
+    /// Starts the open thread's job `job` again with its window here ("Show me"): this Kapelle's
+    /// service does it for a thread of its own, the window for one on a paired computer.
+    pub fn show_job(&self, job: Id) {
+        let Some(thread) = self.open() else { return };
+        let Origin::Computer(key) = self.open_origin() else { return self.send(Command::ShowJob { thread, job }) };
+        let Some(dir) = self.connecting.borrow().as_ref().map(|connecting| connecting.paths.runtime_dir.join("show-me")) else { return };
+        if let Some(computers) = &mut *self.computers.borrow_mut() {
+            computers.show_job(&key, thread, job, "waypipe".into(), dir);
+        }
+    }
+
     /// The other machines `origin`'s projects may be on, and its own id.
     pub(super) fn machines_of(&self, origin: &Origin) -> (Option<Id>, Vec<MachineView>) {
         match origin {
@@ -131,7 +148,7 @@ impl Win {
             if wanted.is_empty() {
                 return;
             }
-            match Identity::load_or_make(&connecting.identity_file) {
+            match Identity::load_or_make(&connecting.paths.data_dir.join("remote-access/key")) {
                 Ok(me) => *self.computers.borrow_mut() = Some(Computers::new(me, host_name(), connecting.sink.clone())),
                 Err(err) => return self.set_problem(format!("Kapelle couldn't read its key, so other computers' projects aren't shown: {err}")),
             }
@@ -317,7 +334,7 @@ mod tests {
         *win.commands.borrow_mut() = Some(Handle::detached(sender, std::thread::spawn(|| ())));
         let key = Identity::generate().key();
         let pc = key.to_string();
-        *win.connecting.borrow_mut() = Some(Connecting { identity_file: dir.path().join("key"), sink: Arc::new(|_, _| ()) });
+        *win.connecting.borrow_mut() = Some(Connecting { paths: Paths { data_dir: dir.path().into(), config_file: dir.path().join("config.json"), runtime_dir: dir.path().join("run") }, sink: Arc::new(|_, _| ()) });
         let (ours, theirs) = (project("Kapelle"), project("gta 6"));
         win.state.borrow_mut().shown = vec![ShownProject { computer: pc.clone(), project: theirs.id, profile: None, title: String::new(), color: None }];
         let paired = serde_json::json!({"name": "PC", "key": pc, "computer": true, "connected": 0, "paired": 0, "may": {}, "allows": null, "direct": ["127.0.0.1:1"], "relay": null, "host": true, "machine": null});

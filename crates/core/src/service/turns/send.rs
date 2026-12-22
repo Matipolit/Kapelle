@@ -167,6 +167,7 @@ impl Service {
             color: Some(next_project_color(&self.projects)),
             scratch: true,
             profile: None,
+            screen: false,
         }
     }
 

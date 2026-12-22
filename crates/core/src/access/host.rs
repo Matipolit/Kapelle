@@ -45,6 +45,8 @@ pub struct Admitted {
     pub welcome: Welcome,
     /// For a `work` connection: where its bytes go.
     pub work: Option<WorkPlace>,
+    /// For a `stream` connection: what it shows.
+    pub show: Option<super::stream::ShowPlace>,
 }
 
 /// The machine service a `work` connection is piped to: `kapelle --serve` without ssh.
@@ -280,6 +282,17 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         },
         None => None,
     };
+    // As is the program a stream connection shows.
+    let shown = match admitted.show.as_ref().map(super::stream::start) {
+        Some(Ok(started)) => Some(started),
+        Some(Err(err)) => {
+            log::info!("remote access: stream connection {client} ({}) refused: {err}", peer.short());
+            let _ = sender.send(&Message::Refused { reason: format!("waypipe couldn't be started there: {err}") }).await;
+            sender.shutdown().await;
+            return tell(ToService::Gone { client });
+        }
+        None => None,
+    };
     // The client speaks kwire: the welcome says so, in JSON, and all after it is kwire.
     let welcome = Welcome { codec: codec.map(String::from), ..admitted.welcome.clone() };
     let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
@@ -291,6 +304,10 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         let ended = pipe(&mut receiver, &mut sender, &mut admitted.events, service).await;
         let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
         log::info!("remote access: work connection {client} ({}) left: {why}", peer.short());
+    } else if welcomed && let Some(shown) = shown {
+        let ended = super::stream::serve(&mut receiver, &mut sender, &mut admitted.events, shown).await;
+        let why = ended.err().map_or_else(|| "it ended".to_string(), |err| err.to_string());
+        log::info!("remote access: stream connection {client} ({}) left: {why}", peer.short());
     } else if welcomed {
         let ended = serve(&mut receiver, &mut sender, &mut admitted.events, client, &tell).await;
         let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());

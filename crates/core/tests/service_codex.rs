@@ -267,7 +267,7 @@ fn a_codex_thread_in_a_project_on_another_machine_runs_on_a_process_of_its_own()
     let h = Harness::with_config_and_codex("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), "service_hang");
     let folder = pc.folder("work");
     std::fs::write(folder.join("CLAUDE.md"), "Use tabs.\n").unwrap();
-    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;

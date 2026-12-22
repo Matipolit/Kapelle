@@ -15,8 +15,8 @@ fn final_text(event: &Event, wanted: &str) -> bool {
 #[test]
 fn adding_projects() {
     let h = Harness::new("turn");
-    h.send(Command::AddProject { path: h.project_dir(), profile: None, machine: None });
-    h.send(Command::AddProject { path: "/nonexistent/folder".into(), profile: None, machine: None });
+    h.send(Command::AddProject { path: h.project_dir(), profile: None, machine: None, screen: false });
+    h.send(Command::AddProject { path: "/nonexistent/folder".into(), profile: None, machine: None, screen: false });
     let problem = h.wait(|e| matches!(e, Event::Problem { .. }));
     assert!(matches!(problem, Event::Problem { message } if message.contains("/nonexistent/folder")));
     let (projects, threads) = h.sidebar();

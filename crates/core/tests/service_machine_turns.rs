@@ -23,7 +23,7 @@ fn config() -> Value {
 
 /// A project in `folder` on the PC, once added.
 fn project_on_pc(h: &Harness, folder: &Path) -> Id {
-    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     projects.iter().find(|p| p.id != h.project()).unwrap().id
@@ -209,7 +209,7 @@ fn pc_session_resume_fetches_context_too() {
     eventually("the idle session is closed", || common::closed_sessions(&h.log()) == 1);
     gate.close();
     gate.cut.cut();
-    h.wait(|e| matches!(e, Event::Machines { machines } if !machines[0].connected));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines[0].connected));
     // Carrying the conversation on waits for the instructions too; a Stop meanwhile starts nothing.
     h.send(send(thread, project, "Two."));
     h.wait_thread(thread, |view| view.turn_running);
@@ -249,7 +249,7 @@ fn stop_while_fetching_context_starts_nothing() {
     // Past the wait, and with the PC there again: nothing starts.
     h.settle(Duration::from_millis(800));
     gate.open();
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].connected));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].connected));
     h.settle(Duration::from_millis(300));
     assert!(session_argvs(&h.log()).is_empty());
     // The message stays as sent.
@@ -353,7 +353,7 @@ fn pc_session_on_a_refused_machine_starts_at_once() {
     let project = project_on_pc(&h, &folder);
     swap.to(&other);
     let another = "PC answered as a different computer than before, so Kapelle won't send it anything. If it is the same PC with its Kapelle set up again, choose Use this computer for it in Settings → Computers.";
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines[0].reason.as_deref() == Some(another)));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines[0].reason.as_deref() == Some(another)));
     let thread = Id::new();
     h.send(send(thread, project, "Build it."));
     // Without waiting for an answer that can't come.

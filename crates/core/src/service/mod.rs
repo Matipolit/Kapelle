@@ -194,17 +194,7 @@ impl Drop for Handle {
 impl Service {
     /// Whether waypipe is installed on this computer, for Test and Show me.
     fn waypipe_here(&self) -> bool {
-        program_there(&self.waypipe)
-    }
-}
-
-/// Whether `program` can be run: an executable file at its path, or on `PATH` if it is a bare name.
-fn program_there(program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    if program.contains('/') {
-        std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    } else {
-        crate::machine::on_path(program)
+        crate::machine::program_there(&self.waypipe)
     }
 }
 
@@ -302,6 +292,9 @@ pub(crate) enum Internal {
     Usage(Option<crate::usage::UsageFile>),
     /// A Show me with the key `key` ended, well or not.
     ShowMeEnded { key: u64, ok: bool },
+    /// One over a paired connection ended: `said`, if not well, and whether it was `refused`, not
+    /// started at all.
+    ShowMeStreamed { key: u64, refused: bool, said: Option<String> },
     /// An agent's own limits, as it last said them: Codex's.
     /// Limits reported by an agent (`codex` or `antigravity`).
     AgentLimits { provider: &'static str, limits: Vec<crate::usage::Limit> },

@@ -30,7 +30,7 @@ fn service_on(codex: &str) -> (Pc, Harness, Id, PathBuf) {
     let pc = Pc::start(MACHINE);
     let h = Harness::with_config_and_codex("hang", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer(), codex);
     let folder = pc.folder("work");
-    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;

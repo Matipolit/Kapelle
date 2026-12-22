@@ -26,6 +26,7 @@ use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
 use crate::machine::link::{Dial, LinkConfig, LinkEvent, LinkHandle, SshDial, spawn_link};
 use crate::machine::wire::{CallId, Outcome, Reply, Request};
 use crate::machine::job::JobId;
+use crate::machine::OWN_MACHINE;
 use crate::machine::status::MachineStatus;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
@@ -159,17 +160,24 @@ impl Machines {
 impl Service {
     /// The link to the machine with the id `machine`, started the first time.
     pub(crate) fn link(&mut self, machine: Id) -> Result<LinkHandle, String> {
+        if machine == self.store.machine() {
+            return self.link_named(OWN_MACHINE);
+        }
         let name = self.config.machines.iter().find(|known| known.id == Some(machine)).map(|known| known.name.clone());
         let name = name.ok_or_else(|| UNKNOWN_MACHINE_PROBLEM.to_owned())?;
         self.link_named(&name)
     }
 
-    /// The name the settings give the machine with the id `machine`.
+    /// The name the settings give the machine with the id `machine`; this one's is `OWN_MACHINE`.
     pub(crate) fn machine_name(&self, machine: Id) -> String {
+        if machine == self.store.machine() {
+            return OWN_MACHINE.to_owned();
+        }
         self.config.machines.iter().find(|known| known.id == Some(machine)).map_or_else(|| "another machine".to_owned(), |known| known.name.clone())
     }
 
-    /// The name of the machine `project` lives on, if that isn't this one.
+    /// The name of the machine `project`'s folder is on, if that isn't this one: not whether it
+    /// runs through a machine (`machine_project`).
     pub(super) fn remote_machine_of(&self, project: Id) -> Option<String> {
         let project = self.projects.iter().find(|known| known.id == project)?;
         project.is_remote(self.store.machine()).then(|| self.machine_name(project.machine))
@@ -209,10 +217,15 @@ impl Service {
             linked.unused_since = None;
             return Ok(linked.handle.clone());
         }
-        let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?.clone();
-        let dial = self.dial_for(&machine)?;
-        let machine = &machine;
-        let mut config = LinkConfig::new(name, self.store.machine(), machine.id);
+        let here = self.store.machine();
+        let (dial, id) = if name == OWN_MACHINE {
+            let own = crate::machine::serve::LocalDial { socket: self.paths.remote_socket(), starter: self.machine_starter.clone() };
+            (Arc::new(own) as Arc<dyn Dial>, Some(here))
+        } else {
+            let machine = self.config.machines.iter().find(|known| known.name == name).ok_or_else(|| no_machine(name))?.clone();
+            (self.dial_for(&machine)?, machine.id)
+        };
+        let mut config = LinkConfig::new(name, here, id);
         config.clock = self.clock.clone();
         let (events, mut receiver) = unbounded_channel();
         let key = self.machines.next_key;
@@ -428,7 +441,7 @@ impl Service {
             (Asked::Folder { machine, profile, .. }, Some(Outcome::Done(Reply::Dir { path, .. }))) => {
                 // Connected came before any answer, and with it the machine's id.
                 match self.config.machines.iter().find(|known| known.name == machine).and_then(|known| known.id) {
-                    Some(id) => self.keep_project(id, PathBuf::from(path), profile),
+                    Some(id) => self.keep_project(id, PathBuf::from(path), profile, false),
                     None => {
                         log::error!("{machine} answered before saying which computer it is");
                         self.emit(Event::Problem { message: format!("{path} wasn't added: {machine} hadn't said which computer it is yet. Add it again.") });
@@ -622,31 +635,35 @@ impl Service {
     pub(super) fn emit_machines(&self) {
         // Looked for once, not once a machine.
         let waypipe_here = self.waypipe_here();
+        let view = |name: &str, id: Option<Id>, ssh: &str, data: Option<&String>, show_me: String| {
+            let state = self.machines.state(name);
+            MachineView {
+                name: name.to_owned(),
+                id,
+                connected: state.is_some_and(|state| state.connected),
+                since: state.map_or(self.machines.started_at, |state| state.since),
+                reason: state.and_then(|state| state.reason.clone()),
+                jobs_running: self.jobs_running_on(name),
+                ssh: ssh.to_owned(),
+                data: data.cloned(),
+                linked: self.machines.link(name).is_some(),
+                refused: state.is_some_and(|state| state.refused),
+                lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
+                calls_running: self.calls_running_on(name),
+                other_id_answered: state.is_some_and(|state| state.refused && state.answered.is_some()),
+                show_me,
+            }
+        };
         let machines = self
             .config
             .machines
             .iter()
-            .map(|machine| {
-                let state = self.machines.state(&machine.name);
-                MachineView {
-                    name: machine.name.clone(),
-                    id: machine.id,
-                    connected: state.is_some_and(|state| state.connected),
-                    since: state.map_or(self.machines.started_at, |state| state.since),
-                    reason: state.and_then(|state| state.reason.clone()),
-                    jobs_running: self.jobs_running_on(&machine.name),
-                    ssh: machine.ssh.clone(),
-                    data: machine.profile.clone(),
-                    linked: self.machines.link(&machine.name).is_some(),
-                    refused: state.is_some_and(|state| state.refused),
-                    lingering: state.and_then(|state| state.status.as_ref()).map(|status| status.lingering),
-                    calls_running: self.calls_running_on(&machine.name),
-                    other_id_answered: state.is_some_and(|state| state.refused && state.answered.is_some()),
-                    show_me: self.show_me_missing(&machine.name, waypipe_here),
-                }
-            })
+            .map(|machine| view(&machine.name, machine.id, &machine.ssh, machine.profile.as_ref(), self.show_me_missing(&machine.name, waypipe_here)))
             .collect();
-        self.emit(Event::Machines { machines });
+        // Its programs open here, at this computer, without waypipe.
+        let own = (self.projects.iter().any(|project| project.screen) || self.machines.link(OWN_MACHINE).is_some())
+            .then(|| Box::new(view(OWN_MACHINE, Some(self.store.machine()), "", None, String::new())));
+        self.emit(Event::Machines { machines, own });
     }
 }
 
@@ -842,7 +859,7 @@ impl Service {
         if name.contains(':') {
             return Err("A machine's name can't have \":\" in it.".into());
         }
-        if self.config.machines.iter().any(|known| known.name == name && Some(known.name.as_str()) != current) {
+        if name.eq_ignore_ascii_case(OWN_MACHINE) || self.config.machines.iter().any(|known| known.name == name && Some(known.name.as_str()) != current) {
             return Err(format!("There is already a machine named {name}."));
         }
         let data = data.map(|data| data.trim().to_owned()).filter(|data| !data.is_empty());

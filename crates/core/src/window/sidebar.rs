@@ -243,7 +243,7 @@ pub fn sections(here: Section, others: &[&ComputerState], shown: &[ShownProject]
 
 /// A computer's shown project before the computer said anything.
 fn as_last_seen(shown: &ShownProject) -> Project {
-    Project { id: shown.project, machine: shown.project, title: shown.title.clone(), path: "".into(), created_at: 0, last_used_at: 0, color: shown.color, scratch: false, profile: None }
+    Project { id: shown.project, machine: shown.project, title: shown.title.clone(), path: "".into(), created_at: 0, last_used_at: 0, color: shown.color, scratch: false, profile: None, screen: false }
 }
 
 /// A working thread's row, with what orders it among those of other sections.
@@ -397,7 +397,7 @@ mod tests {
     use crate::protocol::Event;
 
     fn project(title: &str, used: Ts) -> Project {
-        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false, profile: None }
+        Project { id: Id::new(), machine: Id::new(), title: title.into(), path: "/p".into(), created_at: 0, last_used_at: used, color: Some(2), scratch: false, profile: None, screen: false }
     }
 
     fn thread(project: &Project, title: &str, active: Ts, state: ThreadState, needs_user: bool) -> ThreadView {

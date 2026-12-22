@@ -229,6 +229,7 @@ fn sidebar(rng: &Rng) -> (Vec<Project>, Vec<ThreadView>) {
             color: Some((p % 8) as u8),
             scratch: false,
             profile: None,
+            screen: false,
         };
         for t in 0..10 {
             let at = now - (p * 10 + t) as Ts * 600_000;

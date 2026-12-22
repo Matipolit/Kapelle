@@ -100,7 +100,7 @@ impl Watch {
     /// The adds `event` settles.
     pub fn event(&mut self, event: &Event) -> Vec<Outcome> {
         match event {
-            Event::Machines { machines } => {
+            Event::Machines { machines, .. } => {
                 for machine in machines {
                     if let Some(id) = machine.id {
                         self.ids.insert(machine.name.clone(), id);
@@ -225,7 +225,7 @@ pub fn alone(config: ServiceConfig, instance: instance::Listener, target: Target
     // Noted before it is sent: what the service does after counts.
     let ask = |watch: &mut Watch, target: Target, profile: Option<Id>| {
         watch.asked(target.clone(), SystemClock.now());
-        service.send(Command::AddProject { path: target.path.into(), profile, machine: Some(target.machine) });
+        service.send(Command::AddProject { path: target.path.into(), profile, machine: Some(target.machine), screen: false });
     };
     ask(&mut watch, target.clone(), profile);
     let mut outcome = None;
@@ -328,7 +328,7 @@ mod tests {
     }
 
     fn project(machine: Id, path: &str, last_used_at: i64) -> Project {
-        Project { id: Id::new(), machine, title: "p".into(), path: path.into(), created_at: 0, last_used_at, color: None, scratch: false, profile: None }
+        Project { id: Id::new(), machine, title: "p".into(), path: path.into(), created_at: 0, last_used_at, color: None, scratch: false, profile: None, screen: false }
     }
 
     fn new_project(machine: Id, path: &str, at: i64) -> Project {
@@ -341,7 +341,7 @@ mod tests {
 
     fn machines(name: &str, id: Option<Id>, reason: Option<&str>) -> Event {
         let view = MachineView { name: name.into(), id, connected: reason.is_none(), since: 0, reason: reason.map(str::to_owned), jobs_running: 0, ssh: String::new(), data: None, linked: true, refused: false, lingering: None, calls_running: 0, other_id_answered: false, show_me: String::new() };
-        Event::Machines { machines: vec![view] }
+        Event::Machines { machines: vec![view], own: None }
     }
 
     #[test]

@@ -280,14 +280,14 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
         })
     };
     // The paired computers whose projects are shown say theirs beside it, each under its key.
-    if let Some(identity_file) = start.identity_file {
+    if let Some(paths) = start.paths {
         let sender = sender.clone();
         let sink: ComputersSink = Arc::new(move |origin, event| {
             if let Origin::Computer(key) = origin {
                 sender.send(UiEvent::Computer { key, event: Box::new(taken_in(event)) });
             }
         });
-        *win.connecting.borrow_mut() = Some(computers::Connecting { identity_file, sink });
+        *win.connecting.borrow_mut() = Some(computers::Connecting { paths, sink });
     }
     let started = match start.service {
         Backing::Local(config) => service::spawn(config, sink),

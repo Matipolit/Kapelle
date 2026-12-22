@@ -177,7 +177,7 @@ impl Live {
         }))
         .expect("the service starts");
         let mut live = Live { dir, pc, destination, ssh, folder, handle: Some(handle), events, seen: RefCell::default(), project: Id::new() };
-        live.send(Command::AddProject { path: live.folder.clone().into(), profile: None, machine: Some("PC".into()) });
+        live.send(Command::AddProject { path: live.folder.clone().into(), profile: None, machine: Some("PC".into()), screen: false });
         let added = live.wait(|e| matches!(e, Event::Sidebar { projects, .. } if !projects.is_empty()));
         let Event::Sidebar { projects, .. } = added else { unreachable!() };
         live.project = projects[0].id;

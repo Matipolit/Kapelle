@@ -11,6 +11,7 @@ pub mod kwire;
 pub mod noise;
 pub mod pairing;
 pub mod relay;
+pub mod stream;
 
 use std::fmt;
 use std::io;
@@ -160,6 +161,21 @@ pub struct Hello {
     /// What the connection is for; none: steering, as before there were others.
     #[serde(rename = "for", default, skip_serializing_if = "Purpose::is_steer")]
     pub purpose: Purpose,
+    /// What a `stream` connection is to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<Show>,
+}
+
+/// What Show me runs on the host, its windows shown to the client (`stream`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Show {
+    /// The command of a job running for a thread of the host's, in its folder. Needs "See and
+    /// steer threads", which the job's thread is under.
+    Job { thread: crate::model::Id, job: crate::model::Id },
+    /// Any command, in the folder `cwd`: a job of the client's own. Needs "Use files and run
+    /// commands".
+    Command { cwd: String, command: String },
 }
 
 impl Hello {
@@ -180,13 +196,13 @@ pub enum Purpose {
     /// The machine link's bytes, to the host's machine service: its files and commands.
     /// Needs "Use files and run commands".
     Work,
-    /// The bytes of one program's window (Show me). Not carried yet: a host refuses it with
-    /// `STREAM_REFUSED`, and the variant stays so that such a hello still reads.
+    /// The windows of a program run on the host (Show me): `Hello::show` says which, and what it
+    /// needs.
     Stream,
 }
 
-/// Why a host refuses a `stream` connection.
-pub const STREAM_REFUSED: &str = "This Kapelle can't show a program's window over a connection yet.";
+/// Why a host refuses a `stream` connection that doesn't say what to show.
+pub const STREAM_REFUSED: &str = "The connection was for a program's window, and didn't say which program.";
 
 impl Purpose {
     fn is_steer(&self) -> bool {
@@ -325,7 +341,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);

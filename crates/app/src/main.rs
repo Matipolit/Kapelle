@@ -314,7 +314,7 @@ fn main() {
         let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         *start::START.lock().unwrap() = Some(start::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
-            identity_file: None,
+            paths: None,
             service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
             instance: None,
             open_newest: args.shot || args.open_newest,
@@ -334,7 +334,7 @@ fn main() {
                 *start::START.lock().unwrap() = Some(start::Start {
                     ui_file: paths.config_file.with_file_name("ui.json"),
                     service: start::Backing::Service { socket },
-                    identity_file: Some(paths.data_dir.join("remote-access/key")),
+                    paths: Some(paths.clone()),
                     instance: None,
                     open_newest: args.shot || args.open_newest,
                     open_file: args.open_file.clone(),
@@ -442,7 +442,7 @@ fn main() {
     }
     *start::START.lock().unwrap() = Some(start::Start {
         ui_file,
-        identity_file: Some(service.paths.data_dir.join("remote-access/key")),
+        paths: Some(service.paths.clone()),
         service: start::Backing::Local(service),
         instance: Some(listener),
         open_newest: args.shot || args.open_newest,
@@ -551,7 +551,7 @@ fn headless(config: ServiceConfig, instance: instance::Listener) -> ! {
             log::info!("another Kapelle asks to add {machine}:{path}");
             watch.lock().unwrap().asked(add_project::Target { machine: machine.clone(), path: path.clone() }, SystemClock.now());
             if let Some(service) = &*asked.lock().unwrap() {
-                service.send(Command::AddProject { path: path.into(), profile, machine: Some(machine) });
+                service.send(Command::AddProject { path: path.into(), profile, machine: Some(machine), screen: false });
             }
             // One that isn't done in time is given up, not kept for as long as this runs.
             let watch = watch.clone();

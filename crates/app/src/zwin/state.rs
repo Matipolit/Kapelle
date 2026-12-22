@@ -16,6 +16,7 @@ use kapelle_core::protocol::{Command, Event, FileBody, ImageBody, MachineCheck, 
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::window::reader::ReaderRow;
 use kapelle_core::protocol as places;
+use kapelle_core::machine::OWN_MACHINE;
 use kapelle_core::service::Handle;
 use kapelle_core::window::UiState;
 use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router};
@@ -49,9 +50,12 @@ pub struct ThreadShown {
     pub subagent_agent: String,
     /// A Kapelle task's thread: shown as a subagent, but its own thread (renamable).
     pub is_task: bool,
-    /// The project's machine, when it is another computer: its name, and whether it is away.
+    /// The machine its commands run on, when they go through one: its name, and whether it is
+    /// away. The project's folder is there, on another computer than its agent's (`elsewhere`), or
+    /// on the agent's own, its programs on an invisible screen.
     pub machine: String,
     pub machine_away: bool,
+    pub elsewhere: bool,
     /// The paired computer it lives on, by name; empty for this one.
     pub computer: String,
     /// "PC isn't reachable": that computer is away, and nothing can be sent there; else empty.
@@ -316,6 +320,8 @@ pub struct Win {
     /// Says whether the window is narrow (set when the window is built).
     pub narrow: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     ui_file: PathBuf,
+    /// This computer's own machine service, once a project here runs through it.
+    pub(super) own: RefCell<Option<MachineView>>,
     pub(super) settings: RefCell<Option<SettingsView>>,
     picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
     open_newest: Cell<bool>,
@@ -389,6 +395,7 @@ impl Win {
             narrow: RefCell::default(),
             unsent_open: RefCell::default(),
             ui_file,
+            own: RefCell::default(),
             settings: RefCell::default(),
             picked: RefCell::default(),
             open_newest: Cell::new(open_newest),
@@ -453,7 +460,7 @@ impl Win {
                 let token = match request {
                     crate::instance::Request::Show { activation_token } => activation_token,
                     crate::instance::Request::AddProject { machine, path, profile, activation_token } => {
-                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine) });
+                        self.send(Command::AddProject { path: path.into(), profile: profile.or_else(|| self.shown_profile()), machine: Some(machine), screen: false });
                         activation_token
                     }
                 };
@@ -654,7 +661,8 @@ impl Win {
                 });
                 self.send(Command::ListT3Chats);
             }
-            Event::Machines { machines } => {
+            Event::Machines { machines, own } => {
+                *self.own.borrow_mut() = own.map(|own| *own);
                 // A machine renamed (the same id) takes its Test along; one removed lets go of it.
                 let followed = follow_tests(&self.machines.borrow(), &machines, self.shown.tests.get_untracked());
                 if !self.shown.tests.with_untracked(|tests| *tests == followed) {
@@ -1018,16 +1026,27 @@ impl Win {
         }
         drop(view);
         // The machine it works on, when it is another.
-        let machine = shown.project.and_then(|project| self.project(project)).map(|project| project.machine);
-        let (here, others) = self.machines_of(&origin);
-        match machine.map(|machine| places::place(machine, here, &others)) {
+        let project = shown.project.and_then(|project| self.project(project));
+        let (here, mut others) = self.machines_of(&origin);
+        match project.as_ref().map(|project| places::place(project.machine, here, &others)) {
             Some(places::Place::On(machine)) => {
                 shown.machine = machine.name.clone();
                 shown.machine_away = places::machine_away(machine);
+                shown.elsewhere = true;
             }
             Some(places::Place::Unknown) => {
                 shown.machine = places::UNKNOWN_MACHINE.to_owned();
                 shown.machine_away = true;
+                shown.elsewhere = true;
+            }
+            // Its agent's own computer, by the name it has here.
+            Some(places::Place::Here) if project.is_some_and(|project| project.screen) => {
+                shown.machine = if shown.computer.is_empty() { OWN_MACHINE.to_owned() } else { shown.computer.clone() };
+                if let Some(own) = self.own_machine_of(&origin) {
+                    let own = MachineView { name: shown.machine.clone(), ..own };
+                    shown.machine_away = places::machine_away(&own);
+                    others.push(own);
+                }
             }
             _ => {}
         }
@@ -1582,7 +1601,7 @@ impl Win {
 
     /// A folder picked on this computer: it becomes a project of the profile shown.
     pub fn add_local_project(&self, path: PathBuf) {
-        self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None });
+        self.send(Command::AddProject { path, profile: self.shown_profile(), machine: None, screen: false });
     }
 
     /// The window shows `page` in place of the chat.

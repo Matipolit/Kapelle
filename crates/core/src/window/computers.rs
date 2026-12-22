@@ -2,6 +2,7 @@
 //! thread and project is.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -62,6 +63,8 @@ pub struct ComputerState {
     /// Its own id, as its projects have it.
     pub here: Option<Id>,
     pub machines: Vec<MachineView>,
+    /// Its own machine service, once a project there runs through it.
+    pub own: Option<MachineView>,
     pub providers: Vec<ProviderInfo>,
     pub usage: Option<UsageView>,
     /// Its settings: a new thread there starts with its default model.
@@ -79,6 +82,7 @@ impl ComputerState {
             threads: Vec::new(),
             here: None,
             machines: Vec::new(),
+            own: None,
             providers: Vec::new(),
             usage: None,
             settings: None,
@@ -98,9 +102,10 @@ impl ComputerState {
                 }
                 !same
             }
-            Event::Machines { machines } => {
+            Event::Machines { machines, own } => {
                 let same = self.machines == *machines;
                 self.machines = machines.clone();
+                self.own = own.as_deref().cloned();
                 !same
             }
             Event::RemoteHost { connected, reason, .. } => {
@@ -268,6 +273,8 @@ pub struct Computers {
     sink: ComputersSink,
     /// By the computer's key.
     links: HashMap<String, Link>,
+    /// The Show mes, each with what stops it when dropped.
+    shown: Vec<(tokio::sync::oneshot::Sender<()>, std::thread::JoinHandle<()>)>,
 }
 
 struct Link {
@@ -289,7 +296,7 @@ impl Link {
 
 impl Computers {
     pub fn new(me: Identity, name: String, sink: ComputersSink) -> Computers {
-        Computers { me, name, sink, links: HashMap::new() }
+        Computers { me, name, sink, links: HashMap::new(), shown: Vec::new() }
     }
 
     /// Connects to those of `wanted` it isn't connected to, and lets go of the others. One
@@ -353,16 +360,41 @@ impl Computers {
         }
     }
 
-    /// The computer with `key`, if there is a connection to it.
-    pub fn host(&self, key: &str) -> Option<&RemoteHost> {
-        self.links.get(key).map(|link| &link.host)
-    }
-
-    /// What this window goes by at the others: its key and its name.
-    pub fn me(&self) -> (&Identity, &str) {
-        (&self.me, &self.name)
+    /// Show me: the job `job` of `thread`, on the computer with `key`, started again there with its
+    /// window here, over a connection of its own. `waypipe` shows it, its socket in `dir`. If it
+    /// hardly begins, why is told as a problem of that computer's.
+    pub fn show_job(&mut self, key: &str, thread: Id, job: Id, waypipe: PathBuf, dir: PathBuf) {
+        let Some(host) = self.links.get(key).map(|link| link.host.clone()) else { return };
+        let (me, name, sink, origin) = (self.me.clone(), self.name.clone(), self.sink.clone(), Origin::Computer(key.to_owned()));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            runtime.block_on(async move {
+                let began = Instant::now();
+                let shown = async {
+                    let mut shown = access::stream::show(host, me, name, access::Show::Job { thread, job }, waypipe, &dir).await?;
+                    shown.ended().await
+                };
+                tokio::select! {
+                    ended = shown => {
+                        if let Err(why) = ended
+                            && began.elapsed() < FAILED_START
+                        {
+                            sink(origin, Event::Problem { message: if why.is_empty() { "Show me couldn't start it.".into() } else { format!("Show me couldn't start it: {why}") } });
+                        }
+                    }
+                    // The window closes.
+                    _ = stopped => {}
+                }
+            });
+        });
+        self.shown.retain(|(_, thread)| !thread.is_finished());
+        self.shown.push((stop, thread));
     }
 }
+
+/// A Show me that ends sooner than this, and not well, failed to start: the user is told why.
+const FAILED_START: Duration = Duration::from_secs(30);
 
 /// How long the connections have to send what is on its way as the window closes.
 const LAST_WORDS: Duration = Duration::from_secs(2);
@@ -370,7 +402,8 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 impl Drop for Computers {
     fn drop(&mut self) {
         let until = Instant::now() + LAST_WORDS;
-        let ending: Vec<_> = self.links.drain().map(|(_, link)| link.let_go()).collect();
+        let mut ending: Vec<_> = self.links.drain().map(|(_, link)| link.let_go()).collect();
+        ending.extend(self.shown.drain(..).map(|(_, thread)| thread));
         while ending.iter().any(|thread| !thread.is_finished()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }

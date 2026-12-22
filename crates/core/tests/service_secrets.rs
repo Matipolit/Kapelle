@@ -428,7 +428,7 @@ fn machines() -> Value {
 
 /// A project in `folder` on the PC, once added.
 fn project_on_pc(h: &Harness, folder: &Path) -> Id {
-    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()) });
+    h.send(Command::AddProject { path: folder.to_path_buf(), profile: None, machine: Some("PC".into()), screen: false });
     let event = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
     let Event::Sidebar { projects, .. } = event else { unreachable!() };
     projects.iter().find(|p| p.id != h.project()).unwrap().id
@@ -577,14 +577,14 @@ fn a_secret_for_a_pc_that_is_away_is_not_sent() {
     // The PC goes away before the user gives it.
     gate.close();
     gate.cut.cut();
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && !m.connected)));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && !m.connected)));
     h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret("s3cret".into()) });
     let (text, error) = answer(&mut client, 2);
     assert!(error && text.contains("PC isn't connected"), "{text}");
     asks(&h, thread, <[SecretAsk]>::is_empty);
     // Back, it isn't sent then either.
     gate.open();
-    h.wait(|e| matches!(e, Event::Machines { machines } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && m.connected)));
     h.settle(Duration::from_millis(300));
     assert_eq!((files_in(&pc.secrets), files(&h)), (Vec::new(), Vec::new()));
 }

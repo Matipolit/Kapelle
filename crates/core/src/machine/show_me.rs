@@ -5,6 +5,11 @@
 
 use crate::shell::word;
 
+/// What `sh -c` is given to run `command` in the folder `dir`, with the user's login environment.
+pub fn script(dir: &str, command: &str) -> String {
+    format!("cd -- {} && exec bash -lc {}", word(dir), word(command))
+}
+
 /// The program and arguments that start `command` in the folder `dir` on `destination` with its
 /// window here: `waypipe --ssh-bin <ssh> ssh -o BatchMode=yes … <destination> sh -c 'cd <dir> &&
 /// exec bash -lc <command>'`. ssh joins what follows the destination into one line for the PC's
@@ -13,7 +18,7 @@ pub fn command(waypipe: &str, ssh: &str, destination: &str, dir: &str, command: 
     if destination.is_empty() || destination.starts_with('-') {
         return Err(format!("\"{destination}\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."));
     }
-    let inner = format!("cd -- {} && exec bash -lc {}", word(dir), word(command));
+    let inner = script(dir, command);
     let mut args: Vec<String> = ["--ssh-bin", ssh, "ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"].iter().map(|arg| arg.to_string()).collect();
     args.extend([destination.to_owned(), format!("sh -c {}", word(&inner))]);
     Ok((waypipe.to_owned(), args))
