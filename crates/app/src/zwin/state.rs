@@ -20,7 +20,7 @@ use kapelle_core::machine::OWN_MACHINE;
 use kapelle_core::service::Handle;
 use kapelle_core::window::UiState;
 use kapelle_core::window::add_project::Lister;
-use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject};
+use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject, runs_at};
 use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speakers, SubagentState};
 use kapelle_core::window::sidebar::{self, SideRow};
 use zax::{Rows, Signal, WindowControl};
@@ -60,6 +60,8 @@ pub struct ThreadShown {
     pub elsewhere: bool,
     /// The paired computer it lives on, by name; empty for this one.
     pub computer: String,
+    /// Where it runs, when that isn't all on this computer: "gta 6 · on PC".
+    pub runs_at: String,
     /// "PC isn't reachable": that computer is away, and nothing can be sent there; else empty.
     pub away: String,
     /// Its jobs on that machine that haven't ended, and how many of its jobs run there.
@@ -1067,6 +1069,8 @@ impl Win {
             }
             _ => {}
         }
+        let title = shown.project.and_then(|project| self.project(project)).map(|project| project.title).unwrap_or_default();
+        shown.runs_at = runs_at(&title, &shown.computer, if shown.elsewhere { &shown.machine } else { "" });
         self.shown.thread_machines.set(others);
         self.shown.thread.set(shown);
     }

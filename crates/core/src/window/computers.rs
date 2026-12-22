@@ -40,6 +40,19 @@ pub struct ShownProject {
     pub color: Option<u8>,
 }
 
+/// Where a thread of `project` runs, under its title, when that isn't all on this computer:
+/// `computer`: the one its agent is on; `files_on`: the one its folder is on, when another than
+/// its agent's; empty: this one, and none.
+pub fn runs_at(project: &str, computer: &str, files_on: &str) -> String {
+    let place = match (computer, files_on) {
+        ("", "") => return String::new(),
+        ("", files_on) => format!("files on {files_on}"),
+        (computer, "") => format!("on {computer}"),
+        (computer, files_on) => format!("on {computer}, files on {files_on}"),
+    };
+    if project.is_empty() { place } else { format!("{project} · {place}") }
+}
+
 fn is_entry(entry: &ShownProject, computer: &str, project: Id, profile: Option<Id>, profiles: &[Profile]) -> bool {
     entry.computer == computer && entry.project == project && resolve(profiles, entry.profile) == resolve(profiles, profile)
 }
@@ -561,6 +574,15 @@ mod tests {
         shown[0].profile = Some(Id::new());
         assert!(is_shown(&shown, "k", gta.id, Some(work.id), &profiles));
         assert!(show_project(&mut shown, "k", &gta, Some(work.id), &profiles, false) && shown.is_empty());
+    }
+
+    #[test]
+    fn a_threads_second_line_says_where_it_runs() {
+        assert_eq!(runs_at("kapelle", "", ""), "");
+        assert_eq!(runs_at("simulator", "", "PC"), "simulator · files on PC");
+        assert_eq!(runs_at("gta 6", "PC", ""), "gta 6 · on PC");
+        assert_eq!(runs_at("render", "PC", "Lab"), "render · on PC, files on Lab");
+        assert_eq!(runs_at("", "PC", ""), "on PC");
     }
 
     #[test]

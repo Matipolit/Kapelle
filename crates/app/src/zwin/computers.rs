@@ -148,9 +148,9 @@ impl Win {
         });
         let wanted: Vec<RemoteHost> = {
             let state = self.state.borrow();
-            // One that lets nothing of its threads be seen would refuse, whatever is asked.
+            // One that lets nothing of its threads be seen would refuse: not dialled for a page.
             let may = |paired: &PairedView| paired.allows.is_none_or(|allows| allows.steer);
-            paired.iter().filter(|paired| may(paired)).filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || asked(&paired.key)).filter_map(host_of).collect()
+            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || asked(&paired.key) && may(paired)).filter_map(host_of).collect()
         };
         if self.computers.borrow().is_none() {
             if wanted.is_empty() {

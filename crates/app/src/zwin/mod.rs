@@ -35,6 +35,7 @@ pub(crate) mod notify;
 mod parts;
 mod reader;
 mod settings;
+mod show_projects;
 mod sidebar;
 mod state;
 mod top;
@@ -485,7 +486,7 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
             Page::Computers => zax::AnyView::new(machines::page(win.clone()).grow(1.0)),
             Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
             Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
-            Page::ShowProjects { .. } => parts::nothing(),
+            Page::ShowProjects { computer } => zax::AnyView::new(show_projects::page(win.clone(), computer).grow(1.0)),
             Page::AddProject { on } => zax::AnyView::new(add_project::page(win.clone(), on).grow(1.0)),
         })
     };

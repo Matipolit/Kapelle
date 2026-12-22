@@ -65,6 +65,8 @@ pub struct SideRow {
     pub computer_name: String,
     /// Computer: whether that computer can be reached; `None` for this one.
     pub reach: Option<Reach>,
+    /// Project and Computer: a line parts it from what is above.
+    pub divided: bool,
 }
 
 impl SideRow {
@@ -161,7 +163,7 @@ pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, m
     let (working, projects) = section_rows(Section { projects, threads, here, machines }, folds, filter);
     let mut rows = working_rows(working);
     rows.extend(projects);
-    rows
+    divide(rows)
 }
 
 /// The projects and threads of one computer, for its part of the sidebar: `sidebar`'s arguments.
@@ -238,7 +240,7 @@ pub fn sections(here: Section, others: &[&ComputerState], shown: &[ShownProject]
     }
     rows.extend(projects);
     rows.append(&mut rest);
-    rows
+    divide(rows)
 }
 
 /// A computer's shown project before the computer said anything.
@@ -285,7 +287,23 @@ fn header(id: String, kind: SideKind, project: &str, title: &str, count: usize, 
         computer: None,
         computer_name: String::new(),
         reach: None,
+        divided: false,
     }
+}
+
+/// Which rows a line is above: each project and section but the list's first row, and a section's
+/// first project, which is under its header.
+fn divide(mut rows: Vec<SideRow>) -> Vec<SideRow> {
+    let mut above = None;
+    for row in &mut rows {
+        row.divided = match row.kind {
+            SideKind::Project => above.is_some_and(|above| above != SideKind::Computer),
+            SideKind::Computer => above.is_some(),
+            _ => false,
+        };
+        above = Some(row.kind);
+    }
+    rows
 }
 
 /// One computer's rows: its working threads, and its projects with their threads under them.
@@ -501,6 +519,8 @@ mod tests {
             ]
         );
         assert!(rows[1].needs_user && !rows[2].needs_user);
+        assert_eq!(rows.iter().map(|row| row.divided).collect::<Vec<_>>(), [false, false, false, true, true, false, false, false]);
+        assert!(!sidebar(&[a.clone()], &[], None, &[], &Folds::default(), "")[0].divided, "nothing is above it");
         assert_eq!((rows[7].count, rows[7].open, rows[7].project.as_str()), (3, false, a.id.to_string().as_str()));
         assert!(rows[3].open && rows[4].open);
         assert_eq!(rows[5].thread, threads[3].thread.id.to_string());
@@ -774,6 +794,8 @@ mod tests {
         let keys: Vec<Option<&str>> = rows.iter().map(|row| row.computer.as_deref()).collect();
         assert_eq!(keys, [None, None, None, Some("pc"), Some("pc"), Some("pc")]);
         assert_eq!((rows[0].reach.clone(), rows[3].reach.clone()), (None, Some(Reach::Connected)));
+        // A line parts the sections, and a section's projects from the second on.
+        assert_eq!(rows.iter().map(|row| row.divided).collect::<Vec<_>>(), [false, false, false, true, false, false]);
         let ids: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids.len(), rows.len());
     }

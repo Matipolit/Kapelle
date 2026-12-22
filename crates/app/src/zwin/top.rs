@@ -61,8 +61,8 @@ pub fn top(win: Shared) -> impl View + use<> {
             if !shown.subagent_of.is_empty() {
                 parts.push(if shown.subagent_agent.is_empty() { "Subagent".to_string() } else { format!("Subagent · {}", shown.subagent_agent) });
             }
-            if !shown.machine.is_empty() {
-                parts.push(if shown.machine_away { format!("On {}, away", shown.machine) } else { format!("On {}", shown.machine) });
+            if !shown.runs_at.is_empty() {
+                parts.push(shown.runs_at.clone());
             }
             parts.join(" · ")
         })

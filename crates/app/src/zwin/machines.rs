@@ -12,13 +12,14 @@ use kapelle_core::config::Allows;
 use kapelle_core::model::{Id, PcJob, Ts};
 use kapelle_core::protocol::{Command, MachineView, PairedView, RemoteAccessView, UNKNOWN_MACHINE_PROBLEM};
 use kapelle_core::secrets::Secret;
+use kapelle_core::window::computers::Origin;
 use zax::components::describe;
 use zax::reactive::{effect, signal, untrack};
 use zax::taffy::LengthPercentageAuto;
 use zax::{for_each, AnyView, Color, Cx, Icon, Key, KeyEvent, Mods, NodeId, Signal, Tone, View, ViewExt, banner, button, column, elapsed, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, switch, text, text_input, toggle};
 
 use super::parts::{MORE, compact_input, hairline_panel, nothing, page_head, section_overline, status_pill, tinted, typo, when};
-use super::state::Shared;
+use super::state::{Page, Shared};
 
 /// How wide a page's content grows, logical pixels.
 const WIDTH: f32 = 720.0;
@@ -500,6 +501,11 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
         })
     };
 
+    // Its own usage, while the window is connected to it.
+    let usage = {
+        let (computers, key) = (win.shown.computers, key.clone());
+        move || computers.with(|all| all.iter().find(|computer| computer.key == key).and_then(|computer| computer.usage.as_ref()).map(super::usage::said).unwrap_or_default())
+    };
     let has_host_problem = host_problem.clone();
     let words = column((
         row((
@@ -513,7 +519,7 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
             .min_width(0.0),
         ))
         .align_center(),
-        text(meta).size(typo::META.size).color(theme.text_dim).elide(),
+        text(meta).size(typo::META.size).color(theme.text_dim).elide().tooltip(usage),
         when(move || !has_host_problem().is_empty(), move || {
             let host_problem = host_problem.clone();
             let is_error = is_error.clone();
@@ -526,10 +532,15 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
 
     let open = {
         let win = win.clone();
-        let name = name.clone();
+        let (name, key) = (name.clone(), key.clone());
         when(host.clone(), move || {
-            let (win, name) = (win.clone(), name.clone());
-            button("Open").small().on_click(move || open_remote_host(&win, &name()))
+            let (win, name, opener) = (win.clone(), name.clone(), win.clone());
+            let key = key.clone();
+            row((
+                button("Show projects…").small().on_click(move || win.show_page(Page::ShowProjects { computer: key.clone() })).tooltip("Its projects, to have some in the sidebar here"),
+                button("Open").small().ghost().on_click(move || open_remote_host(&opener, &name())).tooltip("All of it, in a window of its own"),
+            ))
+            .gap(space::XS)
         })
     };
     let chevron = icon(Icon::ChevronRight).size(13.0).color(theme.text_faint).rotation(move || if expanded.get() { 90.0f32 } else { 0.0f32 });
@@ -1123,10 +1134,31 @@ pub fn jobs_strip(win: Shared) -> impl View + use<> {
     })
 }
 
-/// The open thread's machine away, under the thread's toolbar.
+/// The open thread's computer away, or else its machine, under the thread's toolbar.
 pub fn away(win: Shared) -> impl View + use<> {
     let thread = win.shown.thread;
-    when(move || thread.with(|shown| shown.id.is_some() && shown.machine_away), move || column((away_line(win.clone()),)).padding_xy(space::L, space::XS))
+    let what = move || thread.with(|shown| (shown.id.is_some(), shown.away.clone(), shown.machine_away));
+    switch(what, move |(open, away, machine_away)| match (open, away.is_empty()) {
+        (true, false) => AnyView::new(column((computer_away_line(win.clone(), away),)).padding_xy(space::L, space::XS)),
+        (true, true) if machine_away => AnyView::new(column((away_line(win.clone()),)).padding_xy(space::L, space::XS)),
+        _ => nothing(),
+    })
+}
+
+/// "PC isn't reachable": nothing of the open thread can be had until it is back.
+fn computer_away_line(win: Shared, said: String) -> impl View + use<> {
+    let theme = super::theme_now();
+    let retry = button("Retry").small().on_click(move || {
+        if let Origin::Computer(key) = win.open_origin() {
+            win.retry_computer(&key);
+        }
+    });
+    row((icon(Icon::CircleAlert).size(16.0).color(theme.warning), text(said).grow(1.0).min_width(0.0), retry))
+        .gap(space::S)
+        .align_center()
+        .padding_xy(space::M, space::S)
+        .background(Tone::Warning.soft(&theme))
+        .radius(radius::MEDIUM)
 }
 
 /// The open thread's machine is away: since when, and how many of its jobs run there; or it was
