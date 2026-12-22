@@ -23,7 +23,8 @@ use kapelle_core::window::chat::{ChatRow, ChatView, Known, RowKind, RowOp, Speak
 use kapelle_core::window::sidebar::{self, SideRow};
 use zax::{Rows, Signal, WindowControl};
 
-use crate::ui::{Local, NewThreads, UiEvent, asks, id, load_state, local_command};
+use crate::shared::start::load_state;
+use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
 /// What the window shows of the open thread, as one value: its views follow it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -275,7 +276,7 @@ pub struct Win {
     pub commands: RefCell<Option<Handle>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
-    /// The open thread and what is known of it, shared with the service's thread (`ui::opened`).
+    /// The open thread and what is known of it, shared with the service's thread (`shared::threads::opened`).
     pub known_open: Arc<Mutex<Option<(Id, Known)>>>,
     open: Cell<Option<Id>>,
     back: Cell<Option<Back>>,
@@ -557,7 +558,7 @@ impl Win {
             Event::ImageRead { project, thread, target, body } => {
                 let picture = match body {
                     ImageBody::Image { url } => decode_url(&url).map_or_else(|| Picture::Problem("isn't an image Kapelle can show".into()), Picture::Ready),
-                    other => Picture::Problem(crate::ui::image_problem(&other)),
+                    other => Picture::Problem(crate::shared::held::image_problem(&other)),
                 };
                 let key = ((project, thread), target);
                 // Another machine's picture may be read once it is back: a failure isn't kept.
@@ -649,7 +650,7 @@ impl Win {
                     self.shown.job_outputs.update(|shown| {
                         if let Some(held) = shown.get_mut(&job) {
                             held.push_str(&text);
-                            crate::ui::keep_tail(held, 64 * 1024);
+                            crate::shared::threads::keep_tail(held, 64 * 1024);
                         }
                     });
                 }
@@ -675,8 +676,8 @@ impl Win {
                 }
             }
             // This window is the old one: it opens again as the program now on disk.
-            Event::ServiceOutdated { .. } if crate::ui::exe_replaced() => {
-                crate::ui::start_again();
+            Event::ServiceOutdated { .. } if crate::shared::start::exe_replaced() => {
+                crate::shared::start::start_again();
                 self.window.quit();
             }
             Event::ServiceOutdated { kapelle, working } => self.shown.outdated.set(Some((kapelle, working))),

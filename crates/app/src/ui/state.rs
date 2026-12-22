@@ -135,14 +135,6 @@ pub(super) const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
 /// sends first when it is asked for.
 pub(super) const SHOWN_OUTPUT: usize = 64 * 1024;
 
-/// Cuts `text` to its last `max` bytes or a few fewer, between characters.
-pub(crate) fn keep_tail(text: &mut String, max: usize) {
-    if text.len() > max {
-        let cut = text.ceil_char_boundary(text.len() - max);
-        text.drain(..cut);
-    }
-}
-
 impl Images {
     pub(super) fn keep(&mut self, key: (Place, String), result: Result<String, String>) {
         self.asked.remove(&key);
@@ -162,34 +154,9 @@ impl Images {
     }
 }
 
-/// The images the composer holds, as it hands them over; what isn't one
-/// is passed over.
-pub(crate) fn pasted_images(held: Value) -> Vec<PastedImage> {
-    let Value::Array(held) = held else { return Vec::new() };
-    held.into_iter().filter_map(|image| serde_json::from_value(image).ok()).collect()
-}
-
-/// An image as the composer holds it: what is sent, and a `data:` URL to
-/// show it with.
-pub(super) fn held_image(media_type: &str, data: &str) -> Value {
-    json!({"url": format!("data:{media_type};base64,{data}"), "mediaType": media_type, "data": data})
-}
-
 /// Images handed back to the composer.
 pub(super) fn held_images(images: &[PastedImage]) -> Value {
     images.iter().map(|image| held_image(&image.media_type, &image.data)).collect()
-}
-
-/// The files the composer holds, as it hands them over; what isn't one is
-/// passed over.
-pub(crate) fn attached_files(held: Value) -> Vec<AttachedFile> {
-    let Value::Array(held) = held else { return Vec::new() };
-    held.into_iter().filter_map(|file| serde_json::from_value(file).ok()).collect()
-}
-
-/// A file as the composer holds it: what is sent, and its size to show.
-pub(super) fn held_file(name: &str, size: u64, data: String) -> Value {
-    json!({"name": name, "size": attached::size_text(size), "data": data})
 }
 
 /// Files handed back to the composer.
@@ -201,50 +168,6 @@ pub(super) fn held_files(files: &[AttachedFile]) -> Value {
             held_file(&file.name, (file.data.len() / 4 * 3).saturating_sub(padding) as u64, file.data.clone())
         })
         .collect()
-}
-
-/// Files picked or dropped for a message, as the composer holds them:
-/// `{images, files, problem}`. Those `image` encodes are images, as if
-/// pasted; any other file is read whole, unless it is a folder, too large
-/// or can't be read, which `problem` says, a line each.
-pub(crate) fn attach_paths(paths: impl IntoIterator<Item = PathBuf>, image: impl Fn(&Path) -> Option<crate::images::Encoded>) -> Value {
-    let (mut images, mut files, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    for path in paths {
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-        // Nothing but a file is read: a pipe or a device could never end.
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => problems.push(format!("{name} is a folder; attach the files in it instead.")),
-            Ok(metadata) if !metadata.is_file() => problems.push(format!("{name} isn't a file Kapelle can attach.")),
-            Ok(_) if let Some(encoded) = image(&path) => images.push(pasted_image(encoded)),
-            Ok(metadata) if metadata.len() > attached::MAX_BYTES as u64 => problems.push(format!(
-                "{name} is too large to attach ({}; {} at most).",
-                attached::size_text(metadata.len()),
-                attached::size_text(attached::MAX_BYTES as u64)
-            )),
-            Err(err) => problems.push(format!("Kapelle couldn't read {name}: {err}")),
-            Ok(_) => match std::fs::read(&path) {
-                Ok(bytes) => files.push(held_file(&name, bytes.len() as u64, files::base64(&bytes))),
-                Err(err) => problems.push(format!("Kapelle couldn't read {name}: {err}")),
-            },
-        }
-    }
-    json!({"images": images, "files": files, "problem": problems.join("\n")})
-}
-
-/// An image off the clipboard, as the composer holds it.
-pub(super) fn pasted_image(encoded: crate::images::Encoded) -> Value {
-    held_image(&encoded.media_type, &files::base64(&encoded.bytes))
-}
-
-/// What an image that can't be shown says instead.
-pub(crate) fn image_problem(body: &ImageBody) -> String {
-    match body {
-        ImageBody::Image { .. } => String::new(),
-        ImageBody::NotImage => "isn't an image Kapelle can show".into(),
-        ImageBody::TooLarge { bytes } => format!("is too large to show ({} MB)", bytes / 1_000_000),
-        ImageBody::Missing => "isn't there".into(),
-        ImageBody::Unreadable { message } => format!("can't be read: {message}"),
-    }
 }
 
 /// How far an import is.
@@ -350,30 +273,6 @@ pub(super) fn parent_folder(path: &str) -> String {
         // `/` itself.
         None if path.starts_with('/') => "/".to_owned(),
         None => trimmed.to_owned(),
-    }
-}
-
-/// A command Kapelle carries out itself, so that what it shows stays true.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Local {
-    Model(String),
-    Effort(String),
-    Clear,
-    Rename(String),
-}
-
-/// `text` as one of the commands Kapelle carries out itself, if it is one.
-pub(crate) fn local_command(text: &str) -> Option<Local> {
-    let text = text.trim();
-    let rest = text.strip_prefix('/')?;
-    let (name, argument) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(name, argument)| (name, argument.trim()));
-    let argument = argument.to_string();
-    match name {
-        "model" => Some(Local::Model(argument)),
-        "effort" => Some(Local::Effort(argument)),
-        "clear" if argument.is_empty() => Some(Local::Clear),
-        "rename" => Some(Local::Rename(argument)),
-        _ => None,
     }
 }
 
@@ -1240,49 +1139,6 @@ impl Ui {
     }
 }
 
-/// Whether this process's program was replaced on disk, by an update or a build.
-pub(crate) fn exe_replaced() -> bool {
-    std::fs::read_link("/proc/self/exe").is_ok_and(|exe| exe_replaced_at(&exe))
-}
-
-/// Whether `exe`, as `/proc/self/exe` links to it, is a program since replaced.
-pub(super) fn exe_replaced_at(exe: &Path) -> bool {
-    exe.to_string_lossy().ends_with(" (deleted)")
-}
-
-/// What to run to start Kapelle again: as it was started (`argv0`, found on `PATH` if bare), so
-/// that an update's program is the one started; else the program this process runs.
-pub(super) fn program_to_start(argv0: Option<std::ffi::OsString>, exe: PathBuf) -> PathBuf {
-    match argv0 {
-        Some(argv0) if !argv0.is_empty() => argv0.into(),
-        _ => exe.to_string_lossy().strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe),
-    }
-}
-
-/// Starts Kapelle again on this data once this process has ended (`--after`), with the same
-/// window (`--qt`).
-pub(crate) fn start_again() {
-    let program = program_to_start(std::env::args_os().next(), std::env::current_exe().unwrap_or_else(|_| "kapelle".into()));
-    let data = DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
-    let qt = (!crate::ZAX.load(std::sync::atomic::Ordering::Relaxed)).then_some("--qt");
-    if let Err(err) = std::process::Command::new(&program).args(["--data", &data, "--after", &std::process::id().to_string()]).args(qt).spawn() {
-        log::error!("couldn't start Kapelle again as {}: {err}", program.display());
-    }
-}
-
-pub(crate) fn load_state(path: &Path) -> UiState {
-    std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
-}
-
-/// Whether an item asks the user something: a question or an approval.
-pub(crate) fn asks(body: &ItemBody) -> bool {
-    matches!(body, ItemBody::Question { .. } | ItemBody::Approval { .. })
-}
-
-pub(crate) fn id(text: &str) -> Option<Id> {
-    text.parse().ok()
-}
-
 /// A folder as a dialog hands it over (`file:///a%20b`), as a path.
 pub(crate) fn path_from_url(url: &str) -> PathBuf {
     let Some(rest) = url.strip_prefix("file://") else { return url.into() };
@@ -1304,25 +1160,3 @@ pub(crate) fn path_from_url(url: &str) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
-/// Threads opened with "+" and not sent to yet, by project (Scratch's by
-/// profile). "+" on the same project gives the same thread again, so that
-/// what was typed for it before looking elsewhere is still its draft.
-#[derive(Default)]
-pub(crate) struct NewThreads {
-    pub(crate) by_project: std::collections::HashMap<Id, Id>,
-}
-
-impl NewThreads {
-    /// The thread "+" opens in `project`. `exists`: whether a thread has
-    /// been sent to, and so is no longer new.
-    pub(crate) fn for_project(&mut self, project: Id, exists: impl Fn(Id) -> bool) -> Id {
-        match self.by_project.get(&project) {
-            Some(thread) if !exists(*thread) => *thread,
-            _ => {
-                let thread = Id::new();
-                self.by_project.insert(project, thread);
-                thread
-            }
-        }
-    }
-}

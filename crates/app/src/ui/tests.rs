@@ -1,31 +1,10 @@
+use std::path::Path;
+
 use kapelle_core::model::{Item, ItemBody, PcJob, TaskLink, Thread, TitleSource, ToolKind, ToolStatus};
 
 use super::*;
 use kapelle_core::window::chat::{Panel, Stripe};
 use kapelle_core::window::sidebar::SideKind;
-
-#[test]
-fn a_new_thread_keeps_its_id_until_it_is_sent_to() {
-    let (a, b) = (Id::new(), Id::new());
-    let mut pending = NewThreads::default();
-    let first = pending.for_project(a, |_| false);
-    // "+" again on the same project, after looking elsewhere: the same thread, so its draft is still there.
-    assert_eq!(pending.for_project(a, |_| false), first);
-    // Another project has its own.
-    assert_ne!(pending.for_project(b, |_| false), first);
-    // Once it was sent to, it is a thread like any other, and "+" starts a fresh one.
-    let next = pending.for_project(a, |thread| thread == first);
-    assert_ne!(next, first);
-    assert_eq!(pending.for_project(a, |thread| thread == first), next);
-}
-
-#[test]
-fn pasted_images_come_from_the_composer_as_it_holds_them() {
-    let held = json!([{"mediaType": "image/png", "data": "AAAA", "url": "data:image/png;base64,AAAA"}]);
-    assert_eq!(pasted_images(held), [PastedImage { media_type: "image/png".into(), data: "AAAA".into() }]);
-    assert!(pasted_images(Value::Null).is_empty());
-    assert!(pasted_images(json!([{"nothing": 1}])).is_empty());
-}
 
 #[test]
 fn refused_images_go_back_to_the_composer_ready_to_show() {
@@ -42,25 +21,6 @@ fn attached_files_go_and_come_back_as_the_composer_holds_them() {
     assert_eq!(held_files(&files), json!([{"name": "a.txt", "size": "3 B", "data": "Zm9v"}]));
     assert_eq!(held_files(&[AttachedFile { name: "b".into(), data: "Zm8=".into() }])[0]["size"], "2 B");
     assert!(attached_files(Value::Null).is_empty());
-}
-
-#[test]
-fn picked_files_are_images_or_files_or_a_problem() {
-    let dir = tempfile::tempdir().unwrap();
-    let (shot, notes, big, folder) = (dir.path().join("shot.png"), dir.path().join("notes.txt"), dir.path().join("big.bin"), dir.path().join("logs"));
-    std::fs::write(&shot, b"png").unwrap();
-    std::fs::write(&notes, b"foo").unwrap();
-    std::fs::File::create(&big).unwrap().set_len(attached::MAX_BYTES as u64 + 1).unwrap();
-    std::fs::create_dir(&folder).unwrap();
-    let image = |path: &Path| (path.extension()? == "png").then(|| crate::images::Encoded { media_type: "image/png".into(), bytes: b"foo".to_vec() });
-    let held = attach_paths([shot, notes, big, folder, dir.path().join("gone.txt"), PathBuf::from("/dev/null")], image);
-    assert_eq!(held["images"], json!([{"mediaType": "image/png", "data": "Zm9v", "url": "data:image/png;base64,Zm9v"}]));
-    assert_eq!(held["files"], json!([{"name": "notes.txt", "size": "3 B", "data": "Zm9v"}]));
-    let problems: Vec<&str> = held["problem"].as_str().unwrap().lines().collect();
-    assert_eq!(problems[..2], ["big.bin is too large to attach (10.5 MB; 10.5 MB at most).", "logs is a folder; attach the files in it instead."]);
-    assert!(problems[2].starts_with("Kapelle couldn't read gone.txt: "), "{problems:?}");
-    assert_eq!(problems[3], "null isn't a file Kapelle can attach.");
-    assert_eq!(attach_paths([], image), json!({"images": [], "files": [], "problem": ""}));
 }
 
 #[test]
@@ -92,19 +52,6 @@ fn the_chat_holds_the_rows_newest_first() {
             RowOp::Remove(at) => drop(chat.remove(at)),
         }
         assert_eq!(chat.iter().rev().cloned().collect::<Vec<_>>(), view);
-    }
-}
-
-#[test]
-fn commands_kapelle_carries_out_itself() {
-    assert_eq!(local_command("/model opus"), Some(Local::Model("opus".into())));
-    assert_eq!(local_command("  /model  "), Some(Local::Model(String::new())));
-    assert_eq!(local_command("/effort High"), Some(Local::Effort("High".into())));
-    assert_eq!(local_command("/clear"), Some(Local::Clear));
-    assert_eq!(local_command("/rename Fix the  list"), Some(Local::Rename("Fix the  list".into())));
-    // Everything else goes to the agent.
-    for text in ["/compact", "/context", "/clear the cache please", "model opus", "say /model", "/modelx"] {
-        assert_eq!(local_command(text), None, "{text}");
     }
 }
 
@@ -1674,15 +1621,3 @@ fn an_older_window_opens_again_as_the_new_version() {
     assert_eq!(ui.session.borrow().service_outdated, "", "it doesn't offer to restart a newer service");
 }
 
-#[test]
-fn a_replaced_program_is_known_by_its_link() {
-    assert!(exe_replaced_at(Path::new("/usr/bin/kapelle (deleted)")));
-    assert!(!exe_replaced_at(Path::new("/usr/bin/kapelle")));
-}
-
-#[test]
-fn kapelle_starts_again_as_it_was_started() {
-    assert_eq!(program_to_start(Some("kapelle".into()), PathBuf::from("/usr/bin/kapelle (deleted)")), PathBuf::from("kapelle"));
-    assert_eq!(program_to_start(Some("/opt/k/kapelle".into()), PathBuf::from("/x")), PathBuf::from("/opt/k/kapelle"));
-    assert_eq!(program_to_start(None, PathBuf::from("/usr/bin/kapelle (deleted)")), PathBuf::from("/usr/bin/kapelle"));
-}

@@ -12,7 +12,7 @@ use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize,
 use super::dialogs::Ask;
 use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, MORE, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
 use super::state::{Page, Shared};
-use crate::ui::id;
+use crate::shared::threads::id;
 
 /// The sidebar's width at first, logical pixels (16 grid units, as the Qt window's).
 pub const WIDTH: f32 = 16.0 * GRID;

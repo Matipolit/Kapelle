@@ -83,7 +83,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
                             if let Some(service) = win.commands.borrow_mut().take() {
                                 service.restart();
                             }
-                            crate::ui::start_again();
+                            crate::shared::start::start_again();
                             win.window.quit();
                         })
                         .visible(move || counts.get().0 == 0);
@@ -657,7 +657,7 @@ fn detail(paired: &PairedView) -> String {
 /// Opens a window onto the other Kapelle named `name`, as another process.
 fn open_remote_host(win: &Shared, name: &str) {
     let program = std::env::current_exe().unwrap_or_else(|_| "kapelle".into());
-    let data = crate::ui::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
+    let data = crate::shared::start::DATA_NAME.get().cloned().unwrap_or_else(|| "default".into());
     let started = std::process::Command::new(program).args(["--data", &data, "--remote", name]).stdin(std::process::Stdio::null()).spawn();
     match started {
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),

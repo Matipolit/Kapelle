@@ -6,6 +6,7 @@ mod images;
 mod instance;
 mod login_env;
 mod qml_cache;
+mod shared;
 mod windowless;
 mod ui;
 mod zwin;
@@ -23,6 +24,8 @@ use kapelle_core::clock::{Clock, SystemClock};
 use kapelle_core::service::{ServiceConfig, Timings};
 use kapelle_core::store::Store;
 use qtbridge::QApp;
+
+use crate::shared::start;
 
 #[cxx::bridge(namespace = "kapelle")]
 mod ffi {
@@ -325,7 +328,7 @@ fn main() {
     if let Some(ssh_command) = &args.seed_pc {
         seed_pc(&paths, &args.data, ssh_command);
     }
-    let _ = ui::DATA_NAME.set(args.data.clone());
+    let _ = start::DATA_NAME.set(args.data.clone());
     if let Some(name) = &args.remote {
         let config = Config::load(&paths.config_file);
         let Some(host) = config.remote_hosts.iter().find(|host| &host.name == name).cloned() else {
@@ -341,9 +344,9 @@ fn main() {
             }
         };
         let file_name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        *ui::START.lock().unwrap() = Some(ui::Start {
+        *start::START.lock().unwrap() = Some(start::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
-            service: ui::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
+            service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
             instance: None,
             open_newest: args.shot || args.open_newest,
             open_file: args.open_file.clone(),
@@ -359,9 +362,9 @@ fn main() {
     if args.add_project.is_none() && !args.headless {
         match onto_service(&paths, &args.data) {
             Ok(Some(socket)) => {
-                *ui::START.lock().unwrap() = Some(ui::Start {
+                *start::START.lock().unwrap() = Some(start::Start {
                     ui_file: paths.config_file.with_file_name("ui.json"),
-                    service: ui::Backing::Service { socket },
+                    service: start::Backing::Service { socket },
                     instance: None,
                     open_newest: args.shot || args.open_newest,
                     open_file: args.open_file.clone(),
@@ -467,9 +470,9 @@ fn main() {
         let window_socket = Some(service.paths.window_socket());
         headless(ServiceConfig { window_socket, ..service }, listener);
     }
-    *ui::START.lock().unwrap() = Some(ui::Start {
+    *start::START.lock().unwrap() = Some(start::Start {
         ui_file,
-        service: ui::Backing::Local(service),
+        service: start::Backing::Local(service),
         instance: Some(listener),
         open_newest: args.shot || args.open_newest,
         open_file: args.open_file,
@@ -533,7 +536,7 @@ fn wait_for_exit(pid: i32, limit: std::time::Duration) {
     }
 }
 
-/// Runs the window on what `ui::START` holds, until it closes; then exits.
+/// Runs the window on what `start::START` holds, until it closes; then exits.
 fn run_window() -> ! {
     if ZAX.load(std::sync::atomic::Ordering::Relaxed) {
         zwin::run();

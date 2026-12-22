@@ -16,7 +16,8 @@ use zax::{Cx, Options, Rows, Theme, View, ViewExt, column, rich, row, span, swit
 
 use parts::when;
 
-use crate::ui::{self, Backing, UiEvent, opened};
+use crate::shared::start::{self, Backing};
+use crate::shared::threads::{UiEvent, opened};
 
 #[cfg(test)]
 mod bench;
@@ -124,9 +125,9 @@ fn swiss_signal_theme() -> Theme {
     theme
 }
 
-/// Runs the window on what `ui::START` holds, until it closes; then exits.
+/// Runs the window on what `start::START` holds, until it closes; then exits.
 pub fn run() -> ! {
-    let start = ui::START.lock().unwrap().take().expect("ui::START must be set before the window runs");
+    let start = start::START.lock().unwrap().take().expect("start::START must be set before the window runs");
     timing("the window starts");
     // `KAPELLE_ZAX_SIZE=WxH`, or `--shot-width` and `--shot-height` as the Qt window takes them:
     // another size to open at (a narrow window, for pictures).
@@ -136,7 +137,7 @@ pub fn run() -> ! {
     });
     let shot_size = |name: &str, default: u32| argument(name).and_then(|value| value.parse().ok()).unwrap_or(default);
     let size = size.unwrap_or((shot_size("--shot-width", 1100), shot_size("--shot-height", 720)));
-    let use_plasma = ui::load_state(&start.ui_file).use_plasma_colors;
+    let use_plasma = start::load_state(&start.ui_file).use_plasma_colors;
     let theme = if use_plasma { Theme::plasma() } else { swiss_signal_theme() };
     let options = Options { title: "Kapelle".into(), app_id: "kapelle".into(), size, theme };
     let result = zax::run(options, move |cx| window(cx, start));
@@ -206,7 +207,7 @@ fn shown(cx: &mut Cx) -> Shown {
 }
 
 /// The window: the sidebar beside the open thread.
-fn window(cx: &mut Cx, start: ui::Start) -> impl View + use<> {
+fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     let shown = shown(cx);
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
     *win.open_file.borrow_mut() = start.open_file.clone();

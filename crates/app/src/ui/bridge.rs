@@ -1,41 +1,8 @@
 //! From the service's thread to Qt's: events wait in a queue the pump empties on the Qt thread.
 
 use super::*;
-use kapelle_core::model::{Item, QueuedMessage};
 
 // ---- From the service's thread to Qt's
-
-pub(crate) enum UiEvent {
-    Service(Event),
-    /// A thread was read: its rows, built where they were read.
-    Opened { thread: Id, view: Box<ChatView> },
-    /// A file was read: what the service said, and for a Markdown file
-    /// its rows, built where it was read.
-    File {
-        request: Id,
-        path: PathBuf,
-        display: String,
-        line: Option<u32>,
-        markdown: bool,
-        body: FileBody,
-        rows: Vec<ReaderRow>,
-    },
-    /// Another Kapelle on this data started, with a request.
-    Instance(instance::Request),
-}
-
-/// `thread`'s rows, built on the service's thread when it was read, so that
-/// opening a long thread doesn't hold up the window; with what the window
-/// knows of it (`Ui::share_known`), so that they needn't be built again on
-/// the Qt thread. Should that have changed by the time they are taken in,
-/// what changed is rendered anew there.
-pub(crate) fn opened(known_open: &Mutex<Option<(Id, Known)>>, thread: Id, items: Vec<Item>, queue: Vec<QueuedMessage>) -> UiEvent {
-    let known = match &*known_open.lock().unwrap() {
-        Some((open, known)) if *open == thread => known.clone(),
-        _ => Known::default(),
-    };
-    UiEvent::Opened { thread, view: Box::new(ChatView::open_with(known, items, queue)) }
-}
 
 /// Adds `event` to what waits for the Qt thread. A job's output joins the
 /// piece of the same job still waiting, when only other jobs' output came
