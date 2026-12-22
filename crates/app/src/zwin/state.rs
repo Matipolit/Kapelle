@@ -287,6 +287,17 @@ pub struct Shown {
     pub use_plasma_colors: Signal<bool>,
 }
 
+/// How many of a thread's rows are read at a time: its last as it opens, and those before as the
+/// view comes near its first.
+const ROWS: u32 = 150;
+
+/// Those before are asked for as one of this many first rows comes within a screen of what
+/// shows: they are there before the user is.
+pub const NEAR_FIRST: usize = 40;
+
+/// How long rows put in above the first have to get their places: a few frames.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A place in the window going back from a subagent's view returns to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Back {
@@ -313,6 +324,18 @@ pub struct Win {
     pub(super) awaited: RefCell<Vec<Awaited>>,
     /// The open thread as rows.
     view: RefCell<ChatView>,
+    /// The rows asked for, before the first there is: of which thread, and that row's item.
+    reading_earlier: Cell<Option<(Id, Id)>>,
+    /// Rows were just put in above the first; and the new first's view was made meanwhile.
+    settling: Cell<bool>,
+    first_made: Cell<bool>,
+    /// Which row was the first before the last ones were put in, while it is seen whether the
+    /// view was held there.
+    held_at: Cell<Option<usize>>,
+    /// This window's state, for its timers.
+    pub this: RefCell<std::rc::Weak<Win>>,
+    /// An item to go to once it is read.
+    wanted_item: Cell<Option<Id>>,
     /// The open thread and what is known of it, shared with the service's thread (`shared::threads::opened`).
     pub known_open: Arc<Mutex<Option<(Id, Known)>>>,
     open: Cell<Option<Id>>,
@@ -396,6 +419,12 @@ impl Win {
             adding: RefCell::default(),
             awaited: RefCell::default(),
             view: RefCell::new(ChatView::new("")),
+            reading_earlier: Cell::new(None),
+            settling: Cell::new(false),
+            first_made: Cell::new(false),
+            held_at: Cell::new(None),
+            this: RefCell::default(),
+            wanted_item: Cell::new(None),
             known_open: Arc::default(),
             open: Cell::new(None),
             back: Cell::new(None),
@@ -464,6 +493,8 @@ impl Win {
                 }
                 self.refresh_background();
                 super::timing("a thread's rows taken in");
+                self.reading_earlier.set(None);
+                self.read_what_is_wanted();
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
                 let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
@@ -558,13 +589,33 @@ impl Win {
                 }
                 self.refresh_thread();
             }
-            Event::ThreadOpened { .. } | Event::ItemsRead { .. } | Event::FileOpened { .. } => {}
+            Event::ThreadOpened { .. } | Event::FileOpened { .. } => {}
+            Event::ItemsRead { thread, items, earlier } => {
+                // What was asked for, unless the thread was opened anew since.
+                let wanted = Some((thread, self.view.borrow().first()));
+                if Some(thread) != open || self.reading_earlier.get().map(|(thread, before)| (thread, Some(before))) != wanted {
+                    return;
+                }
+                self.reading_earlier.set(None);
+                let before = self.shown.chat.len_untracked();
+                let ops = self.view.borrow_mut().prepend(items, earlier);
+                self.apply(ops);
+                // On the way to an item, the view goes there, not back.
+                let put_in = self.shown.chat.len_untracked().saturating_sub(before);
+                self.settle(Some(put_in).filter(|_| self.wanted_item.get().is_none()));
+                self.refresh_background();
+                self.read_what_is_wanted();
+            }
             Event::ItemAdded { item } if Some(item.thread) == open => {
-                let asks = asks(&item.body);
+                let (asks, id) = (asks(&item.body), item.id);
                 let ops = self.view.borrow_mut().item_added(item);
                 self.apply(ops);
                 if asks {
                     self.refresh_background();
+                    // Under a row not read yet: it can't be answered unseen.
+                    if !self.view.borrow().knows(id) {
+                        self.read_until(id);
+                    }
                 }
             }
             Event::ItemChanged { item } if Some(item.thread) == open => {
@@ -1111,6 +1162,104 @@ impl Win {
         }
     }
 
+    /// The view of the chat's row `at` was made, as it came near what shows: one of the first
+    /// asks for those before them.
+    ///
+    /// As rows are put in above, the list first makes those near where the view was, the new
+    /// first among them, and only then moves the view along with what it showed. Those say
+    /// nothing of where the user is: they are made anew once that is over (`settled`), when they
+    /// do.
+    pub fn row_made(&self, at: usize) {
+        if at >= NEAR_FIRST {
+            return;
+        }
+        if self.settling.get() {
+            self.first_made.set(true);
+        } else if at == 0
+            && let Some(row) = self.held_at.take()
+        {
+            // The view was at the very start, where a list doesn't hold it: it is at the start
+            // of the new rows. Back to where it was.
+            let n = self.shown.scroll_to.get_untracked().0 + 1;
+            self.shown.scroll_to.set((n, row, 0.0));
+            self.first_made.set(true);
+            self.settle(None);
+        } else if self.view.borrow().focus().is_none() {
+            self.read_earlier();
+        }
+    }
+
+    /// Rows are being put in above the first, which is row `held_at` then: until they have their
+    /// places, what is made of them asks for nothing.
+    fn settle(&self, held_at: Option<usize>) {
+        self.settling.set(true);
+        if let Some(win) = self.this.borrow().upgrade() {
+            let _ = zax::reactive::timeout(SETTLE, move || win.settled(held_at));
+        }
+    }
+
+    /// They have their places. The first of them, made meanwhile, are made anew, so that they say
+    /// when they come near again; and if the very first is at once, the view wasn't held.
+    fn settled(&self, held_at: Option<usize>) {
+        self.settling.set(false);
+        let chat = self.shown.chat;
+        if !self.first_made.take() || !self.view.borrow().earlier() {
+            return;
+        }
+        for at in [NEAR_FIRST - 1, 0].into_iter().filter(|at| *at < chat.len_untracked()) {
+            let row = chat.get_untracked(at);
+            chat.remove(at);
+            chat.insert(at, row);
+        }
+        // Only when they fill more than what is near the view: else the first is near anyway.
+        self.held_at.set(held_at.filter(|rows| *rows > NEAR_FIRST));
+        if let Some(win) = self.this.borrow().upgrade() {
+            let _ = zax::reactive::timeout(SETTLE, move || win.held_at.set(None));
+        }
+    }
+
+    /// Asks for the rows before the first, once at a time.
+    fn read_earlier(&self) {
+        let Some(thread) = self.open.get() else { return };
+        let before = {
+            let view = self.view.borrow();
+            view.first().filter(|_| view.earlier())
+        };
+        let Some(before) = before.filter(|_| self.reading_earlier.get().is_none()) else { return };
+        self.reading_earlier.set(Some((thread, before)));
+        self.send(Command::ReadItems { thread, before: Some(before), rows: ROWS });
+    }
+
+    /// Reads back until `item` is there (`reveal`, an approval's).
+    fn read_until(&self, item: Id) {
+        self.wanted_item.set(Some(item));
+        self.read_what_is_wanted();
+    }
+
+    /// Reads back while something isn't there that must be: the item looked for, or what the
+    /// thread waits for the user with.
+    fn read_what_is_wanted(&self) {
+        let (found, more, asks) = {
+            let view = self.view.borrow();
+            (self.wanted_item.get().filter(|item| view.knows(*item)), view.earlier(), view.asks())
+        };
+        if let Some(item) = found {
+            self.wanted_item.set(None);
+            self.reveal(&item.to_string());
+        } else if !more {
+            self.wanted_item.set(None);
+        }
+        // A secret it asks for, and what a task of it waits with, aren't among its rows.
+        let waits = || {
+            let Some(open) = self.open.get() else { return false };
+            let by_task = || self.with_threads(|threads| threads.iter().any(|view| view.needs_user && view.thread.task.as_ref().is_some_and(|task| task.parent == open)));
+            self.thread(open).is_some_and(|view| view.needs_user) && !self.secrets.borrow().contains_key(&open) && !by_task()
+        };
+        if more && (self.wanted_item.get().is_some() || !asks && waits()) {
+            self.read_earlier();
+        }
+    }
+
     // ---- Threads
 
     /// Shows a thread: its rows come when the service has read it.
@@ -1132,7 +1281,9 @@ impl Win {
         self.refresh_background();
         self.refresh_secrets();
         self.share_known();
-        self.send(Command::OpenThread { thread });
+        self.reading_earlier.set(None);
+        self.wanted_item.set(None);
+        self.send(Command::OpenThreadEnd { thread, rows: ROWS });
         crate::zwin::notify::unnotify(thread);
     }
 
@@ -1436,6 +1587,14 @@ impl Win {
     /// now. (Scrolling the chat to it is the chat's.)
     pub fn reveal(&self, item: &str) {
         let Some(item) = id(item) else { return };
+        // Further back than what was read of the thread.
+        let missing = {
+            let view = self.view.borrow();
+            !view.knows(item) && view.earlier()
+        };
+        if missing {
+            return self.read_until(item);
+        }
         let place = if self.view.borrow().row_of(item).is_some() { None } else { self.view.borrow().focus_of(item) };
         if let Some(place) = place {
             let here = self.shown_place();

@@ -1068,3 +1068,120 @@ fn copy_gives_the_markdown_source() {
     assert_eq!(view.markdown_of(call.id), None);
     assert_eq!(view.markdown_of(Id::new()), None);
 }
+
+// ---- A thread a part at a time
+
+/// A thread of three turns, each a message, work and an answer, with a subagent in the second.
+fn long_thread() -> Vec<Item> {
+    let mut items = Vec::new();
+    for turn in ["one", "two", "three"] {
+        items.push(user(turn));
+        items.push(reasoning());
+        let agent = item(tool(ToolKind::Subagent, "Look", r#"{"prompt": "Look."}"#, "found"));
+        let under = child(&agent, tool(ToolKind::Search, "fn main", "", "x"));
+        items.extend([agent, under]);
+        items.push(item(tool(ToolKind::Command, "ls", "", "a")));
+        items.push(assistant(&format!("answer {turn}"), false));
+    }
+    items
+}
+
+fn end_of(items: &[Item], from: usize) -> ChatView {
+    ChatView::open_end(Known { speakers: Speakers { now: "Claude".into(), ..Speakers::default() }, ..Known::default() }, items[from..].to_vec(), vec![QueuedMessage { id: Id(uuid::Uuid::nil()), ..queued("next", false) }], from > 0)
+}
+
+#[test]
+fn earlier_items_go_before_and_keep_the_rows_after() {
+    let items = long_thread();
+    let whole = end_of(&items, 0);
+    // Cut anywhere between rows: a subagent's work comes with its call.
+    let cuts = (1..items.len()).filter(|at| items[*at].parent.is_none());
+    for cut in cuts {
+        let mut view = end_of(&items, cut);
+        assert_eq!(view.first(), Some(items[cut].id));
+        let mut rows = view.rows();
+        let before: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let ops = view.prepend(items[..cut].to_vec(), false);
+        // None of the rows there goes: what the user looks at stays where it is.
+        assert!(!ops.iter().any(|op| matches!(op, RowOp::Remove(_))), "cut at {cut}");
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows(), "cut at {cut}: the changes give the rows");
+        assert_eq!(rows, whole.rows(), "cut at {cut}: as if opened whole");
+        let after: Vec<String> = rows.iter().map(|row| row.id.clone()).filter(|id| before.contains(id)).collect();
+        assert_eq!(after, before, "cut at {cut}: in order");
+        // It goes on as one that was opened whole.
+        let more = assistant("and more", false);
+        let mut same = end_of(&items, 0);
+        same.item_added(more.clone());
+        apply(&mut rows, view.item_added(more));
+        assert_eq!((&rows, view.rows()), (&same.rows(), same.rows()));
+    }
+}
+
+#[test]
+fn pages_put_together_are_the_thread() {
+    let items = long_thread();
+    let roots: Vec<usize> = (0..items.len()).filter(|at| items[*at].parent.is_none()).collect();
+    let mut view = end_of(&items, roots[11]);
+    let mut rows = view.rows();
+    for page in [7..11, 3..7, 0..3] {
+        assert!(view.earlier());
+        let ops = view.prepend(items[roots[page.start]..roots[page.end]].to_vec(), page.start > 0);
+        apply(&mut rows, ops);
+        assert_eq!(rows, view.rows());
+    }
+    assert_eq!(rows, end_of(&items, 0).rows());
+}
+
+#[test]
+fn no_more_is_asked_once_there_is_none_earlier() {
+    let items = long_thread();
+    let mut view = end_of(&items, 6);
+    assert!(view.earlier());
+    view.prepend(items[..6].to_vec(), false);
+    assert!(!view.earlier());
+    // Items it has already are taken once.
+    let rows = view.rows();
+    assert!(view.prepend(items[..6].to_vec(), false).is_empty());
+    assert_eq!(view.rows(), rows);
+    assert!(!ChatView::open("Claude", items, vec![]).earlier());
+}
+
+#[test]
+fn what_comes_under_a_row_not_loaded_waits_for_it() {
+    let items = long_thread();
+    let mut view = end_of(&items, 6);
+    let rows = view.rows();
+    // The first turn's subagent, whose call isn't here, asks something.
+    let ask = child(&items[2], pending_approval());
+    assert!(view.item_added(ask.clone()).is_empty());
+    assert_eq!(view.rows(), rows, "no row of its own out of nowhere");
+    assert!(!view.knows(ask.id) && !view.asks());
+    let mut page = items[..6].to_vec();
+    page.insert(4, ask.clone());
+    view.prepend(page, false);
+    assert!(view.knows(ask.id) && view.asks());
+}
+
+#[test]
+fn earlier_items_come_in_while_a_subagent_is_shown() {
+    let items = long_thread();
+    let mut view = end_of(&items, 6);
+    view.set_focus(Some(items[8].id));
+    let shown = view.rows();
+    assert!(view.prepend(items[..6].to_vec(), false).is_empty());
+    assert_eq!(view.rows(), shown);
+    view.set_focus(None);
+    assert_eq!(view.rows(), end_of(&items, 0).rows());
+}
+
+#[test]
+fn a_tasks_first_message_is_named_only_once_it_is_known() {
+    let items = long_thread();
+    let known = || Known { speakers: Speakers { now: "Codex".into(), first_message: Some("Claude".into()), ..Speakers::default() }, ..Known::default() };
+    let mut view = ChatView::open_end(known(), items[6..].to_vec(), vec![], true);
+    assert_eq!(view.rows()[0].text, "You", "not the thread's first");
+    view.prepend(items[..6].to_vec(), false);
+    let speakers: Vec<String> = view.rows().into_iter().filter(|row| row.kind == RowKind::Speaker && row.stripe == Stripe::User).map(|row| row.text).collect();
+    assert_eq!(speakers, ["Claude", "You", "You"]);
+}

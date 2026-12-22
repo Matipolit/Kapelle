@@ -218,6 +218,7 @@ fn shown(cx: &mut Cx) -> Shown {
 fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     let shown = shown(cx);
     let win: Shared = Rc::new(Win::new(shown, cx.window(), start.ui_file.clone(), start.open_newest, start.send.clone()));
+    *win.this.borrow_mut() = Rc::downgrade(&win);
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
     // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, add, or add:<computer>; and the
@@ -266,7 +267,7 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     let taken_in = {
         let known_open = win.known_open.clone();
         move |event: Event| match event {
-            Event::ThreadOpened { thread, items, queue, .. } => opened(&known_open, thread, items, queue),
+            Event::ThreadOpened { thread, items, queue, earlier } => opened(&known_open, thread, items, queue, earlier),
             Event::FileOpened { request, path, display, line, markdown, body } => {
                 let rows = match &body {
                     FileBody::Text { text } if markdown => reader_rows(text),

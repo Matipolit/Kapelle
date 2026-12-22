@@ -338,7 +338,6 @@ mod tests {
 
     use kapelle_core::model::{ModelChoice, PermissionMode};
     use kapelle_core::protocol::RemoteAccessView;
-    use kapelle_core::service::Handle;
     use kapelle_core::window::add_project::FolderPlace;
     use kapelle_core::window::computers::ShownProject;
     use kapelle_core::window::sidebar::SideKind;
@@ -373,9 +372,7 @@ mod tests {
 
     fn sections(threads: impl Fn(&Project, &Project) -> (Vec<ThreadView>, Vec<ThreadView>)) -> Sections {
         let dir = tempfile::tempdir().unwrap();
-        let (driver, win) = super::super::bench::driver(dir.path());
-        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-        *win.commands.borrow_mut() = Some(Handle::detached(sender, std::thread::spawn(|| ())));
+        let (driver, win, commands) = super::super::bench::driver_with_commands(dir.path());
         let key = Identity::generate().key();
         let pc = key.to_string();
         *win.connecting.borrow_mut() = Some(Connecting { paths: Paths { data_dir: dir.path().into(), config_file: dir.path().join("config.json"), runtime_dir: dir.path().join("run") }, sink: Arc::new(|_, _| ()) });
