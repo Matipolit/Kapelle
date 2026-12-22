@@ -146,8 +146,8 @@ impl CodexAdapter {
             }
             if server.is_busy() {
                 return Err(AgentError(format!(
-                    "Codex can't start a thread with `{model}` in a project on another machine yet: Codex's process for those projects was started before it listed that model, \
-and other Codex threads on another machine are on it. Kapelle will pick the model up once they have ended."
+                    "Codex can't start a thread with `{model}` in a project on another computer yet: Codex's process for those projects was started before it listed that model, \
+and other Codex threads on another computer are on it. Kapelle will pick the model up once they have ended."
                 )));
             }
         }
@@ -186,7 +186,7 @@ and other Codex threads on another machine are on it. Kapelle will pick the mode
         }
         let catalog = serde_json::from_slice(&output.stdout).map_err(|err| err.to_string()).and_then(|listed| wire::catalog_without_apply_patch(&listed)).map_err(|why| {
             AgentError(format!(
-                "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+                "Codex can't work in a project on another computer here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
 so Kapelle can't take its `apply_patch` tool away ({why})."
             ))
         })?;

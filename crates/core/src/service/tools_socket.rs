@@ -16,7 +16,7 @@ impl Service {
             }
             Err(err) => {
                 log::error!("couldn't listen on {}: {err}", socket.display());
-                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other machines have no tools and no thread can hand off a task: {err}", socket.display()) });
+                self.emit(Event::Problem { message: format!("Kapelle couldn't listen on {}, so projects on other computers have no tools and no thread can hand off a task: {err}", socket.display()) });
             }
         }
     }

@@ -2022,7 +2022,7 @@ fn test_lines(name: &str, check: &MachineCheck) -> Vec<String> {
     vec![
         format!("Kapelle {}", check.kapelle),
         format!("{}, {} CPUs, {gpus}", check.os, check.cpus),
-        format!("Machine id {}", check.id),
+        format!("Its id {}", check.id),
         lingering.to_owned(),
         waypipe,
         kapelle_core::machine::screen_report(name, check.screen_there, &check.screen_missing),

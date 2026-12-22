@@ -64,6 +64,10 @@ that way:
   `state.rs`'s `Shown`: a new property is a signal there, set only when it
   changed. What only its logic reads goes in `Win`. Logic that needs no
   drawing goes in `crates/app/src/shared/` or `kapelle_core::window`.
-- "machine" names projects on another computer over ssh
-  (`core::machine`, `service/machine_*`); "remote" names remote access
-  only (`core::access`). Keep new names to that.
+- "machine" names where a project's commands and files are, reached
+  through its machine service: another computer, over ssh or a paired
+  connection, or this one's own (`core::machine`, `service/machine_*`);
+  "computer" names a paired Kapelle whose projects the window shows
+  (`window::computers`); "remote" names remote access only
+  (`core::access`). Keep new names to that. What the user reads says
+  "computer" for all of them (`zwin/words_test.rs` checks).

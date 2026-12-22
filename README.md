@@ -28,7 +28,7 @@ cargo run -p kapelle -- --help        # all options
 - `--headless` runs only the part that runs the agents, with no window,
   until Ctrl+C. Starting Kapelle again on the same data opens a window
   onto it (see "Without a window"); it also takes a project to add
-  (`--add-project`, under "Another machine").
+  (`--add-project`, under "A folder on another computer").
 
 ### The window
 
@@ -64,7 +64,7 @@ had with `--qt`; the flag is still taken, and does nothing.) It has:
   profiles that follow Plasma's activity (through `gdbus`), the window's
   title, full screen (F11), and the questions before quitting or
   restarting the service. For pictures, `--shot <file>` saves one of the window and quits;
-  `--settings`, `--machines`, `--import-t3` and `--add-on <machine>` open
+  `--settings`, `--machines`, `--import-t3` and `--add-on <computer>` open
   it on that page.
 
 Not yet: Plasma's own file dialog through the desktop portal (it asks
@@ -327,10 +327,47 @@ is in `ui.json` beside the config.
 
 The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
-## Another machine
+## Several computers
 
-A project can live on another machine. Its agent, Claude Code, Codex or
-Antigravity, still runs here, but its file and shell tools are Kapelle's
+**Add project** asks two things once another computer is known: where the
+folder is, and where the agent runs.
+
+| Folder | Agent | Usage | Threads live | In the sidebar |
+|---|---|---|---|---|
+| here | here | this computer's | here | under This computer |
+| on PC | here | this computer's | here | under This computer, marked "files on PC" |
+| on PC | on PC | the PC's | on the PC, which keeps working while this computer is off | in PC's own section |
+
+What a computer doesn't allow, or can't be asked for now, is greyed with
+why. With no other computer it is a folder picker, as before.
+
+**Sections:** the sidebar has one for each paired computer that has
+projects shown here, under this computer's own. Its header says whether
+the computer is reached (Retry when not, and its projects greyed), its
+usage on hover, and leads to **Show projects…**, which lists the projects
+that computer has with a switch each; Settings → Computers has the same on
+its row. What is shown is this window's choice, kept in `ui.json` with the
+profile each is listed in. The window holds a connection to each such
+computer; its threads are opened, answered and told of here as this
+computer's are, with its agents and accounts, and Working lists every
+section's. A computer that goes away says so in its open thread, which
+opens again by itself once it is back.
+
+**A project on the PC** added from here opens its programs on an invisible
+screen there and runs its commands as jobs, as a "files on PC" project
+does (below): it runs through the PC's own machine service. At any
+computer, a project's menu has "Open its programs on an invisible screen"
+to have that for a project of its own, or not.
+
+**Show me** on a job's row runs its command again on the computer it is on,
+with its window on the one you sit at: through waypipe, over a paired
+connection of its own (`access::stream`), or through waypipe's ssh to a
+computer known only that way.
+
+## A folder on another computer
+
+A project's folder can be on another computer than its agent. The agent, Claude Code, Codex or
+Antigravity, runs here, but its file and shell tools are Kapelle's
 `kapelle` tools, which read, edit, search and run commands on that
 machine. Every agent there is given the project's `CLAUDE.md` files (and
 `CLAUDE.local.md`), read from that machine, and only those: an `AGENTS.md`
@@ -342,16 +379,14 @@ was closed meanwhile.
 A program with a window that the agent runs there opens on an invisible
 screen of the project's on that machine (a KWin with no monitor, started
 when the first program connects), and the agent's Screenshot tool shows
-it the screen or its active window. Show me, on a job's row, starts the
-job's command again through waypipe with its window here, for you to
-watch.
+it the screen or its active window.
 
 Settings → Computers → Add a computer over ssh adds the machine: a name, its ssh destination (a host
 from `~/.ssh/config`, or `user@host`), and which data to use there. Test
 connects and says what answered: Kapelle's version, the machine's system
 and id, whether lingering is on, whether waypipe is on both computers,
 and whether the invisible screen can be had there. Then Add project, in the sidebar,
-offers "On {name}…", which lists that machine's folders to pick from;
+has it among the folder's computers, and lists its folders to pick from;
 `kapelle --add-project PC:/home/me/proj [--in <profile>]` does the same from
 a terminal. The window says when a machine is disconnected, in the sidebar
 and the thread, and the reader opens files from there.
@@ -362,8 +397,7 @@ way, with no ssh: it appears as a computer to add projects on, reached
 over the paired connection, directly or through the relay. That connection
 says hello `for: work`, and the other Kapelle pipes it to its own service
 (`kapelle --serve` without ssh), starting it if need be. A computer that
-is also reached over ssh tries the paired way first and ssh after. Show me
-still needs ssh for now.
+is also reached over ssh tries the paired way first and ssh after.
 
 What the other machine needs:
 
@@ -421,8 +455,9 @@ bytes it can't read.
   start and whenever the page opens.
 - **What a paired device may do** is three switches on its row: **See and
   steer threads** (a phone's; without it a device isn't let in), **Use
-  files and run commands** (for now: the reader opens files anywhere, not
-  only in a project's folders) and **Add projects (this computer's usage)**
+  files and run commands** (projects whose folder is here and whose agent
+  is there; the reader opens files anywhere, not only in a project's
+  folders; Show me of any command) and **Add projects (this computer's usage)**
   (add, rename, colour and remove projects and profiles). A new device
   gets steer and add projects unless the pairing card said otherwise; a
   device paired before 0.8.15 keeps those two. Settings, pairing, the
@@ -499,12 +534,14 @@ crates/core/src/            everything but the window (kapelle-core)
                             told (prompt.rs), one shared JSON-RPC process (rpc.rs) that
                             codex/ and antigravity/ each speak as a `Dialect`, claude/
   window/                   what a window shows, without a window: chat rows, sidebar
-                            rows, reader rows, what is kept in ui.json
-  machine/                  projects on another computer over ssh: the link, its CBOR
-                            wire, the service there (server/) and its tools (tools/)
+                            rows, reader rows, what is kept in ui.json, the other
+                            computers it shows (computers.rs) and Add project's choices
+  machine/                  the machine service, which runs a project's commands and
+                            files on the computer its folder is on (server/, tools/),
+                            and the link to it, over ssh or a paired connection
   access/                   reaching this Kapelle from a phone or another Kapelle:
-                            Noise, pairing, the relay, host and client, and
-                            kwire, the compact codec after the welcome
+                            Noise, pairing, the relay, host and client, Show me's
+                            stream, and kwire, the compact codec after the welcome
   mcp/                      the `kapelle` MCP server the agents call
   store.rs, config.rs       the database and the settings file
 crates/app/src/             the window and the command line (kapelle)
@@ -519,13 +556,17 @@ crates/relay/               kapelle-relay, the relay for remote access
 android/                    the Android client
 ```
 
-"Machine" always means another computer reached over ssh; "remote access"
-is reaching this Kapelle from elsewhere.
+In the code, a "machine" is where a project's commands and files are,
+through its machine service (this computer's own too, for a project with
+an invisible screen); a "computer" is a paired one whose projects the
+window shows; "remote access" is reaching this Kapelle from elsewhere.
+What the user reads says "computer" for all of them (a test checks).
 
 ```sh
 cargo test --workspace          # no test runs the real claude
 tools/zax-shot.sh out.png       # a picture of the window with made-up threads
 SHOT_PC=away tools/zax-shot.sh out.png   # a thread on a PC that is away, with jobs running there
+SHOT_PC=paired tools/zax-shot.sh out.png # a second Kapelle, paired, with its section here
 tools/perf/measure.sh           # what it costs; see PERF_LEDGER.md
 ```
 

@@ -245,7 +245,7 @@ fn a_pc_thread_codex_couldnt_start_says_why_and_only_that() {
     // It never began: no "Codex stopped unexpectedly" before the reason.
     assert_eq!(
         message,
-        "Codex can't work in a project on another machine here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
+        "Codex can't work in a project on another computer here: its model catalog (`codex debug models`) isn't as Kapelle knows it, \
 so Kapelle can't take its `apply_patch` tool away (it has no `models` list)."
     );
     h.wait_thread(thread, |view| !view.turn_running);

@@ -122,7 +122,7 @@ fn mcp_call_on_a_machine_no_longer_configured_is_an_error() {
     let mut client = Client::connect(&h, &h.mcp_token(thread));
     client.initialize();
     let read = client.call(2, "Read", json!({ "file_path": folder.join("notes.txt") }));
-    let text = "This project's machine isn't in Kapelle's settings any more.";
+    let text = "This project's computer isn't in Kapelle's settings any more.";
     assert_eq!(read, json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
 }
 

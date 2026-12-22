@@ -654,10 +654,10 @@ pub struct ImportFailure {
 
 /// What the window calls the machine of a project whose machine isn't in
 /// the settings any more, or is there without an id.
-pub const UNKNOWN_MACHINE: &str = "unknown machine";
+pub const UNKNOWN_MACHINE: &str = "unknown computer";
 
 /// Why such a project's machine can't be reached.
-pub const UNKNOWN_MACHINE_PROBLEM: &str = "This project's machine isn't in Kapelle's settings any more.";
+pub const UNKNOWN_MACHINE_PROBLEM: &str = "This project's computer isn't in Kapelle's settings any more.";
 
 /// Where a project is, as the window shows it.
 #[derive(Clone, Copy, Debug, PartialEq)]

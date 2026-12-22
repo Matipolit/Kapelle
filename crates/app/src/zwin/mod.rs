@@ -40,6 +40,8 @@ mod sidebar;
 mod state;
 mod top;
 mod usage;
+#[cfg(test)]
+mod words_test;
 
 use state::{Page, Shared, Shown, ThreadShown, Win};
 

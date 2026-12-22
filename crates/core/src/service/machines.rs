@@ -173,7 +173,7 @@ impl Service {
         if machine == self.store.machine() {
             return OWN_MACHINE.to_owned();
         }
-        self.config.machines.iter().find(|known| known.id == Some(machine)).map_or_else(|| "another machine".to_owned(), |known| known.name.clone())
+        self.config.machines.iter().find(|known| known.id == Some(machine)).map_or_else(|| "another computer".to_owned(), |known| known.name.clone())
     }
 
     /// The name of the machine `project`'s folder is on, if that isn't this one: not whether it
@@ -853,14 +853,14 @@ impl Service {
     fn checked_machine(&self, current: Option<&str>, name: &str, ssh: &str, data: Option<String>) -> Result<MachineConfig, String> {
         let (name, ssh) = (name.trim(), ssh.trim());
         if name.is_empty() {
-            return Err("A machine needs a name.".into());
+            return Err("A computer needs a name.".into());
         }
         // `--add-project <machine>:<path>` takes the name up to the first ":".
         if name.contains(':') {
-            return Err("A machine's name can't have \":\" in it.".into());
+            return Err("A computer's name can't have \":\" in it.".into());
         }
         if name.eq_ignore_ascii_case(OWN_MACHINE) || self.config.machines.iter().any(|known| known.name == name && Some(known.name.as_str()) != current) {
-            return Err(format!("There is already a machine named {name}."));
+            return Err(format!("There is already a computer named {name}."));
         }
         let data = data.map(|data| data.trim().to_owned()).filter(|data| !data.is_empty());
         SshDial::new(&self.config.ssh_command, ssh, data.as_deref().unwrap_or("default"))?;
@@ -918,5 +918,5 @@ impl Service {
 
 /// What is said of a machine the settings don't have.
 fn no_machine(name: &str) -> String {
-    format!("No machine is named {name} in Kapelle's settings.")
+    format!("No computer is named {name} in Kapelle's settings.")
 }

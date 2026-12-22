@@ -104,7 +104,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
             let problem = move || keep().problem.unwrap_or_default();
             column((
                 column((
-                    line(said("Background service", "Keep agents and remote access running without a window"), toggle(keep_on)),
+                    line(said("Background service", "Agents work, and paired devices are let in, without a window"), toggle(keep_on)),
                     linger,
                     restart,
                     stop,
@@ -130,7 +130,7 @@ fn this_computer_section(win: Shared) -> impl View + use<> {
         synced(enabled_now, move |on| save(on))
     };
 
-    let remote_row = column((line(said("Remote access", "Allow paired phones and computers to connect"), toggle(enabled)),)).padding_xy(space::M, space::S);
+    let remote_row = column((line(said("Let paired devices and computers in", "Phones and computers paired below can connect"), toggle(enabled)),)).padding_xy(space::M, space::S);
 
     let reach_open = signal(false);
     let reach_summary = move || {
@@ -299,7 +299,7 @@ fn paired_section(win: Shared) -> impl View + use<> {
             link_open.set(false);
             pair_open.update(|o| *o = !*o);
         })
-        .tooltip(move || if enabled() { "Generate a one-time QR & pairing link" } else { "Enable Remote access first" });
+        .tooltip(move || if enabled() { "Generate a one-time QR & pairing link" } else { "Let paired devices and computers in first" });
     let link_btn = button("Add by link")
         .small()
         .ghost()
@@ -595,7 +595,7 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
                 line(said(title, about), toggle(on))
             };
             let steer = allow("See & steer threads", "Send, answer, stop and read project files", |a| &mut a.steer);
-            let files = allow("Use files & run commands", "For remote agents working on this computer", |a| &mut a.files);
+            let files = allow("Use files & run commands", "For agents on that computer working on this one", |a| &mut a.files);
             let projects = allow("Add projects", "Browse folders and add/rename/remove projects here", |a| &mut a.projects);
 
             let twin = field_of(|paired| paired.machine.clone().unwrap_or_default());
@@ -603,7 +603,7 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
                 nothing()
             } else {
                 let has_ssh = machines.with_untracked(|all| all.iter().find(|m| m.name == twin).is_some_and(|m| !m.ssh.is_empty()));
-                let note = if has_ssh { format!("Also linked via SSH as {twin} (see SSH hosts below).") } else { format!("Holds remote project folders as {twin}.") };
+                let note = if has_ssh { format!("Also linked via SSH as {twin} (see SSH hosts below).") } else { format!("Holds project folders as {twin}.") };
                 AnyView::new(text(note).dim().size(typo::META.size))
             };
 

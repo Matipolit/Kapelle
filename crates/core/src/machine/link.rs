@@ -74,7 +74,7 @@ impl SshDial {
     /// starting with `-` would be one of ssh's options.
     pub fn new(ssh_command: &str, destination: &str, profile: &str) -> Result<SshDial, String> {
         if profile.is_empty() || !profile.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err(format!("A profile used on another machine is named with letters A to Z, digits, - and _ only; \"{profile}\" isn't."));
+            return Err(format!("A profile used on another computer is named with letters A to Z, digits, - and _ only; \"{profile}\" isn't."));
         }
         if destination.is_empty() || destination.starts_with('-') {
             return Err(format!("\"{destination}\" isn't an ssh destination: it is a host name or an alias from ~/.ssh/config, and can't start with -."));

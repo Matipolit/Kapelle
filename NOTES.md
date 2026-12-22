@@ -1862,3 +1862,38 @@ pickers, attachments and the bell came in:
   toggled) and the relay. A real phone, through the relay, has been
   tried since (by hand, by 2026-12-21).
 
+
+## Several computers in one window (computers stage 4, 2026-12-22)
+
+Decided while building, beside the plan
+(`docs/superpowers/plans/2026-12-21-computers-stage-4.md`):
+
+- Whose a thread is goes by its id (`window::computers::Router`): this
+  computer's before any other's, so that no paired computer can take one
+  over; and what a paired computer says is taken only of its own threads
+  and projects (`may_say`). A thread opened with "+" is its project's
+  until its computer says it has it.
+- A `stream` connection carries any number of waypipe's connections, each
+  message headed by its connection's number: waypipe opens one for each a
+  program makes to its display, and a browser makes several. Seen with
+  waypipe 0.11.0 and `wayland-info` run three times by one command, onto a
+  virtual KWin (`a_real_program_is_shown_through_waypipe`, ignored by
+  default).
+- `Project.screen` runs a project through this computer's own machine
+  service, a machine with no row in the settings, named "this computer"
+  (`machine::OWN_MACHINE`); `Event::Machines` tells of it apart (`own`).
+  Files attached and secrets given stay where Kapelle keeps them here.
+  Switched, a thread goes over at its next message.
+- A PC that lets projects be added but not its files be used (what a
+  phone's link gives) still takes a project with its agent there.
+- The window keeps the title and colour of each project it shows, to list
+  them greyed when the PC is off as it starts.
+- zax: a list holds what shows in its place as rows are put in above it,
+  except at the very start, where the row it holds is one of the new
+  (`ui/lists.rs`: rows just put in have no height yet when it is picked).
+  The chat goes back there by itself (`Win::settled`).
+
+Left for later: "Jobs it started" on a host's row (stage 2's open part);
+where a project runs can't be changed yet (stage 5), and the phone and the
+watch still show one computer at a time (stage 6). A `--remote` window's
+Show me still opens on the host.
