@@ -117,8 +117,8 @@ free to. In one it reported the user's change as something gone wrong, though it
      `replace_all`; for a `Write`, `content`.
 - **Line endings.** The window's text has `\n`. For an `Edit`, Claude Code matches with `\n` and puts
   a file's `\r\n` back itself: both texts are sent with `\n`. A `Write` is saved as sent: changed by
-  the user, over a file with `\r\n`, its content is sent with `\r\n` (to be tried live before it is
-  relied on); accepted as it is, it lands as the agent wrote it. A file with both kinds of line
+  the user, over a file with `\r\n`, its content is sent with `\r\n` (tried live 2026-12-23: they are
+  kept); accepted as it is, it lands as the agent wrote it. A file with both kinds of line
   ending has no Edit button.
 - **Telling the agent.** A line in Kapelle's prompt for every Claude session, as the toggle can be
   turned on long after it started: the user may change an edit before it lands; when a result says

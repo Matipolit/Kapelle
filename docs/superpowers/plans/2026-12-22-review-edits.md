@@ -202,10 +202,10 @@ pub struct Draft { pub before: String, pub after: String, pub text: Signal<Strin
 ### Task 8: The real thing, and the docs
 
 **Files:**
-- Create: `crates/app/tests/review_live.rs` (ignored, as the other live tests); Modify: `crates/app/tests/main.rs`, `README.md`, `NOTES.md`, `docs/research/claude-code-2.1.332-stream-json.md`
+- Create: `crates/core/tests/live_review.rs` (ignored, as the other live tests); Modify: `crates/core/tests/main.rs`, `README.md`, `NOTES.md`, `docs/research/claude-code-2.1.332-stream-json.md`
 
 - [ ] **Step 1:** Live tests with the real Claude Code on Haiku, in a folder of their own: each row of the spec's table through the service; `write_with_crlf`: a changed `Write` over a `\r\n` file comes out with `\r\n`. If it doesn't, `propose` answers `Err` for a `Write` over such a file, and the spec says so.
-- [ ] **Step 2:** `cargo test -p kapelle --test integration review_live:: -- --ignored` passes.
+- [ ] **Step 2:** `KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration live_review:: -- --ignored` passes.
 - [ ] **Step 3:** With the window: a small task in a scratch project, toggle on; one edit accepted, one changed, one rejected with a reason, the rest accepted; Claude's last message agrees with what is on the disk.
 - [ ] **Step 4:** README ("The composer" and "The chat"), NOTES (what was found), the research note (`set_permission_mode`, `updatedInput` for edits). Commit `Docs: reviewing edits`.
 - [ ] **Step 5:** `cargo test` in both crates, once more, whole.

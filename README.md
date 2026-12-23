@@ -281,6 +281,23 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   composer, per thread.
 - **Questions and permission prompts** from an agent are answered in the
   chat.
+- **Review edits**, the eye beside the permission mode, holds each of
+  Claude's edits to the project's files until you have seen it, in Full
+  access too; commands, reads and edits elsewhere run as before. It is kept
+  with the thread and can be switched in the middle of a turn: it counts
+  from the next edit. A card shows the diff: Accept it, Reject it (with why,
+  if you like), or press Edit and the file opens in the card with the
+  change in it, to be changed as you please; what you accept is what lands
+  (Ctrl+Enter), and Claude is told that you changed it and builds on that.
+  Accept the rest of this turn lets the others through until the agent is
+  done or you write again. If the file changed on the disk while the card
+  waited, nothing is written over: what you typed is kept, and Claude's
+  change can be put on the file as it is now. A file that isn't UTF-8 text
+  with one kind of line ending, or a notebook, can only be accepted or
+  rejected, and what a shell command writes isn't held. While it is on, a
+  task can't be handed to Codex or Antigravity, whose edits can't be held.
+  Not offered for them, nor in projects on another computer or on an
+  invisible screen.
 - **Titles** are written by a model you choose (Settings), can be typed
   over, and regenerated.
 - **The reader:** a file an agent mentions opens over the whole window, a

@@ -1897,3 +1897,32 @@ Left for later: "Jobs it started" on a host's row (stage 2's open part);
 where a project runs can't be changed yet (stage 5), and the phone and the
 watch still show one computer at a time (stage 6). A `--remote` window's
 Show me still opens on the host.
+
+## Reviewing edits (2026-12-23)
+
+Claude Code 2.1.355; the design is
+`docs/superpowers/specs/2026-12-22-review-edits-design.md`, and
+`crates/core/tests/live_review.rs` tries all of it on the real one.
+
+- The toggle is `set_permission_mode` `default` sent to a session whatever
+  it was started with, so it works mid-turn and never restarts one. What
+  then asks and isn't an edit in the folder, Kapelle allows itself, but for
+  what Claude Code marks `decision_reason_type: "safetyCheck"` (`rm -r
+  .claude`): that asks on the old card.
+- A changed edit is sent as the whole file for the whole file. An `Edit`'s
+  strings must have `\n` even over a `\r\n` file ("String not found in
+  file" otherwise), and Claude Code puts the `\r\n` back; a `Write` is saved
+  as sent, so there Kapelle puts them.
+- An `Edit` whose `new_string` is empty takes the line break after
+  `old_string` with it. `edits::propose` does the same, or the editor would
+  show a line that doesn't land.
+- When the user changed an edit, the tool's row keeps `{file_path, landed}`
+  as its input, `landed` being the result's `structuredPatch`: the agent's
+  own input would show a diff that isn't on the disk.
+- Haiku, told that its edit was changed, leaves the change alone, but
+  sometimes reports it as something odd. The line in `KAPELLE_PROMPT` is
+  there for that.
+
+Left for later: Codex and Antigravity, whose approvals take only yes or
+no; projects whose agent works through Kapelle's own tools, where Kapelle
+itself writes the file.
