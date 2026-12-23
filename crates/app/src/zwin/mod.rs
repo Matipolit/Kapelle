@@ -36,6 +36,7 @@ mod machines;
 pub(crate) mod notify;
 mod parts;
 mod reader;
+mod review;
 mod settings;
 mod show_projects;
 mod sidebar;
@@ -169,6 +170,8 @@ fn shown(cx: &mut Cx) -> Shown {
         sidebar: Rows::new([]),
         chat: Rows::new([]),
         thread: cx.signal(ThreadShown::default()),
+        review: cx.signal(None),
+        drafts: cx.signal(Default::default()),
         providers: cx.signal(Vec::new()),
         thread_providers: cx.signal(Vec::new()),
         thread_machines: cx.signal(Vec::new()),

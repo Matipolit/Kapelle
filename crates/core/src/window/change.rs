@@ -61,6 +61,20 @@ pub fn lines(old: &str, new: &str) -> String {
     out.join("\n")
 }
 
+/// The lines `diff` puts in, in runs, by where they are in the new text: the first, counted from
+/// 0, and how many.
+pub fn put_in(diff: &str) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (at, line) in diff.lines().filter(|line| !line.starts_with('-')).enumerate() {
+        match runs.last_mut() {
+            _ if !line.starts_with('+') => {}
+            Some((first, count)) if *first + *count == at => *count += 1,
+            _ => runs.push((at, 1)),
+        }
+    }
+    runs
+}
+
 /// `diff` with only the lines it changes and `around` of those next to them; `@@` stands for what
 /// is left out between.
 pub fn near(diff: &str, around: usize) -> String {
@@ -155,6 +169,12 @@ mod tests {
     #[test]
     fn an_edit_keeps_its_unchanged_lines_as_context() {
         assert_eq!(lines("a\nb\nc\nd", "a\nB\nc\nd\ne"), " a\n-b\n+B\n c\n d\n+e");
+    }
+
+    #[test]
+    fn lines_put_in_are_told_by_their_place_in_the_new_text() {
+        assert_eq!(put_in(" a\n-b\n+B\n+C\n d\n-e\n+f"), [(1, 2), (4, 1)]);
+        assert_eq!(put_in(" a\n-b"), []);
     }
 
     #[test]

@@ -3,4 +3,5 @@
 
 pub mod held;
 pub mod start;
+pub mod syntax;
 pub mod threads;
