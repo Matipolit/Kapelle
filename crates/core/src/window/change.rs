@@ -32,6 +32,10 @@ const LIMIT: usize = 2000;
 /// that isn't one (or was cut off, so it isn't JSON any more).
 pub fn of_input(input: &str) -> Option<Change> {
     let input: Value = serde_json::from_str(input).ok()?;
+    // What the user made of an edit before it landed: the diff itself (`edits::landed`).
+    if let Some(landed) = input["landed"].as_str() {
+        return Some(Change { diff: landed.to_string(), every: false });
+    }
     if let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) {
         return Some(Change { diff: lines(old, new), every: input["replace_all"].as_bool() == Some(true) });
     }

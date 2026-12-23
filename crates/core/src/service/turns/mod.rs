@@ -373,6 +373,7 @@ impl Service {
             bridge: None,
             tasks: false,
             read_dirs: Vec::new(),
+            review: false,
         };
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
@@ -575,6 +576,7 @@ impl Service {
                     self.sidebar_dirty = true;
                 }
             }
+            AgentEvent::ReviewRefused { .. } => {}
             AgentEvent::Commands { commands } => {
                 if let Some(project) = self.threads.get(&thread).map(|known| known.project) {
                     self.commands_listed(project, commands);

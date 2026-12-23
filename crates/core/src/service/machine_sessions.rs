@@ -66,7 +66,7 @@ impl Held {
     /// The user's answer to its approval.
     pub fn answer(self, answer: Answer) {
         let _ = self.reply.send(match answer {
-            Answer::Allow => Ok(()),
+            Answer::Allow | Answer::Change(_) => Ok(()),
             Answer::Deny { message } => Err(message),
             Answer::Questions(_) => Err("The user answered something else.".into()),
         });

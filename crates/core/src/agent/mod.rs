@@ -51,6 +51,8 @@ pub struct SessionSpec {
     /// to messages are kept. Only for a project here; an agent that asks to read outside its
     /// folder takes them.
     pub read_dirs: Vec<PathBuf>,
+    /// It asks before each edit of a file, whatever its permission mode (`Adapter::reviews_edits`).
+    pub review: bool,
 }
 
 impl SessionSpec {
@@ -69,6 +71,7 @@ impl SessionSpec {
             bridge: None,
             tasks: false,
             read_dirs: Vec::new(),
+            review: false,
         }
     }
 }
@@ -163,6 +166,9 @@ pub enum AgentEvent {
     /// The commands the agent takes in this session's folder.
     Commands { commands: Vec<SlashCommand> },
     TurnFinished { outcome: TurnOutcome },
+    /// It won't ask before each edit, for `message`: `SessionSpec::review` or
+    /// `SessionCommand::Review` came to nothing.
+    ReviewRefused { message: String },
     /// The conversation asked for with `resume` isn't there any more.
     SessionMissing,
     /// The session couldn't begin, for `reason`, which says all of it; an `Exited` follows.
@@ -192,6 +198,8 @@ pub enum Answer {
     /// By question text: the labels chosen, or one free text.
     Questions(BTreeMap<String, Vec<String>>),
     Allow,
+    /// Allowed, with this input instead of the agent's own.
+    Change(Value),
     Deny { message: String },
 }
 
@@ -206,6 +214,8 @@ pub enum SessionCommand {
     /// End the turn that is running.
     Stop,
     Answer { request: String, answer: Answer },
+    /// Ask before each edit of a file from now on, or as its permission mode has it again.
+    Review(bool),
     /// End the session; its conversation can be resumed later.
     Close,
 }
@@ -274,6 +284,10 @@ pub trait Adapter: Send + Sync {
     /// that doesn't is asked about by Kapelle, which holds each call until the user answers.
     fn asks_about_tools(&self) -> bool {
         true
+    }
+    /// Whether it can be told to ask before each edit of a file, and takes another input for it.
+    fn reviews_edits(&self) -> bool {
+        false
     }
     /// The longest message, in bytes, it is given whole, for one that cuts the end off a longer
     /// one; `None`: it takes any Kapelle sends.

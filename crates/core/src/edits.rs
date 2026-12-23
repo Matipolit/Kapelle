@@ -45,6 +45,10 @@ pub fn propose(tool: &str, input: &Value, file: Option<&[u8]>) -> Result<Proposa
             let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) else {
                 return Err("The change doesn't say what to replace.".into());
             };
+            let new = &new.replace("\r\n", "\n");
+            // Taking a line's text out takes its line break too, as Claude Code does it.
+            let whole = format!("{old}\n");
+            let old = if new.is_empty() && !old.is_empty() && !old.ends_with('\n') && before.contains(&whole) { &whole } else { old };
             match (old, before.matches(old).count()) {
                 ("", _) if before.is_empty() => new.to_string(),
                 ("", _) => return Err("The change is of an empty file, and this one isn't.".into()),
@@ -130,6 +134,15 @@ mod tests {
         assert!(propose("Edit", &edit("a", "b"), None).is_err(), "no such file");
         // The first line that differs, not the first the edit names.
         assert_eq!(made("Edit", &edit("x\ny\nz", "x\ny\nq"), "x\ny\nz").first_line, 2);
+    }
+
+    /// Tried live (2.1.355): a line's text taken out takes its line break too.
+    #[test]
+    fn text_taken_out_takes_its_line_break() {
+        assert_eq!(made("Edit", &edit("two", ""), "one\ntwo\nthree\n").after, "one\nthree\n");
+        assert_eq!(made("Edit", &edit("two\n", ""), "one\ntwo\n\nthree\n").after, "one\n\nthree\n", "no more than it names");
+        assert_eq!(made("Edit", &edit("two", ""), "one\ntwo").after, "one\n", "there is none to take");
+        assert_eq!(made("Edit", &edit(" two", ""), "one two three").after, "one three");
     }
 
     #[test]

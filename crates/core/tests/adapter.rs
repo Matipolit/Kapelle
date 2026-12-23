@@ -109,6 +109,58 @@ async fn permission_modes_map_to_flags() {
     }
 }
 
+/// The modes a process was told to go to, and how many lines came before the first.
+fn modes_told(log: &Path) -> Vec<(usize, String)> {
+    let lines = stdin_lines(log);
+    lines.iter().enumerate().filter(|(_, line)| line["request"]["subtype"] == "set_permission_mode").map(|(at, line)| (at, line["request"]["mode"].as_str().unwrap().to_string())).collect()
+}
+
+#[tokio::test]
+async fn review_is_a_mode_sent_to_the_process() {
+    use PermissionMode::*;
+    for (mode, flag, told) in [(FullAccess, "bypassPermissions", vec!["default", "bypassPermissions"]), (AcceptEdits, "acceptEdits", vec!["default", "acceptEdits"]), (Ask, "manual", vec![])] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let (tx, mut rx) = unbounded_channel();
+        let session = fake_adapter("turn", &log).start(SessionSpec { permission_mode: mode, review: true, ..spec(dir.path()) }, tx).unwrap();
+        session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
+        collect(&mut rx, finished).await;
+        session.send(SessionCommand::Review(false));
+        session.send(SessionCommand::Close);
+        collect(&mut rx, exited).await;
+        assert!(has_pair(&argvs(&log)[0], "--permission-mode", flag), "started as ever");
+        let modes = modes_told(&log);
+        assert_eq!(modes.iter().map(|(_, mode)| mode.as_str()).collect::<Vec<_>>(), told);
+        // Right after `initialize`, before anything the agent could act on.
+        assert!(modes.first().is_none_or(|(at, _)| *at == 1), "{modes:?}");
+        assert!(session_argvs(&log).len() == 1);
+    }
+}
+
+#[tokio::test]
+async fn without_review_nothing_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_adapter("turn", &log).start(spec(dir.path()), tx).unwrap();
+    session.send(SessionCommand::User { text: "a".into(), images: Vec::new() });
+    collect(&mut rx, finished).await;
+    drop(session);
+    collect(&mut rx, exited).await;
+    assert!(modes_told(&log).is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_mode_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (tx, mut rx) = unbounded_channel();
+    let session = fake_adapter("review_refused", &log).start(SessionSpec { review: true, ..spec(dir.path()) }, tx).unwrap();
+    let events = collect(&mut rx, |event| matches!(event, AgentEvent::ReviewRefused { .. })).await;
+    assert_eq!(events.last(), Some(&AgentEvent::ReviewRefused { message: "no such mode".into() }));
+    drop(session);
+}
+
 #[tokio::test]
 async fn a_stop_that_is_ignored_ends_the_process() {
     let dir = tempfile::tempdir().unwrap();

@@ -1043,6 +1043,7 @@ mod tests {
                 }],
             }],
             permission_modes: vec![PermissionMode::FullAccess, PermissionMode::Ask],
+            reviews_edits: true,
         };
         let events = [
             Event::Sidebar {

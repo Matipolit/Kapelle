@@ -413,7 +413,7 @@ impl Service {
             .adapters
             .iter()
             .map(|adapter| {
-                cached.iter().find(|known| known.id == adapter.provider()).cloned().unwrap_or_else(|| ProviderInfo {
+                let known = cached.iter().find(|known| known.id == adapter.provider()).cloned().unwrap_or_else(|| ProviderInfo {
                     id: adapter.provider().into(),
                     name: adapter.name().into(),
                     account: String::new(),
@@ -421,7 +421,9 @@ impl Service {
                     problem: String::new(),
                     models: Vec::new(),
                     permission_modes: adapter.permission_modes(),
-                })
+                    reviews_edits: false,
+                });
+                ProviderInfo { reviews_edits: adapter.reviews_edits(), ..known }
             })
             .collect();
         let (internal, internal_events) = unbounded_channel();

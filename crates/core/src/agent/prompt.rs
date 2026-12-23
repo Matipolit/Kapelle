@@ -11,7 +11,9 @@ when you put them in your reply as Markdown images with their file path, e.g. `!
 To read, search, write or edit files, use your dedicated tools for that, not shell commands such as cat, grep, sed, awk, \
 heredocs or Python one-liners, even where your other instructions allow them: Kapelle shows the user what a dedicated tool \
 did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \
-building, running tests, git and the like.";
+building, running tests, git and the like.\n\n\
+The user may change an edit of yours before it lands. When a tool's result says that they did, what they left is what they want: \
+read the file again and build on that, and don't put yours back.";
 
 /// Said to a session offered the task tools, after Kapelle's prompt.
 pub const TASKS_PROMPT: &str = "Kapelle gives you the `kapelle` tools `agents`, `delegate_task`, `task_status`, `task_wait` and `task_cancel`: \

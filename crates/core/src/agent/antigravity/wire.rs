@@ -415,7 +415,8 @@ impl Translator {
     pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
         let Asked { id, allow_option, deny_option } = self.asked.remove(request)?;
         let option = match answer {
-            Answer::Allow => allow_option.as_deref(),
+            // Its edits aren't changed by the user (`reviews_edits`).
+            Answer::Allow | Answer::Change(_) => allow_option.as_deref(),
             Answer::Deny { .. } | Answer::Questions(_) => deny_option.as_deref(),
         };
         Some(Reply { id, result: permission_result(option) })

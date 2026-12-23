@@ -548,6 +548,9 @@ pub struct ProviderInfo {
     pub problem: String,
     pub models: Vec<ModelInfo>,
     pub permission_modes: Vec<PermissionMode>,
+    /// Its edits can wait for the user, who may change them; no, from a Kapelle that didn't say.
+    #[serde(default)]
+    pub reviews_edits: bool,
 }
 
 #[cfg(test)]

@@ -610,7 +610,8 @@ impl Translator {
     pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
         let Asked { id, thread, .. } = self.asked.remove(request)?;
         let (decision, steer) = match answer {
-            Answer::Allow => ("accept", None),
+            // Its edits aren't changed by the user (`reviews_edits`).
+            Answer::Allow | Answer::Change(_) => ("accept", None),
             Answer::Deny { message } => ("decline", Some(message.clone()).filter(|message| !message.trim().is_empty())),
             Answer::Questions(_) => ("decline", None),
         };

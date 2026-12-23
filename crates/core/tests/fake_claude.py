@@ -21,6 +21,7 @@ $FAKE_CLAUDE_SCENARIO names a JSON file: an object with step lists under
   {"sleep_ms": N}
   {"stdout": "text"}   print raw text
   {"exit": 3, "stderr": "why"}
+  {"refuse": "why"}    answer the control request the last "expect" step met with an error
   {"ignore_stdin": true}   stop looking at stdin from here on (act hung)
 
 With --session-id given beside --resume (a fork named by Kapelle), every
@@ -119,7 +120,7 @@ def main():
         lines.put(EOFError)
 
     threading.Thread(target=read, daemon=True).start()
-    fixtures, ignoring, closed, last_said = {}, False, False, ""
+    fixtures, ignoring, closed, last_said, last_met = {}, False, False, "", {}
     for step in steps:
         if "expect" in step:
             while not ignoring and not closed:
@@ -127,7 +128,7 @@ def main():
                 if line is EOFError:
                     closed = True
                 elif contains(line, step["expect"]):
-                    last_said = said(line)
+                    last_said, last_met = said(line), line
                     break
             if closed:
                 break
@@ -163,6 +164,9 @@ def main():
                 time.sleep(deltas.get("gap_ms", 0) / 1000)
         elif "sleep_ms" in step:
             time.sleep(step["sleep_ms"] / 1000)
+        elif "refuse" in step:
+            emit(json.dumps({"type": "control_response", "response": {
+                "subtype": "error", "request_id": last_met["request_id"], "error": step["refuse"]}}) + "\n")
         elif "stdout" in step:
             emit(step["stdout"])
         elif "exit" in step:
