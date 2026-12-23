@@ -8,6 +8,7 @@ pub mod clock;
 pub mod composer_style;
 pub mod config;
 pub mod demo;
+pub mod edits;
 pub mod files;
 pub mod highlight;
 pub mod local;
