@@ -3,6 +3,13 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.2 — 2026-12-23
+
+- "Review edits", the eye beside the permission mode: each of Claude's
+  edits to the project's files waits until you accept it, reject it or
+  change it in an editor in its card, in Full access too. Claude is told
+  what you changed and goes on from that.
+
 ## 0.10.1 — 2026-12-22
 
 - The window's lines, margins and edges agree: the top bar is one height
