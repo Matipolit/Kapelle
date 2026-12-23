@@ -1186,3 +1186,99 @@ fn a_tasks_first_message_is_named_only_once_it_is_known() {
     let speakers: Vec<String> = view.rows().into_iter().filter(|row| row.kind == RowKind::Speaker && row.stripe == Stripe::User).map(|row| row.text).collect();
     assert_eq!(speakers, ["Claude", "You", "You"]);
 }
+
+// Edits under review.
+
+fn review(call: &Item, state: ApprovalState, changed: bool) -> ItemBody {
+    let edit = crate::model::EditAsked { call: Some(call.id), path: "src/a.rs".into(), diff: " x\n-a\n+b".into(), added: 1, removed: 1, editable: true, changed };
+    ItemBody::Approval { request: "r1".into(), tool: "Edit".into(), summary: "{}".into(), state, edit: Some(edit) }
+}
+
+fn change_call() -> Item {
+    item(running(tool(ToolKind::FileChange, "/w/src/a.rs", r#"{"file_path":"/w/src/a.rs","old_string":"a","new_string":"b"}"#, "")))
+}
+
+#[test]
+fn an_edit_that_waits_is_one_row_and_one_line_once_answered() {
+    use RowKind::*;
+    for (state, changed, tag) in [
+        (ApprovalState::Allowed, false, json!("accepted")),
+        (ApprovalState::Allowed, true, json!("edited")),
+        (ApprovalState::Denied, false, json!("rejected")),
+        (ApprovalState::Cancelled, false, Value::Null),
+    ] {
+        let (read, call) = (item(tool(ToolKind::FileRead, "src/a.rs", "", "")), change_call());
+        let ask = item(review(&call, ApprovalState::Pending, false));
+        let mut view = ChatView::open("Claude", vec![user("go"), read, call.clone()], vec![]);
+        view.set_running(true);
+        let mut rows = view.rows();
+        let step = |ops: Vec<RowOp>, view: &ChatView, rows: &mut Vec<ChatRow>| {
+            apply(rows, ops);
+            assert_eq!(*rows, view.rows());
+        };
+        let ops = view.item_added(ask.clone());
+        step(ops, &view, &mut rows);
+        // Its call's own row gives way to the card, and the panel before it closes.
+        assert_eq!(panels(&rows)[3..], [(Tool, Panel::Only), (Edit, Panel::None)]);
+        let card = &rows[4];
+        assert_eq!((card.title.as_str(), card.text.as_str(), card.added, card.removed, card.status.as_str(), card.item.clone()), ("src/a.rs", " x\n-a\n+b", 1, 1, "pending", ask.id.to_string()));
+        assert_eq!(card.data, json!({ "runs": change::runs(" x\n-a\n+b"), "editable": true }));
+        assert!(view.asks());
+        assert_eq!(view.row_of(ask.id), Some(4));
+
+        let ops = view.item_changed(Item { body: review(&call, state, changed), ..ask.clone() });
+        step(ops, &view, &mut rows);
+        assert_eq!(panels(&rows)[3..], [(Tool, Panel::Top), (Tool, Panel::Bottom)], "the call's row alone, in the panel");
+        assert_eq!(rows[4].data["review"], tag);
+        // More work: the panel goes on past the answered card.
+        let ops = view.item_added(item(tool(ToolKind::Command, "cargo test", "", "")));
+        step(ops, &view, &mut rows);
+        assert_eq!(panels(&rows)[3..], [(Tool, Panel::Top), (Tool, Panel::Middle), (Tool, Panel::Bottom)]);
+        // Read again from the store, the same.
+        let items = view.items.clone();
+        let mut again = ChatView::open("Claude", items, vec![]);
+        again.set_running(true);
+        assert_eq!(again.rows(), rows);
+    }
+}
+
+#[test]
+fn an_edit_of_a_subagent_is_asked_in_the_thread_and_in_its_view() {
+    let start = item(running(tool(ToolKind::Subagent, "Tidy", "{\"prompt\": \"Tidy.\"}", "")));
+    let call = Item { parent: Some(start.id), ..change_call() };
+    let ask = child(&start, review(&call, ApprovalState::Pending, false));
+    let mut view = ChatView::open("Claude", vec![user("go"), start.clone(), call.clone(), ask.clone()], vec![]);
+    assert_eq!(view.rows().iter().filter(|row| row.kind == RowKind::Edit).count(), 1);
+    assert!(view.set_focus(Some(start.id)));
+    let kinds: Vec<RowKind> = view.rows().iter().map(|row| row.kind).filter(|kind| matches!(kind, RowKind::Edit | RowKind::Tool)).collect();
+    assert_eq!(kinds, [RowKind::Edit], "not its call's row too");
+    let ops = view.item_changed(Item { body: review(&call, ApprovalState::Allowed, true), ..ask });
+    assert!(!ops.is_empty());
+    assert!(view.set_focus(None));
+    assert!(!view.rows().iter().any(|row| row.kind == RowKind::Edit));
+}
+
+#[test]
+fn the_call_of_an_edit_read_later_has_its_tag_too() {
+    let call = change_call();
+    let ask = item(review(&call, ApprovalState::Allowed, true));
+    let mut view = ChatView::open_end(Known::default(), vec![ask, item(tool(ToolKind::Command, "ls", "", ""))], vec![], true);
+    assert!(!view.rows().iter().any(|row| row.kind == RowKind::Edit));
+    let mut rows = view.rows();
+    let ops = view.prepend(vec![user("go"), call.clone()], false);
+    apply(&mut rows, ops);
+    assert_eq!(rows, view.rows());
+    let row = rows.iter().find(|row| row.kind == RowKind::Tool && row.item == call.id.to_string()).unwrap();
+    assert_eq!(row.data["review"], "edited");
+}
+
+#[test]
+fn a_tools_row_shows_what_landed() {
+    let input = json!({ "file_path": "/w/a", "landed": " x\n-a\n+mine\n@@\n+more" }).to_string();
+    let call = item(tool(ToolKind::FileChange, "/w/a", &input, "ok"));
+    let mut view = ChatView::open("Claude", vec![user("go"), call.clone()], vec![]);
+    view.toggle(call.id);
+    let diff = view.rows().into_iter().find(|row| row.kind == RowKind::Diff).unwrap();
+    assert_eq!(diff.text, " x\n-a\n+mine\n@@\n+more");
+    assert_eq!(diff.data, json!([{ "first": 1, "count": 1, "added": false }, { "first": 2, "count": 1, "added": true }, { "first": 4, "count": 1, "added": true }]));
+}
