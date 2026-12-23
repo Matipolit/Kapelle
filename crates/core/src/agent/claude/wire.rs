@@ -442,8 +442,11 @@ impl Translator {
             tool: name.to_string(),
             summary: approval_summary(name, input),
             state: ApprovalState::Pending,
+            edit: None,
         };
-        vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone() }]
+        let guarded = request["decision_reason_type"].as_str() == Some("safetyCheck") || request["requires_user_interaction"].as_bool() == Some(true);
+        let call = request["tool_use_id"].as_str().map(str::to_string);
+        vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone(), call, guarded }]
     }
 
     /// The end of a turn.

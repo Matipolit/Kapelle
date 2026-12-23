@@ -1,0 +1,260 @@
+{
+ "default": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-e1",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "e1",
+       "name": "Edit",
+       "input": {
+        "file_path": "notes.txt",
+        "old_string": "two",
+        "new_string": "2",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-e1",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "notes.txt",
+      "old_string": "two",
+      "new_string": "2",
+      "replace_all": false
+     },
+     "tool_use_id": "e1"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-e1"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "e1",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-e2",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "e2",
+       "name": "Edit",
+       "input": {
+        "file_path": "notes.txt",
+        "old_string": "one",
+        "new_string": "1",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-e2",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "notes.txt",
+      "old_string": "one",
+      "new_string": "1",
+      "replace_all": false
+     },
+     "tool_use_id": "e2"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-e2"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "e2",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  }
+ ],
+ "resume": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-e3",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "e3",
+       "name": "Edit",
+       "input": {
+        "file_path": "notes.txt",
+        "old_string": "one",
+        "new_string": "1",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-e3",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "notes.txt",
+      "old_string": "one",
+      "new_string": "1",
+      "replace_all": false
+     },
+     "tool_use_id": "e3"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-e3"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "e3",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  }
+ ]
+}

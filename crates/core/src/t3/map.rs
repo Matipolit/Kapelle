@@ -143,6 +143,7 @@ impl<'a> Mapper<'a, '_> {
                 // The item keeps no decision: one carried out was allowed
                 // (T3 marks a declined one cancelled).
                 state: if raw.status == "completed" { ApprovalState::Allowed } else { ApprovalState::Cancelled },
+                edit: None,
             },
             "error" => {
                 let message = payload["failure"]["message"].as_str().filter(|message| !message.is_empty());
@@ -465,11 +466,11 @@ mod tests {
             ),
             (
                 raw(13, "approval_request", "completed", None, json!({ "requestId": "req-3", "requestKind": "command", "prompt": "rm -r weeds" })),
-                ItemBody::Approval { request: "req-3".into(), tool: "command".into(), summary: "rm -r weeds".into(), state: ApprovalState::Allowed },
+                ItemBody::Approval { request: "req-3".into(), tool: "command".into(), summary: "rm -r weeds".into(), state: ApprovalState::Allowed, edit: None },
             ),
             (
                 raw(14, "approval_request", "cancelled", None, json!({ "requestId": "req-4", "requestKind": "command", "prompt": "rm -r beds" })),
-                ItemBody::Approval { request: "req-4".into(), tool: "command".into(), summary: "rm -r beds".into(), state: ApprovalState::Cancelled },
+                ItemBody::Approval { request: "req-4".into(), tool: "command".into(), summary: "rm -r beds".into(), state: ApprovalState::Cancelled, edit: None },
             ),
             (
                 raw(15, "error", "failed", None, json!({ "title": "Failed", "failure": { "message": "The hose burst." } })),

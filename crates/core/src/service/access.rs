@@ -47,7 +47,7 @@ type ImageAsk = (Id, Option<Id>, String);
 fn scope(event: &Event) -> Option<Id> {
     match event {
         Event::ItemAdded { item } | Event::ItemChanged { item } => Some(item.thread),
-        Event::ThreadOpened { thread, .. } | Event::TextAppended { thread, .. } | Event::QueueChanged { thread, .. } | Event::JobOutput { thread, .. } => Some(*thread),
+        Event::ThreadOpened { thread, .. } | Event::TextAppended { thread, .. } | Event::QueueChanged { thread, .. } | Event::JobOutput { thread, .. } | Event::Proposal { thread, .. } => Some(*thread),
         _ => None,
     }
 }

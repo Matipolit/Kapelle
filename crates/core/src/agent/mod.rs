@@ -154,8 +154,9 @@ pub enum AgentEvent {
     ItemStarted { key: String, parent: Option<String>, body: ItemBody },
     /// The agent asks whether a tool may run: an `Approval` item, started as `ItemStarted` is
     /// (under `parent`, the subagent's call, when a subagent asks), and the tool's input as the
-    /// agent gave it.
-    ApprovalAsked { key: String, parent: Option<String>, body: ItemBody, input: Value },
+    /// agent gave it. `call`: that call's name, if the agent said it. `guarded`: it asks whatever
+    /// its permission mode, or because only the user can answer.
+    ApprovalAsked { key: String, parent: Option<String>, body: ItemBody, input: Value, call: Option<String>, guarded: bool },
     /// More text for a streaming message or reasoning.
     TextDelta { key: String, delta: String },
     ItemUpdated { key: String, body: ItemBody },

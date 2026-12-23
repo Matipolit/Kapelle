@@ -51,6 +51,7 @@ mod notify;
 mod projects;
 mod queue;
 mod reader;
+mod review;
 mod secrets;
 mod settings;
 mod show_me;
@@ -383,6 +384,8 @@ pub(crate) struct Service {
     task_notes: HashMap<Id, Id>,
     /// The `kapelle` tool calls held until the user answers, by their approval's request.
     held: HashMap<String, machine_sessions::Held>,
+    /// Threads not made yet whose agents' edits are to be reviewed (`set_review_edits`).
+    review_wanted: HashSet<Id>,
     /// The rows of its running or waiting tasks each parent's strip was last sent with.
     task_strips: HashMap<Id, Vec<BackgroundTask>>,
     /// A task used a tool: its parent's strip may show another.
@@ -477,6 +480,7 @@ impl Service {
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),
+            review_wanted: HashSet::new(),
             tools_socket: None,
             task_strips: HashMap::new(),
             tasks_dirty: false,

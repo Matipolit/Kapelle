@@ -160,7 +160,7 @@ fn ops_replayed_on_the_old_rows_give_the_new_rows() {
     check(&view, &mut rows, ops, "a reply beginning in the parent, while focused");
     assert!(view.set_focus(None));
     rows = view.rows();
-    let ops = view.item_changed(Item { body: ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Allowed }, ..ask });
+    let ops = view.item_changed(Item { body: ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Allowed, edit: None }, ..ask });
     check(&view, &mut rows, ops, "the subagent's approval answered in the parent");
     let ops = view.set_tasks([(agent.id, SubagentState { state: "running".into(), ..SubagentState::default() })].into());
     check(&view, &mut rows, ops, "tasks known (none of them this thread's)");
@@ -342,7 +342,7 @@ fn a_focused_view_follows_its_call() {
 }
 
 fn pending_approval() -> ItemBody {
-    ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Pending }
+    ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Pending, edit: None }
 }
 
 fn running(body: ItemBody) -> ItemBody {
@@ -395,7 +395,7 @@ fn an_agents_own_subagent_says_how_it_is() {
     assert_eq!(view.rows(), rows);
 
     // Answered, it is only in the subagent's view.
-    let answered = Item { body: ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Allowed }, ..ask.clone() };
+    let answered = Item { body: ItemBody::Approval { request: "r1".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Allowed, edit: None }, ..ask.clone() };
     let ops = view.item_changed(answered);
     check(&view, &mut rows, ops);
     assert_eq!(kinds(&rows), [Speaker, Text, Speaker, Tool]);
@@ -1021,6 +1021,7 @@ fn questions_approvals_and_errors() {
                 tool: "Bash".into(),
                 summary: "rm -rf x".into(),
                 state: ApprovalState::Pending,
+                edit: None,
             }),
             item(ItemBody::Error { message: "boom".into() }),
         ],

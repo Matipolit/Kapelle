@@ -402,12 +402,12 @@ impl Translator {
             }
         };
         let key = format!("{}-approval-{request}", self.prefix);
-        let body = ItemBody::Approval { request: request.clone(), tool, summary, state: ApprovalState::Pending };
+        let body = ItemBody::Approval { request: request.clone(), tool, summary, state: ApprovalState::Pending, edit: None };
         self.asked.insert(
             request,
             Asked { id: id.clone(), allow_option: permission_option_id(params, true), deny_option: permission_option_id(params, false) },
         );
-        out.push(AgentEvent::ApprovalAsked { key, parent: None, body, input });
+        out.push(AgentEvent::ApprovalAsked { key, parent: None, body, input, call: None, guarded: false });
         out
     }
 
@@ -906,10 +906,10 @@ mod tests {
         assert_eq!(key, "t1-approval-4");
         assert_eq!(input, json!({ "file_path": "notes.txt" }));
         let summary = approval_summary("mcp__kapelle__Read", &input);
-        assert_eq!(body, ItemBody::Approval { request: "4".into(), tool: "mcp__kapelle__Read".into(), summary, state: ApprovalState::Pending });
+        assert_eq!(body, ItemBody::Approval { request: "4".into(), tool: "mcp__kapelle__Read".into(), summary, state: ApprovalState::Pending, edit: None });
         let (_, body, input) = approval(tr.permission_request(&json!(5), &asked("c2", "mcp_kapelle_Bash", json!({ "command": "cargo build", "toolSummary": "Build it" }))));
         assert_eq!(input, json!({ "command": "cargo build" }));
-        assert_eq!(body, ItemBody::Approval { request: "5".into(), tool: "mcp__kapelle__Bash".into(), summary: "cargo build".into(), state: ApprovalState::Pending });
+        assert_eq!(body, ItemBody::Approval { request: "5".into(), tool: "mcp__kapelle__Bash".into(), summary: "cargo build".into(), state: ApprovalState::Pending, edit: None });
         // The user's answer picks agy's option.
         assert_eq!(tr.answer("4", &Answer::Allow), Some(Reply { id: json!(4), result: permission_result(Some("allow")) }));
         assert_eq!(tr.answer("5", &Answer::Deny { message: String::new() }), Some(Reply { id: json!(5), result: permission_result(Some("reject")) }));
@@ -917,7 +917,7 @@ mod tests {
         let other = json!({ "file_path": "notes.txt", "toolSummary": "Read the notes" });
         let (_, body, input) = approval(tr.permission_request(&json!(6), &asked("c3", "mcp_other_Read", other.clone())));
         assert_eq!(input, other);
-        assert_eq!(body, ItemBody::Approval { request: "6".into(), tool: "mcp_other_Read".into(), summary: "Run mcp_other_Read".into(), state: ApprovalState::Pending });
+        assert_eq!(body, ItemBody::Approval { request: "6".into(), tool: "mcp_other_Read".into(), summary: "Run mcp_other_Read".into(), state: ApprovalState::Pending, edit: None });
         // A request naming only the call: by the call agy reported before it.
         tr.notification("session/update", &json!({ "update": {
             "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "mcp_kapelle_Write", "kind": "other", "title": "Run mcp_kapelle_Write",

@@ -269,7 +269,8 @@ impl Router {
             | Event::Background { thread, .. }
             | Event::JobOutput { thread, .. }
             | Event::Notify { thread, .. }
-            | Event::Secrets { thread, .. } => self.thread(*thread) == *origin,
+            | Event::Secrets { thread, .. }
+            | Event::Proposal { thread, .. } => self.thread(*thread) == *origin,
             Event::ImageRead { project, .. } | Event::Commands { project, .. } => self.project(*project) == *origin,
             // Taken by who asked, by the request's id.
             Event::FileOpened { .. } | Event::Folders { .. } => true,

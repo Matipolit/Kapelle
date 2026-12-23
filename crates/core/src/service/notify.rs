@@ -50,6 +50,7 @@ pub(super) fn waiting_body(secret: Option<&str>, pending: Option<&ItemBody>, tas
     }
     match (pending, task) {
         (Some(ItemBody::Question { questions, .. }), _) if !questions.is_empty() => questions[0].question.clone(),
+        (Some(ItemBody::Approval { edit: Some(edit), .. }), _) => format!("Asks to change {}", edit.path),
         (Some(ItemBody::Approval { tool, .. }), _) => format!("Asks to run {tool}"),
         (_, Some((task, Some(label)))) => format!("{task} asks for a secret: {label}"),
         (_, Some((task, None))) => format!("{task} waits for you"),
@@ -118,8 +119,11 @@ mod tests {
     #[test]
     fn a_waiting_body_says_what_it_waits_on() {
         assert_eq!(waiting_body(None, Some(&question("Tea or water?")), None), "Tea or water?");
-        let approval = ItemBody::Approval { request: "r".into(), tool: "Bash".into(), summary: "ls".into(), state: ApprovalState::Pending };
+        let approval = ItemBody::Approval { request: "r".into(), tool: "Bash".into(), summary: "ls".into(), state: ApprovalState::Pending, edit: None };
         assert_eq!(waiting_body(None, Some(&approval), None), "Asks to run Bash");
+        let edit = crate::model::EditAsked { call: None, path: "src/find.rs".into(), diff: "+a".into(), added: 1, removed: 0, editable: true, changed: false };
+        let edit = ItemBody::Approval { request: "r".into(), tool: "Edit".into(), summary: "{}".into(), state: ApprovalState::Pending, edit: Some(edit) };
+        assert_eq!(waiting_body(None, Some(&edit), None), "Asks to change src/find.rs");
         assert_eq!(waiting_body(None, None, Some(("Count files", None))), "Count files waits for you");
         assert_eq!(waiting_body(None, None, None), "Waits for you");
         // A secret asked for comes first.

@@ -1,6 +1,8 @@
 //! An agent's edit of a file before it lands: the file as it would be, and what the user's own
 //! version of it answers the agent. Claude Code's `Edit` and `Write`, made as it makes them.
 
+use std::path::{Component, Path, PathBuf};
+
 use serde_json::{Value, json};
 
 /// Whether `tool` is one of Claude Code's own that change a file (Kapelle's, for a project on
@@ -12,6 +14,23 @@ pub fn is_edit(tool: &str) -> bool {
 /// The file an edit names.
 pub fn path_of(input: &Value) -> Option<&str> {
     input["file_path"].as_str().or_else(|| input["notebook_path"].as_str())
+}
+
+/// Where `path`, as an agent working in `folder` names it, really is: its links followed, as far as
+/// it is there; the rest of it, of a file or folder not made yet, as it is written.
+pub fn place(folder: &Path, path: &str) -> PathBuf {
+    let mut at = PathBuf::from("/");
+    for part in folder.join(path).components() {
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            Component::Normal(name) => {
+                at.push(name);
+                at = std::fs::canonicalize(&at).unwrap_or(at);
+            }
+            _ => {}
+        }
+    }
+    at
 }
 
 /// A file and what an edit would make of it, both with `\n` line endings.
@@ -234,6 +253,23 @@ mod tests {
         assert_eq!(landed(&two).unwrap(), "-a\n@@\n+b");
         assert_eq!(landed(&json!([])), None);
         assert_eq!(landed(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_file_is_where_its_links_lead() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("w/src")).unwrap();
+        std::fs::create_dir(root.join("away")).unwrap();
+        std::os::unix::fs::symlink(root.join("away"), root.join("w/out")).unwrap();
+        std::os::unix::fs::symlink(root.join("w"), root.join("in")).unwrap();
+        let w = root.join("w");
+        for (path, at) in [("src/a.rs", "w/src/a.rs"), ("src/new/../b.rs", "w/src/b.rs"), ("../c", "c"), ("out/d", "away/d"), ("out/../e", "e"), ("", "w")] {
+            assert_eq!(place(&w, path), root.join(at), "{path}");
+        }
+        assert_eq!(place(&root.join("in"), "src/a.rs"), root.join("w/src/a.rs"));
+        assert_eq!(place(&w, root.join("in/x").to_str().unwrap()), root.join("w/x"));
+        assert!(!place(&w, root.join("wider/x").to_str().unwrap()).starts_with(place(&w, "")));
     }
 
     #[test]

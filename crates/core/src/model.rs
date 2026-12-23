@@ -188,6 +188,9 @@ pub struct Thread {
     /// the next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// "Review edits": its agent's edits of the project's files wait for the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_edits: bool,
     /// Each time its agent was changed, oldest first: who spoke before is told by these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switched: Vec<AgentSwitch>,
@@ -362,7 +365,15 @@ pub enum ItemBody {
         /// By question text.
         answers: BTreeMap<String, Vec<String>>,
     },
-    Approval { request: String, tool: String, summary: String, state: ApprovalState },
+    Approval {
+        request: String,
+        tool: String,
+        summary: String,
+        state: ApprovalState,
+        /// It is an edit under review ("Review edits"), and not only a tool to be let run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<EditAsked>,
+    },
     Error { message: String },
     Notice {
         text: String,
@@ -437,6 +448,26 @@ pub enum RequestState {
     Pending,
     Answered,
     Cancelled,
+}
+
+/// An edit that waits, or waited, for the user before it lands.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditAsked {
+    /// The agent's call it is, an item before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Id>,
+    /// The file, from the project's folder.
+    pub path: String,
+    /// What it changes, as `window::change` writes a diff, with some lines around; once the user's
+    /// own version landed, what that changed.
+    pub diff: String,
+    pub added: u32,
+    pub removed: u32,
+    /// The file's text can be shown to be changed.
+    pub editable: bool,
+    /// What landed is the user's own version.
+    pub changed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +618,7 @@ pub(crate) mod tests {
             pc_jobs: Vec::new(),
             pc_calls: Vec::new(),
             held: false,
+            review_edits: false,
             switched: Vec::new(),
             task: None,
         }

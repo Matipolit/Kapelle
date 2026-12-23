@@ -61,6 +61,26 @@ pub fn lines(old: &str, new: &str) -> String {
     out.join("\n")
 }
 
+/// `diff` with only the lines it changes and `around` of those next to them; `@@` stands for what
+/// is left out between.
+pub fn near(diff: &str, around: usize) -> String {
+    let lines: Vec<&str> = diff.lines().collect();
+    let changed: Vec<usize> = (0..lines.len()).filter(|&at| !lines[at].starts_with(' ')).collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut shown = 0;
+    for at in changed {
+        let from = at.saturating_sub(around).max(shown);
+        if from > shown && !out.is_empty() {
+            out.push("@@");
+        }
+        let to = (at + around + 1).min(lines.len());
+        // Up to this change; what is after it goes with the next, or ends it.
+        out.extend(&lines[from.min(to)..to]);
+        shown = shown.max(to);
+    }
+    out.join("\n")
+}
+
 /// What lies between the kept ends: the longest run of lines both have is
 /// kept, and in each stretch between, what was taken out comes first.
 fn middle(old: &[&str], new: &[&str], out: &mut Vec<String>) {
@@ -135,6 +155,14 @@ mod tests {
     #[test]
     fn an_edit_keeps_its_unchanged_lines_as_context() {
         assert_eq!(lines("a\nb\nc\nd", "a\nB\nc\nd\ne"), " a\n-b\n+B\n c\n d\n+e");
+    }
+
+    #[test]
+    fn only_what_is_near_a_change_is_kept() {
+        assert_eq!(near(" a\n b\n c\n-d\n+e\n f\n g\n h", 1), " c\n-d\n+e\n f");
+        assert_eq!(near("-a\n b\n c\n d\n e\n+f", 1), "-a\n b\n@@\n e\n+f");
+        assert_eq!(near("-a\n b\n c\n+f", 1), "-a\n b\n c\n+f", "nothing is left out");
+        assert_eq!(near(" a\n b", 2), "");
     }
 
     #[test]

@@ -29,7 +29,7 @@ impl Service {
 
     /// Answers a waiting item: `resolve` marks it answered and says what
     /// to tell the agent, or `None` if the item isn't waiting for this.
-    pub(super) fn answer(&mut self, thread: Id, item: Id, resolve: impl FnOnce(&mut ItemBody) -> Option<(String, Answer)>) {
+    pub(in crate::service) fn answer(&mut self, thread: Id, item: Id, resolve: impl FnOnce(&mut ItemBody) -> Option<(String, Answer)>) {
         let is_open = self.sink.is_open(thread);
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
