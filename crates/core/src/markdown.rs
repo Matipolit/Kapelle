@@ -2,19 +2,16 @@
 //! per top-level element, so that a reply still streaming changes only its
 //! last block, and each code block can be highlighted and copied by itself.
 //!
-//! Text blocks are the small HTML Qt's rich text understands. It is written
-//! here and not by pulldown's own writer, which would pass raw HTML and
-//! images through: an agent quoting a web page must not make Kapelle fetch
-//! anything.
+//! Text blocks are a small HTML, beside the Markdown they were written as,
+//! which is what the window draws. It is written here and not by pulldown's
+//! own writer, which would pass raw HTML and images through: an agent
+//! quoting a web page must not make Kapelle fetch anything.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// Rich text: `p h1…h6 ul ol li blockquote pre code b i s a br table tr th td`.
-    /// What depends on the theme or the text's size is left to the view
-    /// (`TextRow.qml`): a table's border colour, a quote's bar, the size
-    /// of `code`.
     Text { html: String },
     /// `lang` is the fence's language, lower-cased; empty when it has none.
     Code { lang: String, text: String },
@@ -257,7 +254,7 @@ impl Writer {
             Tag::List(None) => self.html.push_str("<ul>"),
             Tag::List(Some(_)) => self.html.push_str("<ol>"),
             Tag::Item => self.html.push_str("<li>"),
-            // Collapsed: Qt would draw every cell's border beside its neighbour's.
+            // Collapsed, or every cell's border is drawn beside its neighbour's.
             Tag::Table(_) => {
                 self.html.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse: collapse\">");
             }
@@ -277,7 +274,7 @@ impl Writer {
             Tag::Image { dest_url, .. } if self.local_images && is_local(&dest_url) => {
                 self.local = Some((dest_url.trim().to_string(), String::new()));
             }
-            // Never an <img>: Qt would fetch it.
+            // Never an <img>: what draws the HTML could fetch it.
             Tag::Image { dest_url, .. } => {
                 let opened = self.open_link(&dest_url);
                 self.images.push((self.html.len(), dest_url.to_string(), opened));
@@ -368,8 +365,8 @@ impl Writer {
             Event::SoftBreak => self.html.push('\n'),
             Event::HardBreak => self.html.push_str("<br>"),
             Event::Rule => self.html.push_str("<hr>"),
-            // The box takes the bullet's place: Qt draws one for an item of
-            // this class. A box written after the bullet would be a second mark.
+            // The box takes the bullet's place, by the item's class. A box
+            // written after the bullet would be a second mark.
             Event::TaskListMarker(done) => match self.html.rfind("<li>") {
                 Some(at) => self.html.replace_range(at..at + 4, if done { "<li class=\"checked\">" } else { "<li class=\"unchecked\">" }),
                 None => self.html.push_str(if done { "☑ " } else { "☐ " }),

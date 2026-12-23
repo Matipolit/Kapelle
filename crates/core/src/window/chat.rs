@@ -74,56 +74,6 @@ pub enum Panel {
     Only,
 }
 
-impl RowKind {
-    /// Its name in the window's QML.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RowKind::Speaker => "speaker",
-            RowKind::Text => "text",
-            RowKind::Code => "code",
-            RowKind::Rule => "rule",
-            RowKind::Thinking => "thinking",
-            RowKind::Tool => "tool",
-            RowKind::Detail => "detail",
-            RowKind::Diff => "diff",
-            RowKind::Question => "question",
-            RowKind::Approval => "approval",
-            RowKind::Edit => "edit",
-            RowKind::Error => "error",
-            RowKind::Notice => "notice",
-            RowKind::JobNote => "jobNote",
-            RowKind::Queued => "queued",
-            RowKind::Turn => "turn",
-            RowKind::Image => "image",
-            RowKind::Attached => "attached",
-        }
-    }
-}
-
-impl Stripe {
-    /// Its name in the window's QML; empty for none.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Stripe::None => "",
-            Stripe::User => "user",
-            Stripe::Agent => "agent",
-        }
-    }
-}
-
-impl Panel {
-    /// Its name in the window's QML; empty for none.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Panel::None => "",
-            Panel::Top => "top",
-            Panel::Middle => "middle",
-            Panel::Bottom => "bottom",
-            Panel::Only => "only",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRow {
     /// The row's own name: stable while the rows before it in its item
