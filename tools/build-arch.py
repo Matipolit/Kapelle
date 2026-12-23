@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import release
 from versioning import package_version
 
 
@@ -48,11 +49,24 @@ license=('LicenseRef-Proprietary')
 depends=({depends})
 optdepends=({optdepends})
 options=('!debug' '!strip')
-
+{install}
 package() {{
     install -Dm755 "$KAPELLE_BINARY" "$pkgdir/usr/bin/kapelle"
     install -Dm644 "$KAPELLE_ROOT/data/kapelle.desktop" "$pkgdir/usr/share/applications/kapelle.desktop"
     install -Dm644 "$KAPELLE_ROOT/crates/app/src/icons/kapelle.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/kapelle.svg"
+}}
+"""
+
+# Says so on a processor the program can't run on. It can only warn: pacman
+# installs a package whatever its `pre_install` returns.
+INSTALL = f"""\
+{release.CPU_CHECK}
+pre_install() {{
+    kapelle_cpu_check
+}}
+
+pre_upgrade() {{
+    kapelle_cpu_check
 }}
 """
 
@@ -72,7 +86,7 @@ def main():
     # Every build newer than the last, so that installing it upgrades.
     pkgver = package_version(app["version"], ROOT)
     target = Path(metadata["target_directory"])
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, check=True)
+    release.build(ROOT)
 
     os.umask(0o022)
     destination = target / "arch"
@@ -84,7 +98,10 @@ def main():
             arch=arch,
             depends=quoted(DEPENDS),
             optdepends=quoted(OPTDEPENDS),
+            install="install=kapelle.install\n" if release.V3 else "",
         ))
+        if release.V3:
+            (work / "kapelle.install").write_text(INSTALL)
         environment = dict(
             os.environ,
             KAPELLE_BINARY=str(target / "release/kapelle"),

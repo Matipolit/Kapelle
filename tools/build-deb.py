@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+import release
 from versioning import package_version
 
 
@@ -41,7 +42,7 @@ def main():
     version = f'{package_version(app["version"], ROOT)}-1'
     arch = output(["dpkg", "--print-architecture"])
     target = Path(metadata["target_directory"])
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kapelle"], cwd=ROOT, check=True)
+    release.build(ROOT)
 
     os.umask(0o022)
     destination = target / "debian" / f"kapelle_{version}_{arch}.deb"
@@ -83,6 +84,11 @@ def main():
             " Kapelle is a window for projects and conversations\n"
             " with locally installed coding agents.\n"
         )
+        if release.V3:
+            # Refuses the package on a processor the program can't run on.
+            preinst = staging / "DEBIAN/preinst"
+            preinst.write_text(f"#!/bin/sh\nset -e\n{release.CPU_CHECK}kapelle_cpu_check\n")
+            preinst.chmod(0o755)
         package = work / destination.name
         subprocess.run(["dpkg-deb", "--root-owner-group", "--build", staging, package], check=True)
         package.replace(destination)

@@ -276,10 +276,63 @@ A clean release build into a target folder of its own: 312 s; the binary
 The release builds are the cost: `lto = "fat"` with `codegen-units = 1`
 optimises the whole program, every dependency with it, again after any edit,
 on one thread. Its comment says it was chosen for a smaller binary, not for
-speed. Not done: comparing ThinLTO with 16 units and no cross-crate LTO with
-16 units (each into its own target folder), for build time and for runtime
-(`zwin::bench`, interleaved); a setting would be kept only if it ran as fast.
-The 15 s test build after a core edit might shrink as zax's did (line
-tables only for dependencies, split debug info). Also seen: `cxx_build`
-watches `src/main.rs` as a bridge file, so an edit to it reruns the build
-script (moc, the C++, qmlcachegen over all the QML).
+speed; "Compiler flags" below compares it with ThinLTO. The 15 s test build
+after a core edit shrank as zax's did ("Debug info" below). Also seen:
+`cxx_build` watches `src/main.rs` as a bridge file, so an edit to it reruns
+the build script (moc, the C++, qmlcachegen over all the QML).
+
+## Compiler flags, 2026-12-23
+
+target: the packages' program: `-C target-cpu=x86-64-v3` (AVX2, BMI, FMA)
+  and ThinLTO with 16 codegen units, against `lto = "fat"` with one.
+command: `cargo test --release -p kapelle --bin kapelle --no-run` with
+  `CARGO_PROFILE_RELEASE_LTO`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and
+  `RUSTFLAGS` set, each into a target folder of its own; then
+  `zwin::bench::bench` of the four, 20 rounds, the order rotated each round,
+  pinned to an E-core (`taskset -c 9`), then to a P-core (`-c 0`).
+machine: the laptop of the baseline (i7-1365U), on AC, powersave.
+reading: the median, over the rounds, of a stage's p50 against fat's in the
+  same round; minus is faster. The overall figures' 95% intervals are about
+  ±1–2 points.
+
+| | fat, v3 | thin | thin, v3 |
+|---|---|---|---|
+| all stages, geometric mean, E-core | −5.6% | +2.4% | −2.7% |
+| all stages, geometric mean, P-core | −3.5% | +3.8% | +0.5% |
+| stream a word, following the end (E / P) | −7.8 / −7.8% | +8.8 / +7.8% | +1.9 / +1.8% |
+| a tool call starts and ends (E / P) | −7.9 / −12.1% | +0.6 / +6.4% | −1.4 / −6.7% |
+| scroll 3 px (E; too short to read on P) | −19.5% | −3.9% | −25.0% |
+| open a thread of 5,000 items (E / P) | −1.9 / −3.0% | +2.0 / −3.1% | −2.1 / +0.2% |
+| clean build (fat: 257 s) | 263 s | 149 s | 143 s |
+
+- **v3 is kept, for the packages** (`tools/release.py`). What gains is work
+  that already takes a fraction of a millisecond, so it is less processor
+  time and nothing one sees. The computers Kapelle is used on have v3; this
+  laptop, for one, lacks v4 (AVX-512).
+- **Fat LTO stays:** ThinLTO builds in 58% of the time, and its program is
+  slower.
+- Not measured: the service, and drawing on the GPU.
+
+## Debug info, 2026-12-23
+
+target: debug and test builds, with line tables only for the dependencies and
+  `split-debuginfo = "unpacked"`, as zax has them.
+command: the one-line edits of "Build time", in a worktree with a target
+  folder of its own; the median of three, and the range. No other compiler
+  ran during a sample.
+machine: the laptop of the baseline (i7-1365U), on AC, powersave, the desktop
+  in use. All of "before" was taken first, and its builds after an edit took
+  two to four times as long as on 2026-12-20: read the times roughly.
+
+| | before | after |
+|---|---|---|
+| the debug `kapelle` | 552 MB | 139 MB |
+| target after `build` and `test --no-run` | 7.9 GB | 4.8 GB |
+| clean `cargo build -p kapelle` | 190 s | 181 s |
+| build, edit in the window | 6.3 s (4.7–8.8) | 4.8 s (1.7–6.8) |
+| build, edit in `kapelle-core` | 7.4 s (6.4–11.6) | 3.2 s (3.2–3.9) |
+| `test --workspace --no-run`, edits in both | 15.9 s (14.6–21.7) | 6.8 s (6.2–7.9) |
+| `test --workspace --no-run`, edit in `kapelle-core` | 21.2 s (16.0–21.8) | 8.2 s (7.6–11.4) |
+
+Kept. A panic's backtrace still names files and lines, in the dependencies
+too, and gdb shows the variables of Kapelle's own code.

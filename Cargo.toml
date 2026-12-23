@@ -13,6 +13,13 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
-# Dependencies are built optimised even in debug.
+# Kapelle's own debug info stays beside the program instead of being linked
+# into every copy of it.
+[profile.dev]
+split-debuginfo = "unpacked"
+
+# Dependencies are built optimised even in debug, and with only the lines a
+# backtrace names: a debugger doesn't show their variables.
 [profile.dev.package."*"]
 opt-level = 2
+debug = "line-tables-only"
