@@ -3,6 +3,11 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.3 — 2026-12-23
+
+- The code left in the core that only the Qt window used is gone. Nothing
+  changes in the window.
+
 ## 0.10.2 — 2026-12-23
 
 - "Review edits", the eye beside the permission mode: each of Claude's
