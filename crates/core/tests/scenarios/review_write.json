@@ -1,0 +1,89 @@
+{
+ "default": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-w1",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "w1",
+       "name": "Write",
+       "input": {
+        "file_path": "src/new/a.txt",
+        "content": "new\n"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-w1",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Write",
+     "input": {
+      "file_path": "src/new/a.txt",
+      "content": "new\n"
+     },
+     "tool_use_id": "w1"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-w1"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "w1",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  }
+ ]
+}

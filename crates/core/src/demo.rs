@@ -40,6 +40,7 @@ fn made_up_thread(project: Id, title: &str, at: Ts) -> Thread {
         pc_jobs: Vec::new(),
         pc_calls: Vec::new(),
         held: false,
+        review_edits: false,
         switched: Vec::new(),
         task: None,
     }
@@ -107,6 +108,7 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
                     tool: "Bash".into(),
                     summary: "git stash && cargo clean".into(),
                     state: ApprovalState::Allowed,
+                    edit: None,
                 },
                 2 => ItemBody::notice("Stopped."),
                 _ => ItemBody::Error { message: "Claude Code stopped unexpectedly: the connection was reset".into() },

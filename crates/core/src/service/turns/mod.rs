@@ -60,6 +60,8 @@ pub(super) struct Live {
     /// The paths on the machine its project is on where files attached to its messages were
     /// copied: its agent reads them there unasked.
     pub placed_files: HashSet<String>,
+    /// Its edits under review land unasked until its agent is done, or the user's next message.
+    pub rest: bool,
 }
 
 impl Live {
@@ -116,10 +118,14 @@ pub(super) struct Session {
     pub handle: SessionHandle,
     pub epoch: u64,
     /// The agent's names for the items it started, and ours.
-    keys: HashMap<String, Id>,
+    pub keys: HashMap<String, Id>,
     /// Items that can still change: streaming, running, waiting. What is in
     /// here is newer than the database's copy.
     pub active: HashMap<Id, Item>,
+    /// The edits under review that wait for the user, by request.
+    pub edits: HashMap<String, super::review::EditWait>,
+    /// It was told to ask before its edits, now or before.
+    pub reviewed: bool,
     /// Text that came since the window was last handed any, in order.
     pending: Vec<(Id, String)>,
     /// Items changed since they were last written to the database.
@@ -270,6 +276,9 @@ impl Service {
             // What the process being replaced still had going ends with it.
             self.settle_items(thread, false);
         }
+        if note.is_none() {
+            self.end_rest(thread);
+        }
         // The agent is told a note is Kapelle's, not the user's.
         let outgoing = match note {
             Some(_) => agent_note(text),
@@ -373,7 +382,9 @@ impl Service {
             bridge: None,
             tasks: false,
             read_dirs: Vec::new(),
+            review: self.reviews(thread),
         };
+        let review = spec.review;
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // It runs through a machine: the agent works in a stand-in, and its
@@ -414,6 +425,8 @@ impl Service {
             epoch,
             keys: HashMap::new(),
             active: HashMap::new(),
+            edits: HashMap::new(),
+            reviewed: review,
             pending: Vec::new(),
             dirty: HashSet::new(),
             tasks: Vec::new(),
@@ -500,8 +513,9 @@ impl Service {
                     self.append_note(thread, ItemBody::TurnStart);
                 }
             }
-            AgentEvent::ApprovalAsked { key, parent, body, input } => {
-                if !self.allow_unasked(thread, &body, &input) {
+            AgentEvent::ApprovalAsked { key, parent, mut body, input, call, guarded } => {
+                let asked = super::review::Asked { input: &input, call: call.as_deref(), guarded };
+                if !self.allow_unasked(thread, &body, &input) && !self.answer_for_review(thread, &mut body, asked) {
                     self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent, body });
                 }
             }
@@ -575,6 +589,7 @@ impl Service {
                     self.sidebar_dirty = true;
                 }
             }
+            AgentEvent::ReviewRefused { message } => self.review_refused(thread, &message),
             AgentEvent::Commands { commands } => {
                 if let Some(project) = self.threads.get(&thread).map(|known| known.project) {
                     self.commands_listed(project, commands);
@@ -643,6 +658,10 @@ impl Service {
         if let Some(live) = self.live.get_mut(&thread) {
             live.turn_running = false;
         }
+        // Before what waited its turn begins another.
+        if !self.in_turn(thread) {
+            self.end_rest(thread);
+        }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();
             self.sink.check(self.store.put_thread(known));
@@ -683,10 +702,11 @@ impl Service {
             session.active.remove(&item.id);
             session.pending.retain(|(id, _)| *id != item.id);
             session.dirty.remove(&item.id);
-            if let ItemBody::Approval { request, .. } = &item.body
-                && let Some(held) = self.held.remove(request)
-            {
-                held.refuse(why);
+            if let ItemBody::Approval { request, .. } = &item.body {
+                session.edits.remove(request);
+                if let Some(held) = self.held.remove(request) {
+                    held.refuse(why);
+                }
             }
             let stored = self.store.update_item(&item);
             if is_open {

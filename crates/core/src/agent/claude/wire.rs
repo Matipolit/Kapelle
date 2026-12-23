@@ -101,6 +101,12 @@ impl Translator {
             Some("assistant") => self.assistant(&event, parent),
             Some("user") => self.user(&event),
             Some("control_request") => self.request(&event),
+            Some("control_response") if event["response"]["request_id"].as_str().is_some_and(|id| id.starts_with(MODE_ID)) => {
+                match event["response"]["subtype"].as_str() {
+                    Some("error") => vec![AgentEvent::ReviewRefused { message: event["response"]["error"].as_str().unwrap_or("Claude Code gave no reason").to_string() }],
+                    _ => Vec::new(),
+                }
+            }
             Some("control_response") => match commands_from_initialize(&event) {
                 Some(commands) => vec![AgentEvent::Commands { commands }],
                 None => Vec::new(),
@@ -130,6 +136,7 @@ impl Translator {
                 json!({"behavior": "allow", "updatedInput": input})
             }
             Answer::Allow => json!({"behavior": "allow", "updatedInput": input}),
+            Answer::Change(input) => json!({"behavior": "allow", "updatedInput": input}),
             Answer::Deny { message } => json!({"behavior": "deny", "message": message}),
         };
         Some(
@@ -387,6 +394,12 @@ impl Translator {
                 (_, Some(change)) if !failed => change.counts(&output),
                 _ => (None, None),
             };
+            // Changed by the user before it landed: what landed, not what the agent asked for.
+            let result = &event["tool_use_result"];
+            let input = match crate::edits::landed(&result["structuredPatch"]).filter(|_| result["userModified"].as_bool() == Some(true)) {
+                Some(landed) => cut(json!({"file_path": result["filePath"], "landed": landed}).to_string(), MAX_OUTPUT_BYTES),
+                None => input,
+            };
             let body = ItemBody::ToolCall {
                 tool,
                 title,
@@ -429,8 +442,17 @@ impl Translator {
             tool: name.to_string(),
             summary: approval_summary(name, input),
             state: ApprovalState::Pending,
+            edit: None,
         };
-        vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone() }]
+        // What bypassPermissions asks too (tried live): the user's own rules to ask, and sensitive
+        // commands, though not edits of sensitive files. A rule of the flags' is `ask_line`'s.
+        let guarded = match request["decision_reason_type"].as_str() {
+            Some("safetyCheck") => !crate::edits::is_edit(name),
+            Some("rule") => request["decision_reason_rule_source"].as_str() != Some("flagSettings"),
+            _ => false,
+        } || request["requires_user_interaction"].as_bool() == Some(true);
+        let call = request["tool_use_id"].as_str().map(str::to_string);
+        vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone(), call, guarded }]
     }
 
     /// The end of a turn.
@@ -587,6 +609,26 @@ pub fn user_line(text: &str, images: &[PastedImage]) -> String {
         json!({"type": "image", "source": {"type": "base64", "media_type": image.media_type, "data": image.data}})
     }));
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
+}
+
+/// What the names of requests for another permission mode begin with.
+const MODE_ID: &str = "kapelle-review-";
+
+/// Asks for another permission mode, from the agent's next tool call on.
+pub fn mode_line(mode: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("{MODE_ID}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": "set_permission_mode", "mode": mode}}).to_string()
+}
+
+/// Has Claude Code ask before every edit, or no more: a mode alone lets those by that the user's
+/// own settings allow, and a rule to ask goes before one to allow. The rest of what the session
+/// was given with `--settings` stays (tried live).
+pub fn ask_line(on: bool) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("kapelle-ask-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let ask = if on { crate::edits::EDITS.to_vec() } else { Vec::new() };
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": "apply_flag_settings", "settings": {"permissions": {"ask": ask}}}}).to_string()
 }
 
 pub fn interrupt_line() -> String {
@@ -1019,6 +1061,28 @@ mod tests {
     /// A subagent's approval and question hang under its call, found by the tool use they are
     /// for; the thread's own under nothing.
     #[test]
+    fn what_asks_in_any_mode_is_guarded() {
+        for (tool, more, guarded) in [
+            ("Bash", json!({}), false),
+            ("Bash", json!({"decision_reason_type": "safetyCheck"}), true),
+            // The user's own rule to ask, which Full access keeps too (tried live).
+            ("Bash", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "projectSettings"}), true),
+            ("Edit", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"}), true),
+            ("ExitPlanMode", json!({"requires_user_interaction": true}), true),
+            // An edit of a sensitive file runs unasked in Full access (tried live).
+            ("Edit", json!({"decision_reason_type": "safetyCheck"}), false),
+            // Kapelle's own rule, there for the review.
+            ("Edit", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "flagSettings"}), false),
+            ("Edit", json!({"matched_ask_rule": {"source": "flagSettings", "tool_name": "Edit"}}), false),
+        ] {
+            let mut request = json!({"subtype": "can_use_tool", "tool_name": tool, "input": {}});
+            request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let events = Translator::new(false).feed(&json!({"type": "control_request", "request_id": "r1", "request": request}).to_string());
+            assert!(matches!(&events[..], [AgentEvent::ApprovalAsked { guarded: said, .. }] if said == &guarded), "{request}: {events:?}");
+        }
+    }
+
+    #[test]
     fn a_subagents_requests_are_under_its_call() {
         let mut t = Translator::new(false);
         let uses = |parent: Value, id: &str, name: &str| json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": format!("m-{id}"),
@@ -1066,6 +1130,30 @@ mod tests {
         // Long, but not without end.
         let long = approval_for("Bash", json!({"command": "x".repeat(100_000)}));
         assert!(long.len() < 9_000 && long.ends_with("… (truncated)"), "{}", long.len());
+    }
+
+    #[test]
+    fn a_changed_input_goes_back() {
+        let mut t = Translator::new(false);
+        t.feed(&json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Edit", "input": {"file_path": "/w/a", "old_string": "a", "new_string": "b"}}}).to_string());
+        let changed = json!({"file_path": "/w/a", "old_string": "a", "new_string": "mine"});
+        let line: Value = serde_json::from_str(&t.reply("r1", &Answer::Change(changed.clone())).unwrap()).unwrap();
+        assert_eq!(line["response"]["response"], json!({"behavior": "allow", "updatedInput": changed}));
+    }
+
+    #[test]
+    fn what_landed_is_kept_when_the_user_changed_it() {
+        let landed = |modified: bool| {
+            let mut t = Translator::new(false);
+            t.feed(&json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/w/a", "old_string": "a", "new_string": "b"}}]}}).to_string());
+            let events = t.feed(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "updated"}]},
+                "tool_use_result": {"filePath": "/w/a", "userModified": modified, "structuredPatch": [{"lines": ["-a", "+mine", "+too"]}]}}).to_string());
+            let [AgentEvent::ItemUpdated { body: ItemBody::ToolCall { input, added, removed, .. }, .. }] = events.as_slice() else { panic!("{events:?}") };
+            assert_eq!((*added, *removed), (Some(2), Some(1)));
+            crate::window::change::of_input(input).unwrap().diff
+        };
+        assert_eq!(landed(false), "-a\n+b");
+        assert_eq!(landed(true), "-a\n+mine\n+too");
     }
 
     #[test]

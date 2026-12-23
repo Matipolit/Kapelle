@@ -66,7 +66,7 @@ impl Held {
     /// The user's answer to its approval.
     pub fn answer(self, answer: Answer) {
         let _ = self.reply.send(match answer {
-            Answer::Allow => Ok(()),
+            Answer::Allow | Answer::Change(_) => Ok(()),
             Answer::Deny { message } => Err(message),
             Answer::Questions(_) => Err("The user answered something else.".into()),
         });
@@ -284,7 +284,7 @@ impl Service {
             return;
         }
         let request = format!("{HELD}{}", Id::new());
-        let body = ItemBody::Approval { request: request.clone(), summary: approval_summary(&tool, &input), tool, state: ApprovalState::Pending };
+        let body = ItemBody::Approval { request: request.clone(), summary: approval_summary(&tool, &input), tool, state: ApprovalState::Pending, edit: None };
         self.held.insert(request.clone(), Held { thread, reply });
         self.add_item(thread, request, None, body);
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {

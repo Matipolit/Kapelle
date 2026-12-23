@@ -55,6 +55,7 @@ impl Service {
         } else if !project.is_remote(self.store.machine()) && !project.path.is_dir() {
             return refuse(self, staged, format!("The project's folder is missing: {}", project.path.display()));
         }
+        self.end_rest(thread);
         let is_new = !self.threads.contains_key(&thread);
         if is_new {
             // Named by what was written, before the images and files it
@@ -66,6 +67,10 @@ impl Service {
             };
             let made = Thread { profile: if project.scratch { profile } else { None }, ..self.new_thread(thread, &project, title, model.clone(), permission_mode, now) };
             self.threads.insert(thread, made);
+            // Asked for before there was a thread.
+            if self.review_wanted.contains(&thread) && self.can_review(thread) {
+                self.threads.get_mut(&thread).expect("just made").review_edits = true;
+            }
         }
         // A scratch chat works in a folder of its own, made with its first
         // message; one deleted since is made again where it was, where Claude
@@ -117,6 +122,7 @@ impl Service {
         }
         staged.keep();
         if is_new {
+            self.review_wanted.remove(&thread);
             self.request_title(thread, crate::service::titles::first_message_input(&text), false);
         }
     }
@@ -144,6 +150,7 @@ impl Service {
             pc_jobs: Vec::new(),
             pc_calls: Vec::new(),
             held: false,
+            review_edits: false,
             switched: Vec::new(),
             task: None,
         }

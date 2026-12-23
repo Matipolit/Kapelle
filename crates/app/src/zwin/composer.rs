@@ -38,6 +38,8 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     // The composer's width: narrow, the bar gives up what it can do without.
     let size = signal((0.0f32, 0.0f32));
     let tight = move || size.with(|s| s.0 > 0.0 && s.0 < 36.0 * GRID);
+    // Below this the review's toggle is its icon alone, not to cut the mode's name short.
+    let short = move || size.with(|s| s.0 > 0.0 && s.0 < 900.0);
     let thread = win.shown.thread;
     let draft = signal(String::new());
     let message = signal(String::new());
@@ -340,7 +342,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     });
     // Short of room, the picker gives way (its labels cut short); the meter, Stop and Send keep
     // their size.
-    let tools = (attach, vsep(), picker(win.clone(), &theme, models_open, tight).min_width(0.0), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button);
+    let tools = (attach, vsep(), picker(win.clone(), &theme, models_open, tight).min_width(0.0), super::review::toggle(win.clone(), &theme, short), column(()).grow(1.0), context_meter(win.clone(), &theme, tight).layout(|s| s.flex_shrink = 0.0), stop_button, send_button);
     let foot = bar(FOOTER_HEIGHT, space::M, tools).gap(space::XS).background(theme.raised);
     let focused = control.focused();
     let (accent, rest) = (theme.accent, theme.border_strong);

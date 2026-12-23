@@ -243,7 +243,7 @@ async fn an_approval_is_answered_with_agys_option() {
         let session = adapter.start(SessionSpec { permission_mode: PermissionMode::Ask, ..spec(dir.path()) }, tx).unwrap();
         session.send(user("ask"));
         let events = collect(&mut rx, |event| matches!(event, AgentEvent::ApprovalAsked { .. })).await;
-        let Some(AgentEvent::ApprovalAsked { body: ItemBody::Approval { request, tool, summary, state: ApprovalState::Pending }, input, .. }) = events.last() else { unreachable!() };
+        let Some(AgentEvent::ApprovalAsked { body: ItemBody::Approval { request, tool, summary, state: ApprovalState::Pending, .. }, input, .. }) = events.last() else { unreachable!() };
         assert_eq!((tool.as_str(), summary.as_str(), input), ("run_command", "ls", &json!({ "CommandLine": "ls" })));
         session.send(SessionCommand::Answer { request: request.clone(), answer });
         let events = collect(&mut rx, finished).await;

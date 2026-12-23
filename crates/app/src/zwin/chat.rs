@@ -284,6 +284,7 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
         }
         RowKind::Question => AnyView::new(question(win, theme, chat)),
         RowKind::Approval => AnyView::new(approval(win, theme, chat)),
+        RowKind::Edit => AnyView::new(super::review::card(win, theme, chat)),
         RowKind::Error => AnyView::new(
             row((on_first_line(icon(Icon::CircleAlert).size(16.0).color(theme.negative), theme.type_scale.body.line), text(field(|row| row.text.clone())).color(theme.negative).selectable().grow(1.0).min_width(0.0)))
                 .gap(space::S)
@@ -403,7 +404,8 @@ fn tool_row(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -
     };
     let next = icon(Icon::ChevronRight).size(14.0).color(theme.text_faint).visible(subagent);
     let mark = mark(theme, status);
-    let inner = row((chevron, kind, title, detail, counts, mark, next))
+    let review = super::review::tag(theme, move || chat.with(|row| row.data["review"].as_str().unwrap_or_default().to_string()));
+    let inner = row((chevron, kind, title, detail, review, counts, mark, next))
         .gap(space::S)
         .align_center()
         .padding_xy(space::XS, space::XS)

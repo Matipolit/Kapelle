@@ -1,0 +1,324 @@
+{
+ "default": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-bash",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "bash",
+       "name": "Bash",
+       "input": {
+        "command": "make"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-bash",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Bash",
+     "input": {
+      "command": "make"
+     },
+     "tool_use_id": "bash"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-bash"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "bash",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-read",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "read",
+       "name": "Read",
+       "input": {
+        "file_path": "notes.txt"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-read",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Read",
+     "input": {
+      "file_path": "notes.txt"
+     },
+     "tool_use_id": "read"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-read"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "read",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-away",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "away",
+       "name": "Edit",
+       "input": {
+        "file_path": "/tmp/kapelle-elsewhere/x.md",
+        "old_string": "a",
+        "new_string": "b",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-away",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "/tmp/kapelle-elsewhere/x.md",
+      "old_string": "a",
+      "new_string": "b",
+      "replace_all": false
+     },
+     "tool_use_id": "away"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-away"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "away",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-guarded",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "guarded",
+       "name": "Bash",
+       "input": {
+        "command": "rm -r .claude"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-guarded",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Bash",
+     "input": {
+      "command": "rm -r .claude"
+     },
+     "tool_use_id": "guarded",
+     "decision_reason_type": "safetyCheck"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-guarded"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "guarded",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-in",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "in",
+       "name": "Edit",
+       "input": {
+        "file_path": "notes.txt",
+        "old_string": "two",
+        "new_string": "2",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-in",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "notes.txt",
+      "old_string": "two",
+      "new_string": "2",
+      "replace_all": false
+     },
+     "tool_use_id": "in"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-in"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "in",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  }
+ ]
+}

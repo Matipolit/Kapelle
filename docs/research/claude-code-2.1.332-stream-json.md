@@ -64,8 +64,19 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
   Kapelle then starts a new session and hands it the thread's history in
   the first message (`crates/core/src/service/handover.rs`).
 
-Not verified: `set_model` and `set_permission_mode` control requests;
-image content blocks in a user message.
+`{"subtype":"set_permission_mode","mode":"default"}` as a `control_request`
+(verified 2026-12-22 on 2.1.355) changes what the session asks from its next
+tool call, in the middle of a turn too, and back again with
+`"bypassPermissions"`, for a session started so.
+
+`{"subtype":"apply_flag_settings","settings":{"permissions":{"ask":["Edit"]}}}`
+(verified 2026-12-23 on 2.1.355) adds a rule to a running session, which wins
+over one that allows; the request then has `matched_ask_rule` (`source:
+"flagSettings"`). A project's `ask` rule asks in `bypassPermissions` too,
+with `decision_reason_type: "rule"` and `decision_reason_rule_source`.
+
+Not verified: `set_model` control requests; image content blocks in a user
+message.
 
 ## Claude Code to host (stdout), in the order seen
 
@@ -137,6 +148,14 @@ A permission prompt for an ordinary tool (seen with
 - Deny: `"response": {"behavior":"deny","message":"The user said no."}`;
   the tool result is that message with `is_error`, and the turn carries
   on (the model said it was denied and stopped).
+
+- Allow with a changed `updatedInput` (verified 2026-12-22 on 2.1.355): an
+  `Edit` or `Write` lands as changed, its result says "The user modified your
+  proposed changes before accepting them." and has `userModified: true` with
+  the `structuredPatch` of what landed. `old_string` may be the whole file.
+  An `Edit`'s strings need `\n`, whatever the file has; a `Write` is saved as
+  sent. Two `Edit`s in one message are asked one after the other; a
+  subagent's asks with its `agent_id`.
 
 ## The one-off run for titles
 

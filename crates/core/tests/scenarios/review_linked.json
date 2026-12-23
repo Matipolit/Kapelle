@@ -1,0 +1,155 @@
+{
+ "default": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-l1",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "l1",
+       "name": "Edit",
+       "input": {
+        "file_path": "$SAID/notes.txt",
+        "old_string": "two",
+        "new_string": "2",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-l1",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "$SAID/notes.txt",
+      "old_string": "two",
+      "new_string": "2",
+      "replace_all": false
+     },
+     "tool_use_id": "l1"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-l1"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "l1",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "assistant",
+    "message": {
+     "id": "m-l2",
+     "model": "m",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "l2",
+       "name": "Edit",
+       "input": {
+        "file_path": "../beside/notes.txt",
+        "old_string": "two",
+        "new_string": "2",
+        "replace_all": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "r-l2",
+    "request": {
+     "subtype": "can_use_tool",
+     "tool_name": "Edit",
+     "input": {
+      "file_path": "../beside/notes.txt",
+      "old_string": "two",
+      "new_string": "2",
+      "replace_all": false
+     },
+     "tool_use_id": "l2"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "control_response",
+    "response": {
+     "request_id": "r-l2"
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "l2",
+       "content": "ok"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "send": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 1,
+    "result": "done"
+   }
+  }
+ ]
+}

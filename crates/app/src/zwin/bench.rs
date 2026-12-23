@@ -207,6 +207,7 @@ fn thread(project: Id, title: String, at: Ts) -> Thread {
         pc_jobs: Vec::new(),
         pc_calls: Vec::new(),
         held: false,
+        review_edits: false,
         switched: Vec::new(),
         task: None,
     }

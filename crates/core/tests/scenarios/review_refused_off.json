@@ -1,0 +1,46 @@
+{
+ "default": [
+  {
+   "expect": {
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "control_response"
+   }
+  },
+  {
+   "expect": {
+    "request": {
+     "subtype": "set_permission_mode"
+    }
+   }
+  },
+  {
+   "expect": {
+    "type": "user"
+   }
+  },
+  {
+   "replay": "turns",
+   "until": {
+    "type": "result"
+   }
+  },
+  {
+   "expect": {
+    "request": {
+     "subtype": "set_permission_mode",
+     "mode": "bypassPermissions"
+    }
+   }
+  },
+  {
+   "refuse": "no such mode"
+  }
+ ]
+}

@@ -213,6 +213,8 @@ impl Session {
                 self.server.notify("session/cancel", json!({ "sessionId": self.session_id }));
                 self.stop_by = Some(Instant::now() + self.graces.stop);
             }
+            // Its edits can't be reviewed (`reviews_edits`).
+            Some(SessionCommand::Review(_)) => {}
             Some(SessionCommand::Answer { request, answer }) => {
                 if let Some(reply) = self.translator.answer(&request, &answer) {
                     self.server.respond(reply.id, reply.result);

@@ -537,7 +537,7 @@ impl Translator {
                 let request = params["requestId"].to_string();
                 match self.asked.remove(&request) {
                     Some(Asked { key, body: ItemBody::Approval { request, tool, summary, .. }, .. }) => {
-                        vec![AgentEvent::ItemUpdated { key, body: ItemBody::Approval { request, tool, summary, state: ApprovalState::Cancelled } }]
+                        vec![AgentEvent::ItemUpdated { key, body: ItemBody::Approval { request, tool, summary, state: ApprovalState::Cancelled, edit: None } }]
                     }
                     _ => Vec::new(),
                 }
@@ -599,18 +599,19 @@ impl Translator {
             _ => return vec![self.notice(format!("Codex asked for something Kapelle can't answer yet ({method}); it was declined."))],
         };
         let key = format!("approval-{request}");
-        let body = ItemBody::Approval { request: request.clone(), tool: tool.into(), summary, state: ApprovalState::Pending };
+        let body = ItemBody::Approval { request: request.clone(), tool: tool.into(), summary, state: ApprovalState::Pending, edit: None };
         // A subagent's is under its call, as its items are.
         let parent = thread.as_deref().and_then(|thread| self.call_of(thread));
         self.asked.insert(request, Asked { id: id.clone(), key: key.clone(), body: body.clone(), thread });
-        vec![AgentEvent::ApprovalAsked { key, parent, body, input: params.clone() }]
+        vec![AgentEvent::ApprovalAsked { key, parent, body, input: params.clone(), call: None, guarded: false }]
     }
 
     /// The user's answer to `request`, as Codex takes it; `None` if it isn't waiting.
     pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
         let Asked { id, thread, .. } = self.asked.remove(request)?;
         let (decision, steer) = match answer {
-            Answer::Allow => ("accept", None),
+            // Its edits aren't changed by the user (`reviews_edits`).
+            Answer::Allow | Answer::Change(_) => ("accept", None),
             Answer::Deny { message } => ("decline", Some(message.clone()).filter(|message| !message.trim().is_empty())),
             Answer::Questions(_) => ("decline", None),
         };
@@ -1265,7 +1266,7 @@ mod tests {
         }
         let Some(AgentEvent::ApprovalAsked { key, body, .. }) = asked else { panic!("{asked:?}") };
         assert_eq!(key, "approval-0");
-        assert_eq!(body, ItemBody::Approval { request: "0".into(), tool: "Bash".into(), summary: "touch made-here".into(), state: ApprovalState::Pending });
+        assert_eq!(body, ItemBody::Approval { request: "0".into(), tool: "Bash".into(), summary: "touch made-here".into(), state: ApprovalState::Pending, edit: None });
 
         let mut allow = translator.clone();
         let reply = allow.answer("0", &Answer::Allow).unwrap();
@@ -1290,7 +1291,7 @@ mod tests {
             events,
             vec![AgentEvent::ItemUpdated {
                 key: "approval-4".into(),
-                body: ItemBody::Approval { request: "4".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Cancelled },
+                body: ItemBody::Approval { request: "4".into(), tool: "Bash".into(), summary: "rm x".into(), state: ApprovalState::Cancelled, edit: None },
             }]
         );
         // One Kapelle answered isn't.

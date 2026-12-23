@@ -4,7 +4,7 @@
 //! Events go through the `Hub`: to the window and to each client, those of one thread only to
 //! whoever has that thread open.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -38,6 +38,9 @@ pub(crate) struct Hub {
     /// read: told it alone.
     asked_files: RefCell<HashMap<Id, ClientId>>,
     asked_images: RefCell<Vec<(ImageAsk, ClientId)>>,
+    /// Who last asked for an edit's proposal, or answered one: told of it alone, within that
+    /// command.
+    asked_proposal: Cell<ClientId>,
 }
 
 /// An image asked for, as `ImageRead` names it.
@@ -54,7 +57,7 @@ fn scope(event: &Event) -> Option<Id> {
 
 impl Hub {
     pub(crate) fn new(window: EventSink) -> Hub {
-        Hub { window, views: HashMap::new(), clients: HashMap::new(), windows: HashSet::new(), only: None, asked_files: RefCell::default(), asked_images: RefCell::default() }
+        Hub { window, views: HashMap::new(), clients: HashMap::new(), windows: HashSet::new(), only: None, asked_files: RefCell::default(), asked_images: RefCell::default(), asked_proposal: Cell::new(WINDOW) }
     }
 
     fn wants(&self, client: ClientId, scope: Option<Id>) -> bool {
@@ -80,6 +83,7 @@ impl Hub {
             Command::ReadFile { request, .. } | Command::ListFolders { request, .. } => {
                 self.asked_files.borrow_mut().insert(*request, client);
             }
+            Command::ReadProposal { .. } | Command::AnswerEdit { .. } => self.asked_proposal.set(client),
             Command::ReadImage { project, thread, target } => self.asked_images.borrow_mut().push(((*project, *thread, target.clone()), client)),
             _ => {}
         }
@@ -92,6 +96,7 @@ impl Hub {
                 let client = self.asked_files.borrow_mut().remove(request).unwrap_or(WINDOW);
                 return self.emit_to(client, event);
             }
+            Event::Proposal { .. } => return self.emit_to(self.asked_proposal.get(), event),
             Event::ImageRead { project, thread, target, .. } => {
                 let ask = (*project, *thread, target.clone());
                 let mut asked = self.asked_images.borrow_mut();

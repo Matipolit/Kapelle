@@ -89,6 +89,13 @@ pub enum Command {
     /// `answers`: by question text, the chosen labels or one free text.
     AnswerQuestion { thread: Id, item: Id, answers: BTreeMap<String, Vec<String>> },
     AnswerApproval { thread: Id, item: Id, allow: bool },
+    /// "Review edits" on or off, from the agent's next edit on; before a thread's first message, for
+    /// when that makes it. Nothing for an agent whose edits can't be reviewed.
+    SetReviewEdits { thread: Id, on: bool },
+    /// What the edit `item`, under review, would make of its file as it is now.
+    ReadProposal { thread: Id, item: Id },
+    /// The user's answer to an edit under review.
+    AnswerEdit { thread: Id, item: Id, answer: EditAnswer },
     /// The user gives `thread`'s agent the secret `ask` asked for. Its `Debug` never shows `value`.
     GiveSecret { thread: Id, ask: Id, value: Secret },
     /// The user won't give the secret `ask` asked for.
@@ -303,6 +310,31 @@ pub struct SettingsView {
     pub profiles: Vec<Profile>,
 }
 
+/// What the user makes of an edit under review.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum EditAnswer {
+    /// It lands as the agent wrote it.
+    Accept,
+    /// So do those after it, until the agent is done or the next message.
+    AcceptRest,
+    /// The whole file as it is to be, and as it was when the user began to change it: it doesn't
+    /// land over another.
+    Text { text: String, before: String },
+    /// Nothing lands; `why` is told to the agent, unless it is empty.
+    Reject { why: String },
+}
+
+/// An edit under review, as a file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ProposalBody {
+    /// The file as it is and as the edit would make it; the first line that differs, from 0.
+    Text { before: String, after: String, first_line: usize },
+    /// It can't be shown to be changed: why.
+    None { why: String },
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
@@ -348,6 +380,9 @@ pub enum Event {
         files: Vec<AttachedFile>,
     },
     Problem { message: String },
+    /// What an edit under review would make of its file. `stale`: the user's text wasn't taken, as
+    /// the file isn't what it was made from any more; `body` is made from it as it is.
+    Proposal { thread: Id, item: Id, stale: bool, body: ProposalBody },
     FileOpened { request: Id, path: PathBuf, display: String, line: Option<u32>, markdown: bool, body: FileBody },
     ImageRead {
         project: Id,
@@ -716,6 +751,9 @@ impl Command {
             | Command::Stop { thread }
             | Command::AnswerQuestion { thread, .. }
             | Command::AnswerApproval { thread, .. }
+            | Command::SetReviewEdits { thread, .. }
+            | Command::ReadProposal { thread, .. }
+            | Command::AnswerEdit { thread, .. }
             | Command::GiveSecret { thread, .. }
             | Command::RefuseSecret { thread, .. }
             | Command::SetThreadOptions { thread, .. }
@@ -796,6 +834,9 @@ impl Command {
             | Command::Stop { .. }
             | Command::AnswerQuestion { .. }
             | Command::AnswerApproval { .. }
+            | Command::SetReviewEdits { .. }
+            | Command::ReadProposal { .. }
+            | Command::AnswerEdit { .. }
             | Command::GiveSecret { .. }
             | Command::RefuseSecret { .. }
             | Command::SetThreadOptions { .. }
@@ -933,6 +974,10 @@ mod tests {
                 answers: [("Tea or coffee?".to_string(), vec!["Tea".to_string(), "Water".to_string()])].into(),
             },
             Command::AnswerApproval { thread: id(), item: id(), allow: true },
+            Command::SetReviewEdits { thread: id(), on: true },
+            Command::ReadProposal { thread: id(), item: id() },
+            Command::AnswerEdit { thread: id(), item: id(), answer: EditAnswer::Text { text: "a\n".into(), before: "b\n".into() } },
+            Command::AnswerEdit { thread: id(), item: id(), answer: EditAnswer::Reject { why: "no".into() } },
             Command::GiveSecret { thread: id(), ask: id(), value: Secret("hunter2".into()) },
             Command::RefuseSecret { thread: id(), ask: id() },
             Command::SetThreadOptions { thread: id(), model: model.clone(), permission_mode: PermissionMode::Ask },
@@ -980,10 +1025,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 60 variants (six of them twice).
+        // One of each of the 63 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 60);
+        assert_eq!(names.len(), 63);
         commands.iter().for_each(round_trip);
     }
 
@@ -1043,6 +1088,7 @@ mod tests {
                 }],
             }],
             permission_modes: vec![PermissionMode::FullAccess, PermissionMode::Ask],
+            reviews_edits: true,
         };
         let events = [
             Event::Sidebar {
@@ -1085,6 +1131,7 @@ mod tests {
                 images: vec![PastedImage { media_type: "image/png".into(), data: "AAAA".into() }],
                 files: vec![AttachedFile { name: "a.log".into(), data: "AAAA".into() }],
             },
+            Event::Proposal { thread: thread.id, item: id(), stale: true, body: ProposalBody::Text { before: "a\n".into(), after: "b\n".into(), first_line: 0 } },
             Event::Problem { message: "p".into() },
             Event::FileOpened {
                 request: id(),
@@ -1241,10 +1288,10 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 32 variants.
+        // One of each of the 33 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 33);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

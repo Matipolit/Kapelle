@@ -32,6 +32,10 @@ const LIMIT: usize = 2000;
 /// that isn't one (or was cut off, so it isn't JSON any more).
 pub fn of_input(input: &str) -> Option<Change> {
     let input: Value = serde_json::from_str(input).ok()?;
+    // What the user made of an edit before it landed: the diff itself (`edits::landed`).
+    if let Some(landed) = input["landed"].as_str() {
+        return Some(Change { diff: landed.to_string(), every: false });
+    }
     if let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) {
         return Some(Change { diff: lines(old, new), every: input["replace_all"].as_bool() == Some(true) });
     }
@@ -54,6 +58,40 @@ pub fn lines(old: &str, new: &str) -> String {
     out.extend(old[..start].iter().map(|line| format!(" {line}")));
     middle(&old[start..old.len() - end], &new[start..new.len() - end], &mut out);
     out.extend(old[old.len() - end..].iter().map(|line| format!(" {line}")));
+    out.join("\n")
+}
+
+/// The lines `diff` puts in, in runs, by where they are in the new text: the first, counted from
+/// 0, and how many.
+pub fn put_in(diff: &str) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (at, line) in diff.lines().filter(|line| !line.starts_with('-')).enumerate() {
+        match runs.last_mut() {
+            _ if !line.starts_with('+') => {}
+            Some((first, count)) if *first + *count == at => *count += 1,
+            _ => runs.push((at, 1)),
+        }
+    }
+    runs
+}
+
+/// `diff` with only the lines it changes and `around` of those next to them; `@@` stands for what
+/// is left out between.
+pub fn near(diff: &str, around: usize) -> String {
+    let lines: Vec<&str> = diff.lines().collect();
+    let changed: Vec<usize> = (0..lines.len()).filter(|&at| !lines[at].starts_with(' ')).collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut shown = 0;
+    for at in changed {
+        let from = at.saturating_sub(around).max(shown);
+        if from > shown && !out.is_empty() {
+            out.push("@@");
+        }
+        let to = (at + around + 1).min(lines.len());
+        // Up to this change; what is after it goes with the next, or ends it.
+        out.extend(&lines[from.min(to)..to]);
+        shown = shown.max(to);
+    }
     out.join("\n")
 }
 
@@ -131,6 +169,20 @@ mod tests {
     #[test]
     fn an_edit_keeps_its_unchanged_lines_as_context() {
         assert_eq!(lines("a\nb\nc\nd", "a\nB\nc\nd\ne"), " a\n-b\n+B\n c\n d\n+e");
+    }
+
+    #[test]
+    fn lines_put_in_are_told_by_their_place_in_the_new_text() {
+        assert_eq!(put_in(" a\n-b\n+B\n+C\n d\n-e\n+f"), [(1, 2), (4, 1)]);
+        assert_eq!(put_in(" a\n-b"), []);
+    }
+
+    #[test]
+    fn only_what_is_near_a_change_is_kept() {
+        assert_eq!(near(" a\n b\n c\n-d\n+e\n f\n g\n h", 1), " c\n-d\n+e\n f");
+        assert_eq!(near("-a\n b\n c\n d\n e\n+f", 1), "-a\n b\n@@\n e\n+f");
+        assert_eq!(near("-a\n b\n c\n+f", 1), "-a\n b\n c\n+f", "nothing is left out");
+        assert_eq!(near(" a\n b", 2), "");
     }
 
     #[test]

@@ -199,6 +199,10 @@ pub struct Shown {
     pub sidebar: Rows<SideRow>,
     pub chat: Rows<ChatRow>,
     pub thread: Signal<ThreadShown>,
+    /// Whether the open thread's edits are reviewed; `None` where they can't be.
+    pub review: Signal<Option<bool>>,
+    /// What the user is making of edits that wait, by item (`review`).
+    pub drafts: Signal<HashMap<String, super::review::Draft>>,
     pub providers: Signal<Vec<ProviderInfo>>,
     /// The agents of the computer the open thread is on, and the machines its projects may be on.
     pub thread_providers: Signal<Vec<ProviderInfo>>,
@@ -325,7 +329,7 @@ pub struct Win {
     pub(super) adding: RefCell<Option<Adding>>,
     pub(super) awaited: RefCell<Vec<Awaited>>,
     /// The open thread as rows.
-    view: RefCell<ChatView>,
+    pub(super) view: RefCell<ChatView>,
     /// The rows asked for, before the first there is: of which thread, and that row's item.
     reading_earlier: Cell<Option<(Id, Id)>>,
     /// Rows were just put in above the first; and the new first's view was made meanwhile.
@@ -389,6 +393,8 @@ pub struct Win {
     pub open_file: RefCell<Option<String>>,
     /// What was typed for each thread and not sent, kept while Kapelle runs.
     drafts: RefCell<HashMap<Id, String>>,
+    /// A new thread's toggle, "Review edits", until its first message makes it.
+    pub(super) review_new: RefCell<HashMap<Id, bool>>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
     pub to_composer: RefCell<Option<Rc<dyn Fn(ToComposer)>>>,
     /// What going back from the page shown does, when the page has a say (a category open in a
@@ -462,6 +468,7 @@ impl Win {
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
             drafts: RefCell::default(),
+            review_new: RefCell::default(),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
             came_from: RefCell::default(),
@@ -490,6 +497,7 @@ impl Win {
                 }
                 *self.view.borrow_mut() = view;
                 self.reset_chat();
+                self.drop_answered();
                 if focus.is_some() {
                     self.refresh_thread();
                 }
@@ -592,6 +600,7 @@ impl Win {
                 self.refresh_thread();
             }
             Event::ThreadOpened { .. } | Event::FileOpened { .. } => {}
+            Event::Proposal { item, stale, body, .. } => self.take_proposal(&item.to_string(), stale, body),
             Event::ItemsRead { thread, items, earlier } => {
                 // What was asked for, unless the thread was opened anew since.
                 let wanted = Some((thread, self.view.borrow().first()));
@@ -625,6 +634,9 @@ impl Win {
                 let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_changed(item);
                 self.apply(ops);
+                if asks {
+                    self.drop_answered();
+                }
                 if focused {
                     self.refresh_thread();
                 }
@@ -1123,6 +1135,15 @@ impl Win {
             }
             _ => {}
         }
+        let reviews = self.shown.picked.with_untracked(|picked| {
+            let provider = picked.as_ref().map(|(model, _)| model.provider.clone())?;
+            self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits))
+        });
+        // Not where its agent works through Kapelle's own tools.
+        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty() && shown.machine.is_empty()).then(|| match &known {
+            Some(view) => view.thread.review_edits,
+            None => shown.id.is_some_and(|thread| self.review_new.borrow().get(&thread) == Some(&true)),
+        }));
         let title = shown.project.and_then(|project| self.project(project)).map(|project| project.title).unwrap_or_default();
         shown.runs_at = runs_at(&title, &shown.computer, if shown.elsewhere { &shown.machine } else { "" });
         shown.machine_there = if shown.elsewhere { shown.machine.clone() } else { OWN_MACHINE.to_owned() };
@@ -1281,6 +1302,7 @@ impl Win {
         self.open.set(Some(thread));
         *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
+        self.close_editors();
         self.refresh_thread();
         self.refresh_background();
         self.refresh_secrets();
@@ -1488,6 +1510,11 @@ impl Win {
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
                 let profile = self.shown_profile();
+                // With its first message, not when it is switched: the service keeps nothing of a
+                // chat that has none.
+                if !self.exists(thread) && let Some(&on) = self.review_new.borrow().get(&thread) {
+                    self.send(Command::SetReviewEdits { thread, on });
+                }
                 self.send(Command::Send { thread, project, text, images, files, model, permission_mode, profile });
                 Ok(())
             }
@@ -1569,7 +1596,7 @@ impl Win {
         if let Some(thread) = exists {
             self.send(Command::SetThreadOptions { thread, model, permission_mode });
         } else {
-            self.refresh_speakers();
+            self.refresh_thread();
         }
     }
 

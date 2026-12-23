@@ -279,7 +279,7 @@ mod tests {
             state: RequestState::Cancelled,
             answers: BTreeMap::new(),
         });
-        let approval = |state| item(ItemBody::Approval { request: "r".into(), tool: "Bash".into(), summary: "rm x".into(), state });
+        let approval = |state| item(ItemBody::Approval { request: "r".into(), tool: "Bash".into(), summary: "rm x".into(), state, edit: None });
         let items = [
             answered,
             cancelled,

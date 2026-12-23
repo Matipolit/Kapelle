@@ -30,6 +30,9 @@ impl Service {
             Command::Stop { thread } => self.stop(thread),
             Command::AnswerQuestion { thread, item, answers } => self.answer_question(thread, item, answers),
             Command::AnswerApproval { thread, item, allow } => self.answer_approval(thread, item, allow),
+            Command::SetReviewEdits { thread, on } => self.set_review_edits(thread, on),
+            Command::ReadProposal { thread, item } => self.read_proposal(thread, item),
+            Command::AnswerEdit { thread, item, answer } => self.answer_edit(thread, item, answer),
             Command::GiveSecret { thread, ask, value } => self.give_secret(thread, ask, value),
             Command::RefuseSecret { thread, ask } => self.refuse_secret(thread, ask),
             Command::SetThreadOptions { thread, model, permission_mode } => {
@@ -142,7 +145,12 @@ impl Service {
 
     pub(super) fn internal(&mut self, event: Internal) {
         match event {
-            Internal::Agent { thread, epoch, event } => self.agent_event(thread, epoch, event),
+            Internal::Agent { thread, epoch, event } => {
+                self.agent_event(thread, epoch, event);
+                if !self.in_turn(thread) {
+                    self.end_rest(thread);
+                }
+            }
             Internal::Described { provider, result } => self.described(provider, result),
             Internal::Commands { project, result } => {
                 self.listing.remove(&project);

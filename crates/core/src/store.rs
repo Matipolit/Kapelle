@@ -541,6 +541,7 @@ mod tests {
             problem: String::new(),
             models: vec![ModelInfo { id: "haiku".into(), name: "Haiku".into(), description: "d".into(), options: vec![] }],
             permission_modes: vec![PermissionMode::FullAccess],
+            reviews_edits: true,
         }];
         store.set_providers(&providers).unwrap();
         store.set_providers(&providers).unwrap();

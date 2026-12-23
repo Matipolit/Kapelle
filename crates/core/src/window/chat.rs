@@ -33,6 +33,8 @@ pub enum RowKind {
     Diff,
     Question,
     Approval,
+    /// An edit under review that waits for the user.
+    Edit,
     Error,
     Notice,
     /// Kapelle's note that jobs on another machine ended, by its title;
@@ -86,6 +88,7 @@ impl RowKind {
             RowKind::Diff => "diff",
             RowKind::Question => "question",
             RowKind::Approval => "approval",
+            RowKind::Edit => "edit",
             RowKind::Error => "error",
             RowKind::Notice => "notice",
             RowKind::JobNote => "jobNote",
@@ -132,7 +135,7 @@ pub struct ChatRow {
     /// Speaker: the name. Text: HTML. Code and Detail: plain text. Diff:
     /// each line `+`, `-` or ` ` and the line (an imported one may have a
     /// unified diff's headers too).
-    /// Approval: what the tool wants to do. Error, Notice, Queued: the text.
+    /// Edit: a diff too, what it changes. Approval: what the tool wants to do. Error, Notice, Queued: the text.
     /// JobNote: `Kapelle · ` and the note's title.
     /// Turn: when it began, in milliseconds since the epoch. Image: its
     /// address as written.
@@ -141,7 +144,7 @@ pub struct ChatRow {
     pub lang: String,
     /// Tool: its title. Detail: "Input" or "Output", or under a JobNote
     /// "What the agent was told". Diff: "Change", or "Change, every
-    /// occurrence". Approval: the tool.
+    /// occurrence". Approval: the tool. Edit: the file.
     /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
@@ -149,7 +152,7 @@ pub struct ChatRow {
     pub status: String,
     /// Tool: command, fileRead, fileChange, search, web, subagent, other.
     pub tool: String,
-    /// Tool: lines added and removed; -1 when not known.
+    /// Tool and Edit: lines added and removed; -1 when not known.
     pub added: i32,
     pub removed: i32,
     /// Text: the block's Markdown, for a window that draws Markdown itself.
@@ -165,7 +168,9 @@ pub struct ChatRow {
     /// Question: `{questions, answers}`. Diff: the lines it took out and
     /// put in, as `[{first, count, added}]` (`change::runs`). A subagent's
     /// Tool row: `{subagent: true, state, agent, lastTool}`
-    /// (`SubagentState`), for the window to show it and open its view.
+    /// (`SubagentState`), for the window to show it and open its view. Edit:
+    /// `{runs, editable}`, the first as a Diff's. The Tool row of an edit the
+    /// user reviewed: `{review}`: accepted, edited or rejected.
     /// Otherwise null.
     pub data: Value,
     pub stripe: Stripe,
@@ -319,6 +324,8 @@ pub struct ChatView {
     /// started each: the window knows their threads. The agents' own are
     /// seen here, from their calls' children.
     tasks: HashMap<Id, SubagentState>,
+    /// The edits under review, by the call each is: its approval.
+    reviews: HashMap<Id, Id>,
     /// Tool calls and reasoning the user opened.
     opened: HashSet<Id>,
     /// Tool calls whose output is shown whole.
@@ -365,6 +372,7 @@ impl ChatView {
             rows: Vec::new(),
             kept: None,
             tasks,
+            reviews: HashMap::new(),
             opened: HashSet::new(),
             whole: HashSet::new(),
             earlier,
@@ -742,6 +750,11 @@ impl ChatView {
         self.items.iter().rev().any(|item| pending(&item.body))
     }
 
+    /// Whether `item` is an edit under review that waits for the user.
+    pub fn edit_waits(&self, item: Id) -> bool {
+        self.index.get(&item).is_some_and(|at| matches!(self.items[*at].body, ItemBody::Approval { state: ApprovalState::Pending, edit: Some(_), .. }))
+    }
+
     /// Takes in the rows before the first, `items`, each row with what is under it; `earlier`:
     /// there are more before those. Only rows are put in above and changed: none goes, so that
     /// what the user looks at is still there to be kept in its place.
@@ -759,6 +772,9 @@ impl ChatView {
         let mut roots = Vec::new();
         for (at, item) in items.iter().enumerate() {
             self.index.insert(item.id, at);
+            if let Some(call) = reviewed_call(&item.body) {
+                self.reviews.insert(call, item.id);
+            }
             match item.parent.filter(|parent| self.index.contains_key(parent)) {
                 Some(parent) => self.children.entry(parent).or_default().push(at),
                 None => roots.push(at),
@@ -818,10 +834,46 @@ impl ChatView {
             changed.extend(self.relayout(group - 1));
         }
         let mut ops = self.rerender(at);
+        ops.extend(self.rerender_reviewed(at));
         for other in changed.into_iter().filter(|other| *other != group) {
             ops.extend(self.rerender_group(other));
         }
         self.and_tail(ops)
+    }
+
+    /// Renders anew the row of the call that the approval at `at` reviews: it gives way to the
+    /// approval's card while that waits, and says after what became of it.
+    fn rerender_reviewed(&mut self, at: usize) -> Vec<RowOp> {
+        match reviewed_call(&self.items[at].body).and_then(|call| self.index.get(&call)) {
+            Some(&call) => self.rerender(call),
+            None => Vec::new(),
+        }
+    }
+
+    /// The review of the call at `at`, if it is an edit that was, or is, under one.
+    fn review_of(&self, at: usize) -> Option<(ApprovalState, bool)> {
+        match &self.items[*self.index.get(self.reviews.get(&self.items[at].id)?)?].body {
+            ItemBody::Approval { state, edit: Some(edit), .. } => Some((*state, edit.changed)),
+            _ => None,
+        }
+    }
+
+    /// The diff of the user's version of the edit at `at`, if they accepted one.
+    fn lost_version(&self, at: usize) -> Option<&str> {
+        match &self.items[*self.index.get(self.reviews.get(&self.items[at].id)?)?].body {
+            ItemBody::Approval { state: ApprovalState::Allowed, edit: Some(edit), .. } if edit.changed => Some(&edit.diff),
+            _ => None,
+        }
+    }
+
+    /// Whether the item at `at` has no row of its own: an edit's call while its card waits, and
+    /// that card once it is answered. An edit shows once.
+    fn hidden(&self, at: usize) -> bool {
+        match &self.items[at].body {
+            ItemBody::Approval { state, .. } if reviewed_call(&self.items[at].body).is_some() => *state != ApprovalState::Pending,
+            ItemBody::ToolCall { .. } => matches!(self.review_of(at), Some((ApprovalState::Pending, _))),
+            _ => false,
+        }
     }
 
     /// What the agent is called, when the thread's agents are known or
@@ -887,6 +939,7 @@ impl ChatView {
         let mut work_after = false;
         for group in turn.clone().rev() {
             let role = match body(group) {
+                _ if self.hidden(self.tops[group]) => Role::Other,
                 ItemBody::Reasoning { .. } | ItemBody::ToolCall { .. } => Role::Work,
                 ItemBody::AssistantMessage { .. } => {
                     let asks = turn.contains(&(group + 1))
@@ -898,12 +951,14 @@ impl ChatView {
             work_after |= matches!(body(group), ItemBody::Reasoning { .. } | ItemBody::ToolCall { .. });
             roles[group - turn.start] = role;
         }
+        // What has no row parts nothing.
+        let seen = |n: &usize| !self.hidden(self.tops[turn.start + n]);
         let work = |n: Option<usize>| n.and_then(|n| roles.get(n)) == Some(&Role::Work);
         (0..roles.len())
             .map(|n| Layout {
                 role: roles[n],
-                panel_start: work(Some(n)) && !work(n.checked_sub(1)),
-                panel_end: work(Some(n)) && !work(Some(n + 1)),
+                panel_start: work(Some(n)) && !work((0..n).rev().find(seen)),
+                panel_end: work(Some(n)) && !work((n + 1..roles.len()).find(seen)),
             })
             .collect()
     }
@@ -926,7 +981,16 @@ impl ChatView {
         let Some(&at) = self.index.get(&item.id) else { return Vec::new() };
         // Where it hangs doesn't change.
         self.items[at] = Item { parent: self.items[at].parent, ..item };
-        let ops = self.rerender(at);
+        let mut ops = self.rerender(at);
+        if reviewed_call(&self.items[at].body).is_some() {
+            ops.extend(self.rerender_reviewed(at));
+            // Which of the two has a row changed: the panel around them closes or opens.
+            if let Some(group) = self.top_of(at).and_then(|top| self.tops.binary_search(&top).ok()) {
+                for changed in self.relayout(group) {
+                    ops.extend(self.rerender_group(changed));
+                }
+            }
+        }
         self.and_tail(ops)
     }
 
@@ -1001,6 +1065,9 @@ impl ChatView {
     fn place(&mut self, item: Item) -> usize {
         let at = self.items.len();
         self.index.insert(item.id, at);
+        if let Some(call) = reviewed_call(&item.body) {
+            self.reviews.insert(call, item.id);
+        }
         let parent = item.parent.filter(|parent| self.index.contains_key(parent));
         match parent {
             Some(parent) => self.children.entry(parent).or_default().push(at),
@@ -1095,7 +1162,7 @@ impl ChatView {
         // panel too: one of its own, with what it opens to.
         let note = matches!(top.body, ItemBody::JobNote { .. });
         let in_panel: Vec<usize> = if layout.role == Role::Work {
-            (0..rows.len()).filter(|n| !matches!(rows[*n].kind, RowKind::Speaker | RowKind::Turn | RowKind::Question | RowKind::Approval)).collect()
+            (0..rows.len()).filter(|n| !matches!(rows[*n].kind, RowKind::Speaker | RowKind::Turn | RowKind::Question | RowKind::Approval | RowKind::Edit)).collect()
         } else if note {
             (0..rows.len()).filter(|n| matches!(rows[*n].kind, RowKind::JobNote | RowKind::Detail)).collect()
         } else {
@@ -1152,6 +1219,9 @@ impl ChatView {
         if let Some(name) = speaker {
             rows.push(ChatRow { text: name.into(), ..row("s", RowKind::Speaker) });
         }
+        if self.hidden(at) {
+            return;
+        }
         let (openable, open) = (self.openable(at), self.openable(at) && self.opened.contains(&item.id));
         match &item.body {
             ItemBody::UserMessage { text } => {
@@ -1194,7 +1264,13 @@ impl ChatView {
                     removed: removed.map_or(-1, |n| n as i32),
                     openable,
                     open,
-                    data: subagent.as_ref().map_or(Value::Null, SubagentState::data),
+                    data: match (&subagent, self.review_of(at)) {
+                        (Some(subagent), _) => subagent.data(),
+                        (_, Some((ApprovalState::Allowed, true))) => json!({"review": "edited"}),
+                        (_, Some((ApprovalState::Allowed, false))) => json!({"review": "accepted"}),
+                        (_, Some((ApprovalState::Denied, _))) => json!({"review": "rejected"}),
+                        _ => Value::Null,
+                    },
                     ..row("t", RowKind::Tool)
                 });
                 // What its subagent waits for the user on is asked here too,
@@ -1212,10 +1288,15 @@ impl ChatView {
                 // A file change shows what it changed rather than what the
                 // tool was given; one imported from T3 Code was given
                 // nothing, and its output is the diff.
-                let change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
+                let mut change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
+                // Or, if the user changed it and it failed, what they made of it: it is nowhere else.
+                let lost = self.lost_version(at).filter(|_| *status == ToolStatus::Failed);
+                if let Some(diff) = lost {
+                    change = Some(change::Change { diff: diff.to_string(), every: false });
+                }
                 match change {
                     Some(change) => {
-                        let title = if change.every { "Change, every occurrence" } else { "Change" };
+                        let title = if lost.is_some() { "Your version, which didn't land" } else if change.every { "Change, every occurrence" } else { "Change" };
                         let (text, hidden_lines) = shown(&change.diff);
                         let data = json!(change::runs(&text));
                         rows.push(ChatRow { title: title.into(), text, hidden_lines, data, ..row("in", RowKind::Diff) });
@@ -1246,6 +1327,15 @@ impl ChatView {
                 .into(),
                 data: json!({"questions": questions, "answers": answers}),
                 ..row("t", RowKind::Question)
+            }),
+            ItemBody::Approval { state: ApprovalState::Pending, edit: Some(edit), .. } => rows.push(ChatRow {
+                title: edit.path.clone(),
+                text: edit.diff.clone(),
+                status: "pending".into(),
+                added: edit.added as i32,
+                removed: edit.removed as i32,
+                data: json!({"runs": change::runs(&edit.diff), "editable": edit.editable}),
+                ..row("t", RowKind::Edit)
             }),
             ItemBody::Approval { tool, summary, state, .. } => rows.push(ChatRow {
                 title: tool.clone(),
@@ -1296,6 +1386,14 @@ fn subagent_type(input: &str) -> Option<String> {
     }
     let value = serde_json::from_str::<Value>(input).ok()?;
     value["subagent_type"].as_str().map(str::trim).filter(|kind| !kind.is_empty()).map(String::from)
+}
+
+/// The call an approval reviews as an edit, if it does.
+fn reviewed_call(body: &ItemBody) -> Option<Id> {
+    match body {
+        ItemBody::Approval { edit: Some(edit), .. } => edit.call,
+        _ => None,
+    }
 }
 
 /// What is headed by the agent's name: its output, and its questions.

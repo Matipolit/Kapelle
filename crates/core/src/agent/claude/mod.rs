@@ -100,6 +100,17 @@ const STREAMING: [&str; 9] = [
     "stdio",
 ];
 
+/// The mode a session in `mode` is told to go to when the review of its edits is turned on, or off
+/// again; in Ask it asks before each as it is. `default` asks before everything but reads: what
+/// isn't an edit the service allows itself (`allow_unasked`).
+fn review_mode(mode: PermissionMode, review: bool) -> Option<&'static str> {
+    match (mode, review) {
+        (PermissionMode::Ask, _) => None,
+        (_, true) => Some("default"),
+        (_, false) => Some(permission_flag(mode)),
+    }
+}
+
 fn permission_flag(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::FullAccess => "bypassPermissions",
@@ -226,8 +237,12 @@ impl Adapter for ClaudeAdapter {
         command.args(session_args(&spec)).envs(session_env(&spec, users_timeout.as_deref())).current_dir(&spec.cwd);
         let child = command.spawn().map_err(|err| self.start_error(err))?;
         let (commands, receiver) = unbounded_channel();
-        tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces));
+        tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces, (spec.permission_mode, spec.review)));
         Ok(SessionHandle::new(commands))
+    }
+
+    fn reviews_edits(&self) -> bool {
+        true
     }
 
     fn describe(&self) -> Reply<(String, Vec<ModelInfo>)> {
@@ -255,6 +270,14 @@ enum Closing {
     Killed,
 }
 
+/// Has a session started in `mode` ask before each edit, or as it did before.
+async fn tell_review(stdin: &mut Option<ChildStdin>, mode: PermissionMode, on: bool) {
+    if let Some(mode) = review_mode(mode, on) {
+        write(stdin, &wire::mode_line(mode)).await;
+    }
+    write(stdin, &wire::ask_line(on)).await;
+}
+
 /// A session's life: lines out of the process become events, commands
 /// become lines into it, until its stdout ends.
 async fn run(
@@ -263,11 +286,15 @@ async fn run(
     events: UnboundedSender<AgentEvent>,
     mut translator: Translator,
     graces: Graces,
+    (mode, review): (PermissionMode, bool),
 ) {
     let mut stdin = child.stdin.take();
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
     let stderr = tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
     write(&mut stdin, &wire::initialize_line()).await;
+    if review {
+        tell_review(&mut stdin, mode, true).await;
+    }
 
     // When a stop that was asked for must have ended the turn.
     let mut stop_by: Option<Instant> = None;
@@ -305,6 +332,7 @@ async fn run(
                         write(&mut stdin, &line).await;
                     }
                 }
+                Some(SessionCommand::Review(on)) => tell_review(&mut stdin, mode, on).await,
                 Some(SessionCommand::Close) | None => {
                     listening = false;
                     stdin = None;
