@@ -1,6 +1,6 @@
 //! `kapelle-relay`: the relay for Kapelle's remote access, on a server both a host and its clients
 //! can reach. It joins a client's connection to its host's and copies bytes between them, sealed
-//! end to end; `kapelle_core::access::relay` has the protocol. No Qt, no data but its key.
+//! end to end; `kapelle_core::access::relay` has the protocol. No window, no data but its key.
 
 use std::path::PathBuf;
 

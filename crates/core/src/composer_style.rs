@@ -30,22 +30,8 @@ pub const BLOCK_SYMBOL: u16 = 1 << 7;
 pub const HEADING_SHIFT: u16 = 8;
 pub const HEADING_MASK: u16 = 0b111 << HEADING_SHIFT;
 
-/// A stretch of the text with the same styling, in UTF-16 units (Qt's
-/// string positions); `end` is exclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Run {
-    pub start: u32,
-    pub end: u32,
-    pub flags: u16,
-}
-
-/// The text's styled stretches in UTF-16 code units (for Qt's `QString`): sorted, apart, none
+/// The text's styled stretches as UTF-8 byte ranges (for `zax::StyleRun`): sorted, apart, none
 /// across a line's end, none unstyled, and no two neighbours alike.
-pub fn runs(source: &str) -> Vec<Run> {
-    collect(source, &compute_flags(source))
-}
-
-/// The same styled stretches as UTF-8 byte ranges (for `zax::StyleRun`).
 pub fn byte_runs(source: &str) -> Vec<(Range<usize>, u16)> {
     collect_bytes(source, &compute_flags(source))
 }
@@ -218,42 +204,17 @@ fn collect_bytes(source: &str, flags: &[u16]) -> Vec<(Range<usize>, u16)> {
     runs
 }
 
-/// The byte flags as runs, in UTF-16 units.
-fn collect(source: &str, flags: &[u16]) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
-    let mut unit = 0u32;
-    for (at, c) in source.char_indices() {
-        let width = c.len_utf16() as u32;
-        let style = if c == '\n' { 0 } else { flags[at] };
-        if style != 0 {
-            match runs.last_mut() {
-                Some(last) if last.end == unit && last.flags == style => last.end += width,
-                _ => runs.push(Run { start: unit, end: unit + width, flags: style }),
-            }
-        }
-        unit += width;
-    }
-    runs
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// One mark per UTF-16 unit, by the first of its flags in this order.
+    /// One mark per character, by the first of its flags in this order.
     fn marks(source: &str) -> String {
-        let units: Vec<u16> = source.encode_utf16().collect();
-        let mut flags = vec![0u16; units.len()];
-        for run in runs(source) {
-            for unit in run.start..run.end {
-                flags[unit as usize] = run.flags;
-            }
-        }
-        units
-            .iter()
-            .zip(flags)
-            .map(|(&unit, flags)| match () {
-                _ if unit == u16::from(b'\n') => '\n',
+        source
+            .char_indices()
+            .map(|(at, c)| (c, flags_at(source, at)))
+            .map(|(c, flags)| match () {
+                _ if c == '\n' => '\n',
                 _ if flags & SYMBOL != 0 => 'h',
                 _ if flags & BLOCK_SYMBOL != 0 => 'd',
                 _ if flags & CODE_BLOCK != 0 => 'K',
@@ -269,9 +230,9 @@ mod tests {
             .collect()
     }
 
-    /// The flags of one UTF-16 unit.
-    fn flags_at(source: &str, unit: u32) -> u16 {
-        runs(source).iter().find(|run| run.start <= unit && unit < run.end).map_or(0, |run| run.flags)
+    /// The flags of the character at a byte.
+    fn flags_at(source: &str, at: usize) -> u16 {
+        byte_runs(source).iter().find(|(range, _)| range.contains(&at)).map_or(0, |&(_, flags)| flags)
     }
 
     #[test]
@@ -341,22 +302,15 @@ mod tests {
     }
 
     #[test]
-    fn offsets_are_utf16_units() {
-        assert_eq!(marks("ż **ł** 😀 *e*"), "..hhBhh....hIh");
+    fn wide_characters_keep_the_styling_in_place() {
+        assert_eq!(marks("ż **ł** 😀 *e*"), "..hhBhh...hIh");
     }
 
     #[test]
     fn runs_are_merged_and_never_cross_lines() {
-        assert_eq!(
-            runs("**ab**"),
-            vec![
-                Run { start: 0, end: 2, flags: SYMBOL },
-                Run { start: 2, end: 4, flags: STRONG },
-                Run { start: 4, end: 6, flags: SYMBOL },
-            ]
-        );
+        assert_eq!(byte_runs("**ab**"), vec![(0..2, SYMBOL), (2..4, STRONG), (4..6, SYMBOL)]);
         let newline = 3;
-        assert!(runs("**a\nb**").iter().all(|run| run.end <= newline || run.start > newline));
+        assert!(byte_runs("**a\nb**").iter().all(|(range, _)| range.end <= newline || range.start > newline));
     }
 
     #[test]

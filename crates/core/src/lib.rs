@@ -1,5 +1,6 @@
 //! Everything of Kapelle that isn't the window: the model, the store, the
-//! agents and the service that runs them. Nothing here depends on Qt.
+//! agents and the service that runs them. Nothing here draws or needs a
+//! desktop.
 
 pub mod access;
 pub mod agent;
