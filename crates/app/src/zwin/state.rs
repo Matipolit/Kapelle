@@ -394,7 +394,7 @@ pub struct Win {
     /// What was typed for each thread and not sent, kept while Kapelle runs.
     drafts: RefCell<HashMap<Id, String>>,
     /// A new thread's toggle, "Review edits", until its first message makes it.
-    pub(super) review_new: Cell<Option<(Id, bool)>>,
+    pub(super) review_new: RefCell<HashMap<Id, bool>>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
     pub to_composer: RefCell<Option<Rc<dyn Fn(ToComposer)>>>,
     /// What going back from the page shown does, when the page has a say (a category open in a
@@ -468,7 +468,7 @@ impl Win {
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
             drafts: RefCell::default(),
-            review_new: Cell::new(None),
+            review_new: RefCell::default(),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
             came_from: RefCell::default(),
@@ -1140,10 +1140,9 @@ impl Win {
             self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits))
         });
         // Not where its agent works through Kapelle's own tools.
-        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty() && shown.machine.is_empty()).then(|| match (&known, self.review_new.get()) {
-            (Some(view), _) => view.thread.review_edits,
-            (None, Some((thread, on))) => Some(thread) == shown.id && on,
-            _ => false,
+        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty() && shown.machine.is_empty()).then(|| match &known {
+            Some(view) => view.thread.review_edits,
+            None => shown.id.is_some_and(|thread| self.review_new.borrow().get(&thread) == Some(&true)),
         }));
         let title = shown.project.and_then(|project| self.project(project)).map(|project| project.title).unwrap_or_default();
         shown.runs_at = runs_at(&title, &shown.computer, if shown.elsewhere { &shown.machine } else { "" });
@@ -1303,6 +1302,7 @@ impl Win {
         self.open.set(Some(thread));
         *self.view.borrow_mut() = ChatView::new("");
         self.reset_chat();
+        self.close_editors();
         self.refresh_thread();
         self.refresh_background();
         self.refresh_secrets();
@@ -1510,6 +1510,11 @@ impl Win {
         match (project, picked) {
             (Some(project), Some((model, permission_mode))) => {
                 let profile = self.shown_profile();
+                // With its first message, not when it is switched: the service keeps nothing of a
+                // chat that has none.
+                if !self.exists(thread) && let Some(&on) = self.review_new.borrow().get(&thread) {
+                    self.send(Command::SetReviewEdits { thread, on });
+                }
                 self.send(Command::Send { thread, project, text, images, files, model, permission_mode, profile });
                 Ok(())
             }

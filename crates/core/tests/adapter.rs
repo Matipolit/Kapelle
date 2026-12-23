@@ -10,6 +10,7 @@ use common::*;
 use kapelle_core::agent::claude::ClaudeAdapter;
 use kapelle_core::agent::{Adapter, AgentEvent, SessionCommand, SessionSpec, TextRequest, TurnOutcome};
 use kapelle_core::model::{ItemBody, PermissionMode};
+use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;
 
 fn spec(cwd: &Path) -> SessionSpec {
@@ -133,6 +134,12 @@ async fn review_is_a_mode_sent_to_the_process() {
         assert_eq!(modes.iter().map(|(_, mode)| mode.as_str()).collect::<Vec<_>>(), told);
         // Right after `initialize`, before anything the agent could act on.
         assert!(modes.first().is_none_or(|(at, _)| *at == 1), "{modes:?}");
+        // And, in each, a rule to ask before edits, or the user's own rules might let them by.
+        let lines = stdin_lines(&log);
+        let rules: Vec<_> = lines.iter().enumerate().filter(|(_, line)| line["request"]["subtype"] == "apply_flag_settings").map(|(at, line)| (at, line["request"]["settings"]["permissions"]["ask"].clone())).collect();
+        assert_eq!(rules.iter().map(|(_, rules)| rules.clone()).collect::<Vec<_>>(), [json!(["Edit", "Write", "NotebookEdit"]), json!([])]);
+        let user = lines.iter().position(|line| line["type"] == "user").unwrap();
+        assert!(rules[0].0 < user);
         assert!(session_argvs(&log).len() == 1);
     }
 }
@@ -148,6 +155,7 @@ async fn without_review_nothing_differs() {
     drop(session);
     collect(&mut rx, exited).await;
     assert!(modes_told(&log).is_empty());
+    assert!(!stdin_lines(&log).iter().any(|line| line["request"]["subtype"] == "apply_flag_settings"));
 }
 
 #[tokio::test]

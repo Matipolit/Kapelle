@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::*;
 use common::mcp::{connect, idle_thread_in};
+use kapelle_core::local::{self, Hello, Message};
 use kapelle_core::model::{ApprovalState, EditAsked, Id, Item, ItemBody, ModelChoice, PermissionMode};
 use kapelle_core::protocol::{Command, EditAnswer, Event, ProposalBody};
 use serde_json::{Value, json};
@@ -201,6 +202,40 @@ fn the_rest_of_the_turn_lands() {
 }
 
 #[test]
+fn a_message_that_waited_its_turn_ends_the_rest() {
+    let (h, t) = reviewed("review_two");
+    go(&h, t, "go", PermissionMode::FullAccess);
+    let mut seen = Vec::new();
+    let first = asks(&h, &mut seen);
+    go(&h, t, "more", PermissionMode::FullAccess);
+    h.wait(|e| matches!(e, Event::QueueChanged { queue, .. } if queue.len() == 1));
+    answer(&h, t, &first, EditAnswer::AcceptRest);
+    assert_eq!(answered(&h, "e2")["behavior"], "allow", "of the turn it was said in");
+    asks(&h, &mut seen);
+    assert_eq!(reply(&h, "e3"), None, "the queued message's turn waits again");
+}
+
+#[test]
+fn another_agent_picked_in_a_turn_leaves_this_ones_edits_waiting() {
+    let h = Harness::with_codex("review_two", "service");
+    std::fs::write(h.project_dir().join("notes.txt"), NOTES).unwrap();
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::SetReviewEdits { thread: t, on: true });
+    go(&h, t, "go", PermissionMode::FullAccess);
+    let mut seen = Vec::new();
+    let first = asks(&h, &mut seen);
+    let codex = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
+    h.send(Command::SetThreadOptions { thread: t, model: codex, permission_mode: PermissionMode::FullAccess });
+    // Nor can it hand its work to one whose edits wouldn't wait.
+    let handed = connect(&h, t).request(7, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "Tidy", "task": "Tidy it.", "agent": "codex" } }));
+    assert_eq!(handed["result"]["isError"], true, "{handed}");
+    answer(&h, t, &first, EditAnswer::Accept);
+    edit_of(&asks(&h, &mut seen));
+    assert_eq!(reply(&h, "e2"), None, "it is Claude that is at work still");
+}
+
+#[test]
 fn the_rest_covers_a_subagent_still_at_work_after_the_turns_end() {
     let (h, t) = reviewed("review_subagent");
     go(&h, t, "go", PermissionMode::FullAccess);
@@ -248,6 +283,15 @@ fn a_refused_mode_turns_it_off() {
     go(&h, t, "go", PermissionMode::FullAccess);
     eventually("it says why", || items(&h, t).iter().any(|item| matches!(&item.body, ItemBody::Error { message } if message.contains("no such mode"))));
     assert!(!h.thread(t).review_edits);
+}
+
+#[test]
+fn a_mode_it_wont_go_back_to_is_said_as_that() {
+    let (h, t) = reviewed("review_refused_off");
+    go(&h, t, "go", PermissionMode::FullAccess);
+    at_rest(&h, t);
+    h.send(Command::SetReviewEdits { thread: t, on: false });
+    eventually("it says why", || items(&h, t).iter().any(|item| matches!(&item.body, ItemBody::Error { message } if message == "The agent goes on asking, though Review edits is off (no such mode).")));
 }
 
 #[test]
@@ -308,6 +352,11 @@ fn text(before: &str, after: &str, first_line: usize) -> ProposalBody {
     ProposalBody::Text { before: before.into(), after: after.into(), first_line }
 }
 
+/// The user's version `text`, made from the file as `before`.
+fn typed(before: &str, text: &str) -> EditAnswer {
+    EditAnswer::Text { text: text.into(), before: before.into() }
+}
+
 #[test]
 fn what_the_user_typed_lands() {
     let (h, t) = reviewed("review_one");
@@ -315,7 +364,7 @@ fn what_the_user_typed_lands() {
     let item = asks(&h, &mut Vec::new());
     h.send(Command::ReadProposal { thread: t, item: item.id });
     assert_eq!(proposal(&h, t, &item, 1), (false, text(NOTES, "one\n2\nthree\n", 1)));
-    answer(&h, t, &item, EditAnswer::Text { text: "one\n2\nthree\nmine\n".into() });
+    answer(&h, t, &item, typed(NOTES, "one\n2\nthree\nmine\n"));
     let sent = answered(&h, "e1");
     assert_eq!(sent, json!({ "behavior": "allow", "updatedInput": { "file_path": "notes.txt", "old_string": NOTES, "new_string": "one\n2\nthree\nmine\n" } }));
     at_rest(&h, t);
@@ -330,7 +379,7 @@ fn the_agents_own_text_goes_back_untouched_and_the_files_is_a_rejection() {
         go(&h, t, "go", PermissionMode::FullAccess);
         let item = asks(&h, &mut Vec::new());
         // Without having read the proposal first, too.
-        answer(&h, t, &item, EditAnswer::Text { text: text.into() });
+        answer(&h, t, &item, typed(NOTES, text));
         let sent = answered(&h, "e1");
         assert_eq!(sent["behavior"], behavior);
         if behavior == "allow" {
@@ -353,12 +402,43 @@ fn a_file_changed_meanwhile_isnt_written_over() {
     proposal(&h, t, &item, 1);
     let theirs = "zero\none\ntwo\nthree\n";
     std::fs::write(h.project_dir().join("notes.txt"), theirs).unwrap();
-    answer(&h, t, &item, EditAnswer::Text { text: "one\nmine\nthree\n".into() });
+    answer(&h, t, &item, typed(NOTES, "one\nmine\nthree\n"));
     assert_eq!(proposal(&h, t, &item, 2), (true, text(theirs, "zero\none\n2\nthree\n", 2)));
     assert_eq!((reply(&h, "e1"), now(&h, t, item.id).0), (None, ApprovalState::Pending));
     // Now made from the file as it is.
-    answer(&h, t, &item, EditAnswer::Text { text: "zero\none\nmine\nthree\n".into() });
+    answer(&h, t, &item, typed(theirs, "zero\none\nmine\nthree\n"));
     assert_eq!(answered(&h, "e1")["updatedInput"]["old_string"], theirs);
+}
+
+#[test]
+fn a_version_made_from_another_file_doesnt_land() {
+    // Another window was shown the file since: that doesn't make this one's version newer.
+    let (h, t) = reviewed("review_one");
+    go(&h, t, "go", PermissionMode::FullAccess);
+    let item = asks(&h, &mut Vec::new());
+    let theirs = "zero\none\ntwo\nthree\n";
+    std::fs::write(h.project_dir().join("notes.txt"), theirs).unwrap();
+    h.send(Command::ReadProposal { thread: t, item: item.id });
+    assert!(!proposal(&h, t, &item, 1).0);
+    answer(&h, t, &item, typed(NOTES, "one\nmine\nthree\n"));
+    assert!(proposal(&h, t, &item, 2).0);
+    assert_eq!(reply(&h, "e1"), None);
+}
+
+#[test]
+fn a_write_over_a_file_changed_since_has_no_editor() {
+    // Claude Code refuses it, whatever the user makes of it.
+    let (h, t) = reviewed("review_write");
+    go(&h, t, "go", PermissionMode::FullAccess);
+    let item = asks(&h, &mut Vec::new());
+    std::fs::create_dir_all(h.project_dir().join("src/new")).unwrap();
+    std::fs::write(h.project_dir().join("src/new/a.txt"), "theirs\n").unwrap();
+    for (n, stale) in [(1, true), (2, false)] {
+        if stale { answer(&h, t, &item, typed("", "mine\n")) } else { h.send(Command::ReadProposal { thread: t, item: item.id }) }
+        let (was, body) = proposal(&h, t, &item, n);
+        assert!(was == stale && matches!(&body, ProposalBody::None { why } if why.contains("changed")), "{body:?}");
+    }
+    assert_eq!(reply(&h, "w1"), None);
 }
 
 #[test]
@@ -370,9 +450,35 @@ fn what_cant_be_changed_here_says_why() {
     assert_eq!((edit_of(&item).editable, edit_of(&item).diff.as_str()), (false, "-two\n+2"));
     h.send(Command::ReadProposal { thread: t, item: item.id });
     assert!(matches!(proposal(&h, t, &item, 1).1, ProposalBody::None { why } if why.contains("UTF-8")));
-    answer(&h, t, &item, EditAnswer::Text { text: "x".into() });
+    answer(&h, t, &item, typed("", "x"));
     h.settle(Duration::from_millis(100));
     assert_eq!(reply(&h, "e1"), None);
     answer(&h, t, &item, EditAnswer::Accept);
     assert_eq!(answered(&h, "e1")["behavior"], "allow");
+}
+
+#[test]
+fn a_proposal_goes_to_the_window_that_asked() {
+    let (h, t) = reviewed("review_one");
+    go(&h, t, "go", PermissionMode::FullAccess);
+    let item = asks(&h, &mut Vec::new());
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let (mut r, mut w) = tokio::net::UnixStream::connect(h.paths().window_socket()).await.unwrap().into_split();
+        local::write(&mut w, &Message::Hello(Hello { kapelle: env!("CARGO_PKG_VERSION").into(), env: Default::default(), raise: None })).await.unwrap();
+        for command in [Command::OpenThread { thread: t }, Command::ReadProposal { thread: t, item: item.id }] {
+            local::write(&mut w, &Message::Command(Box::new(command))).await.unwrap();
+        }
+        let read = async {
+            loop {
+                match local::read(&mut r).await.unwrap() {
+                    Some(Message::Event(event)) if matches!(*event, Event::Proposal { .. }) => break,
+                    Some(_) => {}
+                    None => panic!("the service closed the connection"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), read).await.expect("it is told");
+    });
+    h.settle(Duration::from_millis(100));
+    assert!(!h.has_seen(|e| matches!(e, Event::Proposal { .. })), "the one that didn't ask isn't, though it shows the thread");
 }

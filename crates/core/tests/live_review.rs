@@ -19,12 +19,17 @@ const STEP: Duration = Duration::from_secs(90);
 /// A thread of the real Claude's, with `files` in its project and the toggle as `on` says; `None`
 /// unless live tests were asked for.
 fn live(files: &[(&str, &str)], on: bool, text: &str) -> Option<(Harness, Id)> {
+    live_with("claude".into(), files, on, text)
+}
+
+fn live_with(program: std::path::PathBuf, files: &[(&str, &str)], on: bool, text: &str) -> Option<(Harness, Id)> {
     if std::env::var_os("KAPELLE_LIVE").is_none() {
         eprintln!("skipped: KAPELLE_LIVE isn't set");
         return None;
     }
-    let h = Harness::with_program("turn", "claude".into());
+    let h = Harness::with_program("turn", program);
     for (name, text) in files {
+        std::fs::create_dir_all(h.project_dir().join(name).parent().unwrap()).unwrap();
         std::fs::write(h.project_dir().join(name), text).unwrap();
     }
     h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().any(|p| p.reviews_edits && !p.models.is_empty())));
@@ -107,8 +112,9 @@ fn text(h: &Harness, name: &str) -> String {
     std::fs::read_to_string(h.project_dir().join(name)).unwrap()
 }
 
-fn typed(text: &str) -> EditAnswer {
-    EditAnswer::Text { text: text.into() }
+/// The user's version `text` of the file as `before`.
+fn typed(before: &str, text: &str) -> EditAnswer {
+    EditAnswer::Text { text: text.into(), before: before.into() }
 }
 
 fn asked(h: &Harness, t: Id) -> usize {
@@ -123,7 +129,7 @@ fn each_answer_lands_as_it_says() {
                If one is rejected, do as the rejection says and go on. At the end say what the second line of each file is now.";
     let Some((h, t)) = live(&files, true, ask) else { return };
     answers(&h, t, "a.txt", EditAnswer::Accept);
-    answers(&h, t, "b.txt", typed("zero\none\nmine\nthree\nfour\n"));
+    answers(&h, t, "b.txt", typed(NOTES, "zero\none\nmine\nthree\nfour\n"));
     answers(&h, t, "c.txt", EditAnswer::Reject { why: "Leave c.txt as it is.".into() });
     answers(&h, t, "d.txt", EditAnswer::AcceptRest);
     ends(&h, t);
@@ -162,7 +168,7 @@ fn the_toggle_works_in_the_middle_of_a_turn() {
 #[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
 fn edit_with_crlf() {
     let Some((h, t)) = live(&[("a.txt", "one\r\ntwo\r\nthree\r\n")], true, "With the Edit tool change `two` to `2` in a.txt.") else { return };
-    answers(&h, t, "a.txt", typed("one\nmine\nthree\nfour\n"));
+    answers(&h, t, "a.txt", typed(NOTES, "one\nmine\nthree\nfour\n"));
     ends(&h, t);
     assert_eq!(text(&h, "a.txt"), "one\r\nmine\r\nthree\r\nfour\r\n");
 }
@@ -172,7 +178,7 @@ fn edit_with_crlf() {
 fn write_with_crlf() {
     let ask = "Read a.txt. Then replace the whole file with the Write tool (not Edit): the same three lines, with `two` changed to `2`.";
     let Some((h, t)) = live(&[("a.txt", "one\r\ntwo\r\nthree\r\n")], true, ask) else { return };
-    answers(&h, t, "a.txt", typed("one\nmine\nthree\nfour\n"));
+    answers(&h, t, "a.txt", typed(NOTES, "one\nmine\nthree\nfour\n"));
     ends(&h, t);
     assert_eq!(text(&h, "a.txt"), "one\r\nmine\r\nthree\r\nfour\r\n");
 }
@@ -182,8 +188,8 @@ fn write_with_crlf() {
 fn a_new_file_and_an_emptied_one() {
     let ask = "Two steps. 1. Make a new file sub/new.txt with the Write tool, holding the one line `hello`. 2. With one Edit in a.txt, change `two` to `2`. Don't do anything else, whatever comes of them.";
     let Some((h, t)) = live(&[("a.txt", NOTES)], true, ask) else { return };
-    answers(&h, t, "sub/new.txt", typed("mine, with no line break at its end"));
-    answers(&h, t, "a.txt", typed(""));
+    answers(&h, t, "sub/new.txt", typed("", "mine, with no line break at its end"));
+    answers(&h, t, "a.txt", typed(NOTES, ""));
     ends(&h, t);
     assert_eq!((text(&h, "sub/new.txt").as_str(), text(&h, "a.txt").as_str()), ("mine, with no line break at its end", ""));
 }
@@ -193,7 +199,61 @@ fn a_new_file_and_an_emptied_one() {
 fn a_subagents_edit_waits_too() {
     let ask = "Start one general-purpose subagent with the Agent tool, in the foreground, and have it change `two` to `2` in a.txt of this folder with the Edit tool. Don't edit anything yourself.";
     let Some((h, t)) = live(&[("a.txt", NOTES)], true, ask) else { return };
-    answers(&h, t, "a.txt", typed("one\nmine\nthree\n"));
+    answers(&h, t, "a.txt", typed(NOTES, "one\nmine\nthree\n"));
     ends(&h, t);
     assert_eq!(text(&h, "a.txt"), "one\nmine\nthree\n");
+}
+
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn a_file_changed_while_its_edit_waits() {
+    let theirs = "zero\none\ntwo\nthree\n";
+    let ask = "With one Edit in a.txt, change `two` to `2`. Don't do anything else, whatever comes of it.";
+    let Some((h, t)) = live(&[("a.txt", NOTES)], true, ask) else { return };
+    let (item, _) = waits(&h, t);
+    std::fs::write(h.project_dir().join("a.txt"), theirs).unwrap();
+    h.send(Command::AnswerEdit { thread: t, item, answer: typed(NOTES, "one\nmine\nthree\n") });
+    h.wait(|e| matches!(e, Event::Proposal { stale: true, .. }));
+    assert_eq!(text(&h, "a.txt"), theirs, "not written over");
+    // Made from the file as it is now, it lands, though Claude never read that.
+    h.send(Command::AnswerEdit { thread: t, item, answer: typed(theirs, "zero\none\nmine\nthree\n") });
+    ends(&h, t);
+    assert_eq!(text(&h, "a.txt"), "zero\none\nmine\nthree\n");
+}
+
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn a_write_accepted_over_a_changed_file_is_refused_by_claude_code() {
+    let ask = "Read a.txt. Then with one Write call (not Edit) replace the whole file with the lines one, 2, three. Whatever comes of it, don't try again: stop.";
+    let Some((h, t)) = live(&[("a.txt", NOTES)], true, ask) else { return };
+    let (item, _) = waits(&h, t);
+    std::fs::write(h.project_dir().join("a.txt"), "theirs\n").unwrap();
+    h.send(Command::AnswerEdit { thread: t, item, answer: EditAnswer::Accept });
+    ends(&h, t);
+    assert_eq!(text(&h, "a.txt"), "theirs\n");
+}
+
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn the_users_own_rules_dont_let_an_edit_by_nor_are_passed_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("claude-with-a-rule");
+    // As a rule to allow edits in the user's settings.
+    std::fs::write(&program, "#!/bin/sh\nexec claude \"$@\" --allowedTools Edit,Write\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rules = r#"{"permissions": {"ask": ["Bash(whoami)", "Bash(whoami:*)"]}}"#;
+    let ask = "First, with one Edit in a.txt, change `two` to `2`. Then run `whoami` with Bash, once. Don't do anything else, whatever comes of them.";
+    let Some((h, t)) = live_with(program, &[("a.txt", NOTES), (".claude/settings.json", rules)], true, ask) else { return };
+    answers(&h, t, "a.txt", EditAnswer::Accept);
+    let asked = until(&h, t, "the command asks", |items| {
+        items.iter().find_map(|item| match &item.body {
+            ItemBody::Approval { state: ApprovalState::Pending, edit: None, tool, .. } => Some((item.id, tool.clone())),
+            _ => None,
+        })
+    });
+    assert_eq!(asked.1, "Bash");
+    h.send(Command::AnswerApproval { thread: t, item: asked.0, allow: false });
+    ends(&h, t);
+    assert_eq!(text(&h, "a.txt"), "one\n2\nthree\n");
 }

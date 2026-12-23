@@ -30,6 +30,11 @@ pub struct Draft {
     editing: bool,
     /// Being rejected: why is asked.
     rejecting: bool,
+    /// Why, as typed so far.
+    why: String,
+    /// The field to be shown next takes the keyboard: a button of the card was pressed. Not one
+    /// that comes back with its thread.
+    grab: bool,
     /// The file changed after the user was shown it: what the edit makes of it as it is now.
     now: Option<File>,
     /// Why its text can't be shown.
@@ -51,6 +56,13 @@ const LINES: usize = 20;
 /// The diff, its counts and tints follow the typing this long after it stops.
 const REST: Duration = Duration::from_millis(150);
 
+impl Draft {
+    /// What was typed can't land as it is.
+    fn stuck(&self) -> bool {
+        self.typed.is_some() && (self.now.is_some() || !self.why_not.is_empty())
+    }
+}
+
 impl Win {
     fn change_draft(&self, item: &str, change: impl FnOnce(&mut Draft)) {
         self.shown.drafts.update(|drafts| change(drafts.entry(item.to_string()).or_default()));
@@ -60,9 +72,10 @@ impl Win {
     pub fn set_review(&self, on: bool) {
         let Some(thread) = self.open() else { return };
         if !self.exists(thread) {
-            self.review_new.set(Some((thread, on)));
+            self.review_new.borrow_mut().insert(thread, on);
+        } else {
+            self.send(Command::SetReviewEdits { thread, on });
         }
-        self.send(Command::SetReviewEdits { thread, on });
         self.shown.review.set(Some(on));
     }
 
@@ -75,7 +88,7 @@ impl Win {
     /// Opens the editor of the edit `item`, asking for its file the first time.
     fn edit_edit(&self, item: &str) {
         let known = self.shown.drafts.with_untracked(|drafts| drafts.get(item).is_some_and(|draft| draft.file.is_some()));
-        self.change_draft(item, |draft| draft.editing = true);
+        self.change_draft(item, |draft| (draft.editing, draft.grab) = (true, true));
         if !known && let (Some(thread), Some(item)) = (self.open(), id(item)) {
             self.send(Command::ReadProposal { thread, item });
         }
@@ -84,20 +97,26 @@ impl Win {
     /// Lets the edit land: the user's version of it, if there is one. Not while that is of a file
     /// that has changed since: it would write over the change.
     fn accept_edit(&self, item: &str) {
-        let (typed, stale) = self.shown.drafts.with_untracked(|drafts| drafts.get(item).map_or((None, false), |draft| (draft.typed.clone(), draft.now.is_some())));
-        match typed {
-            Some(_) if stale => {}
-            Some(text) => self.answer_edit(item, EditAnswer::Text { text }),
-            None => self.answer_edit(item, EditAnswer::Accept),
+        let answer = self.shown.drafts.with_untracked(|drafts| match drafts.get(item) {
+            Some(draft) if draft.stuck() => None,
+            Some(Draft { typed: Some(text), file: Some(file), .. }) => Some(EditAnswer::Text { text: text.clone(), before: file.before.clone() }),
+            _ => Some(EditAnswer::Accept),
+        });
+        if let Some(answer) = answer {
+            self.answer_edit(item, answer);
         }
     }
 
     /// What the service says an edit makes of its file.
     pub(super) fn take_proposal(&self, item: &str, stale: bool, body: ProposalBody) {
+        // Only what was asked for here: another window's isn't what the user was shown.
+        if !self.shown.drafts.with_untracked(|drafts| drafts.get(item).is_some_and(|draft| if stale { draft.typed.is_some() } else { draft.file.is_none() })) {
+            return;
+        }
         self.change_draft(item, |draft| match body {
             ProposalBody::Text { before, after, first_line } => {
                 let file = File { before, after, first_line };
-                if stale && draft.typed.is_some() {
+                if stale {
                     draft.now = Some(file);
                 } else {
                     draft.file = Some(file);
@@ -106,9 +125,18 @@ impl Win {
             }
             ProposalBody::None { why } => {
                 draft.why_not = why;
-                draft.editing = false;
+                // What was typed stays to be seen.
+                draft.editing &= stale;
             }
         });
+    }
+
+    /// A thread is opened: its cards show their diffs, with what was typed in them. An editor would
+    /// be at the file's start, or take the keyboard to be at the change.
+    pub(super) fn close_editors(&self) {
+        if self.shown.drafts.with_untracked(|drafts| drafts.values().any(|draft| draft.editing)) {
+            self.shown.drafts.update(|drafts| drafts.values_mut().for_each(|draft| draft.editing = false));
+        }
     }
 
     /// Lets go of what was kept for edits that don't wait any more.
@@ -286,12 +314,13 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                 return AnyView::new(
                     row((
                         icon(Icon::CircleAlert).size(16.0).color(warning),
-                        text("The file changed on the disk after you were shown it. What you typed is still here, but can't land over that.").size(ui.size).grow(1.0).min_width(0.0),
+                        text("The file changed on the disk after you were shown it. What you typed can't land over that: it is still here, for you to copy what you want of it before you take the file as it is now.").size(ui.size).grow(1.0).min_width(0.0),
                         button("Use the file as it is now").small().on_click(move || {
                             win.change_draft(&item, |draft| {
                                 draft.file = draft.now.take().or(draft.file.take());
                                 draft.typed = None;
                                 draft.set += 1;
+                                draft.grab = true;
                             });
                         }),
                     ))
@@ -305,15 +334,15 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
 
     let foot = {
         let (win, item, typed, stale) = (win.clone(), item.clone(), typed.clone(), stale.clone());
-        let rejecting = of.clone();
+        let (rejecting, stuck) = (of.clone(), of.clone());
         let editable = {
             let of = of.clone();
-            move || chat.with(|row| row.data["editable"].as_bool() == Some(true)) && !of(|draft| !draft.why_not.is_empty())
+            move || chat.with(|row| row.data["editable"].as_bool() == Some(true)) && !of(|draft| !draft.why_not.is_empty() && draft.file.is_none())
         };
         let editing = of.clone();
         switch(
-            move || (rejecting(|draft| draft.rejecting), editing(|draft| draft.editing), typed(), stale(), editable()),
-            move |(rejecting, editing, typed, stale, editable)| {
+            move || (rejecting(|draft| draft.rejecting), editing(|draft| draft.editing), typed(), stale(), stuck(Draft::stuck), editable()),
+            move |(rejecting, editing, typed, stale, stuck, editable)| {
                 let act = |act: fn(&Win, &str)| {
                     let (win, item) = (win.clone(), item.clone());
                     move || act(&win, &item)
@@ -329,6 +358,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                                 win.change_draft(item, |draft| {
                                     draft.typed = None;
                                     draft.set += 1;
+                                    draft.grab = true;
                                 })
                             })),
                         ))
@@ -344,9 +374,9 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                     row((
                         left,
                         column(()).grow(1.0),
-                        button("Reject").small().on_click(act(|win, item| win.change_draft(item, |draft| draft.rejecting = true))),
+                        button("Reject").small().on_click(act(|win, item| win.change_draft(item, |draft| (draft.rejecting, draft.grab) = (true, true)))),
                         edit,
-                        button(if typed { "Accept my version" } else { "Accept" }).small().primary().icon(Icon::Check).enabled(!stale).on_click(act(|win, item| win.accept_edit(item))),
+                        button(if typed { "Accept my version" } else { "Accept" }).small().primary().icon(Icon::Check).enabled(!stuck).on_click(act(|win, item| win.accept_edit(item))),
                     ))
                     .gap(space::S)
                     .align_center(),
@@ -381,7 +411,15 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
 
 /// Asks why the edit is rejected, which may be left out.
 fn reject(win: Shared, item: String) -> impl View + use<> {
-    let why = signal(String::new());
+    let (typed, grab) = win.shown.drafts.with_untracked(|drafts| drafts.get(&item).map(|draft| (draft.why.clone(), draft.grab)).unwrap_or_default());
+    let why = signal(typed);
+    {
+        let (win, item) = (win.clone(), item.clone());
+        effect(move || {
+            let why = why.get();
+            untrack(|| win.change_draft(&item, |draft| (draft.why, draft.grab) = (why, false)));
+        });
+    }
     let send = {
         let (win, item) = (win.clone(), item.clone());
         std::rc::Rc::new(move || win.answer_edit(&item, EditAnswer::Reject { why: why.get_untracked() }))
@@ -391,7 +429,7 @@ fn reject(win: Shared, item: String) -> impl View + use<> {
         text_input()
             .value(why)
             .placeholder("What should Claude do instead? (may be left empty)")
-            .autofocus(true)
+            .autofocus(grab)
             .on_key(move |ev| {
                 if ev.key == Key::Enter {
                     enter();
@@ -440,7 +478,7 @@ fn diff(theme: &Theme, chat: Signal<ChatRow>, shown: Signal<Worked>) -> impl Vie
 /// The whole file with the change in it, to be changed further.
 fn editor(win: Shared, theme: &Theme, item: &str, chat: Signal<ChatRow>, shown: Signal<Worked>) -> AnyView {
     let drafts = win.shown.drafts;
-    let Some((file, typed)) = drafts.with_untracked(|drafts| drafts.get(item).and_then(|draft| Some((draft.file.clone()?, draft.typed.clone())))) else { return nothing() };
+    let Some((file, typed, grab)) = drafts.with_untracked(|drafts| drafts.get(item).and_then(|draft| Some((draft.file.clone()?, draft.typed.clone(), draft.grab)))) else { return nothing() };
     let value = signal(typed.unwrap_or_else(|| file.after.clone()));
     {
         let (win, item, after) = (win.clone(), item.to_string(), file.after.clone());
@@ -455,12 +493,17 @@ fn editor(win: Shared, theme: &Theme, item: &str, chat: Signal<ChatRow>, shown: 
     }
     let control = FieldControl::new();
     {
-        // Once it is laid out: at the change, with the keyboard.
-        let (control, first) = (control.clone(), file.first_line);
+        // Once it is laid out: at the change, with the keyboard, which a selection takes too; not
+        // unless a button opened it.
+        let (control, first, win, item) = (control.clone(), file.first_line, win.clone(), item.to_string());
         timeout(Duration::ZERO, move || {
+            if !grab {
+                return;
+            }
             let at = value.with_untracked(|text| text.split_inclusive('\n').take(first).map(str::len).sum::<usize>());
             control.focus();
             control.select(at..at);
+            win.change_draft(&item, |draft| draft.grab = false);
         });
     }
     let green = soft(theme.positive, 0.16);
@@ -696,6 +739,26 @@ mod tests {
     }
 
     #[test]
+    fn each_new_chat_has_its_own_toggle() {
+        let mut w = Window::new();
+        w.win.new_thread(w.project.id);
+        w.update();
+        w.win.pick(ModelChoice { provider: "claude".into(), model: "m".into(), options: Default::default() }, kapelle_core::model::PermissionMode::FullAccess);
+        w.update();
+        let first = w.win.open().unwrap();
+        w.click("Review edits");
+        // One that the service was never asked about is told with its message all the same: the
+        // service may have been started again since.
+        w.sent();
+        w.win.review_new.borrow_mut().insert(Id::new(), false);
+        assert_eq!(w.win.shown.review.get_untracked(), Some(true));
+        w.win.refresh_thread();
+        assert_eq!(w.win.shown.review.get_untracked(), Some(true), "whatever another one's is");
+        w.win.send_message("hi".into(), Vec::new(), Vec::new()).unwrap();
+        assert!(matches!(&w.sent()[..], [Command::SetReviewEdits { thread, on: true }, Command::Send { .. }] if *thread == first));
+    }
+
+    #[test]
     fn once_typed_accept_lands_the_typed_text() {
         let mut w = Window::new();
         w.editing();
@@ -710,7 +773,7 @@ mod tests {
         assert!(w.sent().is_empty(), "nothing is asked again");
         w.click("Back to the diff");
         w.click("Accept my version");
-        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: mine.into() })]);
+        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: mine.into(), before: BEFORE.into() })]);
     }
 
     #[test]
@@ -732,6 +795,8 @@ mod tests {
         w.open(1);
         assert!(!w.shows("src/a.rs"));
         w.open(0);
+        assert!(w.shows("YOUR VERSION") && w.shows("  one\n- two\n+ mine 2\n  three"));
+        w.click("Edit");
         assert!(w.shows("one\nmine 2\nthree\n"));
         let ItemBody::Approval { edit: Some(edit), .. } = &w.ask.body else { unreachable!() };
         let answered = Item { body: ItemBody::Approval { request: "r".into(), tool: "Edit".into(), summary: "{}".into(), state: ApprovalState::Allowed, edit: Some(EditAsked { changed: true, ..edit.clone() }) }, ..w.ask.clone() };
@@ -756,7 +821,59 @@ mod tests {
         assert!(w.shows("zero\none\n2\nthree\n"));
         w.types("x");
         w.click("Accept my version");
-        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: "zero\none\nx2\nthree\n".into() })]);
+        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: "zero\none\nx2\nthree\n".into(), before: "zero\none\ntwo\nthree\n".into() })]);
+    }
+
+    #[test]
+    fn typed_text_that_can_never_land_is_still_there() {
+        let mut w = Window::new();
+        w.editing();
+        w.types("mine ");
+        w.click("Accept my version");
+        w.sent();
+        let mine = "one\nmine 2\nthree\n";
+        let why = "The text it replaces isn't in the file.";
+        w.says(Event::Proposal { thread: w.ask.thread, item: w.ask.id, stale: true, body: ProposalBody::None { why: why.into() } });
+        assert!(w.shows(mine) && w.shows(why), "to be read and copied");
+        w.click("Accept my version");
+        w.key(Key::Enter, Mods::CTRL);
+        assert_eq!(w.sent(), [], "it can't land");
+        w.click("Back to the diff");
+        w.click("Edit");
+        assert!(w.shows(mine), "found again");
+        // Claude's is there to be let go to it, which will say what is wrong; and so is rejecting.
+        w.click("Claude's version");
+        w.click("Accept");
+        assert_eq!(w.sent(), [w.answer(EditAnswer::Accept)]);
+    }
+
+    #[test]
+    fn a_card_opened_again_leaves_the_keyboard_alone() {
+        for reject in [false, true] {
+            let mut w = Window::new();
+            if reject { w.click("Reject") } else { w.editing() }
+            w.types("mine ");
+            w.open(1);
+            w.open(0);
+            w.types("for the agent");
+            w.win.shown.drafts.with_untracked(|drafts| {
+                let draft = drafts.values().next().unwrap();
+                let kept = if reject { &draft.why } else { draft.typed.as_ref().unwrap() };
+                assert!(kept.contains("mine") && !kept.contains("for the agent"), "{kept:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn why_it_is_rejected_outlives_another_thread() {
+        let mut w = Window::new();
+        w.click("Reject");
+        w.types("use a constant");
+        w.open(1);
+        w.open(0);
+        assert!(w.shows("use a constant"));
+        w.click("Reject");
+        assert_eq!(w.sent(), [w.answer(EditAnswer::Reject { why: "use a constant".into() })]);
     }
 
     #[test]
@@ -780,7 +897,7 @@ mod tests {
         assert_eq!(w.sent(), [], "neither sent nor stopped");
         w.click("Edit");
         w.key(Key::Enter, Mods::CTRL);
-        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: "one\nabc\n2\nthree\n".into() })]);
+        assert_eq!(w.sent(), [w.answer(EditAnswer::Text { text: "one\nabc\n2\nthree\n".into(), before: BEFORE.into() })]);
     }
 
     #[test]

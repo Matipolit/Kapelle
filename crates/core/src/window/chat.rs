@@ -858,6 +858,14 @@ impl ChatView {
         }
     }
 
+    /// The diff of the user's version of the edit at `at`, if they accepted one.
+    fn lost_version(&self, at: usize) -> Option<&str> {
+        match &self.items[*self.index.get(self.reviews.get(&self.items[at].id)?)?].body {
+            ItemBody::Approval { state: ApprovalState::Allowed, edit: Some(edit), .. } if edit.changed => Some(&edit.diff),
+            _ => None,
+        }
+    }
+
     /// Whether the item at `at` has no row of its own: an edit's call while its card waits, and
     /// that card once it is answered. An edit shows once.
     fn hidden(&self, at: usize) -> bool {
@@ -1280,10 +1288,15 @@ impl ChatView {
                 // A file change shows what it changed rather than what the
                 // tool was given; one imported from T3 Code was given
                 // nothing, and its output is the diff.
-                let change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
+                let mut change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
+                // Or, if the user changed it and it failed, what they made of it: it is nowhere else.
+                let lost = self.lost_version(at).filter(|_| *status == ToolStatus::Failed);
+                if let Some(diff) = lost {
+                    change = Some(change::Change { diff: diff.to_string(), every: false });
+                }
                 match change {
                     Some(change) => {
-                        let title = if change.every { "Change, every occurrence" } else { "Change" };
+                        let title = if lost.is_some() { "Your version, which didn't land" } else if change.every { "Change, every occurrence" } else { "Change" };
                         let (text, hidden_lines) = shown(&change.diff);
                         let data = json!(change::runs(&text));
                         rows.push(ChatRow { title: title.into(), text, hidden_lines, data, ..row("in", RowKind::Diff) });

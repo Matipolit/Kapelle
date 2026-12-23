@@ -104,7 +104,7 @@ impl Service {
         if !info.available {
             return Err(info.problem.clone());
         }
-        let review = self.reviews(parent);
+        let review = self.under_review(parent);
         if review && !info.reviews_edits {
             return Err(format!("The user is reviewing the edits made in this thread, and {}'s can't be reviewed. Do it yourself, or hand it to claude.", info.name));
         }

@@ -276,6 +276,9 @@ impl Service {
             // What the process being replaced still had going ends with it.
             self.settle_items(thread, false);
         }
+        if note.is_none() {
+            self.end_rest(thread);
+        }
         // The agent is told a note is Kapelle's, not the user's.
         let outgoing = match note {
             Some(_) => agent_note(text),
@@ -654,6 +657,10 @@ impl Service {
         }
         if let Some(live) = self.live.get_mut(&thread) {
             live.turn_running = false;
+        }
+        // Before what waited its turn begins another.
+        if !self.in_turn(thread) {
+            self.end_rest(thread);
         }
         if let Some(known) = self.threads.get_mut(&thread) {
             known.last_activity_at = self.clock.now();

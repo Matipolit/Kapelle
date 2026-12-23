@@ -69,6 +69,12 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 tool call, in the middle of a turn too, and back again with
 `"bypassPermissions"`, for a session started so.
 
+`{"subtype":"apply_flag_settings","settings":{"permissions":{"ask":["Edit"]}}}`
+(verified 2026-12-23 on 2.1.355) adds a rule to a running session, which wins
+over one that allows; the request then has `matched_ask_rule` (`source:
+"flagSettings"`). A project's `ask` rule asks in `bypassPermissions` too,
+with `decision_reason_type: "rule"` and `decision_reason_rule_source`.
+
 Not verified: `set_model` control requests; image content blocks in a user
 message.
 

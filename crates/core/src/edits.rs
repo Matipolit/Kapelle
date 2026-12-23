@@ -5,10 +5,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-/// Whether `tool` is one of Claude Code's own that change a file (Kapelle's, for a project on
-/// another computer, are named `mcp__kapelle__…`).
+/// Claude Code's own tools that change a file (Kapelle's, for a project on another computer, are
+/// named `mcp__kapelle__…`).
+pub const EDITS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
 pub fn is_edit(tool: &str) -> bool {
-    matches!(tool, "Edit" | "Write" | "NotebookEdit")
+    EDITS.contains(&tool)
 }
 
 /// The file an edit names.

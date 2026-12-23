@@ -91,7 +91,9 @@ free to. In one it reported the user's change as something gone wrong, though it
 - **The mode.** A session is started as now. With the toggle on, Kapelle sends it
   `set_permission_mode` `default`, at its start or when the toggle is turned on; off, the mode the
   thread is in. The toggle isn't part of what a session was `started_with`: it never restarts one.
-  If Claude Code refuses the change, the toggle goes back and the chat says why.
+  If Claude Code refuses the change, the toggle goes back and the chat says why. With it goes a rule
+  to ask before edits (`apply_flag_settings`), or the user's own rules that allow them would let
+  them by (tried live 2026-12-23).
 - **What waits.** `allow_unasked` (`service/machine_sessions.rs`) is where a request is answered
   without the user. In Full access with the toggle on it allows everything but `Edit`, `Write` and
   `NotebookEdit` of a file in the thread's folder (symlinks resolved). In Accept edits those three

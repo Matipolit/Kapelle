@@ -318,8 +318,9 @@ pub enum EditAnswer {
     Accept,
     /// So do those after it, until the agent is done or the next message.
     AcceptRest,
-    /// The whole file as it is to be.
-    Text { text: String },
+    /// The whole file as it is to be, and as it was when the user began to change it: it doesn't
+    /// land over another.
+    Text { text: String, before: String },
     /// Nothing lands; `why` is told to the agent, unless it is empty.
     Reject { why: String },
 }
@@ -975,7 +976,7 @@ mod tests {
             Command::AnswerApproval { thread: id(), item: id(), allow: true },
             Command::SetReviewEdits { thread: id(), on: true },
             Command::ReadProposal { thread: id(), item: id() },
-            Command::AnswerEdit { thread: id(), item: id(), answer: EditAnswer::Text { text: "a\n".into() } },
+            Command::AnswerEdit { thread: id(), item: id(), answer: EditAnswer::Text { text: "a\n".into(), before: "b\n".into() } },
             Command::AnswerEdit { thread: id(), item: id(), answer: EditAnswer::Reject { why: "no".into() } },
             Command::GiveSecret { thread: id(), ask: id(), value: Secret("hunter2".into()) },
             Command::RefuseSecret { thread: id(), ask: id() },

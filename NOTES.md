@@ -1902,13 +1902,26 @@ Show me still opens on the host.
 
 Claude Code 2.1.355; the design is
 `docs/superpowers/specs/2026-12-22-review-edits-design.md`, and
-`crates/core/tests/live_review.rs` tries all of it on the real one.
+`crates/core/tests/live_review.rs` tries the real one: each answer, the
+toggle in a turn, line endings, new and emptied files, a subagent, a file
+changed meanwhile, and the user's own rules.
 
 - The toggle is `set_permission_mode` `default` sent to a session whatever
   it was started with, so it works mid-turn and never restarts one. What
   then asks and isn't an edit in the folder, Kapelle allows itself, but for
-  what Claude Code marks `decision_reason_type: "safetyCheck"` (`rm -r
-  .claude`): that asks on the old card.
+  what asks in `bypassPermissions` too: what the user has a rule to ask for
+  (`decision_reason_type: "rule"`), and sensitive commands
+  (`"safetyCheck"`, `rm -r .claude`), though not edits of sensitive files.
+  Those ask on the old card.
+- The mode alone isn't enough: a rule of the user's that allows `Edit` lets
+  edits by without a word. So a rule to ask before edits goes with it, by
+  the control request `apply_flag_settings` (`permissions.ask`), which wins
+  over one to allow. It leaves the hooks and rules given with `--settings`
+  in place; `ask: []` takes it away again.
+- A file changed while the card waits: an `Edit` lands all the same, though
+  Claude never read the file as it is; a `Write` is refused by Claude Code
+  ("File content has changed since it was last read"), so there Kapelle
+  offers no editor.
 - A changed edit is sent as the whole file for the whole file. An `Edit`'s
   strings must have `\n` even over a `\r\n` file ("String not found in
   file" otherwise), and Claude Code puts the `\r\n` back; a `Write` is saved
@@ -1922,6 +1935,11 @@ Claude Code 2.1.355; the design is
 - Haiku, told that its edit was changed, leaves the change alone, but
   sometimes reports it as something odd. The line in `KAPELLE_PROMPT` is
   there for that.
+
+Seen in the review and left: an edit that only adds or takes the file's
+last line break shows an empty diff, +0 −0; a very large new file makes a
+card as tall as it is; and `link/../x`, through a link, is judged by where
+the disk says it is, which may not be where Claude Code takes it to be.
 
 Left for later: Codex and Antigravity, whose approvals take only yes or
 no; projects whose agent works through Kapelle's own tools, where Kapelle

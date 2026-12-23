@@ -1273,6 +1273,17 @@ fn the_call_of_an_edit_read_later_has_its_tag_too() {
 }
 
 #[test]
+fn an_edit_of_the_users_that_failed_shows_their_version() {
+    let failed = ItemBody::ToolCall { tool: ToolKind::FileChange, title: "/w/src/a.rs".into(), input: r#"{"file_path":"/w/src/a.rs","old_string":"a","new_string":"agents"}"#.into(), output: "File changed.".into(), status: ToolStatus::Failed, added: None, removed: None };
+    let call = item(failed);
+    let mut view = ChatView::open("Claude", vec![user("go"), call.clone(), item(review(&call, ApprovalState::Allowed, true))], vec![]);
+    view.toggle(call.id);
+    let rows = view.rows();
+    let diff = rows.iter().find(|row| row.kind == RowKind::Diff).unwrap();
+    assert_eq!((diff.title.as_str(), diff.text.as_str()), ("Your version, which didn't land", " x\n-a\n+b"));
+}
+
+#[test]
 fn a_tools_row_shows_what_landed() {
     let input = json!({ "file_path": "/w/a", "landed": " x\n-a\n+mine\n@@\n+more" }).to_string();
     let call = item(tool(ToolKind::FileChange, "/w/a", &input, "ok"));

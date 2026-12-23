@@ -270,6 +270,14 @@ enum Closing {
     Killed,
 }
 
+/// Has a session started in `mode` ask before each edit, or as it did before.
+async fn tell_review(stdin: &mut Option<ChildStdin>, mode: PermissionMode, on: bool) {
+    if let Some(mode) = review_mode(mode, on) {
+        write(stdin, &wire::mode_line(mode)).await;
+    }
+    write(stdin, &wire::ask_line(on)).await;
+}
+
 /// A session's life: lines out of the process become events, commands
 /// become lines into it, until its stdout ends.
 async fn run(
@@ -284,8 +292,8 @@ async fn run(
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
     let stderr = tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
     write(&mut stdin, &wire::initialize_line()).await;
-    if let Some(mode) = review_mode(mode, true).filter(|_| review) {
-        write(&mut stdin, &wire::mode_line(mode)).await;
+    if review {
+        tell_review(&mut stdin, mode, true).await;
     }
 
     // When a stop that was asked for must have ended the turn.
@@ -324,11 +332,7 @@ async fn run(
                         write(&mut stdin, &line).await;
                     }
                 }
-                Some(SessionCommand::Review(on)) => {
-                    if let Some(mode) = review_mode(mode, on) {
-                        write(&mut stdin, &wire::mode_line(mode)).await;
-                    }
-                }
+                Some(SessionCommand::Review(on)) => tell_review(&mut stdin, mode, on).await,
                 Some(SessionCommand::Close) | None => {
                     listening = false;
                     stdin = None;

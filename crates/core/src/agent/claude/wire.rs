@@ -444,7 +444,13 @@ impl Translator {
             state: ApprovalState::Pending,
             edit: None,
         };
-        let guarded = request["decision_reason_type"].as_str() == Some("safetyCheck") || request["requires_user_interaction"].as_bool() == Some(true);
+        // What bypassPermissions asks too (tried live): the user's own rules to ask, and sensitive
+        // commands, though not edits of sensitive files. A rule of the flags' is `ask_line`'s.
+        let guarded = match request["decision_reason_type"].as_str() {
+            Some("safetyCheck") => !crate::edits::is_edit(name),
+            Some("rule") => request["decision_reason_rule_source"].as_str() != Some("flagSettings"),
+            _ => false,
+        } || request["requires_user_interaction"].as_bool() == Some(true);
         let call = request["tool_use_id"].as_str().map(str::to_string);
         vec![AgentEvent::ApprovalAsked { key, parent, body, input: input.clone(), call, guarded }]
     }
@@ -613,6 +619,16 @@ pub fn mode_line(mode: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = format!("{MODE_ID}{}", NEXT.fetch_add(1, Ordering::Relaxed));
     json!({"type": "control_request", "request_id": id, "request": {"subtype": "set_permission_mode", "mode": mode}}).to_string()
+}
+
+/// Has Claude Code ask before every edit, or no more: a mode alone lets those by that the user's
+/// own settings allow, and a rule to ask goes before one to allow. The rest of what the session
+/// was given with `--settings` stays (tried live).
+pub fn ask_line(on: bool) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("kapelle-ask-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let ask = if on { crate::edits::EDITS.to_vec() } else { Vec::new() };
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": "apply_flag_settings", "settings": {"permissions": {"ask": ask}}}}).to_string()
 }
 
 pub fn interrupt_line() -> String {
@@ -1044,6 +1060,28 @@ mod tests {
 
     /// A subagent's approval and question hang under its call, found by the tool use they are
     /// for; the thread's own under nothing.
+    #[test]
+    fn what_asks_in_any_mode_is_guarded() {
+        for (tool, more, guarded) in [
+            ("Bash", json!({}), false),
+            ("Bash", json!({"decision_reason_type": "safetyCheck"}), true),
+            // The user's own rule to ask, which Full access keeps too (tried live).
+            ("Bash", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "projectSettings"}), true),
+            ("Edit", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"}), true),
+            ("ExitPlanMode", json!({"requires_user_interaction": true}), true),
+            // An edit of a sensitive file runs unasked in Full access (tried live).
+            ("Edit", json!({"decision_reason_type": "safetyCheck"}), false),
+            // Kapelle's own rule, there for the review.
+            ("Edit", json!({"decision_reason_type": "rule", "decision_reason_rule_source": "flagSettings"}), false),
+            ("Edit", json!({"matched_ask_rule": {"source": "flagSettings", "tool_name": "Edit"}}), false),
+        ] {
+            let mut request = json!({"subtype": "can_use_tool", "tool_name": tool, "input": {}});
+            request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let events = Translator::new(false).feed(&json!({"type": "control_request", "request_id": "r1", "request": request}).to_string());
+            assert!(matches!(&events[..], [AgentEvent::ApprovalAsked { guarded: said, .. }] if said == &guarded), "{request}: {events:?}");
+        }
+    }
+
     #[test]
     fn a_subagents_requests_are_under_its_call() {
         let mut t = Translator::new(false);
