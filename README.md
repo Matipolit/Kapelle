@@ -117,6 +117,11 @@ program's, then the build's time and commit (`0.1.0+20261126094112.g11ef0c2`),
 so installing a newer build always upgrades. Once installed, open **Kapelle**
 from the Plasma application launcher or run `kapelle` from a terminal.
 
+On x86-64 the packages are compiled for x86-64-v3 (AVX2: Intel Core since
+2013, AMD since 2015). The Debian package refuses to install on an older
+processor, the Arch one warns. `cargo build --release -p kapelle` makes a
+program that runs on any.
+
 ### Arch Linux package
 
 The same, on Arch, with `base-devel` for `makepkg`.
