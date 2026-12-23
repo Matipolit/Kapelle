@@ -3,6 +3,15 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.4 — 2026-12-23
+
+- The packages are compiled for x86-64-v3 processors (AVX2: Intel Core
+  since 2013, AMD since 2015), and the window's work takes 4 to 6% less
+  time. On an older one the Debian package refuses to install and the Arch
+  one warns; `cargo build` still makes a program for any.
+- Debug builds carry less debug info: the program is a quarter of the size
+  and the tests build faster after an edit.
+
 ## 0.10.3 — 2026-12-23
 
 - The code left in the core that only the Qt window used is gone. Nothing
