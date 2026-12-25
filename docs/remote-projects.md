@@ -153,6 +153,21 @@ refused at once (`No machine named "Lab" in …`).
   `kapelle --check-machine rtx` then tells you more. Another
   `--add-project` started meanwhile is handed to this one and done too.
 
+## Moving a project
+
+**Where it runs…** in a project's menu is the Add project page with its
+answers as they are: pick another computer for the folder, or for the
+agent, and press Move. The folder has to be there already (a clone, a
+synced copy); Kapelle copies no files of the project. "files on PC" with
+the agent moved to the PC becomes a project of the PC's, with every thread,
+and back.
+
+What you see on the page: how many threads move, what still works and has
+to be stopped first, and how far the move is. You can leave the page; the
+move goes on. If the PC goes away halfway, the threads that moved are
+there, the rest are here, the project is listed under both, and the same
+page moves the rest.
+
 ## Working in a PC thread
 
 A thread in a PC project looks and works like any other. The differences:
