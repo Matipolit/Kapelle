@@ -3,6 +3,19 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.6 — 2026-12-25
+
+- The Android app reviews edits (the diff, an editor of the whole file,
+  Reject with why, the rest of the turn at once), opens the tasks an agent
+  handed to another and stops them, colours code, and shows how full the
+  context is and when each message was sent.
+- On the phone, what you read stays still while a reply grows or an image
+  comes; what you typed is kept with its thread while the app runs; Edit
+  takes a held message back into the composer.
+- What was sent with a message shows under it on the phone. For that, a
+  device that may steer threads reads those files and images, also without
+  "Use files and run commands"; both sides need this version.
+
 ## 0.10.5 — 2026-12-25
 
 - Kapelle builds faster from nothing: the packages' program in 234 s
