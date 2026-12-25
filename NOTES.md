@@ -1608,15 +1608,13 @@ Built from `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 
 - Dropping files and the file picker have been tried in a real window
   (by hand, by 2026-12-21; off-screen can't drag or click).
-- The PC's copies are never deleted: deleting a thread deletes
-  `attached/<thread>` here only. A `DropFiles` like `DropSecrets` would do.
+- (The PC's copies go with their thread since 0.11.1: see "The gaps
+  closed".)
 - A message refused after its files were saved (the project's folder
   missing, the agent not starting) deletes them and comes back as it was
   sent, images and files included: no longer as text with links, which
   is what pasted images did before.
 - Removing a queued message leaves its files (as pasted images).
-- A message's chip opens its path with the system's app; in a window on
-  another computer that path means nothing there.
 - If the thread's turn ends by itself (the agent's own background turn)
   while a message's files are being copied, a message sent meanwhile is
   delivered at once and replaces the waiting one. Rare; not handled.
@@ -1758,7 +1756,7 @@ live test.
   on its row.
 - **Windows can't be listed or picked**: only the whole screen or the
   active one. KWin's scripting interface wasn't tried.
-- **No input**: the agent can't click or type on the screen.
+- (Input came in 0.11.1: see "The gaps closed".)
 - **No thumbnails**: a Screenshot row opens its picture; it shows none.
   Job rows show no screenshots either (the spec's "thumbnails" on them).
 - **An app that escaped its job** (`nohup … &` in a foreground call) dies
@@ -1893,8 +1891,8 @@ Decided while building, beside the plan
   (`ui/lists.rs`: rows just put in have no height yet when it is picked).
   The chat goes back there by itself (`Win::settled`).
 
-Left for later: a `--remote` window's Show me still opens on the host. (The
-rest of the design came in stages 5 to 7, below.)
+(The rest of the design came in stages 5 to 7, below; Show me from a
+`--remote` window with "The gaps closed".)
 
 ## Reviewing edits (2026-12-23)
 
@@ -1939,9 +1937,8 @@ last line break shows an empty diff, +0 −0; a very large new file makes a
 card as tall as it is; and `link/../x`, through a link, is judged by where
 the disk says it is, which may not be where Claude Code takes it to be.
 
-Left for later: Codex and Antigravity, whose approvals take only yes or
-no; projects whose agent works through Kapelle's own tools, where Kapelle
-itself writes the file.
+(Codex, Antigravity and projects whose agent works through Kapelle's own
+tools followed on 2026-12-25: see "The gaps closed".)
 
 ## Changing where a project runs (computers stages 5 to 7, 2026-12-25)
 
@@ -1999,8 +1996,66 @@ The plan, with what was decided before building, is
 
 Left for later:
 
-- Secrets given to a thread's agent don't go with it.
-- A page open while another computer starts a job doesn't count it until it
-  is opened again (its end is heard at once).
 - A pasted image whose thread moved away stays on the disk, as one whose
   thread was deleted does.
+
+## The gaps closed (0.11.1, 2026-12-25)
+
+What Computers, reviewing edits and the invisible screen had left. The plan
+is `docs/superpowers/plans/2026-12-25-gaps.md`, with what was tried first.
+
+**Copies of attached files** (`service/copies.rs`): a mark
+`copied/<machine>/<thread>` in the data folder is made before the first file
+goes there. One whose thread is gone, or whose project is elsewhere, is owed:
+`DropFiles` is sent then, and each time the machine connects, until it says
+`Done`. The machine keeps the files of a thread its own Kapelle has (a thread
+moved there keeps its id), and copies made before 0.11.1 have no mark: they
+stay.
+
+**Jobs started here** are told by `jobs-started`, a file beside the logs that
+the machine service writes once a job's process is noted; the app watches it
+with inotify from the first paired computer on.
+
+**Secrets that go along** (`service/secrets_moved.rs`): beside a thread's files
+`given.json` says each one's label and path, never its value. A value on a
+machine is read back with `ReadSecret`, not `ReadFile`: the machine keeps the
+answers of its calls in its database until they are acknowledged, and this
+one it never writes down. In a move they are in the first `ThreadPart`; a
+0.11.0 ignores the field, and the secrets stay behind unsaid.
+
+**Input** (`machine/server/input.rs`): `org_kde_kwin_fake_input`, spoken by
+hand over the screen's own socket. KWin gives it only to programs a desktop
+file names; the screen's is started with `KWIN_WAYLAND_NO_PERMISSION_CHECKS=1`
+instead, as all on it are the project's. Seen with KWin 6.6.7 and Kate
+(`machine_screen::live_kate`):
+
+- `keyboard_keysym` (version 6) types any character into a Wayland app: KWin
+  gives what its keymap lacks as an input method would. An X11 app gets none
+  of those, however slowly they come. The tool's description and answer say
+  so.
+- A screen whose KWin was started by an older Kapelle takes no input until the
+  service there starts again.
+
+**Reviewing any agent's edits** (`service/review.rs` says how each is made to
+wait). Tried with the real ones (`live_review_agents`; Codex 0.179.0, agy
+1.6.4):
+
+- **Codex** asks before patches with `approvalPolicy: "untrusted"`, set with
+  `turn/start`; `turn/settings/update` doesn't take it, so a running turn can't
+  begin to ask. Yes or no is for the whole patch: one not accepted as it is, is
+  declined, Kapelle writes what was accepted, and `turn/steer` tells which file
+  is which. Codex took that for what it is, and read the file again.
+- **Antigravity's** `PreToolUse` hook may answer with `overwrite`, fields put over
+  the call's own. agy reads hooks from every folder of the workspace, so the
+  hook is in a folder of Kapelle's (`<runtime>/review/<thread>`), given with
+  `additionalDirectories`; it reads them as a session opens, hence a new session
+  when the toggle is turned on. With two folders agy titles files from above
+  both (`File ../project/a.txt`), which `Translator::retitled` undoes. A hook that
+  fails or runs out of time lets the call through: the command prints a denial
+  if `kapelle` fails, and its time is 30 days.
+- **Kapelle's own tools**: the MCP server holds the call, for Claude too, whose
+  own question about it is answered at once. The row of an edit the user
+  changed keeps `landed`, as Claude's does.
+
+Left for later: the row of a Codex patch whose files were answered differently
+shows what landed, but not in the cards' order.

@@ -82,8 +82,9 @@ Stop and settle.
   composer, where one that waits for you always shows; Back returns to the
   thread they came from. What an agent's own subagent asks is asked under its
   row.
-- **Review edits** (the eye beside the permission mode, for Claude, in a
-  project on the host itself) holds each edit until you have seen it. Its
+- **Review edits** (the eye beside the permission mode; for every agent and
+  project, or with a host older than 0.11.1 for Claude in projects on the host
+  itself) holds each edit until you have seen it. Its
   card has the diff: Accept, Reject (with why), Edit (the whole file, with
   the change in it) or Accept the rest of this turn.
 - **Under the title**, how full the model's context is; beside each message

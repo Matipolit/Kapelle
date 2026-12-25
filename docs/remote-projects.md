@@ -8,7 +8,7 @@ laptop and the one with the project the PC.
 
 All four steps are in: the PC side, the tools, the window, and programs
 with a window of their own on the PC, which open on an invisible screen
-there that the agent can take screenshots of. What's still missing is
+there that the agent can take screenshots of, and click and type in. What's still missing is
 listed at the end.
 
 ## What you need
@@ -184,7 +184,8 @@ A thread in a PC project looks and works like any other. The differences:
 - **Its tools are Kapelle's.** Read, Edit, Write, Glob, Grep and Bash
   behave like Claude Code's own and take paths on the PC. Three more
   manage long commands: JobOutput, JobStop and Jobs; and Screenshot shows
-  the agent the project's invisible screen. Claude Code's own
+  the agent the project's invisible screen, where ScreenInput clicks and
+  types. Claude Code's own
   file and shell tools are switched off in these threads. Your MCP servers
   and skills stay.
 - **Claude Code runs in a stand-in folder on the laptop**, under Kapelle's
@@ -267,11 +268,17 @@ usual.
   a project that never opens a window never starts one.
 - **The agent sees it with Screenshot**: the whole screen, or only the
   active window (the newest, usually). Before any program has opened a
-  window, Screenshot says there's nothing to see yet. The screen has no
-  pointer or keyboard: the agent can look, not click. The PC keeps each
+  window, Screenshot says there's nothing to see yet. The PC keeps each
   picture (the newest 100, in Kapelle's data there, `screenshots/`), and
   the call's row in the chat is named after it: click it to see what the
   agent saw, in the reader.
+- **The agent uses it with ScreenInput**: clicks, drags, the wheel, text
+  and keys, several in one call, by the pixels of a screenshot of the whole
+  screen; the answer is a new picture. It goes to that project's screen
+  alone. In *Ask* and *Accept edits* each call asks, listing what it does:
+  what is typed may be a command in a terminal. X11 programs, and some
+  others, take only what a US keyboard has; the agent is told so and can
+  paste the rest. The PC's Kapelle must be 0.11.1 or newer.
 - **Show me**, on a running job's row, starts the same command again in
   the folder it started in through waypipe, with its window on the laptop, for
   you to watch and use. It is a second run, not the agent's: it isn't one
@@ -300,6 +307,8 @@ usual.
   open where the service's environment says: on the PC's desktop if you
   are logged in there, and Screenshot takes the desktop. Without
   `Xwayland` there's no `DISPLAY`, so X11 programs can't open at all.
+  ScreenInput does nothing there: Kapelle never clicks or types on a
+  desktop.
 
 ## Secrets for a PC project
 
@@ -313,7 +322,9 @@ file is deleted there when the thread settles or is deleted, and when
 Kapelle quits; if the PC can't be reached then, the PC's service deletes
 it when it ends. The PC's Kapelle must be this version or newer: an
 older one doesn't know the request, and the call fails with "The Kapelle
-on PC is too old to take a secret; update it."
+on PC is too old to take a secret; update it." When the project's folder
+is put on another computer, or the thread moves to one, its secrets go
+along and the agent is told their new paths.
 
 ## When the laptop goes away
 
@@ -405,8 +416,6 @@ the connection go; the next thing that needs the PC connects again.
 
 - **Watching the agent's own run live.** Show me is a second run; the
   invisible screen isn't streamed to the laptop.
-- **Clicking and typing on the invisible screen.** The agent can only
-  look at it.
 - **Thumbnails in the chat.** A Screenshot's row opens its picture in the
   reader, but shows none itself.
 
