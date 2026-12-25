@@ -1,11 +1,13 @@
 package org.kapelle.android.model
 
+import org.kapelle.android.protocol.Allows
 import org.kapelle.android.protocol.BackgroundTask
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.FileBody
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.MachineView
+import org.kapelle.android.protocol.Profile
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.ProviderInfo
 import org.kapelle.android.protocol.QueuedMessage
@@ -18,7 +20,8 @@ import org.kapelle.android.protocol.UsageView
 /** How the connection to a host is. */
 sealed interface Link {
     data object Idle : Link
-    data class Connecting(val attempt: Int) : Link
+    /** Being dialled; `down`: how it was before this try, if it went down and hasn't been back. */
+    data class Connecting(val attempt: Int, val down: Retrying? = null) : Link
     data class Online(val hostName: String, val version: String) : Link
     /**
      * Down since `since`; tried again at `at` (milliseconds since the epoch). `stopped`: the host
@@ -27,6 +30,9 @@ sealed interface Link {
     data class Retrying(val at: Long, val problem: String, val since: Long = System.currentTimeMillis(), val stopped: HostStop? = null) : Link
     /** The host said no, or answered with another key: not tried again by itself. */
     data class Refused(val reason: String) : Link
+
+    /** That it is down, whether a try is under way or not; null when it isn't, or nobody knows yet. */
+    val gone: Retrying? get() = this as? Retrying ?: (this as? Connecting)?.down
 }
 
 /** Why a host went that said so: Kapelle there restarts, or was stopped. */
@@ -79,9 +85,12 @@ data class Browsing(val request: String, val machine: String, val answer: Event.
 data class HostState(
     val host: Host,
     val link: Link = Link.Idle,
-    /** Connecting with a pairing secret, not welcomed yet. */
+    /** Being paired: its link's secret hasn't been taken yet, or was refused. */
     val pairing: Boolean = false,
-    /** The sidebar has come at least once. */
+    /** Its Kapelle's version and what it lets this phone do, as it last said; null: not known. */
+    val kapelle: String? = null,
+    val allows: Allows? = null,
+    /** The sidebar has come at least once; before, [projects] are those of an earlier run ([Seen]). */
     val synced: Boolean = false,
     val projects: List<Project> = emptyList(),
     val threads: List<ThreadView> = emptyList(),
@@ -101,6 +110,8 @@ data class HostState(
     val profile: String? = null,
     val reading: Reading? = null,
     val browsing: Browsing? = null,
+    /** Its profiles as an earlier run saw them, until its settings come. */
+    val seenProfiles: List<Profile> = emptyList(),
     /** By item: what was done here with the edits that wait for the user. */
     val edits: Map<String, EditDraft> = emptyMap(),
     /** The threads not made yet whose agents' edits are to be reviewed. */
@@ -109,7 +120,7 @@ data class HostState(
     fun thread(id: String): ThreadView? = threads.firstOrNull { it.id == id }
     fun project(id: String): Project? = projects.firstOrNull { it.id == id }
 
-    val profiles get() = settings?.profiles ?: emptyList()
+    val profiles get() = settings?.profiles ?: seenProfiles
 
     /** The profile shown: the one picked if it is there, else the first. */
     val shownProfile get() = resolveProfile(profiles, profile)
@@ -131,6 +142,12 @@ data class HostState(
         return Choice(defaults.defaultModel, defaults.defaultPermissionMode)
     }
 }
+
+/** What is kept of it between runs. */
+val HostState.seen get() = Seen(kapelle, allows, projects, profiles)
+
+/** It as the list and the watch have it, without what only its open thread changes: the same while a reply streams. */
+val HostState.listed get() = copy(chat = null, secrets = emptyMap(), commands = emptyMap(), reading = null, browsing = null, edits = emptyMap(), reviewNew = emptySet())
 
 /** What `event` changes. */
 fun HostState.apply(event: Event): HostState = when (event) {

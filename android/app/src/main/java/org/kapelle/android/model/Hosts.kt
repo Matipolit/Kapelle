@@ -5,6 +5,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.kapelle.android.noise.KeyPair
+import org.kapelle.android.protocol.Allows
+import org.kapelle.android.protocol.Profile
+import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.wireJson
 import java.io.File
 import java.net.URLDecoder
@@ -23,17 +26,28 @@ data class Host(
 @Serializable
 data class AppSettings(
     /**
-     * The computer open stays connected while the app is away, its foreground service running, so
+     * Every computer stays connected while the app is away, its foreground service running, so
      * that what a thread does is told at once (Android cuts a background app's network within
-     * seconds); off: only while a thread works.
+     * seconds); off: each only while a thread works on it.
      */
     val stayConnected: Boolean = true,
-    /** The key of the computer last opened: connected again when the app starts anew. */
-    val lastHost: String? = null,
     /** The user was asked once to let the app off battery optimization. */
     val askedBattery: Boolean = false,
     /** Use Android's Material You wallpaper colours instead of Kapelle's Swiss Signal palette. */
     val useSystemColors: Boolean = false,
+)
+
+/**
+ * What a computer last said of itself, kept between runs: its section is there, and its row says
+ * what it lets the phone do, before (or without) it being reached.
+ */
+@Serializable
+data class Seen(
+    /** Its Kapelle's version. */
+    val kapelle: String? = null,
+    val allows: Allows? = null,
+    val projects: List<Project> = emptyList(),
+    val profiles: List<Profile> = emptyList(),
 )
 
 /** `kapelle://pair?v=1&k=<key>&s=<secret>&n=<name>&d=<addr>,<addr>&r=<relay>` */
@@ -133,6 +147,22 @@ class HostStore(private val dir: File) {
         temp.renameTo(profilesFile)
     }
 
+    private val seenFile = File(dir, "seen.json")
+    private val seenSerializer = MapSerializer(String.serializer(), Seen.serializer())
+
+    /** By host key: what each last said of itself. */
+    @Synchronized
+    fun seen(): Map<String, Seen> =
+        if (!seenFile.exists()) emptyMap()
+        else runCatching { wireJson.decodeFromString(seenSerializer, seenFile.readText()) }.getOrDefault(emptyMap())
+
+    /** Keeps `seen` of the hosts there are: one removed meanwhile isn't written back. */
+    @Synchronized
+    fun saveSeen(seen: Map<String, Seen>) = replace(seenFile) { temp ->
+        val keys = hosts().mapTo(HashSet()) { it.key }
+        temp.writeText(wireJson.encodeToString(seenSerializer, (seen() + seen).filterKeys { it in keys }))
+    }
+
     /** The app's static key pair, made on first use. */
     @Synchronized
     fun keyPair(): KeyPair {
@@ -157,14 +187,17 @@ class HostStore(private val dir: File) {
     @Synchronized
     fun save(hosts: List<Host>) = replace(hostsFile) { temp -> temp.writeText(wireJson.encodeToString(hostsSerializer, hosts)) }
 
-    /** Keeps `host`, replacing one with the same key. */
+    /** Keeps `host`, in the place of one with the same key. */
     @Synchronized
-    fun put(host: Host) = save(hosts().filter { it.key != host.key } + host)
+    fun put(host: Host) = hosts().let { all ->
+        save(if (all.any { it.key == host.key }) all.map { if (it.key == host.key) host else it } else all + host)
+    }
 
     @Synchronized
     fun remove(key: String) {
         save(hosts().filter { it.key != key })
         saveFinishWatched(finishWatched() - key)
+        if (seenFile.exists()) saveSeen(emptyMap())
         if (profilesFile.exists()) profilesFile.writeText(wireJson.encodeToString(profilesSerializer, profiles() - key))
     }
 }

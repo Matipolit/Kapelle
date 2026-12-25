@@ -69,11 +69,11 @@ fun parentFolder(path: String): String {
 
 /**
  * Adds a project: a folder on the host, or on one of its machines, browsed from its home folder
- * or typed; it goes into the profile shown.
+ * or typed; it goes into the profile shown. With `several` computers it says on which.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddProjectDialog(session: HostSession, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+fun AddProjectDialog(session: HostSession, several: Boolean, onDone: (String) -> Unit, onDismiss: () -> Unit) {
     val state by session.state.collectAsState()
     val palette = KapellePalette.colors
     var machine by rememberSaveable { mutableStateOf("") }
@@ -96,7 +96,7 @@ fun AddProjectDialog(session: HostSession, onDone: (String) -> Unit, onDismiss: 
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                         navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.Close, "Cancel") } },
-                        title = { Text("Add a project", style = MaterialTheme.typography.titleLarge) },
+                        title = { Text(if (several) "Add a project on ${state.host.name}" else "Add a project", style = MaterialTheme.typography.titleLarge) },
                     )
                     HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.65f))
                 }

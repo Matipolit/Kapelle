@@ -21,10 +21,15 @@ import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostStop
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.Seen
+import org.kapelle.android.model.seen
 import org.kapelle.android.noise.HandshakeState
 import org.kapelle.android.noise.KeyPair
 import org.kapelle.android.noise.toHex
+import org.kapelle.android.protocol.Allows
 import org.kapelle.android.protocol.ItemBody
+import org.kapelle.android.protocol.Profile
+import org.kapelle.android.protocol.Project
 import org.kapelle.android.transport.Identity
 import org.kapelle.android.transport.SecureStream
 import org.kapelle.android.transport.readFrame
@@ -47,6 +52,8 @@ class FakeHost(
     private val secret: String? = null,
     private val refuse: String? = null,
     private val relay: String? = null,
+    /** What its welcome says it lets the client do, as JSON; null: it doesn't say. */
+    @Volatile var allows: String? = null,
 ) {
     private val server = ServerSocket(0)
     val address get() = "127.0.0.1:${server.localPort}"
@@ -97,7 +104,7 @@ class FakeHost(
                 socket.close()
                 return
             }
-            s.send("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.0","key":"${static.public.toHex()}"}}""".toByteArray())
+            s.send("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.0","key":"${static.public.toHex()}"${allows?.let { ",\"allows\":$it" } ?: ""}}}""".toByteArray())
             s.send("""{"event":{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"default","options":{}},"defaultPermissionMode":"fullAccess"}}}""".toByteArray())
             s.send(("""{"event":{"type":"sidebar","projects":[{"id":"p1","machine":"m","title":"garden","path":"/g","createdAt":1,"lastUsedAt":1}],""" +
                 """"threads":[{"id":"t1","project":"p1","title":"Beds","titleSource":"firstLine","provider":"claude","session":null,""" +
@@ -169,6 +176,41 @@ class SessionTest {
         assertEquals("laptop", kept!!.name)
         assertEquals("Beds", session.state.value.threads.single().title)
         session.stop()
+    }
+
+    @Test
+    fun what_a_computer_lets_the_phone_do_is_what_it_last_said() {
+        val fake = FakeHost(allows = """{"steer":true,"projects":true}""").also { hosts += it }
+        // As an earlier run wrote it down, until it is reached.
+        val before = Seen("0.7.0", Allows(files = true), listOf(Project(id = "p0", title = "shed")), listOf(Profile("w", "Work")))
+        val session = HostSession(host(fake), identity, null, scope, seen = before)
+        assertEquals(before, session.state.value.seen)
+        session.start()
+        assertEquals(Allows(steer = true, projects = true), waitFor(session, "the sidebar") { it.takeIf { s -> s.synced } }.allows)
+        assertEquals("0.8.0", session.state.value.kapelle)
+        assertEquals(listOf("garden"), session.state.value.projects.map { it.title })
+        // A switch turned there, which the connection there is doesn't say.
+        fake.allows = """{"steer":true}"""
+        session.askAllows()
+        waitFor(session, "the change") { s -> s.allows?.takeIf { it == Allows(steer = true) } }
+        assertTrue(session.online)
+        // One from before the switches doesn't say.
+        fake.allows = null
+        session.askAllows()
+        waitFor(session, "nothing said") { s -> s.takeIf { it.allows == null } }
+        session.stop()
+    }
+
+    @Test
+    fun a_session_ended_for_good_stays_so() {
+        val fake = FakeHost().also { hosts += it }
+        val session = session(host(fake))
+        waitFor(session, "online") { it.link as? Link.Online }
+        fake.accepted.poll(5, TimeUnit.SECONDS)
+        session.stop()
+        session.reconnectNow()
+        assertEquals(null, fake.accepted.poll(500, TimeUnit.MILLISECONDS))
+        assertEquals(Link.Idle, session.state.value.link)
     }
 
     @Test

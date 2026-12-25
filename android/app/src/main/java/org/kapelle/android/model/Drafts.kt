@@ -5,14 +5,14 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** What was typed for each thread and not sent, while the app runs. */
 class Drafts {
-    private val texts = ConcurrentHashMap<String, String>()
+    private val texts = ConcurrentHashMap<ThreadRef, String>()
     /** By where they are made: the threads begun and not sent to yet, so that what was typed for one is found again. */
     private val begun = ConcurrentHashMap<String, String>()
 
-    operator fun get(thread: String): String = texts[thread] ?: ""
+    operator fun get(at: ThreadRef): String = texts[at] ?: ""
 
-    operator fun set(thread: String, text: String) {
-        if (text.isEmpty()) texts.remove(thread) else texts[thread] = text
+    operator fun set(at: ThreadRef, text: String) {
+        if (text.isEmpty()) texts.remove(at) else texts[at] = text
     }
 
     /** The new thread at `place`: the one begun there before, unless a message was sent in it (`exists`). */

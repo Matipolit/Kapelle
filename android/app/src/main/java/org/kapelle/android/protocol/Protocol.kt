@@ -16,7 +16,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /*
@@ -107,6 +106,10 @@ data class ThreadView(
 
 @Serializable
 data class Profile(val id: String, val name: String)
+
+/** What a computer lets this phone do: the three switches it keeps with the phone's key (`config::Allows`). */
+@Serializable
+data class Allows(val steer: Boolean = false, val files: Boolean = false, val projects: Boolean = false)
 
 @Serializable
 data class SettingsView(
@@ -543,8 +546,8 @@ object Commands {
 
 /** The connection's own messages: a JSON object with exactly one key. */
 sealed interface Message {
-    /** `codec`: what both speak after it (`kwire1`); null: JSON. */
-    data class Welcome(val name: String, val kapelle: String, val key: String, val codec: String? = null) : Message
+    /** `codec`: what both speak after it (`kwire1`); null: JSON. `allows`: null from a Kapelle before the switches. */
+    data class Welcome(val name: String, val kapelle: String, val key: String, val codec: String? = null, val allows: Allows? = null) : Message
     data class Refused(val reason: String) : Message
     data class EventMessage(val event: Event) : Message
     data class Ping(val n: Long) : Message
@@ -560,7 +563,13 @@ sealed interface Message {
             val (key, body) = obj.entries.singleOrNull() ?: throw IllegalArgumentException("A message with ${obj.size} keys.")
             return when (key) {
                 "welcome" -> body.jsonObject.let {
-                    Welcome(it.string("name"), it.string("kapelle"), it.string("key"), (it["codec"] as? JsonPrimitive)?.takeIf { c -> c.isString }?.content)
+                    Welcome(
+                        it.string("name"),
+                        it.string("kapelle"),
+                        it.string("key"),
+                        (it["codec"] as? JsonPrimitive)?.takeIf { c -> c.isString }?.content,
+                        (it["allows"] as? JsonObject)?.let { a -> wireJson.decodeFromJsonElement(Allows.serializer(), a) },
+                    )
                 }
                 "refused" -> Refused(body.jsonObject.string("reason"))
                 "event" -> EventMessage(wireJson.decodeFromJsonElement(Event.serializer(), body))

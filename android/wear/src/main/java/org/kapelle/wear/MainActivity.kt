@@ -160,12 +160,12 @@ fun ThreadList(link: WatchLink, onOpen: (String) -> Unit) {
             }
             when {
                 s == null -> item { EmptyWatchState("Syncing", "Waiting for the phone app…") }
-                s.host == null -> item { EmptyWatchState("No host open", "Open a computer on your phone.") }
+                s.host == null -> item { EmptyWatchState("No computer", "Pair a computer in the phone app.") }
                 else -> {
-                    if (!s.connected) {
+                    s.trouble?.let { trouble ->
                         item {
                             Text(
-                                "PHONE OFFLINE",
+                                trouble.uppercase(),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.9.sp,
@@ -237,7 +237,7 @@ private fun MinimalThreadRow(thread: WatchThread, showDivider: Boolean, onClick:
                 val hint = askHint(thread)
                 if (hint != null) {
                     Text(
-                        hint.uppercase(),
+                        listOfNotNull(hint, thread.computer).joinToString(" · ").uppercase(),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.7.sp,
@@ -284,7 +284,7 @@ fun subtitle(thread: WatchThread): String {
         ThreadState.Failed -> "Failed"
         ThreadState.Idle -> null
     }
-    return listOfNotNull(state, thread.project.ifBlank { null }).joinToString(" · ")
+    return listOfNotNull(state, thread.place.ifBlank { null }).joinToString(" · ")
 }
 
 @Composable
