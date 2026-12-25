@@ -1,0 +1,5 @@
+# SQLite is compiled from its source, one file that kapelle-core waits for:
+# without the full-text search and the R-trees, which Kapelle doesn't use, it
+# takes a quarter less time and is a quarter smaller.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE"
