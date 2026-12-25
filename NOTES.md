@@ -1972,6 +1972,13 @@ The plan, with what was decided before building, is
   the jobs' processes with pidfds; one that has ended and isn't waited for
   yet is left out, or its end would be told over and over.
 - **kwire2 isn't built**: see `docs/kwire.md`, "The work connection".
+- **The phone** has a session for each paired computer, all live at once
+  (`model/Computers.kt`), and a thread is named by its computer's key and
+  its id (`ThreadRef`) wherever it is named: in a notification's tag and
+  buttons, a draft, what the watch sends back. What a computer last said it
+  has is kept (`files/seen.json`), so that its section is there, greyed,
+  when the app starts without reaching it. Seen on an emulator with two
+  demo hosts; not on a real phone or watch.
 - **Tests:** four copies of the integration binary at once time out here and
   there; it runs its tests in parallel itself, in 36 s. Alone it passes.
 
