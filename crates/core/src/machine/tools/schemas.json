@@ -275,20 +275,109 @@
  },
  {
   "name": "Screenshot",
-  "description": "Takes a screenshot of the project's invisible screen on the project's machine (the PC) and returns it as an image. Apps with a window that the project's commands start open on that screen, not on anyone's desktop: Bash commands have WAYLAND_DISPLAY and DISPLAY set for it. To check a GUI app, start it with Bash (run_in_background), give it a moment to draw its window, then take a screenshot. The screen is 1920x1080, has no pointer or keyboard, and is the project's alone.",
+  "description": "Takes a screenshot of the project's invisible screen on the project's machine (the PC) and returns it as an image. Apps with a window that the project's commands start open on that screen, not on anyone's desktop: Bash commands have WAYLAND_DISPLAY and DISPLAY set for it. To check a GUI app, start it with Bash (run_in_background), give it a moment to draw its window, then take a screenshot. The screen is 1920x1080 and is the project's alone. To click or type in its apps, use ScreenInput.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "window": {
      "description": "\"screen\" (the default) for the whole screen, \"active\" for the active window only (usually the newest), with its frame",
      "type": "string",
-     "enum": ["screen", "active"]
+     "enum": [
+      "screen",
+      "active"
+     ]
     }
    },
    "additionalProperties": false
   },
   "annotations": {
    "readOnlyHint": true
+  }
+ },
+ {
+  "name": "ScreenInput",
+  "description": "Clicks, types and presses keys in the apps on the project's invisible screen on the project's machine (the PC), then returns a screenshot of it. Give all the steps you are sure of in one call, in order; anything that depends on what comes up goes in the next one. Coordinates are pixels of the whole screen (1920x1080), as in a Screenshot of the \"screen\"; a picture of the \"active\" window starts at the window's corner, so don't take them from that. The keyboard goes to the active window: click a field before typing into it. The keyboard is a US one for `keys`; `text` may have any character, but X11 apps, and some others, take only a US keyboard's: check the screenshot, and paste what didn't arrive (`wl-copy` in Bash, then the app's own paste). The window manager's own shortcuts are off: close a window with its button or the app's own. This never reaches anyone's desktop.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "actions": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 100,
+     "description": "What to do, one after the other. If one of them is wrong, none is done.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "enum": [
+         "click",
+         "double_click",
+         "triple_click",
+         "right_click",
+         "middle_click",
+         "move",
+         "drag",
+         "scroll",
+         "type",
+         "key",
+         "wait"
+        ],
+        "description": "click and the like: at `x`,`y`, or where the pointer is. drag: from `x`,`y` to `to_x`,`to_y` with the left button. scroll: by `amount`. type: `text`. key: presses `keys` together. wait: `ms`"
+       },
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "to_x": {
+        "type": "number"
+       },
+       "to_y": {
+        "type": "number"
+       },
+       "text": {
+        "type": "string",
+        "description": "For type: what to type; a newline is Enter"
+       },
+       "keys": {
+        "type": "string",
+        "description": "For key: \"ctrl+s\", \"Return\", \"alt+F4\", \"Page_Down\". For a click or a drag: the keys held meanwhile, \"shift\""
+       },
+       "amount": {
+        "type": "integer",
+        "description": "For scroll: notches of the wheel, positive down, negative up"
+       },
+       "sideways": {
+        "type": "boolean",
+        "description": "For scroll: to the right and left instead"
+       },
+       "ms": {
+        "type": "integer",
+        "description": "For wait: milliseconds, 10000 at most"
+       }
+      },
+      "required": [
+       "action"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "screenshot": {
+     "type": "string",
+     "enum": [
+      "screen",
+      "active",
+      "none"
+     ],
+     "description": "The picture returned, taken once the apps had a moment to draw: \"screen\" (the default), \"active\" for the active window only, or \"none\""
+    }
+   },
+   "required": [
+    "actions"
+   ],
+   "additionalProperties": false
   }
  }
 ]

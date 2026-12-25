@@ -506,6 +506,7 @@ impl Service {
         let learned = device.map(|device| device.id = id).is_some();
         if changed || learned {
             self.save_config();
+            self.watch_jobs_here();
         }
     }
 

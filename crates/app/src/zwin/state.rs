@@ -326,6 +326,8 @@ pub struct Win {
     /// Paired computers whose projects are shown: how to connect to them (`None` in a window on
     /// another Kapelle), the connections, and what each last said.
     pub connecting: RefCell<Option<Connecting>>,
+    /// In a window on another Kapelle: which, and where the sockets of what it shows from there go.
+    pub(super) onto: RefCell<Option<(kapelle_core::config::RemoteHost, std::path::PathBuf)>>,
     pub computers: RefCell<Option<Computers>>,
     pub(super) states: RefCell<Vec<ComputerState>>,
     /// Whose each thread and project is.
@@ -434,6 +436,7 @@ impl Win {
             window,
             commands: RefCell::default(),
             connecting: RefCell::default(),
+            onto: RefCell::default(),
             computers: RefCell::default(),
             states: RefCell::default(),
             router: RefCell::default(),
@@ -525,7 +528,7 @@ impl Win {
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
                 let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
-                let remote = self.on_another_machine(project);
+                let remote = self.onto.borrow().is_some() || self.on_another_machine(project);
                 self.shown.reader.set(Some(ReaderShown { display, path, line, markdown, body, rows, remote }));
                 self.shown.page.set(Page::Reader);
             }
@@ -678,6 +681,9 @@ impl Win {
                 }
             }
             Event::ItemChanged { item } if Some(item.thread) == open => {
+                if self.view.borrow().edit_waits(item.id) {
+                    self.edit_shown_anew(&item.id.to_string());
+                }
                 let focused = self.view.borrow().focus() == Some(item.id);
                 let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_changed(item);
@@ -962,6 +968,12 @@ impl Win {
         self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone()))
     }
 
+    /// The name of the open thread's agent.
+    pub(super) fn open_agent(&self) -> String {
+        let provider = self.open.get().and_then(|open| self.thread(open)).map(|view| view.thread.provider);
+        provider.map_or_else(|| "The agent".to_string(), |provider| self.provider_name(&provider))
+    }
+
     fn speakers(&self) -> Speakers {
         let name = |provider: &str| self.provider_name(provider);
         let open = self.open.get();
@@ -1185,12 +1197,12 @@ impl Win {
             }
             _ => {}
         }
+        let tools = !shown.machine.is_empty();
         let reviews = self.shown.picked.with_untracked(|picked| {
             let provider = picked.as_ref().map(|(model, _)| model.provider.clone())?;
-            self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits))
+            self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits && (known.reviews_everywhere || !tools)))
         });
-        // Not where its agent works through Kapelle's own tools.
-        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty() && shown.machine.is_empty()).then(|| match &known {
+        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty()).then(|| match &known {
             Some(view) => view.thread.review_edits,
             None => shown.id.is_some_and(|thread| self.review_new.borrow().get(&thread) == Some(&true)),
         }));

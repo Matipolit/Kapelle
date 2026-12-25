@@ -19,7 +19,8 @@ pub static DATA_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub enum Backing {
     Local(ServiceConfig),
     /// Another Kapelle, reached as `name` with `identity`.
-    Remote { host: kapelle_core::config::RemoteHost, identity: kapelle_core::access::Identity, name: String },
+    /// What Show me shows from there goes through sockets in `dir`.
+    Remote { host: kapelle_core::config::RemoteHost, identity: kapelle_core::access::Identity, name: String, dir: PathBuf },
     /// This computer's service, running without a window, at its window socket.
     Service { socket: PathBuf },
 }

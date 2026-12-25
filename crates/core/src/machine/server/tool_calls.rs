@@ -16,6 +16,9 @@ impl Server {
         if name == "Screenshot" {
             return self.screenshot(call, &dir, &input);
         }
+        if name == "ScreenInput" {
+            return self.screen_input(call, &dir, &input);
+        }
         if let Some(job_call) = bash::job_call(name, &input) {
             return match job_call {
                 Ok(job_call) => self.job_tool(call, session, &dir, job_call),
@@ -30,7 +33,7 @@ impl Server {
         self.off_task(call, move || {
             let ctx = ToolContext { session, dir: Path::new(&dir), records: &records };
             // Claude Code's words for a tool it doesn't have.
-            let out = run_file_tool(&name, &input, &ctx).unwrap_or_else(|| ToolOutput::error(format!("<tool_use_error>Error: No such tool available: {name}</tool_use_error>")));
+            let out = run_file_tool(&name, &input, &ctx).unwrap_or_else(|| ToolOutput::error(crate::machine::tools::no_such_tool(&name)));
             (done(out), None)
         });
     }

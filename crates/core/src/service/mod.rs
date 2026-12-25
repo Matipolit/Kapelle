@@ -38,6 +38,7 @@ use crate::t3;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 mod access;
+mod copies;
 mod dispatch;
 mod handover;
 mod import;
@@ -55,6 +56,7 @@ mod queue;
 mod reader;
 mod review;
 mod secrets;
+mod secrets_moved;
 mod settings;
 mod show_me;
 mod tasks;
@@ -244,6 +246,8 @@ pub(crate) enum Internal {
     /// A Kapelle this one opens was asked who it is and what it lets this one do: its
     /// welcome, or what it said instead.
     ComputerChecked { key: crate::access::Key, result: Result<crate::access::Welcome, String> },
+    /// The machine service here started a job: whose, it doesn't say.
+    JobHereStarted,
     /// A job a paired computer started on this one ended.
     JobHereEnded { job: Id },
     /// From the window socket's tasks.
@@ -278,7 +282,10 @@ pub(crate) enum Internal {
     McpAway { token: String, reply: oneshot::Sender<Option<String>> },
     /// Whether the call of `name`, with `input`, by the session with `token` may go to its machine:
     /// at once, or once the user has answered; or why not.
-    McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<Result<(), String>> },
+    McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<mcp::Verdict> },
+    /// The hook of the session with `token` asks about an edit its agent is about to make with its own
+    /// `tool`, in its call `call`: once the user has answered, if it is under review.
+    McpReview { token: String, call: String, tool: String, input: Value, reply: oneshot::Sender<mcp::Verdict> },
     /// A call held for the user, or a call of a task tool, went away: the held calls no one waits
     /// for any more are cancelled, and the secrets no one waits for any more aren't asked for.
     McpLetGo,
@@ -384,6 +391,10 @@ pub(crate) struct Service {
     /// The threads of projects on other machines given secrets, each with its machine's id: the
     /// files there go when the thread settles or is deleted.
     secrets_on_machines: HashMap<Id, Id>,
+    /// What each thread was given, and where it is.
+    secrets_given: HashMap<Id, Vec<crate::secrets::Given>>,
+    /// The secrets being read back from other machines, to go along with a thread or a folder.
+    reading_back: Vec<secrets_moved::ReadingBack>,
     /// The socket the service listens on for the bridges, once it does: without, no session is
     /// given one.
     tools_socket: Option<mcp::SocketFile>,
@@ -435,8 +446,9 @@ impl Service {
                     models: Vec::new(),
                     permission_modes: adapter.permission_modes(),
                     reviews_edits: false,
+                    reviews_everywhere: false,
                 });
-                ProviderInfo { reviews_edits: adapter.reviews_edits(), ..known }
+                ProviderInfo { reviews_edits: adapter.reviews_edits(), reviews_everywhere: adapter.reviews_edits(), ..known }
             })
             .collect();
         let (internal, internal_events) = unbounded_channel();
@@ -490,6 +502,8 @@ impl Service {
             secrets_dir: config.secrets,
             secret_files: HashMap::new(),
             secrets_on_machines: HashMap::new(),
+            secrets_given: HashMap::new(),
+            reading_back: Vec::new(),
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),

@@ -32,6 +32,31 @@ pub async fn bridge(socket: &Path, token: &str) -> io::Result<()> {
     }
 }
 
+/// `kapelle --review-hook <socket> <token>`, what Antigravity runs before each edit of a session
+/// under review: given the hook's JSON `input`, the hook's answer, which the service at `socket`
+/// gives the session with `token` once the user has answered. Whatever goes wrong is a denial: no
+/// edit lands unseen.
+pub async fn review_hook(input: &str, socket: &Path, token: &str) -> String {
+    let denied = |why: String| crate::agent::antigravity::hook::verdict_answer(Verdict::No(why)).to_string();
+    let Ok(input) = serde_json::from_str::<Value>(input) else { return denied("Kapelle couldn't read the edit, so it was held back.".into()) };
+    let call = &input["toolCall"];
+    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": REVIEW, "params": { "call": call["id"], "tool": call["name"], "input": call["args"] } });
+    match request(socket, token, &ask).await {
+        Ok(answer) if answer["result"]["decision"].is_string() => answer["result"].to_string(),
+        Ok(answer) => denied(format!("Kapelle couldn't have the user review this edit: {}", answer["error"]["message"].as_str().unwrap_or("it gave no answer"))),
+        Err(err) => denied(format!("Kapelle couldn't be asked about this edit ({err}), and the user reviews every edit.")),
+    }
+}
+
+/// The answer to `ask`, sent as the session with `token` to the service at `socket`.
+async fn request(socket: &Path, token: &str, ask: &Value) -> io::Result<Value> {
+    let (read, mut write) = UnixStream::connect(socket).await?.into_split();
+    write.write_all(format!("{token}\n{ask}\n").as_bytes()).await?;
+    let Some(line) = read_line(&mut BufReader::new(read), MAX_LINE).await? else {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the service closed the connection"));
+    };
+    serde_json::from_slice(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
 
 /// How long the hook waits for its notes: past it, they wait in the queue, for after the turn.
 pub(super) const NOTES_WAIT: Duration = Duration::from_secs(5);
@@ -64,13 +89,7 @@ pub(super) fn notes_wanted(input: &str) -> Option<String> {
 
 /// The notes waiting for the session with `token`, from the service at `socket`.
 pub(super) async fn take_notes(socket: &Path, token: &str) -> io::Result<Option<String>> {
-    let (read, mut write) = UnixStream::connect(socket).await?.into_split();
-    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": NOTES });
-    write.write_all(format!("{token}\n{ask}\n").as_bytes()).await?;
-    let Some(line) = read_line(&mut BufReader::new(read), MAX_LINE).await? else {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the service closed the connection"));
-    };
-    let answer: Value = serde_json::from_slice(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let answer = request(socket, token, &json!({ "jsonrpc": "2.0", "id": 1, "method": NOTES })).await?;
     if let Some(error) = answer.get("error") {
         return Err(io::Error::other(error.to_string()));
     }

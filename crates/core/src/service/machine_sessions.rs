@@ -19,6 +19,7 @@ use crate::agent::approval_summary;
 use crate::agent::{AgentError, Answer, MachineSession, SessionCommand, is_kapelle_task_tool, machine as agent_machine};
 use crate::model::{ApprovalState, Id, ItemBody, ModelChoice, PermissionMode, Project};
 use crate::machine::link::LinkHandle;
+use crate::mcp::Verdict;
 use crate::machine::wire::{CallId, Outcome, Reply, Request};
 
 /// What a thread's session waits for before it starts.
@@ -53,28 +54,32 @@ pub(super) enum Then {
 const NO_ANSWER: &str = "it didn't answer in time";
 
 /// How the request of a held call's approval begins, which no agent's does.
-const HELD: &str = "kapelle:";
+pub(super) const HELD: &str = "kapelle:";
 
-/// A `kapelle` tool call the MCP server holds until the user answers its approval.
+/// A tool call that is held until the user answers its approval: a `kapelle` one by the MCP server,
+/// an edit of Antigravity's own by its hook.
 pub(super) struct Held {
-    thread: Id,
+    pub thread: Id,
     /// Whether the call may go, or why not.
-    reply: oneshot::Sender<Result<(), String>>,
+    pub reply: oneshot::Sender<Verdict>,
+    /// The edit it is, under review, until its card is shown.
+    pub edit: Option<super::review::HeldEdit>,
 }
 
 impl Held {
     /// The user's answer to its approval.
     pub fn answer(self, answer: Answer) {
         let _ = self.reply.send(match answer {
-            Answer::Allow | Answer::Change(_) => Ok(()),
-            Answer::Deny { message } => Err(message),
-            Answer::Questions(_) => Err("The user answered something else.".into()),
+            Answer::Allow => Verdict::Go(None),
+            Answer::Change(input) => Verdict::Go(Some(input)),
+            Answer::Deny { message } => Verdict::No(message),
+            Answer::Questions(_) => Verdict::No("The user answered something else.".into()),
         });
     }
 
     /// It never goes, for `why`.
     pub fn refuse(self, why: &str) {
-        let _ = self.reply.send(Err(why.into()));
+        let _ = self.reply.send(Verdict::No(why.into()));
     }
 }
 
@@ -236,8 +241,14 @@ impl Service {
         let ItemBody::Approval { request, tool, .. } = body else { return false };
         let (_, dir) = self.place_of(thread);
         let attached = self.reads_attached(thread, tool, input);
+        // Its card comes as the call does (`may_run`): the user isn't asked twice.
+        let held = self.holds_edit(thread, tool, input, &dir);
+        if held && self.live.get(&thread).and_then(|live| live.session.as_ref()).is_some_and(|session| session.remote) {
+            self.promise_to_hold(thread, tool, input);
+        }
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
         let unasked = is_kapelle_task_tool(tool)
+            || session.remote && held
             || session.remote && (attached || !dir.is_empty() && agent_machine::allowed_unasked(session.started_with.1, tool, input, &dir));
         if !unasked {
             return false;
@@ -250,9 +261,9 @@ impl Service {
     /// on `reply`: at once if its agent asks the user itself, in Full access, or where Claude Code
     /// would run it unasked in the session's mode; otherwise once the user has answered an
     /// approval, which the call is held for.
-    pub(super) fn may_run(&mut self, token: &str, name: &str, input: Value, reply: oneshot::Sender<Result<(), String>>) {
+    pub(super) fn may_run(&mut self, token: &str, name: &str, input: Value, reply: oneshot::Sender<Verdict>) {
         let Some(&thread) = self.mcp_tokens.get(token) else {
-            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+            let _ = reply.send(Verdict::No("This session has ended in Kapelle.".into()));
             return;
         };
         let tool = format!("{}{name}", agent_machine::TOOL_PREFIX);
@@ -265,9 +276,18 @@ impl Service {
             (None, None) => None,
         };
         let Some((provider, mode)) = started else {
-            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+            let _ = reply.send(Verdict::No("This session has ended in Kapelle.".into()));
             return;
         };
+        // An edit under review waits whoever's it is, and once answered isn't asked about again.
+        let (has_session, promised) = (session.is_some(), self.was_promised(thread, &tool, &input));
+        if (self.holds_edit(thread, &tool, &input, &dir) || promised) && has_session {
+            if self.resting(thread) {
+                let _ = reply.send(Verdict::Go(None));
+                return;
+            }
+            return self.hold_edit_there(thread, tool, input, &dir, reply);
+        }
         // An agent Kapelle has no adapter for isn't taken to ask itself.
         let asks_itself = self.adapter(&provider).is_some_and(|adapter| adapter.asks_about_tools());
         let unasked = asks_itself
@@ -275,17 +295,17 @@ impl Service {
             || self.reads_attached(thread, &tool, &input)
             || !dir.is_empty() && agent_machine::allowed_unasked(mode, &tool, &input, &dir);
         if unasked {
-            let _ = reply.send(Ok(()));
+            let _ = reply.send(Verdict::Go(None));
             return;
         }
         // Its approval is the session's to show.
-        if session.is_none() {
-            let _ = reply.send(Err("This session has ended in Kapelle.".into()));
+        if !has_session {
+            let _ = reply.send(Verdict::No("This session has ended in Kapelle.".into()));
             return;
         }
         let request = format!("{HELD}{}", Id::new());
         let body = ItemBody::Approval { request: request.clone(), summary: approval_summary(&tool, &input), tool, state: ApprovalState::Pending, edit: None };
-        self.held.insert(request.clone(), Held { thread, reply });
+        self.held.insert(request.clone(), Held { thread, reply, edit: None });
         self.add_item(thread, request, None, body);
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
             session.last_active = Instant::now();

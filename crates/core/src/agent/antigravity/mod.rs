@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, SessionHandle, SessionSpec, TextRequest};
+use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, ReviewStarts, SessionHandle, SessionSpec, TextRequest};
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 
 pub mod hook;
@@ -140,7 +140,22 @@ impl Adapter for AntigravityAdapter {
         Some(MESSAGE_BYTES)
     }
 
+    /// By a hook of its (`hook::install_review`), which it reads as a session starts.
+    fn reviews_edits(&self) -> bool {
+        true
+    }
+
+    fn review_starts(&self) -> ReviewStarts {
+        ReviewStarts::NextSession
+    }
+
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {
+        if spec.review {
+            let (Some(dir), Some(bridge)) = (&spec.review_dir, &spec.bridge) else {
+                return Err(AgentError("Kapelle has no way to have the user review Antigravity's edits; turn Review edits off to go on without".into()));
+            };
+            hook::install_review(dir, &bridge.review_hook())?;
+        }
         // Its own tools would work on this computer: never without the hook. Written on every
         // start, as the stand-in's may have been changed meanwhile.
         if let Some(remote) = &spec.remote {

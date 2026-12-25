@@ -18,6 +18,7 @@
 
 mod calls;
 mod connection;
+mod input;
 pub mod jobs;
 mod machine;
 pub mod screen;
@@ -229,6 +230,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
         pending: HashSet::new(),
         bash: HashMap::new(),
         output_waits: HashMap::new(),
+        inputs: HashMap::new(),
         moved: HashMap::new(),
         read_to: HashMap::new(),
         gpus,
@@ -322,6 +324,8 @@ struct ScreenSlot {
     started: Option<Instant>,
     /// How many times in a row its KWin ended within `QUICK_END`.
     quick_ends: u32,
+    /// Held by the call whose clicks and keys go to it: two at once would mix.
+    input: Arc<std::sync::Mutex<()>>,
     screen: Screen,
 }
 
@@ -390,6 +394,8 @@ struct Server {
     pending: HashSet<CallId>,
     /// The foreground Bash call waiting for each job.
     bash: HashMap<JobId, BashWait>,
+    /// The ScreenInput calls being done, each with what stops it.
+    inputs: HashMap<CallId, Arc<std::sync::atomic::AtomicBool>>,
     /// The blocking JobOutput calls waiting for each job.
     output_waits: HashMap<JobId, Vec<OutputWait>>,
     /// The jobs a Bash timeout moved to the background, each with the deadline that stops it.
@@ -477,6 +483,7 @@ impl Server {
             Event::Gone { key } => self.close(key),
             Event::Answered { call, outcome, read } => {
                 self.pending.remove(&call);
+                self.inputs.remove(&call);
                 if let Some(ReadTo { session, job, to }) = read {
                     let at = self.read_to.entry((session, job)).or_insert(0);
                     *at = (*at).max(to);

@@ -398,7 +398,12 @@ class HostSession(
             else -> act(Commands.acceptEdit(thread, item))
         }
     }
-    fun acceptRest(thread: String, item: String) = act(Commands.acceptRest(thread, item))
+    /** Lets the edit land, and those after it; those that wait beside it too, but for one the user is at work on. */
+    fun acceptRest(thread: String, item: String) {
+        act(Commands.acceptRest(thread, item))
+        val state = _state.value
+        state.chat?.takeIf { it.thread == thread }?.items?.besides(item, state.edits)?.forEach { act(Commands.acceptEdit(thread, it)) }
+    }
     fun rejectEdit(thread: String, item: String) = act(Commands.rejectEdit(thread, item, _state.value.edits[item]?.why?.trim() ?: ""))
 
     /** Turns the review of `thread`'s edits on or off; a new one's before its first message. */

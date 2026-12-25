@@ -1,7 +1,8 @@
 //! The invisible screen as the service keeps it: started for the first app that needs it, started
-//! again after a pause when it ends, and the screenshots taken of it.
+//! again after a pause when it ends, the screenshots taken of it, and the clicks and keys it is given.
 
 use super::*;
+use crate::machine::output::Block;
 
 impl Server {
     /// The invisible screen of the project in `dir`, made (its sockets bound) if it has none; `None`
@@ -11,7 +12,7 @@ impl Server {
         if !self.screens.contains_key(dir) {
             let screen = Screen::open(config).inspect_err(|err| log::warn!("remote: couldn't make an invisible screen for {dir}: {err}")).ok()?;
             log::info!("remote: the invisible screen of {dir} is {} ({})", screen.name(), screen.display().unwrap_or_else(|| "no X display".into()));
-            self.screens.insert(dir.to_owned(), ScreenSlot { waiting: None, running: None, retry: None, started: None, quick_ends: 0, screen });
+            self.screens.insert(dir.to_owned(), ScreenSlot { waiting: None, running: None, retry: None, started: None, quick_ends: 0, input: Arc::default(), screen });
             self.wait_for_app(dir);
         }
         self.screens.get(dir).map(|slot| &slot.screen)
@@ -90,8 +91,7 @@ impl Server {
             Ok(shot) => shot,
             Err(out) => return self.deliver(call, done(out)),
         };
-        let (spectacle, out) = (self.config.spectacle.clone(), self.config.paths.runtime_dir.join("screens").join(format!("shot-{}.png", Id::new())));
-        let kept = self.config.paths.data_dir.join("screenshots");
+        let camera = self.camera();
         let desktop_home = self.config.paths.runtime_dir.join("screens").join("desktop.home");
         let (env, what) = match self.config.screens.clone() {
             Some(config) => {
@@ -125,26 +125,101 @@ impl Server {
                     Err(err) => return (done(ToolOutput::error(format!("Couldn't make {}: {err}", desktop_home.display()))), None),
                 },
             };
-            if let Some(folder) = out.parent()
-                && let Err(err) = ensure_private_dir(folder)
-            {
-                return (done(ToolOutput::error(format!("Couldn't make {}: {err}", folder.display()))), None);
-            }
-            let out = match screen::screenshot(&spectacle, &env, shot, &out) {
-                Ok(png) => {
-                    // Kept, for the user to open from the chat (and the agent to read again).
-                    let what = match answer::keep(&kept, &png) {
-                        Ok(path) => format!("{what} {}", answer::kept_as(&path)),
-                        Err(err) => {
-                            log::warn!("remote: couldn't keep a screenshot in {}: {err}", kept.display());
-                            what
-                        }
-                    };
-                    answer::taken(png, shot, &what)
-                }
-                Err(message) => ToolOutput::error(message),
+            (done(camera.take(&env, shot, what)), None)
+        });
+    }
+
+    fn camera(&self) -> Camera {
+        Camera {
+            spectacle: self.config.spectacle.clone(),
+            out: self.config.paths.runtime_dir.join("screens").join(format!("shot-{}.png", Id::new())),
+            kept: self.config.paths.data_dir.join("screenshots"),
+        }
+    }
+
+    /// A ScreenInput call: clicks, keys and text for the invisible screen of the project in `dir`,
+    /// then a picture of it, off the task. Never for the desktop.
+    pub(super) fn screen_input(&mut self, call: CallId, dir: &str, input: &serde_json::Value) {
+        use crate::machine::tools::{screen_input as answer, screenshot};
+        let done = |out: ToolOutput| Outcome::Done(Reply::Tool(out));
+        let Some(config) = self.config.screens.clone() else {
+            return self.deliver(call, done(answer::no_screen(&self.config.screen_support.missing())));
+        };
+        let parsed = match answer::parse(input, config.width, config.height) {
+            Ok(parsed) => parsed,
+            Err(out) => return self.deliver(call, done(out)),
+        };
+        let Some(screen) = self.screen(dir) else {
+            return self.deliver(call, done(ToolOutput::error("Kapelle couldn't make an invisible screen for this project on the PC; its service's log says why.")));
+        };
+        let (name, display) = (screen.name().to_owned(), screen.display());
+        if !screen.is_running() {
+            return self.deliver(call, done(ToolOutput { is_error: true, ..screenshot::nothing_yet(&name, display.as_deref()) }));
+        }
+        let (source, socket) = (screen.shot_source(), screen.socket().to_owned());
+        let what = screenshot::of_screen(&name, display.as_deref(), config.width, config.height);
+        // Noted before it runs: one sent again after a restart isn't done twice.
+        if let Err(err) = self.store.note_call(call, self.config.clock.now()) {
+            log::error!("remote: couldn't note call {call}: {err}");
+        }
+        let turn = self.screens.get(dir).map(|slot| slot.input.clone()).unwrap_or_default();
+        let stop: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        self.inputs.insert(call, stop.clone());
+        let (camera, steps) = (self.camera(), answer::steps(input, true).join("; "));
+        self.off_task(call, move || {
+            // KWin may have only just started.
+            let Some(env) = source.env(Duration::from_secs(10)) else {
+                return (done(ToolOutput::error("The invisible screen is still starting; try again in a moment.")), None);
             };
+            let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Err(why) = input::Input::connect(&socket).and_then(|mut input| input.perform(&parsed.actions, &stop)) {
+                return (done(ToolOutput::error(why)), None);
+            }
+            let said = format!("Done: {steps}.{}", answer::strange_text(&parsed.actions).unwrap_or_default());
+            let Some(shot) = parsed.shot else { return (done(ToolOutput::text(said)), None) };
+            // The app draws what came of it.
+            std::thread::sleep(DRAWN);
+            let mut out = camera.take(&env, shot, what);
+            // On a line of its own.
+            out.blocks.insert(0, Block::Text(format!("{said}{}\n", if out.is_error { " But no picture of it could be taken:" } else { "" })));
+            out.is_error = false;
             (done(out), None)
         });
+    }
+}
+
+/// How long the apps have to show what a call's clicks and keys did, before its picture is taken.
+const DRAWN: Duration = Duration::from_millis(400);
+
+/// What takes a picture of a screen, and where the picture goes.
+struct Camera {
+    spectacle: String,
+    out: std::path::PathBuf,
+    kept: std::path::PathBuf,
+}
+
+impl Camera {
+    /// Takes `shot` in `env`, of `what`. Blocks.
+    fn take(&self, env: &ShotEnv, shot: screen::Shot, what: String) -> ToolOutput {
+        use crate::machine::tools::screenshot as answer;
+        if let Some(folder) = self.out.parent()
+            && let Err(err) = ensure_private_dir(folder)
+        {
+            return ToolOutput::error(format!("Couldn't make {}: {err}", folder.display()));
+        }
+        match screen::screenshot(&self.spectacle, env, shot, &self.out) {
+            Ok(png) => {
+                // Kept, for the user to open from the chat (and the agent to read again).
+                let what = match answer::keep(&self.kept, &png) {
+                    Ok(path) => format!("{what} {}", answer::kept_as(&path)),
+                    Err(err) => {
+                        log::warn!("remote: couldn't keep a screenshot in {}: {err}", self.kept.display());
+                        what
+                    }
+                };
+                answer::taken(png, shot, &what)
+            }
+            Err(message) => ToolOutput::error(message),
+        }
     }
 }

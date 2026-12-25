@@ -409,15 +409,17 @@ pub fn said_during(state: &MoveState, wanted: &Wanted) -> String {
     }
 }
 
-/// The first Kapelle that gives and takes threads.
-const MOVES_SINCE: (u32, u32) = (0, 11);
+/// The first Kapelle that gives and takes threads whole: 0.11.0 left the secrets they were given
+/// behind, and said nothing of it.
+const MOVES_SINCE: (u32, u32, u32) = (0, 11, 1);
 
 /// Why the paired computer `name`, which runs Kapelle `kapelle` (`None`: it hasn't said yet), can't
 /// take part in a move; `None`: it can.
 pub fn too_old(name: &str, kapelle: Option<&str>) -> Option<String> {
     let Some(kapelle) = kapelle else { return Some(format!("{name} hasn't said yet which Kapelle it runs.")) };
     let mut parts = kapelle.split(['.', '+', '-']).map(|part| part.parse::<u32>().ok());
-    let version = parts.next().flatten().zip(parts.next().flatten());
+    let mut part = || parts.next().flatten();
+    let version = part().zip(part()).zip(part()).map(|((major, minor), patch)| (major, minor, patch));
     let able = kapelle == env!("CARGO_PKG_VERSION") || version.is_some_and(|version| version >= MOVES_SINCE);
     (!able).then(|| format!("{name} runs Kapelle {kapelle}; update it to move projects there."))
 }
@@ -615,7 +617,8 @@ mod tests {
     #[test]
     fn an_older_kapelle_cant_take_part() {
         assert_eq!(too_old("PC", Some("0.10.5")), Some("PC runs Kapelle 0.10.5; update it to move projects there.".into()));
-        for able in [Some("0.11.0"), Some("0.11.2+20261226.gabc"), Some("1.0.0"), Some(env!("CARGO_PKG_VERSION"))] {
+        assert!(too_old("PC", Some("0.11.0+20261225.gabc")).is_some());
+        for able in [Some("0.11.1"), Some("0.11.2+20261226.gabc"), Some("1.0.0"), Some(env!("CARGO_PKG_VERSION"))] {
             assert_eq!(too_old("PC", able), None, "{able:?}");
         }
         assert_eq!(too_old("PC", None), Some("PC hasn't said yet which Kapelle it runs.".into()));

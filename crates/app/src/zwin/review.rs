@@ -107,6 +107,19 @@ impl Win {
         }
     }
 
+    /// Lets the edit land, and those after it; those that wait beside it too, but for one the user is
+    /// at work on: that goes on waiting for them.
+    fn accept_rest(&self, item: &str) {
+        let beside: Vec<String> = self.view.borrow().waiting_edits().into_iter().map(|id| id.to_string()).filter(|id| id != item).collect();
+        self.answer_edit(item, EditAnswer::AcceptRest);
+        for other in beside {
+            let touched = self.shown.drafts.with_untracked(|drafts| drafts.get(&other).is_some_and(|draft| draft.typed.is_some() || draft.editing || draft.rejecting));
+            if !touched {
+                self.answer_edit(&other, EditAnswer::Accept);
+            }
+        }
+    }
+
     /// What the service says an edit makes of its file.
     pub(super) fn take_proposal(&self, item: &str, stale: bool, body: ProposalBody) {
         // Only what was asked for here: another window's isn't what the user was shown.
@@ -131,11 +144,28 @@ impl Win {
         });
     }
 
+    /// The edit `item`, which waits still, says something else than before: its file changed. What was
+    /// made from the file as it was isn't shown for it any more; what was typed is, until it is sent.
+    pub(super) fn edit_shown_anew(&self, item: &str) {
+        if self.shown.drafts.with_untracked(|drafts| drafts.get(item).is_some_and(|draft| draft.typed.is_none())) {
+            self.change_draft(item, |draft| (draft.file, draft.editing, draft.why_not) = (None, false, String::new()));
+        }
+    }
+
     /// A thread is opened: its cards show their diffs, with what was typed in them. An editor would
     /// be at the file's start, or take the keyboard to be at the change.
     pub(super) fn close_editors(&self) {
-        if self.shown.drafts.with_untracked(|drafts| drafts.values().any(|draft| draft.editing)) {
-            self.shown.drafts.update(|drafts| drafts.values_mut().for_each(|draft| draft.editing = false));
+        // Nor is a file read before kept where nothing was typed: it may be another by now.
+        let old = |draft: &Draft| draft.editing || draft.typed.is_none() && draft.file.is_some();
+        if self.shown.drafts.with_untracked(|drafts| drafts.values().any(old)) {
+            self.shown.drafts.update(|drafts| {
+                for draft in drafts.values_mut() {
+                    draft.editing = false;
+                    if draft.typed.is_none() {
+                        draft.file = None;
+                    }
+                }
+            });
         }
     }
 
@@ -259,13 +289,14 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         });
     }
 
+    let agent = win.open_agent();
     let (warning, accent) = (theme.warning, theme.accent);
     let ui = TypeSize { size: 13.0, line: 20.0 };
     let head = {
         let (typed, opener) = (typed.clone(), win.clone());
         row((
             icon(Icon::FilePen).size(16.0).color(warning),
-            rich(vec![span("Claude wants to change").weight(600)]).size(ui).color(warning).layout(|s| s.flex_shrink = 0.0),
+            rich(vec![span(format!("{agent} wants to change")).weight(600)]).size(ui).color(warning).layout(|s| s.flex_shrink = 0.0),
             rich(move || vec![span(chat.with(|row| row.title.clone())).mono()])
                 .size(ui)
                 .color(theme.link)
@@ -354,7 +385,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                     AnyView::new(
                         row((
                             button("Back to the diff").small().ghost().icon(Icon::ArrowLeft).on_click(act(|win, item| win.change_draft(item, |draft| draft.editing = false))),
-                            button("Claude's version").small().ghost().icon(Icon::Undo).enabled(typed && !stale).on_click(act(|win, item| {
+                            button(format!("{agent}'s version")).small().ghost().icon(Icon::Undo).enabled(typed && !stale).on_click(act(|win, item| {
                                 win.change_draft(item, |draft| {
                                     draft.typed = None;
                                     draft.set += 1;
@@ -367,7 +398,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                 } else if typed {
                     nothing()
                 } else {
-                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(|win, item| win.answer_edit(item, EditAnswer::AcceptRest))).tooltip("This edit and those after it land by themselves until Claude is done"))
+                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(Win::accept_rest)).tooltip(format!("This edit and those after it land by themselves until {agent} is done")))
                 };
                 let edit = if editing || !editable { nothing() } else { AnyView::new(button("Edit").small().icon(Icon::Pencil).on_click(act(|win, item| win.edit_edit(item)))) };
                 AnyView::new(
@@ -428,7 +459,7 @@ fn reject(win: Shared, item: String) -> impl View + use<> {
     row((
         text_input()
             .value(why)
-            .placeholder("What should Claude do instead? (may be left empty)")
+            .placeholder(format!("What should {} do instead? (may be left empty)", win.open_agent()))
             .autofocus(grab)
             .on_key(move |ev| {
                 if ev.key == Key::Enter {
@@ -549,7 +580,9 @@ mod tests {
     }
 
     fn provider(id: &str, reviews_edits: bool) -> ProviderInfo {
-        ProviderInfo { id: id.into(), name: id.into(), account: String::new(), available: true, problem: String::new(), models: Vec::new(), permission_modes: vec![kapelle_core::model::PermissionMode::FullAccess], reviews_edits }
+        // As they are called: Claude, Codex.
+        let name = id[..1].to_uppercase() + &id[1..];
+        ProviderInfo { id: id.into(), name, account: String::new(), available: true, problem: String::new(), models: Vec::new(), permission_modes: vec![kapelle_core::model::PermissionMode::FullAccess], reviews_edits, reviews_everywhere: false }
     }
 
     fn item(thread: Id, body: ItemBody) -> Item {
@@ -681,7 +714,8 @@ mod tests {
         assert_eq!(w.win.shown.review.get_untracked(), Some(true));
         w.click("Review edits");
         assert_eq!(w.sent(), [Command::SetReviewEdits { thread: w.ask.thread, on: false }]);
-        // Codex's can't be; nor those of a project whose agent works through Kapelle's tools.
+        // One whose agent says it can't has none; nor, from an older Kapelle, does a project whose
+        // agent works through Kapelle's tools.
         w.threads[0].thread.provider = "codex".into();
         w.threads[0].thread.model = ModelChoice { provider: "codex".into(), model: "m".into(), options: Default::default() };
         w.sidebar();
@@ -693,10 +727,60 @@ mod tests {
         w.project.screen = true;
         w.sidebar();
         assert!(!w.shows("Review edits"));
+        w.says(Event::Providers { providers: vec![ProviderInfo { reviews_everywhere: true, ..provider("claude", true) }] });
+        assert!(w.shows("Review edits"));
         w.project.screen = false;
         // A service that doesn't say so can't.
         w.says(Event::Providers { providers: vec![provider("claude", false)] });
         assert!(!w.shows("Review edits"));
+    }
+
+    #[test]
+    fn the_rest_leaves_what_the_user_is_changing() {
+        let mut w = Window::new();
+        let thread = w.ask.thread;
+        let beside: Vec<Item> = (0..2).map(|_| Item { id: Id::new(), ..w.ask.clone() }).collect();
+        for item in &beside {
+            w.says(Event::ItemAdded { item: item.clone() });
+        }
+        w.win.change_draft(&beside[1].id.to_string(), |draft| draft.typed = Some("mine".into()));
+        w.win.accept_rest(&w.ask.id.to_string());
+        let answered = |item: &Item, answer| Command::AnswerEdit { thread, item: item.id, answer };
+        assert_eq!(w.sent(), [answered(&w.ask, EditAnswer::AcceptRest), answered(&beside[0], EditAnswer::Accept)]);
+    }
+
+    #[test]
+    fn a_card_asked_about_anew_shows_the_file_as_it_is_now() {
+        let mut w = Window::new();
+        let item = w.ask.id.to_string();
+        w.win.edit_edit(&item);
+        w.win.take_proposal(&item, false, ProposalBody::Text { before: "one\ntwo\nthree\n".into(), after: "one\n2\nthree\n".into(), first_line: 1 });
+        w.win.change_draft(&item, |draft| draft.editing = false);
+        let mut anew = w.ask.clone();
+        let ItemBody::Approval { edit: Some(edit), .. } = &mut anew.body else { unreachable!() };
+        (edit.diff, edit.removed) = ("-theirs\n+2".into(), 1);
+        w.says(Event::ItemChanged { item: anew });
+        assert!(w.win.shown.drafts.with_untracked(|drafts| drafts[&item].file.is_none()));
+        // Nor is it kept through another thread; what was typed is.
+        let read = ProposalBody::Text { before: "theirs\n".into(), after: "2\n".into(), first_line: 0 };
+        for typed in [None, Some("mine".to_string())] {
+            w.win.take_proposal(&item, false, read.clone());
+            w.win.change_draft(&item, |draft| draft.typed = typed.clone());
+            w.open(1);
+            w.open(0);
+            assert_eq!(w.win.shown.drafts.with_untracked(|drafts| drafts[&item].file.is_some()), typed.is_some());
+        }
+    }
+
+    #[test]
+    fn the_card_is_its_agents() {
+        let mut w = Window::new();
+        assert!(w.shows("Claude wants to change"));
+        w.threads[0].thread.provider = "codex".into();
+        w.sidebar();
+        w.open(1);
+        w.open(0);
+        assert!(w.shows("Codex wants to change"));
     }
 
     #[test]

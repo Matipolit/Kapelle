@@ -193,7 +193,10 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   rest, what a crash left included. For a project on another machine the
   file is written there, and deleted there likewise; one left when Kapelle
   quit without reaching that machine goes when Kapelle's service there
-  ends. An unanswered request ends after 30 minutes.
+  ends. When the thread moves to another computer, or its project's folder
+  does, the value goes along, into a new file there, and the agent is told
+  where; one that can't (that computer is off, or its Kapelle too old) is
+  named in the chat. An unanswered request ends after 30 minutes.
 - **Usage**: a meter at the foot of the sidebar shows how much of the
   Claude plan's 5-hour and weekly limits is used, every limit on hover
   (Codex's too, once it said them). It turns amber at 90% and red at 97%.
@@ -252,7 +255,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   their paths, names and sizes and reads them with its own tools; their
   contents aren't put in the message. In a project on another machine
   each file is first copied to that machine (into its Kapelle's
-  `attached/` folder), and the agent is told where it is there; a PC
+  `attached/` folder), and the agent is told where it is there; that copy
+  goes with the thread too, once that machine can be reached. A PC
   whose Kapelle predates attachments can't take them (the agent is told
   the file isn't available, and why). At most 10 MiB a file, so one fits
   in a message over the link; a message holds about 14 MiB of images and
@@ -287,22 +291,24 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
 - **Questions and permission prompts** from an agent are answered in the
   chat.
 - **Review edits**, the eye beside the permission mode, holds each of
-  Claude's edits to the project's files until you have seen it, in Full
-  access too; commands, reads and edits elsewhere run as before. It is kept
-  with the thread and can be switched in the middle of a turn: it counts
-  from the next edit. A card shows the diff: Accept it, Reject it (with why,
+  the agent's edits to the project's files until you have seen it, in Full
+  access too; commands, reads and edits elsewhere run as before. It works
+  with Claude, Codex and Antigravity, in projects here, on another computer
+  and with an invisible screen. It is kept with the thread and can be
+  switched in the middle of a turn: it counts from the next edit, or, for
+  Codex and Antigravity in a project here, from your next message. A card shows the diff: Accept it, Reject it (with why,
   if you like), or press Edit and the file opens in the card with the
   change in it, to be changed as you please; what you accept is what lands
-  (Ctrl+Enter), and Claude is told that you changed it and builds on that.
+  (Ctrl+Enter), and the agent is told that you changed it and builds on that.
   Accept the rest of this turn lets the others through until the agent is
   done or you write again. If the file changed on the disk while the card
-  waited, nothing is written over: what you typed is kept, and Claude's
-  change can be put on the file as it is now. A file that isn't UTF-8 text
+  waited, nothing is written over: what you typed is kept, and the agent's
+  change can be put on the file as it is now. A Codex patch of several files
+  has a card for each, and nothing of it lands until you have answered them
+  all. A file that isn't UTF-8 text
   with one kind of line ending, or a notebook, can only be accepted or
-  rejected, and what a shell command writes isn't held. While it is on, a
-  task can't be handed to Codex or Antigravity, whose edits can't be held.
-  Not offered for them, nor in projects on another computer or on an
-  invisible screen.
+  rejected, and what a shell command writes isn't held. A task the agent
+  hands to another is reviewed as well.
 - **Titles** are written by a model you choose (Settings), can be typed
   over, and regenerated.
 - **The reader:** a file an agent mentions opens over the whole window, a
@@ -396,7 +402,8 @@ to have that for a project of its own, or not.
 **Show me** on a job's row runs its command again on the computer it is on,
 with its window on the one you sit at: through waypipe, over a paired
 connection of its own (`access::stream`), or through waypipe's ssh to a
-computer known only that way.
+computer known only that way. A window on another Kapelle (`--remote`)
+shows it where you sit as well, not on that computer.
 
 ## A folder on another computer
 
@@ -412,8 +419,10 @@ was closed meanwhile.
 
 A program with a window that the agent runs there opens on an invisible
 screen of the project's on that machine (a KWin with no monitor, started
-when the first program connects), and the agent's Screenshot tool shows
-it the screen or its active window.
+when the first program connects). The agent's Screenshot tool shows it the
+screen or its active window, and with ScreenInput it clicks, types, scrolls
+and presses keys there, never on anyone's desktop. In Ask and Accept edits,
+ScreenInput asks first, as a command does.
 
 Settings → Computers → Add a computer over ssh adds the machine: a name, its ssh destination (a host
 from `~/.ssh/config`, or `user@host`), and which data to use there. Test

@@ -47,6 +47,13 @@ fun reviewsOf(items: List<Item>): Map<String, Item> = buildMap {
     for (item in items) (item.body as? ItemBody.Approval)?.edit?.call?.let { put(it, item) }
 }
 
+/** The edits that wait beside `item`, without those the user has begun to change or reject. */
+fun List<Item>.besides(item: String, drafts: Map<String, EditDraft>): List<String> = filter { other ->
+    val body = other.body as? ItemBody.Approval
+    val draft = drafts[other.id]
+    other.id != item && body?.edit != null && body.state == "pending" && (draft == null || draft.typed == null && !draft.editing && !draft.rejecting)
+}.map { it.id }
+
 /**
  * `items` without what an edit under review says twice: its call while it waits (the card shows
  * the change), the card once it is answered (the call's row does).
@@ -67,7 +74,8 @@ fun withoutTwice(items: List<Item>): List<Item> {
 /** Whether the edits of `thread` (one not made yet: in `project`) can wait for the user, with the agent picked for it. */
 fun HostState.canReview(thread: String): Boolean {
     val choice = choice(thread) ?: return false
-    if (providers.provider(choice.model.provider)?.reviewsEdits != true) return false
+    val agent = providers.provider(choice.model.provider)?.takeIf { it.reviewsEdits } ?: return false
+    if (agent.reviewsEverywhere) return true
     val project = (thread(thread)?.project ?: chat?.takeIf { it.thread == thread }?.newIn)?.let(::project) ?: return false
     return !project.screen && (project.machine.isEmpty() || project.machine == here)
 }
@@ -75,9 +83,15 @@ fun HostState.canReview(thread: String): Boolean {
 /** Whether the edits of `thread` wait for the user. */
 fun HostState.reviews(thread: String): Boolean = thread(thread)?.reviewEdits ?: (thread in reviewNew)
 
-/** The drafts without those of edits `items` show answered. */
+/**
+ * The drafts without those of edits `items` show answered; and without the file of one that waits still, where nothing
+ * was typed: it was read before, and the card may be of another by now.
+ */
 internal fun Map<String, EditDraft>.stillWaiting(items: List<Item>): Map<String, EditDraft> {
     if (isEmpty()) return this
     val answered = items.filter { (it.body as? ItemBody.Approval)?.state?.let { state -> state != "pending" } == true }.mapTo(HashSet()) { it.id }
-    return if (keys.none { it in answered }) this else filterKeys { it !in answered }
+    val waiting = items.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id !in answered } }
+    fun old(entry: Map.Entry<String, EditDraft>) = entry.key in waiting && entry.value.typed == null && entry.value.file != null
+    if (keys.none { it in answered } && entries.none(::old)) return this
+    return filterKeys { it !in answered }.mapValues { if (old(it)) it.value.copy(file = null, editing = false) else it.value }
 }

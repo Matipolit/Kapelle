@@ -49,6 +49,7 @@ const TAIL_BYTES: u64 = 64 * 1024;
 const ENDED_KEPT: usize = 64;
 /// The `kapelle` tool whose calls are commands.
 const BASH: &str = "Bash";
+const SCREEN_INPUT: &str = "ScreenInput";
 /// The `kapelle` tools whose answers say how a job stands.
 const JOB_OUTPUT: &str = "JobOutput";
 const JOB_STOP: &str = "JobStop";
@@ -205,12 +206,13 @@ impl Service {
         }
     }
 
-    /// The user stopped `thread`: its commands running on another machine are stopped there. Its
+    /// The user stopped `thread`: its commands running on another machine are stopped there, and what
+    /// it was clicking and typing. Its
     /// jobs go on.
     pub(super) fn stop_pc_calls(&mut self, thread: Id) {
         let mut stopping = Vec::new();
         for (id, call) in &mut self.machine_jobs.calls {
-            if call.thread == thread && call.name == BASH && !call.stopped {
+            if call.thread == thread && (call.name == BASH || call.name == SCREEN_INPUT) && !call.stopped {
                 call.stopped = true;
                 stopping.push(*id);
             }

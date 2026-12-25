@@ -599,6 +599,10 @@ pub struct ProviderInfo {
     /// Its edits can wait for the user, who may change them; no, from a Kapelle that didn't say.
     #[serde(default)]
     pub reviews_edits: bool,
+    /// In a project whose agent works through Kapelle's own tools too (on another computer, or with
+    /// an invisible screen): not from a Kapelle before that could be.
+    #[serde(default)]
+    pub reviews_everywhere: bool,
 }
 
 #[cfg(test)]

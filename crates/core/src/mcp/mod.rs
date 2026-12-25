@@ -1,5 +1,5 @@
 //! The `kapelle` MCP server: how an agent's session reaches Kapelle's own tools. A session of a
-//! project on another machine is offered the ten tools of that machine; a session that isn't
+//! project on another machine is offered the eleven tools of that machine; a session that isn't
 //! itself a task is offered the task tools, to hand work to another agent; every session is
 //! offered `request_secret`, to ask the user for a password or a token. The agent starts
 //! `kapelle --mcp-bridge <socket> <token>` as a stdio MCP server ([`bridge`]). The bridge connects
@@ -9,7 +9,7 @@
 //! Here each connection is a task of its own. The service says, when the token is shown, which
 //! tools the connection is offered. `initialize`, `ping` and `tools/list` are answered at once;
 //! each `tools/call` gets a task of its own too, so a long call holds nothing else up. A call of
-//! one of the ten goes to the thread's machine over the service's link: the service is asked
+//! one of the eleven goes to the thread's machine over the service's link: the service is asked
 //! where the session's calls go and whether each may go (for an agent that doesn't ask the user
 //! itself, it may hold the call until the user answers), and hears when each starts and ends. A
 //! call of a task tool, or of `request_secret`, is the service's to answer.
@@ -38,11 +38,13 @@ use crate::service::Internal;
 /// The method by which a session's hook asks for the notes waiting for its agent: Kapelle's own,
 /// not MCP's.
 const NOTES: &str = "kapelle/notes";
+/// The method by which Antigravity's hook asks about an edit before it is made.
+const REVIEW: &str = "kapelle/review";
 
 mod bridge;
 mod connection;
 
-pub use bridge::{bridge, note_hook};
+pub use bridge::{bridge, note_hook, review_hook};
 use connection::*;
 
 /// The MCP version answered to a client that names none: the one Claude Code 2.1.332 asks for.
@@ -62,7 +64,7 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// The ten tools of a project on another machine, as `tools/list` gives them.
+/// The eleven tools of a project on another machine, as `tools/list` gives them.
 static TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../machine/tools/schemas.json")).expect("schemas.json is JSON"));
 /// The five task tools, as `tools/list` gives them.
 static TASK_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("task_schemas.json")).expect("task_schemas.json is JSON"));
@@ -72,7 +74,7 @@ static SECRET_TOOLS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(inc
 /// What a session's connection is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(crate) struct Offer {
-    /// The ten tools: the thread's project is on another machine.
+    /// The eleven tools: the thread's project is on another machine.
     pub pc: bool,
     /// The task tools: the thread isn't itself a task.
     pub tasks: bool,
@@ -81,7 +83,7 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    /// The tools offered, as `tools/list` gives them: the ten first, then the task tools, then
+    /// The tools offered, as `tools/list` gives them: the eleven first, then the task tools, then
     /// `request_secret`.
     fn tools(self) -> impl Iterator<Item = &'static Value> {
         let listed = |offered: bool, tools: &'static Value| tools.as_array().filter(|_| offered).into_iter().flatten();
@@ -98,7 +100,7 @@ impl Offer {
     }
 }
 
-/// Whether `name` is one of the ten tools of a project on another machine.
+/// Whether `name` is one of the eleven tools of a project on another machine.
 pub(crate) fn is_pc_tool(name: &str) -> bool {
     TOOLS.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
 }
@@ -107,6 +109,18 @@ pub(crate) fn is_pc_tool(name: &str) -> bool {
 /// `request_secret`. None of them is ever asked about: `request_secret` asks the user itself.
 pub(crate) fn is_task_tool(name: &str) -> bool {
     [&TASK_TOOLS, &SECRET_TOOLS].into_iter().any(|listed| listed.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name)))
+}
+
+/// What the service says of a tool call it was asked about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Verdict {
+    /// It goes; with this input instead of its own, if the user changed it.
+    Go(Option<Value>),
+    /// It doesn't, for this.
+    No(String),
+    /// Of a call of the agent's own tool: it goes as it would have without Kapelle, the user asked
+    /// about it or not.
+    Usual { ask: bool },
 }
 
 /// Where a session's tool calls go.
@@ -338,7 +352,7 @@ mod tests {
                         let _ = reply.send(away.map(str::to_owned));
                     }
                     Internal::McpMayRun { reply, .. } => {
-                        let _ = reply.send(Ok(()));
+                        let _ = reply.send(Verdict::Go(None));
                     }
                     other => {
                         let _ = told.send(other);
@@ -472,7 +486,7 @@ mod tests {
         assert_eq!(names(Offer::default()), Vec::<&str>::new());
         assert!(!Offer::default().any());
         assert_eq!(names(Offer { pc: false, tasks: true, secrets: true }), ["agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
-        assert_eq!(names(Offer { pc: true, tasks: false, secrets: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot"]);
+        assert_eq!(names(Offer { pc: true, tasks: false, secrets: false }), ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot", "ScreenInput"]);
         assert_eq!(names(Offer { pc: false, tasks: false, secrets: true }), ["request_secret"]);
         let pc = Offer { pc: true, tasks: false, secrets: true };
         assert!(pc.offers("Read") && pc.offers("request_secret") && !pc.offers("agents"));

@@ -201,6 +201,7 @@ impl Service {
                 let _ = reply.send(self.machine_away(&token));
             }
             Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
+            Internal::McpReview { token, call, tool, input, reply } => self.review_call(&token, &call, tool, input, reply),
             Internal::McpLetGo => {
                 self.let_go_of_held();
                 self.let_go_of_secrets();
@@ -221,6 +222,7 @@ impl Service {
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
             Internal::Window(message) => self.window_message(message),
+            Internal::JobHereStarted => self.read_jobs_here(),
             Internal::JobHereEnded { job } => self.job_here_ended(job),
             Internal::Unit(done) => self.unit_done(done),
         }

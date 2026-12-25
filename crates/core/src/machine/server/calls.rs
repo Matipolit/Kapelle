@@ -69,6 +69,19 @@ impl Server {
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::ReadSecret { thread, path } => {
+                // Only one put here for that thread.
+                let known = self.secret_files.get(&thread).and_then(|paths| paths.iter().find(|known| known.as_os_str() == path.as_str()));
+                match known.map(std::fs::read_to_string) {
+                    Some(Ok(value)) => Outcome::Done(Reply::Secret(Secret(value))),
+                    Some(Err(err)) => Outcome::Failed { message: format!("Couldn't read the secret on the PC: {err}") },
+                    None => Outcome::Failed { message: "The PC no longer has this secret.".into() },
+                }
+            }
+            Request::DropFiles { thread } => {
+                let (dir, database) = (self.config.paths.attached_dir().join(thread.to_string()), self.config.paths.database());
+                return self.off_task(call, move || (drop_files(&dir, &database, thread), None));
+            }
             Request::DropSecrets { thread } => {
                 if let Some(paths) = self.secret_files.remove(&thread) {
                     secrets::remove(&paths);
@@ -110,6 +123,11 @@ impl Server {
     /// Stops a foreground call's job; background jobs are stopped by StopJob alone. A call not seen
     /// yet is remembered, and answered `Cancelled.` when it comes, without running.
     pub(super) fn cancel(&mut self, call: CallId) {
+        // Its answer says how far it got.
+        if let Some(stop) = self.inputs.get(&call) {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         // A foreground call waiting here is stopped whatever the store says, or can't say.
         let waiting = self.foreground.iter().find(|(_, waiting)| **waiting == call).map(|(job, _)| *job);
         let waiting = waiting.or_else(|| self.bash.iter().find(|(_, waiting)| waiting.call == call).map(|(job, _)| *job));
@@ -162,6 +180,10 @@ impl Server {
     /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected. One
     /// too large for a frame is a failure instead, or it would end the connection each time it is sent.
     pub(super) fn deliver(&mut self, call: CallId, outcome: Outcome) {
+        // A secret's value isn't written down: this once, or not at all.
+        if matches!(outcome, Outcome::Done(Reply::Secret(_))) {
+            return self.send_result(call, outcome);
+        }
         // Encoded once: its size decides, and the store keeps these bytes.
         let mut encoded = wire::encode(&outcome);
         let outcome = if encoded.len() + RESULT_OVERHEAD > MAX_FRAME {
@@ -250,5 +272,19 @@ impl Server {
             };
             (Outcome::Done(Reply::JobFinished { job, tail: tail.into() }), None)
         });
+    }
+}
+
+/// Deletes `dir`, the files attached to messages of `thread` elsewhere, unless the Kapelle here,
+/// whose database is `database`, has that thread: it was moved here, and they are its own.
+fn drop_files(dir: &Path, database: &Path, thread: Id) -> Outcome {
+    match crate::store::has_thread(database, thread) {
+        Ok(true) => return Outcome::Done(Reply::Done),
+        Ok(false) => {}
+        Err(err) => return Outcome::Failed { message: format!("Kapelle on this PC couldn't tell whether the thread is here, so its files stay: {err}") },
+    }
+    match std::fs::remove_dir_all(dir) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Outcome::Failed { message: format!("Couldn't delete {}: {err}", dir.display()) },
+        _ => Outcome::Done(Reply::Done),
     }
 }

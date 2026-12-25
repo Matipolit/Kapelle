@@ -126,6 +126,12 @@ pub(super) struct Session {
     pub edits: HashMap<String, super::review::EditWait>,
     /// It was told to ask before its edits, now or before.
     pub reviewed: bool,
+    /// The patches under review that wait for the user, by the agent's request.
+    pub patches: HashMap<String, super::review::PatchWait>,
+    /// The edits its agent was told yes to because their calls will be held: their tool and file.
+    pub promised: Vec<(String, String)>,
+    /// What landed in place of what the agent wrote, by its call's row.
+    pub landed: HashMap<Id, super::review::Landed>,
     /// Text that came since the window was last handed any, in order.
     pending: Vec<(Id, String)>,
     /// Items changed since they were last written to the database.
@@ -260,12 +266,13 @@ impl Service {
             }
             return Err("The message couldn't be saved.".into());
         }
-        // A process started with another model or mode, or before the project's screen was
-        // switched, is ended: the next one carries the conversation on with what is picked now.
+        // A process started with another model or mode, before the project's screen was switched, or
+        // without what a review of its edits takes, is ended: the next one carries the conversation on with what is picked now.
         let through_machine = self.threads.get(&thread).is_some_and(|known| self.machine_project(known.project).is_some());
+        let anew = self.starts_anew_for_review(thread);
         if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut())
             && !session.closing
-            && (session.started_with != picked || session.remote != through_machine)
+            && (session.started_with != picked || session.remote != through_machine || anew)
         {
             session.closing = true;
             session.handle.send(SessionCommand::Close);
@@ -326,6 +333,7 @@ impl Service {
     /// `hand_over`, with the files the message has attached where `placed` says, for a project
     /// on another machine; here if `None`.
     pub(super) fn hand_over_placed(&mut self, thread: Id, text: &str, fresh: bool, placed: Option<&Placed>) {
+        self.review_from_this_turn(thread);
         let for_agent = self.for_agent(text, placed);
         let (outgoing, handed) = self.outgoing(thread, &for_agent);
         let images = self.attachments(text);
@@ -382,9 +390,9 @@ impl Service {
             bridge: None,
             tasks: false,
             read_dirs: Vec::new(),
-            review: self.reviews(thread),
+            review: false,
+            review_dir: None,
         };
-        let review = spec.review;
         let started_with = (model, permission_mode);
         let owes_history = spec.resume.is_none();
         // It runs through a machine: the agent works in a stand-in, and its
@@ -394,6 +402,8 @@ impl Service {
             spec.remote = Some(self.remote_session(project, prompt)?);
             spec.cwd = self.paths.stand_in(project.id);
         } else {
+            spec.review = self.reviews(thread);
+            spec.review_dir = Some(self.review_dir(thread));
             // Here, the files attached to its messages are read where they are kept, unasked.
             let attached = self.paths.attached_dir();
             if std::fs::create_dir_all(&attached).is_ok() {
@@ -408,6 +418,7 @@ impl Service {
             let token = self.mcp_token_for(thread);
             spec.bridge = Some(Bridge::new(&self.bridge_program, &self.paths.mcp_socket(), &token));
         }
+        let review = spec.review;
         let (events, mut receiver) = unbounded_channel();
         let handle = adapter.start(spec, events)?;
         let epoch = self.next_epoch;
@@ -427,6 +438,9 @@ impl Service {
             active: HashMap::new(),
             edits: HashMap::new(),
             reviewed: review,
+            patches: HashMap::new(),
+            landed: HashMap::new(),
+            promised: Vec::new(),
             pending: Vec::new(),
             dirty: HashSet::new(),
             tasks: Vec::new(),
@@ -465,9 +479,11 @@ impl Service {
         let provider = self.live.get(&thread).and_then(|live| live.session.as_ref()).map_or(known.provider.as_str(), |session| session.started_with.0.provider.as_str());
         let limit = self.adapter(provider).and_then(|adapter| adapter.message_bytes());
         let speaker = |at: Ts| self.agent_name(handover::speaker(known, at));
-        match handover::history(&items, &speaker, handover::budget(limit, text)) {
+        // The secrets it was given are where the history doesn't say.
+        let text = format!("{}{text}", self.told_of_secrets(thread).unwrap_or_default());
+        match handover::history(&items, &speaker, handover::budget(limit, &text)) {
             Some(history) => (format!("{history}{text}"), true),
-            None => (text.to_string(), false),
+            None => (text, false),
         }
     }
 
@@ -515,7 +531,7 @@ impl Service {
             }
             AgentEvent::ApprovalAsked { key, parent, mut body, input, call, guarded } => {
                 let asked = super::review::Asked { input: &input, call: call.as_deref(), guarded };
-                if !self.allow_unasked(thread, &body, &input) && !self.answer_for_review(thread, &mut body, asked) {
+                if !self.allow_unasked(thread, &body, &input) && !self.answer_for_review(thread, parent.as_deref(), &mut body, asked) {
                     self.agent_event(thread, epoch, AgentEvent::ItemStarted { key, parent, body });
                 }
             }
@@ -538,8 +554,16 @@ impl Service {
                 }
             }
             AgentEvent::ItemUpdated { key, body } => {
-                let Some(mut item) = session.keys.get(&key).and_then(|id| session.active.remove(id)) else { return };
+                let Some(mut item) = session.keys.get(&key).and_then(|id| session.active.remove(id)) else {
+                    if matches!(body, ItemBody::Approval { state: ApprovalState::Cancelled, .. }) {
+                        self.patch_withdrawn(thread, &key);
+                    }
+                    return;
+                };
                 item.body = body;
+                if let Some(landed) = session.landed.get(&item.id) {
+                    landed.show_in(&mut item.body);
+                }
                 item.updated_at = now;
                 // Text still waiting for it goes out first, so that what was
                 // appended is always the whole of what streamed.
@@ -689,6 +713,7 @@ impl Service {
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let mut settled = Vec::new();
+        let mut patches = Vec::new();
         for item in session.active.values_mut() {
             if !which(item) {
                 continue;
@@ -704,6 +729,9 @@ impl Service {
             session.dirty.remove(&item.id);
             if let ItemBody::Approval { request, .. } = &item.body {
                 session.edits.remove(request);
+                if let Some((_, patch)) = super::review::patch_of(request) {
+                    patches.extend(session.patches.remove(patch));
+                }
                 if let Some(held) = self.held.remove(request) {
                     held.refuse(why);
                 }
@@ -715,6 +743,9 @@ impl Service {
             if let Err(err) = stored {
                 log::error!("{err}");
             }
+        }
+        for patch in patches {
+            self.patch_dropped(thread, patch);
         }
     }
 

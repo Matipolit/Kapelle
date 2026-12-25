@@ -1,6 +1,8 @@
 # Kapelle: reviewing an agent's edits before they land
 
-Date: 2026-12-22 · Status: approved by the user
+Date: 2026-12-22 · Status: approved by the user. On 2026-12-25 the user asked for the first two
+non-goals too: `../plans/2026-12-25-gaps.md` says how they are done, and NOTES.md ("The gaps closed")
+what was seen.
 
 ## Intent
 

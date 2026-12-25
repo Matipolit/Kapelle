@@ -123,10 +123,23 @@ impl Win {
         }
     }
 
+    /// Whether the open thread's files are on another computer than the user is at: a paired one's
+    /// thread, or any in a window on another Kapelle.
+    pub fn open_elsewhere(&self) -> bool {
+        self.onto.borrow().is_some() || self.open_origin() != Origin::Here
+    }
+
     /// Starts the open thread's job `job` again with its window here ("Show me"): this Kapelle's
-    /// service does it for a thread of its own, the window for one on a paired computer.
+    /// service does it for a thread of its own, the window for one on a paired computer, or on the
+    /// one it is a window on.
     pub fn show_job(&self, job: Id) {
         let Some(thread) = self.open() else { return };
+        if let Some((host, dir)) = &*self.onto.borrow() {
+            if let Some(computers) = &mut *self.computers.borrow_mut() {
+                computers.show_job_of(host.clone(), thread, job, "waypipe".into(), dir.clone());
+            }
+            return;
+        }
         let Origin::Computer(key) = self.open_origin() else { return self.send(Command::ShowJob { thread, job }) };
         let Some(dir) = self.connecting.borrow().as_ref().map(|connecting| connecting.paths.runtime_dir.join("show-me")) else { return };
         if let Some(computers) = &mut *self.computers.borrow_mut() {
@@ -671,6 +684,35 @@ mod tests {
         assert!(s.win.reading.borrow().as_ref().is_some_and(|(_, project, target)| *project == s.theirs.id && target == "/no/such/file"));
     }
 
+    /// In a window on another Kapelle all it shows is that computer's: a file is read from there, and
+    /// Show me isn't left to that computer, whose own desktop it would open on.
+    #[test]
+    fn a_window_on_another_kapelle_opens_things_where_its_user_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_driver, win, mut commands) = super::super::bench::driver_with_commands(dir.path());
+        let ours = project("Kapelle");
+        let view = thread(&ours, "Fix");
+        win.handle(sidebar(&ours, std::slice::from_ref(&view)));
+        win.open_thread(view.thread.id);
+        let problems = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let said = problems.clone();
+        let (me, host) = (Identity::generate(), RemoteHost { name: "PC".into(), key: Identity::generate().key(), direct: vec!["127.0.0.1:1".into()], relay: None, id: None, allows: None });
+        *win.computers.borrow_mut() = Some(Computers::new(me, "laptop".into(), Arc::new(move |_, event| said.lock().unwrap().push(event))));
+        *win.onto.borrow_mut() = Some((host, dir.path().join("show-me")));
+        while commands.try_recv().is_ok() {}
+        win.show_job(Id::new());
+        super::super::chat::open_path(&win, "/no/such/file");
+        assert!(win.reading.borrow().as_ref().is_some_and(|(_, _, target)| target == "/no/such/file"));
+        let sent: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(!sent.iter().any(|command| matches!(command, Command::ShowJob { .. })), "{sent:?}");
+        // Asked over a connection of its own, which nothing answers here.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !problems.lock().unwrap().iter().any(|event| matches!(event, Event::Problem { message } if message.starts_with("Show me couldn't start it: "))) {
+            assert!(std::time::Instant::now() < until, "Show me never said why it failed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn the_pcs_own_machine_is_reconnected_by_the_name_it_has_there() {
         let s = sections(|_, _| Default::default());
@@ -744,7 +786,7 @@ mod tests {
         s.lets_projects("0.9.4");
         assert_eq!(s.win.cant_move(&paired(), s.ours.id, Some(&s.pc)), "PC runs Kapelle 0.9.4; update it to move projects there.");
         assert_eq!(s.win.cant_move(&paired(), s.theirs.id, None), "PC runs Kapelle 0.9.4; update it to move projects there.");
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         assert_eq!(s.win.cant_move(&paired(), s.theirs.id, None), "");
     }
 
@@ -767,7 +809,7 @@ mod tests {
         let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
         let fix = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
         let (t, there) = (fix.thread.id, s.theirs.machine);
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         s.win.open_thread(t);
         s.win.where_it_runs(s.ours.id);
         s.win.add_folder(s.there(), true, "~/kapelle".into(), Some(s.ours.id));
@@ -801,7 +843,7 @@ mod tests {
     #[test]
     fn a_project_that_came_here_is_no_longer_listed_under_the_pc() {
         let mut s = sections(|_, theirs| (Vec::new(), vec![thread(theirs, "Vulkan")]));
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         let fix = s.win.with(&s.pc(), |_, threads| threads[0].clone());
         s.win.open_thread(fix.thread.id);
         s.win.where_it_runs(s.theirs.id);
@@ -829,7 +871,7 @@ mod tests {
     #[test]
     fn a_move_the_pc_goes_away_from_says_how_far_it_came() {
         let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         let t = s.win.with(&Origin::Here, |_, threads| threads[0].thread.id);
         s.win.where_it_runs(s.ours.id);
         s.win.begin_move(s.ours.id, s.there(), true, "/w");
@@ -872,7 +914,7 @@ mod tests {
     /// A move to the PC begun, its thread asked for; `lose` ends it. The thread is let go on here.
     fn a_move_lost(lose: impl Fn(&Sections), said: &str) {
         let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         let t = s.win.with(&Origin::Here, |_, threads| threads[0].thread.id);
         // The PC has the project already.
         s.win.begin_move(s.ours.id, s.there(), true, "/w");
@@ -905,7 +947,7 @@ mod tests {
     fn a_second_move_has_its_own_time() {
         use kapelle_core::window::moving::STEP_WAIT;
         let s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
-        s.lets_projects("0.11.0");
+        s.lets_projects("0.11.1");
         let begin = std::time::Instant::now();
         s.win.begin_move(s.ours.id, s.there(), true, "/w");
         s.pc_says(Event::RemoteHost { name: "PC".into(), connected: false, reason: None });

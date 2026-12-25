@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -113,6 +113,17 @@ fn meta_id(db: &Connection, key: &str) -> StoreResult<Id> {
     let id = Id::new();
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [key, &id.to_string()])?;
     Ok(id)
+}
+
+/// Whether the database at `path` has a thread with the id `thread`, for a process that isn't its
+/// Kapelle: only read. No database there has none.
+pub fn has_thread(path: &Path, thread: Id) -> StoreResult<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let found: Option<i64> = db.query_row("SELECT 1 FROM threads WHERE id = ?1", [thread.to_string()], |row| row.get(0)).optional()?;
+    Ok(found.is_some())
 }
 
 impl Store {
@@ -566,6 +577,7 @@ mod tests {
             models: vec![ModelInfo { id: "haiku".into(), name: "Haiku".into(), description: "d".into(), options: vec![] }],
             permission_modes: vec![PermissionMode::FullAccess],
             reviews_edits: true,
+            reviews_everywhere: true,
         }];
         store.set_providers(&providers).unwrap();
         store.set_providers(&providers).unwrap();

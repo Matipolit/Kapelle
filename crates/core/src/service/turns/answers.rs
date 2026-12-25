@@ -17,6 +17,10 @@ impl Service {
 
     /// The user's yes or no to a tool the agent wants to run.
     pub(in crate::service) fn answer_approval(&mut self, thread: Id, item: Id, allow: bool) {
+        // From a client that shows no edits: it is accepted as one is.
+        if allow && self.waiting_edit(thread, item).is_some() {
+            return self.answer_edit(thread, item, crate::protocol::EditAnswer::Accept);
+        }
         self.answer(thread, item, |body| match body {
             ItemBody::Approval { request, state, .. } if *state == ApprovalState::Pending => {
                 *state = if allow { ApprovalState::Allowed } else { ApprovalState::Denied };
@@ -39,9 +43,11 @@ impl Service {
         let answered = waiting.clone();
         session.active.remove(&item);
         session.last_active = Instant::now();
-        // A call Kapelle held for the user's answer goes, or is refused; the agent wasn't asked.
+        // A call Kapelle held for the user's answer goes, or is refused; the agent wasn't asked. A
+        // patch is answered once all its files are.
         match self.held.remove(&request) {
             Some(held) => held.answer(answer),
+            None if super::super::review::patch_of(&request).is_some() => self.patch_answered(thread, &request, &answer),
             None => session.handle.send(SessionCommand::Answer { request, answer }),
         }
         let stored = self.store.update_item(&answered);

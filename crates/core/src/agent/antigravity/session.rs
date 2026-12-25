@@ -25,6 +25,7 @@ async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<
     let method = wire::open_method(&spec);
     let params = wire::open_params(&spec);
     let known = spec.resume.clone();
+    let folder = spec.cwd.clone();
     let open = async move { opener.open(method, params, known).await };
     tokio::pin!(open);
     let mut waiting: Vec<SessionCommand> = Vec::new();
@@ -78,7 +79,7 @@ async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<
         permission_mode: spec.permission_mode,
         events,
         graces,
-        translator: Translator::new(format!("agy-{start}")),
+        translator: Translator::new(format!("agy-{start}")).from_folder(&folder),
         done_tx,
         turn_seq: 0,
         active_turn: None,
@@ -213,7 +214,7 @@ impl Session {
                 self.server.notify("session/cancel", json!({ "sessionId": self.session_id }));
                 self.stop_by = Some(Instant::now() + self.graces.stop);
             }
-            // Its edits can't be reviewed (`reviews_edits`).
+            // Its hook asks Kapelle each time, if it was started with it.
             Some(SessionCommand::Review(_)) => {}
             Some(SessionCommand::Answer { request, answer }) => {
                 if let Some(reply) = self.translator.answer(&request, &answer) {

@@ -33,8 +33,12 @@ fun changeOf(input: String): Change? {
     val old = string("old_string")
     val new = string("new_string")
     if (old != null && new != null) return Change(diffLines(old, new), (json["replace_all"] as? JsonPrimitive)?.booleanOrNull == true)
+    // Antigravity's.
+    val target = string("Target")
+    val replacement = string("Replacement")
+    if (target != null && replacement != null) return Change(diffLines(target, replacement), (json["AllowMultiple"] as? JsonPrimitive)?.booleanOrNull == true)
     // A notebook's deleted cell: what it held isn't said.
-    val written = string("content") ?: if (string("edit_mode") != "delete") string("new_source") ?: return null else return null
+    val written = string("content") ?: string("Content") ?: if (string("edit_mode") != "delete") string("new_source") ?: return null else return null
     return Change(diffLines("", written), false)
 }
 

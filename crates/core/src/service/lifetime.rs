@@ -265,13 +265,9 @@ impl Service {
         self.forget_thread(thread);
         self.sink.check(self.store.delete_thread(thread));
         // The files attached to its messages go with it (pasted images,
-        // in one folder for all threads, stay).
-        let attached = self.paths.attached_dir().join(thread.to_string());
-        if let Err(err) = std::fs::remove_dir_all(&attached)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("couldn't delete {}: {err}", attached.display());
-        }
+        // in one folder for all threads, stay), here and where they were copied.
+        self.remove_attached(thread);
+        self.drop_copies();
         self.sidebar_dirty = true;
     }
 }

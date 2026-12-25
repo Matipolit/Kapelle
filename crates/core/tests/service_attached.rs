@@ -259,3 +259,109 @@ fn answers_for_a_stopped_messages_files_are_not_the_next_ones() {
     // After the history the session owed, the first message among it.
     assert!(told[0].ends_with(&format!("</thread-history>\n\nsecond\n\n{FOR_AGENT}\n- b.txt (1 B): not available, PC didn't answer in time.")), "{told:?}");
 }
+
+/// A project on the PC with a thread whose message had a file: the thread, and its copy there.
+fn copied(h: &Harness, pc: &crate::machine_common::Pc) -> (Id, Id, PathBuf) {
+    let project = project_on_pc(h, pc);
+    let t = Id::new();
+    h.send(send_files(t, project, "read it", vec![], vec![file("data.csv", b"a,b\n")]));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    let there = pc.paths.attached_dir().join(t.to_string());
+    assert!(there.join("data.csv").is_file());
+    (project, t, there)
+}
+
+/// Nothing is marked as still to be deleted elsewhere.
+fn nothing_owed(h: &Harness) {
+    let marks = attached_dir(h).with_file_name("copied");
+    common::eventually("the marks went", || std::fs::read_dir(&marks).into_iter().flatten().flatten().all(|machine| files_in(&machine.path()) == 0));
+}
+
+#[test]
+fn a_deleted_threads_copies_on_another_machine_go_too() {
+    use crate::machine_common::{MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", pc_config(), pc.dialer());
+    let (project, t, there) = copied(&h, &pc);
+    let other = Id::new();
+    h.send(send_files(other, project, "and it", vec![], vec![file("b.txt", b"b")]));
+    h.wait_thread(other, |v| v.state == ThreadState::Active);
+    h.send(Command::DeleteThread { thread: t });
+    eventually_gone(&there);
+    // Another thread's stay until its project is removed.
+    let others = pc.paths.attached_dir().join(other.to_string());
+    assert!(others.join("b.txt").is_file());
+    h.send(Command::RemoveProject { project });
+    eventually_gone(&others);
+    eventually_gone(&attached_dir(&h).join(other.to_string()));
+    nothing_owed(&h);
+}
+
+#[test]
+fn a_machine_that_was_away_deletes_the_copies_once_it_is_back() {
+    use crate::machine_common::{Gate, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let gate = Gate::new(&pc);
+    let h = Harness::with_config("turn", pc_config(), gate.dialer());
+    let (_, t, there) = copied(&h, &pc);
+    gate.close();
+    gate.cut.cut();
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && !m.connected)));
+    h.send(Command::DeleteThread { thread: t });
+    h.settle(std::time::Duration::from_millis(200));
+    assert!(there.join("data.csv").is_file());
+    gate.open();
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    eventually_gone(&there);
+    nothing_owed(&h);
+}
+
+#[test]
+fn copies_of_a_thread_the_machine_has_itself_stay() {
+    use crate::machine_common::{MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", pc_config(), pc.dialer());
+    let (_, t, there) = copied(&h, &pc);
+    // Moved there: the Kapelle of that computer has it now.
+    let store = kapelle_core::store::Store::open(&pc.paths.database()).unwrap();
+    let mut project = h.sidebar().0.remove(0);
+    let mut thread = h.thread(t);
+    (project.id, thread.project) = (Id::new(), project.id);
+    thread.project = project.id;
+    store.put_project(&project).unwrap();
+    store.put_thread(&thread).unwrap();
+    h.send(Command::DeleteThread { thread: t });
+    eventually_gone(&attached_dir(&h).join(t.to_string()));
+    nothing_owed(&h);
+    assert!(there.join("data.csv").is_file());
+}
+
+#[test]
+fn a_folder_put_elsewhere_leaves_no_copies() {
+    use crate::machine_common::{MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("turn", pc_config(), pc.dialer());
+    let (project, t, there) = copied(&h, &pc);
+    h.wait_thread(t, |v| !v.turn_running);
+    let here = h.project_dir().join("sub");
+    std::fs::create_dir_all(&here).unwrap();
+    h.send(Command::SetProjectPlace { project, machine: None, path: here });
+    eventually_gone(&there);
+    assert!(attached_dir(&h).join(t.to_string()).join("data.csv").is_file(), "its own stay");
+    nothing_owed(&h);
+}
+
+#[test]
+fn a_pc_too_old_to_delete_the_copies_is_told_again() {
+    use crate::machine_common::{BeforeSecrets, MACHINE, Pc};
+    let pc = Pc::start(MACHINE);
+    let older = BeforeSecrets::dropping_files(&pc);
+    let h = Harness::with_config("turn", pc_config(), older.dialer());
+    let (_, t, there) = copied(&h, &pc);
+    h.send(Command::DeleteThread { thread: t });
+    eventually_gone(&attached_dir(&h).join(t.to_string()));
+    h.settle(std::time::Duration::from_millis(200));
+    assert!(there.join("data.csv").is_file());
+    let marks = attached_dir(&h).with_file_name("copied").join(MACHINE.to_string());
+    assert_eq!(files_in(&marks), 1, "still owed");
+}

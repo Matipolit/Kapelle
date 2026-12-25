@@ -70,8 +70,8 @@ fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
 }
 
 const FIRST: &str = "You are working on the machine `PC`";
-const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. \
-This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.";
+const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs, Screenshot and ScreenInput); every path they take is on that machine. \
+This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you, and ScreenInput clicks and types on it.";
 
 #[test]
 fn pc_session_starts_after_context() {
@@ -102,7 +102,7 @@ fn pc_session_starts_after_context() {
     assert_eq!((&bridge["type"], &bridge["command"]), (&json!("stdio"), &json!("/usr/bin/kapelle")));
     assert_eq!(bridge["args"], json!(["--mcp-bridge", h.mcp_socket(), h.mcp_token(thread)]));
     assert!(has_pair(&argvs[0], "--tools", "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger"));
-    assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "3600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
+    assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "2073600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
     assert_eq!(user_texts(&h.log()), ["Build it."]);
 }
 

@@ -22,13 +22,14 @@ use std::path::PathBuf;
 
 use super::machines::Asked;
 use super::Service;
+use super::secrets_moved::Then;
 use crate::access::host::ClientId;
 use crate::access::pairing::host_name;
 use crate::attachments::moved::{self, Source};
 use crate::files::{base64, base64_decode};
 use crate::machine::wire::{Outcome, Reply, Request};
 use crate::model::{Arrived, Id, Item, ItemBody, QueuedMessage, TaskEnd, Thread};
-use crate::protocol::{Command, Event, MovedFile, MovedFolders, MovedKind, ThreadPart};
+use crate::protocol::{Command, Event, MovedFile, MovedFolders, MovedKind, MovedSecret, ThreadPart};
 
 /// How much of a thread goes in one part: a part ends with what passes it.
 const PART_BYTES: usize = 4 << 20;
@@ -74,6 +75,7 @@ struct Arriving {
     items: Vec<Item>,
     queue: Vec<QueuedMessage>,
     files: HashSet<(MovedKind, String, String)>,
+    secrets: Vec<MovedSecret>,
     /// Its files are kept here until it is whole.
     aside: PathBuf,
 }
@@ -174,10 +176,14 @@ impl Service {
         if project.machine == machine && project.path == path {
             return Ok(());
         }
+        let other_machine = project.machine != machine;
         (project.machine, project.path) = (machine, path);
         let through_machine = project.through_machine(self.store.machine());
         self.sink.check(self.store.put_project(project));
         let threads: Vec<Id> = self.threads.values().filter(|thread| thread.project == id).map(|thread| thread.id).collect();
+        if other_machine {
+            self.read_back_secrets(&threads, Then::Place);
+        }
         for thread in threads {
             // An idle process still there works in the folder before.
             self.drop_mcp_token(thread);
@@ -197,6 +203,7 @@ impl Service {
         if !through_machine {
             self.remove_stand_in(id);
         }
+        self.drop_copies();
         // The commands of the folder before.
         if self.commands.remove(&id).is_some() {
             self.list_commands(id);
@@ -294,7 +301,21 @@ impl Service {
             self.moving.waiting.insert(thread, client);
             return;
         }
-        let made = if part == 0 { self.begin_leaving(client, thread) } else { self.next_part(client, thread, part) };
+        // Once the secrets it was given are read back (`export_with`).
+        if part == 0 {
+            return self.read_back_secrets(&self.with_tasks(thread), Then::Export { client, thread });
+        }
+        let made = self.next_part(client, thread, part);
+        self.exported(client, thread, made);
+    }
+
+    /// Gives the first part of `thread`, with its `secrets`.
+    pub(super) fn export_with(&mut self, client: ClientId, thread: Id, secrets: Vec<MovedSecret>) {
+        let made = self.begin_leaving(client, thread).map(|part| ThreadPart { secrets, ..part });
+        self.exported(client, thread, made);
+    }
+
+    fn exported(&mut self, client: ClientId, thread: Id, made: Result<ThreadPart, String>) {
         let (part, problem) = match made {
             Ok(part) => (Some(Box::new(part)), None),
             Err(problem) => {
@@ -390,6 +411,7 @@ impl Service {
     pub(super) fn keep_thread(&mut self, thread: Id) {
         self.moving.waiting.remove(&thread);
         self.moving.leaving.remove(&thread);
+        self.stop_reading_back(|_, of| of == thread);
     }
 
     pub(super) fn project_moved(&mut self, project: Id) {
@@ -403,6 +425,7 @@ impl Service {
     pub(super) fn mover_gone(&mut self, client: ClientId) {
         self.moving.leaving.retain(|_, leaving| leaving.client != client);
         self.moving.waiting.retain(|_, waiting| *waiting != client);
+        self.stop_reading_back(|by, _| by == client);
         self.moving.arriving.retain(|_, arriving| arriving.client != client);
     }
 }
@@ -470,7 +493,7 @@ impl Service {
             }
             let aside = self.arriving_dir().join(thread.to_string());
             let folders = part.folders.clone().unwrap_or_default();
-            let arriving = Arriving { client, project, next: 0, digest: part.digest.clone(), threads: Vec::new(), folders, items: Vec::new(), queue: Vec::new(), files: HashSet::new(), aside };
+            let arriving = Arriving { client, project, next: 0, digest: part.digest.clone(), threads: Vec::new(), folders, items: Vec::new(), queue: Vec::new(), files: HashSet::new(), secrets: part.secrets, aside };
             self.moving.arriving.insert(thread, arriving);
         }
         let arriving = self.moving.arriving.get_mut(&thread).filter(|arriving| arriving.client == client && arriving.project == project && arriving.next == part.part);
@@ -520,15 +543,26 @@ impl Service {
         if untouched { Ok(Has::Older(here.into_iter().collect())) } else { Err(refused()) }
     }
 
-    /// Whether all that `thread` and its tasks have here is in what `arriving` brings, but for the
-    /// note of its arrival: only then can it take their place.
+    /// Whether `thread` came from another computer and is as it came.
+    pub(super) fn as_it_arrived(&mut self, thread: Id) -> bool {
+        let Some(kept) = self.threads.get(&thread).and_then(|known| known.arrived.as_ref()).map(|arrived| arrived.kept.clone()) else { return false };
+        self.family(thread).is_ok_and(|family| family.digest() == kept)
+    }
+
+    /// What Kapelle itself added to `thread` since it came isn't taken for the user's.
+    pub(super) fn keep_as_arrived(&mut self, thread: Id) {
+        let Ok(kept) = self.family(thread).map(|family| family.digest()) else { return };
+        self.change_thread(thread, |known| known.arrived.iter_mut().for_each(|arrived| arrived.kept = kept.clone()));
+    }
+
+    /// Whether all that `thread` and its tasks have here is in what `arriving` brings, but for what
+    /// Kapelle notes in it, of its arrival and the like: only then can it take their place.
     fn holds_all_of(&mut self, arriving: &Arriving, thread: Id) -> Result<bool, String> {
         let here = self.family(thread)?;
-        let note = here.threads.first().and_then(|thread| thread.arrived.as_ref()).map(|arrived| arrived.note);
         let brought: HashMap<Id, &Item> = arriving.items.iter().map(|item| (item.id, item)).collect();
         let waiting: HashMap<Id, &str> = arriving.queue.iter().map(|message| (message.id, message.text.as_str())).collect();
         Ok(here.threads.iter().all(|thread| arriving.threads.iter().any(|brought| brought.id == thread.id))
-            && here.items.iter().all(|item| Some(item.id) == note || brought.get(&item.id) == Some(&item))
+            && here.items.iter().all(|item| matches!(item.body, ItemBody::Notice { .. }) || brought.get(&item.id) == Some(&item))
             && here.queue.iter().all(|message| waiting.get(&message.id) == Some(&message.text.as_str())))
     }
 
@@ -603,6 +637,9 @@ impl Service {
         for thread in std::mem::take(&mut arriving.threads) {
             self.threads.insert(thread.id, thread);
         }
+        let mut secrets = std::mem::take(&mut arriving.secrets);
+        secrets.retain(|secret| ids.contains(&secret.thread));
+        self.keep_moved_secrets(secrets);
         for (client, thread) in viewers {
             self.open_thread(client, thread, Some(SHOWN_AGAIN));
         }

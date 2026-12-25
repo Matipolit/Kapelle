@@ -181,12 +181,31 @@ pub enum Request {
         #[n(2)]
         data: ByteVec,
     },
+    /// `thread` is gone from the computer whose user it was, or works elsewhere now: the files
+    /// attached to its messages (`PutFile`) are deleted, unless this PC has the thread itself.
+    #[n(13)]
+    DropFiles {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+    },
+    /// The secret `thread` was given that was written to `path` (`PutSecret`'s answer): its agent's
+    /// commands run elsewhere from now on. Asked once, on the connection there is, and answered from
+    /// memory: the answer is kept nowhere.
+    #[n(14)]
+    ReadSecret {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+        #[n(1)]
+        path: String,
+    },
 }
 
 impl Request {
-    /// Whether it holds a secret's value: such a call is never sent twice.
+    /// Whether it holds a secret's value, or its answer does: such a call is never sent twice.
     pub fn holds_secret(&self) -> bool {
-        matches!(self, Request::PutSecret { .. })
+        matches!(self, Request::PutSecret { .. } | Request::ReadSecret { .. })
     }
 }
 
@@ -197,6 +216,16 @@ impl ToPc {
             ToPc::Call { call, request: Request::PutSecret { thread, .. } } => {
                 Some(ToPc::Call { call: *call, request: Request::PutSecret { thread: *thread, value: Secret(String::new()) } })
             }
+            _ => None,
+        }
+    }
+}
+
+impl ToLaptop {
+    /// As `ToPc::without_secret`.
+    pub fn without_secret(&self) -> Option<ToLaptop> {
+        match self {
+            ToLaptop::Result { call, outcome: Outcome::Done(Reply::Secret(_)) } => Some(ToLaptop::Result { call: *call, outcome: Outcome::Done(Reply::Secret(Secret(String::new()))) }),
             _ => None,
         }
     }
@@ -301,6 +330,9 @@ pub enum Reply {
     /// Where an attached file was written: an absolute path on the PC.
     #[n(13)]
     FilePath(#[n(0)] String),
+    /// A secret's value (`ReadSecret`).
+    #[n(14)]
+    Secret(#[n(0)] Secret),
 }
 
 /// What a path read for the reader is.
@@ -516,6 +548,8 @@ mod tests {
             Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) },
             Request::DropSecrets { thread: id(2) },
             Request::PutFile { thread: id(2), name: "notes.txt".into(), data: ByteVec::from(b"hi".to_vec()) },
+            Request::DropFiles { thread: id(2) },
+            Request::ReadSecret { thread: id(2), path: "/run/user/1000/kapelle/secrets/0190".into() },
         ];
         for r in &requests {
             round(r.clone());
@@ -559,6 +593,7 @@ mod tests {
             Reply::SecretPath("/run/user/1000/kapelle/secrets/0190".into()),
             Reply::Done,
             Reply::FilePath("/home/u/.local/share/kapelle/attached/0190/notes.txt".into()),
+            Reply::Secret(Secret("hunter2".into())),
         ];
         for r in &replies {
             round(r.clone());
@@ -588,6 +623,18 @@ mod tests {
         assert_eq!(ToPc::Call { call: id(4), request: Request::DropSecrets { thread: id(2) } }.without_secret(), None);
         assert_eq!(ToPc::Ack { calls: vec![id(4)] }.without_secret(), None);
         assert!(call_holds_secret(&call) && !call_holds_secret(&ToPc::Call { call: id(4), request: Request::Ping }));
+    }
+
+    #[test]
+    fn a_secret_read_back_never_shows_either() {
+        let answer = ToLaptop::Result { call: id(4), outcome: Outcome::Done(Reply::Secret(Secret("hunter2".into()))) };
+        let holds = |msg: &ToLaptop| encode(msg).windows(7).any(|w| w == b"hunter2");
+        assert!(holds(&answer));
+        for shown in [format!("{answer:?}"), crate::machine::wire::describe::describe(&answer)] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+        assert!(!holds(&answer.without_secret().expect("it has one to leave out")));
+        assert_eq!(ToLaptop::Result { call: id(4), outcome: Outcome::Done(Reply::Done) }.without_secret(), None);
     }
 
     fn call_holds_secret(msg: &ToPc) -> bool {

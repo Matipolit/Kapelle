@@ -12,7 +12,7 @@ use kapelle_core::model::{ApprovalState, EditAsked, Id, Item, ItemBody, ModelCho
 use kapelle_core::protocol::{Command, EditAnswer, Event, ProposalBody};
 use serde_json::{Value, json};
 
-const NOTES: &str = "one\ntwo\nthree\n";
+pub const NOTES: &str = "one\ntwo\nthree\n";
 
 /// A service on `scenario`, `notes.txt` in its project, and a thread not begun yet with the toggle
 /// on.
@@ -31,7 +31,7 @@ fn go(h: &Harness, t: Id, text: &str, mode: PermissionMode) {
 }
 
 /// The next item that asks, after those in `seen`.
-fn asks(h: &Harness, seen: &mut Vec<Id>) -> Item {
+pub fn asks(h: &Harness, seen: &mut Vec<Id>) -> Item {
     let known = seen.clone();
     let event = h.seen_or_wait(|e| matches!(e, Event::ItemAdded { item } if matches!(item.body, ItemBody::Approval { .. }) && !known.contains(&item.id)));
     let Event::ItemAdded { item } = event else { unreachable!() };
@@ -39,14 +39,14 @@ fn asks(h: &Harness, seen: &mut Vec<Id>) -> Item {
     item
 }
 
-fn edit_of(item: &Item) -> &EditAsked {
+pub fn edit_of(item: &Item) -> &EditAsked {
     match &item.body {
         ItemBody::Approval { edit: Some(edit), .. } => edit,
         other => panic!("not an edit under review: {other:?}"),
     }
 }
 
-fn now(h: &Harness, t: Id, item: Id) -> (ApprovalState, EditAsked) {
+pub fn now(h: &Harness, t: Id, item: Id) -> (ApprovalState, EditAsked) {
     let item = items(h, t).into_iter().find(|known| known.id == item).unwrap();
     let ItemBody::Approval { state, edit: Some(edit), .. } = item.body else { panic!("{item:?}") };
     (state, edit)
@@ -67,7 +67,7 @@ fn modes(h: &Harness) -> Vec<String> {
     stdin_lines(&h.log()).iter().filter_map(|line| line["request"]["mode"].as_str().map(str::to_string)).collect()
 }
 
-fn answer(h: &Harness, t: Id, item: &Item, answer: EditAnswer) {
+pub fn answer(h: &Harness, t: Id, item: &Item, answer: EditAnswer) {
     h.send(Command::AnswerEdit { thread: t, item: item.id, answer });
 }
 
@@ -227,9 +227,6 @@ fn another_agent_picked_in_a_turn_leaves_this_ones_edits_waiting() {
     let first = asks(&h, &mut seen);
     let codex = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
     h.send(Command::SetThreadOptions { thread: t, model: codex, permission_mode: PermissionMode::FullAccess });
-    // Nor can it hand its work to one whose edits wouldn't wait.
-    let handed = connect(&h, t).request(7, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "Tidy", "task": "Tidy it.", "agent": "codex" } }));
-    assert_eq!(handed["result"]["isError"], true, "{handed}");
     answer(&h, t, &first, EditAnswer::Accept);
     edit_of(&asks(&h, &mut seen));
     assert_eq!(reply(&h, "e2"), None, "it is Claude that is at work still");
@@ -295,46 +292,29 @@ fn a_mode_it_wont_go_back_to_is_said_as_that() {
 }
 
 #[test]
-fn a_task_takes_the_toggle_or_is_refused() {
+fn a_task_takes_the_toggle_whichever_agent_it_is_handed_to() {
     let h = Harness::with_codex("turn", "service");
-    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().filter(|p| !p.models.is_empty()).count() == 2));
+    h.seen_or_wait(|e| matches!(e, Event::Providers { providers } if providers.iter().filter(|p| !p.models.is_empty() && p.reviews_edits).count() == 2));
     let parent = idle_thread_in(&h, h.project());
-    h.send(Command::SetReviewEdits { thread: parent, on: true });
-    h.wait_thread(parent, |view| view.thread.review_edits);
     let mut client = connect(&h, parent);
-    let mut delegate = |agent: &str| client.request(7, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "Tidy", "task": "Tidy it.", "agent": agent } }))["result"].clone();
-    let threads = h.sidebar().1.len();
-    let refused = delegate("codex");
-    assert_eq!(refused["isError"], true);
-    let words = refused["content"][0]["text"].as_str().unwrap();
-    assert!(words.starts_with("The user is reviewing the edits made in this thread, and Codex's can't be reviewed.") && words.contains("claude"), "{words}");
-    assert_eq!(h.sidebar().1.len(), threads, "no thread is left");
-    assert_ne!(delegate("claude")["isError"], true);
-    let task = h.wait(|e| matches!(e, Event::Sidebar { threads, .. } if threads.iter().any(|view| view.thread.task.is_some())));
-    let Event::Sidebar { threads, .. } = task else { unreachable!() };
-    assert!(threads.iter().find(|view| view.thread.task.is_some()).unwrap().thread.review_edits);
-    h.send(Command::SetReviewEdits { thread: parent, on: false });
-    h.wait_thread(parent, |view| !view.thread.review_edits);
-    assert_ne!(delegate("codex")["isError"], true, "off, it runs");
-}
-
-#[test]
-fn it_is_only_turned_on_where_it_works() {
-    let h = Harness::with_codex("turn", "service");
-    let t = Id::new();
-    let model = ModelChoice { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: Default::default() };
-    let Command::Send { thread, project, text, images, files, permission_mode, profile, .. } = send(t, h.project(), "hi") else { unreachable!() };
-    h.send(Command::SetReviewEdits { thread: t, on: true });
-    h.send(Command::Send { thread, project, text, images, files, model, permission_mode, profile });
-    h.wait_thread(t, |_| true);
-    h.settle(Duration::from_millis(100));
-    assert!(!h.thread(t).review_edits);
+    let mut delegate = |agent: &str| {
+        let said = client.request(7, "tools/call", json!({ "name": "delegate_task", "arguments": { "title": "Tidy", "task": "Tidy it.", "agent": agent } }))["result"].clone();
+        assert_eq!(said["isError"], false, "{said}");
+        said["content"][0]["text"].as_str().unwrap().split(' ').nth(1).unwrap().parse::<Id>().unwrap()
+    };
+    for on in [true, false] {
+        h.send(Command::SetReviewEdits { thread: parent, on });
+        h.wait_thread(parent, |view| view.thread.review_edits == on);
+        for agent in ["codex", "claude"] {
+            assert_eq!(h.thread(delegate(agent)).review_edits, on, "{agent}");
+        }
+    }
 }
 
 // The user's version.
 
 /// What the service says an edit would make of the file, the `n`th time it says it.
-fn proposal(h: &Harness, t: Id, item: &Item, n: usize) -> (bool, ProposalBody) {
+pub fn proposal(h: &Harness, t: Id, item: &Item, n: usize) -> (bool, ProposalBody) {
     let said = || h.history().iter().filter_map(|e| match e {
         Event::Proposal { thread, item: about, stale, body } if (*thread, *about) == (t, item.id) => Some((*stale, body.clone())),
         _ => None,
@@ -348,12 +328,12 @@ fn proposal(h: &Harness, t: Id, item: &Item, n: usize) -> (bool, ProposalBody) {
     said()[n - 1].clone()
 }
 
-fn text(before: &str, after: &str, first_line: usize) -> ProposalBody {
+pub fn text(before: &str, after: &str, first_line: usize) -> ProposalBody {
     ProposalBody::Text { before: before.into(), after: after.into(), first_line }
 }
 
 /// The user's version `text`, made from the file as `before`.
-fn typed(before: &str, text: &str) -> EditAnswer {
+pub fn typed(before: &str, text: &str) -> EditAnswer {
     EditAnswer::Text { text: text.into(), before: before.into() }
 }
 

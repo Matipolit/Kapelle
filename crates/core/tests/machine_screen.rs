@@ -375,6 +375,175 @@ async fn live_an_app_on_a_real_invisible_screen() {
 }
 
 /// A process's session, field 6 of `/proc/<pid>/stat`.
+/// The stand-in KWin that takes input, in place of the one that only sleeps.
+fn with_input(config: &mut kapelle_core::machine::server::ServerConfig, tmp: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = tmp.join("screen-bin/kwin_with_input");
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_kwin.py");
+    fs::write(&script, format!("#!/bin/sh\necho $$ > {0}/kwin.pid\necho $KWIN_WAYLAND_NO_PERMISSION_CHECKS > {0}/kwin.checks\nexec python3 {1} {0}/input.log \"$@\"\n", tmp.display(), program.display())).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    config.screens.as_mut().unwrap().kwin = script.to_string_lossy().into_owned();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_agent_clicks_and_types_on_the_screen() {
+    local(async {
+        let tmp = pc_dir();
+        let mut config = config_in(tmp.path());
+        with_input(&mut config, tmp.path());
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let dir = project(tmp.path(), "p");
+        run(&mut r, &mut w, Id::new(), &dir, "Bash", json!({ "command": "true" })).await;
+        let click = json!({ "actions": [{ "action": "click", "x": 100, "y": 50 }, { "action": "type", "text": "ok" }] });
+        // Nothing is there to be clicked: said, and no KWin is started for it.
+        let out = run(&mut r, &mut w, Id::new(), &dir, "ScreenInput", click.clone()).await;
+        assert!(out.is_error && text(&out).starts_with("Nothing has opened a window"), "{out:?}");
+        assert!(!tmp.path().join("kwin.pid").exists());
+        let _app = std::os::unix::net::UnixStream::connect(tmp.path().join("screen-run/kapelle-screen-1")).unwrap();
+        written(&tmp.path().join("kwin.pid")).await;
+        let out = run(&mut r, &mut w, Id::new(), &dir, "ScreenInput", click).await;
+        assert!(!out.is_error, "{out:?}");
+        assert!(text(&out).starts_with("Done: click 100,50; type “ok”.\nThis project's invisible screen (1920x1080; "), "{out:?}");
+        assert!(matches!(out.blocks.last(), Some(Block::Image { .. })), "{out:?}");
+        assert_eq!(fs::read_to_string(tmp.path().join("kwin.checks")).unwrap().trim(), "1");
+        // Motion, the left button down and up, then the two letters.
+        let log = || fs::read_to_string(tmp.path().join("input.log")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(log(), ["9 25600 12800", "2 272 1", "2 272 0", "12 111 1", "12 111 0", "12 107 1", "12 107 0"]);
+        // A mistake in the last of them, and none is done; without a picture, none is taken.
+        let out = run(&mut r, &mut w, Id::new(), &dir, "ScreenInput", json!({ "actions": [{ "action": "click" }, { "action": "key", "keys": "nokey" }] })).await;
+        assert!(out.is_error && text(&out).contains("Action 2 (nothing was done)"), "{out:?}");
+        assert_eq!(log().len(), 7);
+        let out = run(&mut r, &mut w, Id::new(), &dir, "ScreenInput", json!({ "actions": [{ "action": "key", "keys": "ctrl+s" }], "screenshot": "none" })).await;
+        assert_eq!((text(&out).as_str(), out.blocks.len()), ("Done: press ctrl+s.", 1));
+        assert_eq!(log()[7..], ["10 29 1", "10 31 1", "10 31 0", "10 29 0"]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_stops_the_typing_and_what_waits_for_the_screen() {
+    local(async {
+        let tmp = pc_dir();
+        let mut config = config_in(tmp.path());
+        with_input(&mut config, tmp.path());
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let dir = project(tmp.path(), "p");
+        run(&mut r, &mut w, Id::new(), &dir, "Bash", json!({ "command": "true" })).await;
+        let _app = std::os::unix::net::UnixStream::connect(tmp.path().join("screen-run/kapelle-screen-1")).unwrap();
+        written(&tmp.path().join("kwin.pid")).await;
+        let started = Instant::now();
+        let calls = [call_id(), call_id()];
+        for call in calls {
+            let input = json!({ "actions": [{ "action": "wait", "ms": 9000 }, { "action": "type", "text": "no" }] });
+            w.send(&ToPc::Call { call, request: Request::Tool { session: Id::new(), dir: dir.to_str().unwrap().into(), name: "ScreenInput".into(), input: input.to_string() } }).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        for call in calls {
+            w.send(&ToPc::Cancel { call }).await;
+        }
+        let mut left = calls.to_vec();
+        while !left.is_empty() {
+            if let ToLaptop::Result { call, outcome: Outcome::Done(Reply::Tool(out)) } = r.next().await.unwrap() {
+                assert!(out.is_error && text(&out).contains("The user stopped this at action 1 of 2"), "{out:?}");
+                left.retain(|of| *of != call);
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!fs::read_to_string(tmp.path().join("input.log")).unwrap_or_default().contains("12 "));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_an_invisible_screen_nothing_is_clicked() {
+    local(async {
+        let tmp = pc_dir();
+        let mut config = config_in(tmp.path());
+        config.screens = None;
+        config.screen_support = Support { kwin: false, ..config.screen_support };
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let dir = project(tmp.path(), "p");
+        let out = run(&mut r, &mut w, Id::new(), &dir, "ScreenInput", json!({ "actions": [{ "action": "click" }] })).await;
+        assert!(out.is_error);
+        assert_eq!(text(&out), "There is no invisible screen on this PC (kwin_wayland not installed), and Kapelle never clicks or types on its desktop.");
+    })
+    .await;
+}
+
+/// The real KWin, and Kate on it, as a Wayland app and as an X11 one: text typed into it, saved with
+/// its shortcut, and read back.
+///
+///   KAPELLE_LIVE=1 cargo test -p kapelle-core --test integration machine_screen::live_kate -- --ignored --nocapture
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "starts a real kwin_wayland --virtual and Kate; KAPELLE_LIVE=1"]
+async fn live_kate_is_typed_into() {
+    if std::env::var("KAPELLE_LIVE").as_deref() != Ok("1") {
+        return eprintln!("KAPELLE_LIVE isn't 1: skipped");
+    }
+    let support = Support::probe();
+    local(async move {
+        let tmp = pc_dir();
+        let mut config = config_in(tmp.path());
+        config.screen_support = support.clone();
+        config.screens = kapelle_core::machine::server::screen::ScreenConfig::new(tmp.path().join("screen-files"), support.xwayland);
+        config.spectacle = "spectacle".into();
+        let paths = config.paths.clone();
+        let service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let dir = project(tmp.path(), "p");
+        let session = Id::new();
+        for platform in ["wayland", "xcb"] {
+            let file = dir.join(format!("{platform}.txt"));
+            let lines: String = (0..200).map(|n| format!("line {n}\n")).collect();
+            fs::write(&file, &lines).unwrap();
+            let command = format!("QT_QPA_PLATFORM={platform} XDG_CONFIG_HOME={0}/c XDG_DATA_HOME={0}/d XDG_STATE_HOME={0}/s kate -n -b {1}", tmp.path().display(), file.display());
+            run(&mut r, &mut w, session, &dir, "Bash", json!({ "command": command, "run_in_background": true })).await;
+            sleep(Duration::from_secs(8)).await;
+            // An X11 app takes what a US keyboard has, and nothing else.
+            let typed = if platform == "wayland" { "Zażółć gęślą jaźń, é 你好 € ~!" } else { "Hello, World! {~}" };
+            let actions = json!([
+                { "action": "click", "x": 900, "y": 500 },
+                { "action": "key", "keys": "ctrl+Home" },
+                { "action": "type", "text": typed },
+                { "action": "key", "keys": "ctrl+s" },
+            ]);
+            let out = run(&mut r, &mut w, session, &dir, "ScreenInput", json!({ "actions": actions })).await;
+            eprintln!("{platform}: {}", text(&out));
+            if let (Ok(keep), Some(Block::Image { data, .. })) = (std::env::var("KAPELLE_LIVE_SHOT"), out.blocks.last()) {
+                fs::write(format!("{keep}-{platform}.png"), &data[..]).unwrap();
+            }
+            let started = Instant::now();
+            while fs::read_to_string(&file).unwrap() != format!("{typed}{lines}") {
+                assert!(started.elapsed() < Duration::from_secs(5), "{platform}: {:?}", fs::read_to_string(&file).unwrap().lines().next());
+                sleep(Duration::from_millis(50)).await;
+            }
+            // Scrolled down, what is under the pointer is a line far from the first.
+            let actions = json!([
+                { "action": "scroll", "x": 900, "y": 500, "amount": 20 },
+                { "action": "click", "x": 900, "y": 500 },
+                { "action": "key", "keys": "Home" },
+                { "action": "type", "text": "HERE " },
+                { "action": "key", "keys": "ctrl+s" },
+            ]);
+            run(&mut r, &mut w, session, &dir, "ScreenInput", json!({ "actions": actions, "screenshot": "none" })).await;
+            sleep(Duration::from_secs(1)).await;
+            let at = fs::read_to_string(&file).unwrap().lines().position(|line| line.starts_with("HERE "));
+            eprintln!("{platform}: scrolled to line {at:?}");
+            assert!(at.is_some_and(|at| at > 30), "{platform}: {at:?}");
+            run(&mut r, &mut w, session, &dir, "ScreenInput", json!({ "actions": [{ "action": "key", "keys": "ctrl+q" }], "screenshot": "none" })).await;
+        }
+        service.abort();
+        let _ = service.await;
+    })
+    .await;
+}
+
 fn session_of(pid: i32) -> Option<i32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')?.1.split_whitespace().nth(3)?.parse().ok()

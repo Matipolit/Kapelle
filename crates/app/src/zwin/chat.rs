@@ -10,7 +10,6 @@ use kapelle_core::markdown::{FILE_SCHEME, code_link, link_target};
 use kapelle_core::window::chat::{ChatRow, Panel, RowKind, Stripe};
 use serde_json::Value;
 use zax::reactive::{effect, signal, untrack};
-use kapelle_core::window::computers::Origin;
 use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
 use super::parts::{CHAT_INSET, Pad, on_first_line, panel_row, tinted, when, with_cx};
@@ -841,7 +840,7 @@ pub(super) fn open_link(win: &Shared, target: &str) {
 /// In a thread on another computer the path is that computer's: it is read from there, never
 /// opened here, where something else may be at it.
 pub(super) fn open_path(win: &Shared, written: &str) {
-    if win.open_origin() != Origin::Here {
+    if win.open_elsewhere() {
         return win.read_file(written.to_string());
     }
     let written = written.strip_prefix("file://").unwrap_or(written);

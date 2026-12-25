@@ -35,6 +35,13 @@ impl Service {
     /// `thread`'s session ended: its bridge's token is no longer good.
     pub(super) fn drop_mcp_token(&mut self, thread: Id) {
         self.mcp_tokens.retain(|_, known| *known != thread);
+        // It holds that token.
+        let _ = std::fs::remove_dir_all(self.review_dir(thread));
+    }
+
+    /// The folder of Kapelle's own that `thread`'s session is given for its edits to be reviewed.
+    pub(super) fn review_dir(&self, thread: Id) -> PathBuf {
+        self.paths.runtime_dir.join("review").join(thread.to_string())
     }
 
     /// Where the tool calls of the session with `token` go: its thread's machine, in its

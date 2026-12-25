@@ -111,6 +111,11 @@ impl Paths {
         self.data_dir.join("jobs")
     }
 
+    /// Written by the service each time a job of its has started, for the app to look at the jobs.
+    pub fn jobs_started(&self) -> PathBuf {
+        self.job_logs().with_file_name(crate::machine::server::jobs::STARTED_FILE)
+    }
+
     /// The folder with each tool session's shell folder, a `<session>.cwd` file each.
     pub fn remote_shells(&self) -> PathBuf {
         self.data_dir.join("remote-shells")

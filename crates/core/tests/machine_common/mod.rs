@@ -703,6 +703,11 @@ impl BeforeSecrets {
         Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent, which: |request| matches!(request, Request::PutFile { .. }) })
     }
 
+    /// One that takes attached files, and doesn't know how to delete them.
+    pub fn dropping_files(pc: &Pc) -> Arc<BeforeSecrets> {
+        Arc::new(BeforeSecrets { socket: pc.paths.remote_socket(), silent: false, which: |request| matches!(request, Request::DropFiles { .. }) })
+    }
+
     pub fn dialer(self: &Arc<BeforeSecrets>) -> Dialer {
         let older = self.clone();
         Arc::new(move |machine: &MachineConfig, _ssh_command: &str| {

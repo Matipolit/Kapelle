@@ -24,6 +24,9 @@ Steps:
                               containing until (all the rest if not given); a
                               request in it waits for Kapelle's answer
   {"request": {...}}          send a request of the server's and wait for the answer
+  {"patch": {"id": "...", "changes": [...]}}
+                              a file change: started, asked about, and once answered completed,
+                              as done or as declined (no file is touched)
   {"sleep_ms": N}
   {"orphan_s": N}             start a `sleep N` that keeps our stderr open after we end
   {"exit": N, "stderr": "why"}
@@ -33,7 +36,7 @@ It stands in for `agy acp` too, whose sessions are its threads here: named by
 
 In everything sent, "$THREAD" is the thread the request named (a new
 "thr-<n>" for thread/start, thread/fork and session/new) and "$TURN" the turn (the one the
-request named, or a new "turn-<n>" for each turn/start). Replayed lines get them in place of the
+request named, or a new "turn-<n>" for each turn/start), "$CWD" the folder its thread was opened in. Replayed lines get them in place of the
 recording's thread and turn ids. Unknown methods are answered -32601.
 
 Started as `codex debug models` it prints the scenario's "debug_models" (any
@@ -59,6 +62,7 @@ lock = threading.Lock()
 answers = {}
 answered = threading.Condition()
 counters = {"thread": 0, "turn": 0, "request": 1000}
+folders = {}
 # A thread's steps stop when its number here moves.
 generations = {}
 
@@ -83,7 +87,7 @@ def contains(value, wanted):
 
 def place(value, thread, turn):
     if isinstance(value, str):
-        return value.replace("$THREAD", thread or "").replace("$TURN", turn or "")
+        return value.replace("$THREAD", thread or "").replace("$TURN", turn or "").replace("$CWD", folders.get(thread, ""))
     if isinstance(value, list):
         return [place(v, thread, turn) for v in value]
     if isinstance(value, dict):
@@ -140,6 +144,14 @@ def run(steps, thread, turn):
             request = {**place(step["request"], thread, turn), "id": counters["request"]}
             emit(request)
             await_answer(request["id"])
+        elif "patch" in step:
+            item = {"type": "fileChange", "status": "inProgress", **place(step["patch"], thread, turn)}
+            emit({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "item": item}})
+            counters["request"] += 1
+            rid = counters["request"]
+            emit({"id": rid, "method": "item/fileChange/requestApproval", "params": {"threadId": thread, "turnId": turn, "itemId": item["id"]}})
+            taken = await_answer(rid).get("result", {}).get("decision") == "accept"
+            emit({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": {**item, "status": "completed" if taken else "declined"}}})
         elif "sleep_ms" in step:
             time.sleep(step["sleep_ms"] / 1000)
         elif "orphan_s" in step:
@@ -167,6 +179,8 @@ def answer(rules, message):
     if method == "turn/start":
         counters["turn"] += 1
         turn = f"turn-{counters['turn']}"
+    if params.get("cwd"):
+        folders[thread] = params["cwd"]
     if rule.get("cancels"):
         generations[thread] = generations.get(thread, 0) + 1
     def reply():

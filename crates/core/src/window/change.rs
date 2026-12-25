@@ -39,8 +39,12 @@ pub fn of_input(input: &str) -> Option<Change> {
     if let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) {
         return Some(Change { diff: lines(old, new), every: input["replace_all"].as_bool() == Some(true) });
     }
+    // Antigravity's.
+    if let (Some(old), Some(new)) = (input["Target"].as_str(), input["Replacement"].as_str()) {
+        return Some(Change { diff: lines(old, new), every: input["AllowMultiple"].as_bool() == Some(true) });
+    }
     // A notebook's deleted cell: what it held isn't said.
-    let written = match input["content"].as_str() {
+    let written = match input["content"].as_str().or_else(|| input["Content"].as_str()) {
         Some(content) => content,
         None if input["edit_mode"].as_str() != Some("delete") => input["new_source"].as_str()?,
         None => return None,
@@ -165,6 +169,12 @@ pub fn is_unified(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravitys_edits_are_changes_too() {
+        assert_eq!(of_input(r#"{"Path": "a", "Target": "a\nb", "Replacement": "a\nc"}"#).unwrap().diff, " a\n-b\n+c");
+        assert_eq!(of_input(r#"{"Path": "a", "Content": "new"}"#).unwrap().diff, "+new");
+    }
 
     #[test]
     fn an_edit_keeps_its_unchanged_lines_as_context() {

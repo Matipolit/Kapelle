@@ -13,7 +13,7 @@ use crate::model::{PermissionMode, ToolKind};
 use crate::machine::wire::InstructionFile;
 use crate::machine::OWN_MACHINE;
 use crate::machine::status::MachineStatus;
-use crate::machine::tools::resolve;
+use crate::machine::tools::{resolve, screen_input};
 
 /// Claude Code's own tools such a session keeps: none that reads or writes
 /// files or runs commands, as theirs would on this computer; nor plan mode,
@@ -52,23 +52,23 @@ fn whereabouts(machine: &str, dir: &str, status: Option<&MachineStatus>) -> Stri
     };
     if machine == OWN_MACHINE {
         let screen = match status.and_then(|status| status.screen) {
-            Some(false) => " There is no invisible screen on it: an app with a window opens on its desktop, if someone is logged in, and Screenshot shows that desktop.",
-            _ => " Apps with a window that your commands start open on the project's invisible screen, not on the user's desktop; Screenshot shows it to you.",
+            Some(false) => " There is no invisible screen on it: an app with a window opens on its desktop, if someone is logged in, and Screenshot shows that desktop; ScreenInput has nothing to work on.",
+            _ => " Apps with a window that your commands start open on the project's invisible screen, not on the user's desktop; Screenshot shows it to you, and ScreenInput clicks and types on it.",
         };
         return format!(
             "You are working on this computer{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
-(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot), which work there. \
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs, Screenshot and ScreenInput), which work there. \
 The folder you were started in is a stand-in; don't use it.{screen}"
         );
     }
     // Apps with a window open on the project's invisible screen, unless the machine said it has none.
     let screen = match status.and_then(|status| status.screen) {
-        Some(false) => " There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop.",
-        _ => " Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.",
+        Some(false) => " There is no invisible screen on that machine: an app with a window opens on its own desktop, if someone is logged in there, and Screenshot shows that desktop; ScreenInput has nothing to work on.",
+        _ => " Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you, and ScreenInput clicks and types on it.",
     };
     format!(
         "You are working on the machine `{machine}`{what}, in the folder `{dir}`. Your file and shell tools are the `kapelle` tools \
-(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); \
+(Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs, Screenshot and ScreenInput); \
 every path they take is on that machine. This computer's folder is a stand-in; don't use it.{screen}"
     )
 }
@@ -183,11 +183,15 @@ fn inside(dir: &str, path: &str) -> bool {
     resolve(&dir, path).starts_with(&dir)
 }
 
-/// What a call of one of the ten tools of another machine (`Read`, as the `kapelle` server names
+/// What a call of one of the eleven tools of another machine (`Read`, as the `kapelle` server names
 /// it, bare) shows as, whichever agent made it: as Claude Code's own tool of that name, by the file,
 /// pattern or command's first line it is about, or by the tool's name when that's empty.
 pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().unwrap_or("");
+    if tool == "ScreenInput" {
+        let steps = screen_input::steps(input, true).join(", ");
+        return (ToolKind::Other, if steps.is_empty() { tool.to_string() } else { steps });
+    }
     let (kind, title) = match tool {
         "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
         "JobOutput" | "JobStop" => (ToolKind::Command, field("job_id")),
@@ -266,9 +270,16 @@ mod tests {
     }
 
     #[test]
+    fn what_is_done_on_the_screen_is_its_row() {
+        let input = json!({ "actions": [{ "action": "click", "x": 10, "y": 20 }, { "action": "type", "text": "hi" }] });
+        assert_eq!(row("ScreenInput", &input), (ToolKind::Other, "click 10,20, type “hi”".into()));
+        assert_eq!(row("ScreenInput", &json!({})), (ToolKind::Other, "ScreenInput".into()));
+    }
+
+    #[test]
     fn what_each_mode_allows_unasked() {
         let allowed = |mode| {
-            ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Screenshot", "Edit", "Write", "Bash", "JobStop"]
+            ["Read", "Glob", "Grep", "JobOutput", "Jobs", "Screenshot", "Edit", "Write", "Bash", "JobStop", "ScreenInput"]
                 .into_iter()
                 .filter(|tool| allowed_unasked(mode, &format!("{TOOL_PREFIX}{tool}"), &json!({ "file_path": "src/main.rs" }), DIR))
                 .collect::<Vec<_>>()

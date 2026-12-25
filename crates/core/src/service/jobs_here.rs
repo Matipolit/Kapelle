@@ -5,8 +5,9 @@
 //!
 //! The machine service runs the jobs, and notes who started each (`JobInfo::by`, the id the other
 //! computer goes by). Its database is only read here. It is read as the page opens, as a
-//! computer's connection comes or goes, and when one of the jobs known ends: each one's process
-//! is watched, and nothing is looked at on a clock.
+//! computer's connection goes, when the service says that it started a job (`Paths::jobs_started`),
+//! and when one of the jobs known ends: each one's process is watched, and nothing is looked at on
+//! a clock.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,7 +16,7 @@ use crate::access::Key;
 use crate::config::Departed;
 use crate::machine::OWN_MACHINE;
 use crate::machine::job::JobId;
-use crate::machine::server::jobs::running_jobs;
+use crate::machine::server::jobs::{each_started, running_jobs};
 use crate::machine::wire::Request;
 use crate::model::Id;
 
@@ -25,11 +26,28 @@ pub(super) struct JobsHere {
     by: HashMap<Id, Vec<JobId>>,
     /// Those whose end will be told (`Internal::JobHereEnded`).
     watched: HashSet<JobId>,
+    /// The jobs that start are told of (`Internal::JobHereStarted`).
+    starts_watched: bool,
 }
 
 impl Service {
+    /// Has the jobs that start here told of from now on, once a computer is paired that may start some.
+    pub(super) fn watch_jobs_here(&mut self) {
+        if self.jobs_here.starts_watched || !self.config.remote_access.devices.iter().any(|device| device.id.is_some()) {
+            return;
+        }
+        self.jobs_here.starts_watched = true;
+        let (file, internal) = (self.paths.jobs_started(), self.internal.clone());
+        crate::task::spawn(async move {
+            if let Err(err) = each_started(&file, || internal.send(Internal::JobHereStarted).is_ok()).await {
+                log::warn!("the jobs paired computers start here are counted only as the page opens: {}: {err}", file.display());
+            }
+        });
+    }
+
     /// Reads which jobs run here for paired computers, and tells the windows if that changed.
     pub(super) fn read_jobs_here(&mut self) {
+        self.watch_jobs_here();
         let access = &self.config.remote_access;
         let known: HashSet<Id> = access.devices.iter().filter_map(|device| device.id).chain(access.departed.iter().map(|gone| gone.id)).collect();
         if known.is_empty() {

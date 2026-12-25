@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kapelle.android.model.besides
+import org.kapelle.android.model.stillWaiting
 import org.kapelle.android.model.ChatState
 import org.kapelle.android.model.EditDraft
 import org.kapelle.android.model.EditedFile
@@ -111,8 +113,28 @@ class ReviewTest {
         assertFalse(state("codex", here).canReview(t))
         assertFalse(state("claude", here.copy(machine = "pc")).canReview(t))
         assertFalse(state("claude", here.copy(screen = true)).canReview(t))
+        // A Kapelle that reviews what goes through its own tools says so.
+        val everywhere = { project: Project -> state("claude", project).copy(providers = listOf(ProviderInfo("claude", "Claude", reviewsEdits = true, reviewsEverywhere = true))) }
+        assertTrue(everywhere(here.copy(machine = "pc")).canReview(t))
+        assertTrue(everywhere(here.copy(screen = true)).canReview(t))
         // A thread not made yet: as it was turned on here.
         assertTrue(state("claude", here).copy(reviewNew = setOf("new")).reviews("new"))
+    }
+
+    @Test
+    fun a_file_read_before_isnt_shown_for_a_card_that_says_something_else_now() {
+        val read = EditDraft(file = EditedFile("a\n", "b\n", 0), editing = true)
+        assertEquals(EditDraft(), mapOf("ask" to read).stillWaiting(listOf(ask()))["ask"])
+        val typed = read.copy(typed = "mine")
+        assertEquals(typed, mapOf("ask" to typed).stillWaiting(listOf(ask()))["ask"])
+    }
+
+    @Test
+    fun the_rest_leaves_what_the_user_is_changing() {
+        val items = listOf("a", "b", "c", "d").map { ask().copy(id = it) }
+        val drafts = mapOf("b" to EditDraft(typed = "mine"), "c" to EditDraft(why = ""))
+        assertEquals(listOf("c", "d"), items.besides("a", drafts))
+        assertEquals(emptyList<String>(), listOf(ask(state = "allowed")).besides("a", emptyMap()))
     }
 
     @Test
@@ -122,6 +144,7 @@ class ReviewTest {
         assertEquals("", nearDiff(" same", 2))
         assertEquals("", nearDiff("", 2))
         assertEquals(setOf(3, 9), linesPutIn(diff))
+        assertEquals(" a\n-b\n+c", changeOf("""{"Path":"a","Target":"a\nb","Replacement":"a\nc"}""")!!.diff)
         // What the user made of an edit is its diff.
         assertEquals("-a\n+mine", changeOf("""{"file_path":"a","old_string":"a","new_string":"b","landed":"-a\n+mine"}""")!!.diff)
     }

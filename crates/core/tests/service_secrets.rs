@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::mcp::{Client, connect, idle_thread_in, thread_in};
-use common::{Harness, eventually};
+use common::{Harness, eventually, send, user_texts};
 use kapelle_core::model::{Id, ThreadState};
 use kapelle_core::protocol::{Command, Event, NotifyKind, SecretAsk};
 use kapelle_core::secrets::Secret;
@@ -59,14 +59,15 @@ fn path_in(text: &str, dir: &Path) -> PathBuf {
 }
 
 /// The files of secrets in the secrets folder, in their threads' folders or not; not the marks
-/// that say a thread's secrets are on another machine (`on-<machine>`), which hold none.
+/// that say a thread's secrets are on another machine (`on-<machine>`), nor the note of what each
+/// was given as (`given.json`), which hold none.
 fn files(h: &Harness) -> Vec<PathBuf> {
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(&path, found);
-            } else if !path.file_name().unwrap().to_string_lossy().starts_with("on-") {
+            } else if !path.file_name().unwrap().to_string_lossy().starts_with("on-") && path.file_name().unwrap() != "given.json" {
                 found.push(path);
             }
         }
@@ -587,4 +588,112 @@ fn a_secret_for_a_pc_that_is_away_is_not_sent() {
     h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && m.connected)));
     h.settle(Duration::from_millis(300));
     assert_eq!((files_in(&pc.secrets), files(&h)), (Vec::new(), Vec::new()));
+}
+
+// ---- Going along
+
+/// An idle thread in `project` whose agent was given `value` as `label`, and the file it is in, in
+/// `dir`.
+fn thread_given(h: &Harness, project: Id, label: &str, value: &str, dir: &Path) -> (Id, PathBuf) {
+    let thread = idle_thread_in(h, project);
+    let mut client = connect(h, thread);
+    request(&mut client, 2, label);
+    let ask = asked(h, thread, label);
+    h.send(Command::GiveSecret { thread, ask: ask.id, value: Secret(value.into()) });
+    let (text, error) = answer(&mut client, 2);
+    assert!(!error, "{text}");
+    asks(h, thread, <[SecretAsk]>::is_empty);
+    (thread, path_in(&text, dir))
+}
+
+/// The file the next message of `thread` tells its agent `label` is in.
+fn told_path(h: &Harness, thread: Id, project: Id, label: &str) -> PathBuf {
+    let before = user_texts(&h.log()).len();
+    h.send(send(thread, project, "go on"));
+    eventually("the agent is told", || user_texts(&h.log()).len() > before);
+    let told = user_texts(&h.log()).pop().unwrap();
+    assert!(told.ends_with("go on"), "{told}");
+    let line = told.lines().find(|line| line.starts_with(&format!("- {label}: `"))).unwrap_or_else(|| panic!("not told of {label}: {told}"));
+    PathBuf::from(line.split('`').nth(1).unwrap())
+}
+
+#[test]
+fn a_moved_threads_secret_goes_along() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let (t, before) = thread_given(&laptop, laptop.project(), "sudo password", "hunter2", &laptop.secrets_dir());
+    let part = crate::service_moving::export(&laptop, t, 0).unwrap();
+    assert!(!format!("{part:?}").contains("hunter2"), "never shown");
+    laptop.send(Command::KeepThread { thread: t });
+    crate::service_moving::carry(&laptop, &pc, pc.project(), t);
+    eventually("its file here is deleted", || !before.exists());
+    // Its agent is told where it is there.
+    let after = told_path(&pc, t, pc.project(), "sudo password");
+    assert!(after.starts_with(pc.secrets_dir()), "{}", after.display());
+    assert_eq!(std::fs::read_to_string(&after).unwrap(), "hunter2");
+    // Gone with the thread there.
+    pc.send(Command::DeleteThread { thread: t });
+    eventually("its file there is deleted", || !after.exists());
+    for (h, json) in [&laptop, &pc].into_iter().flat_map(|h| h.history().into_iter().map(move |e| (h, serde_json::to_string(&e).unwrap()))) {
+        assert!(!json.contains("hunter2") || json.contains("threadExported") && std::ptr::eq(h, &laptop), "{json}");
+    }
+}
+
+#[test]
+fn a_secret_follows_its_projects_folder_to_another_machine_and_back() {
+    let pc = Pc::start(MACHINE);
+    let there = pc.folder("clone");
+    let mut h = Harness::with_config("turn", machines(), pc.dialer());
+    let (t, here) = thread_given(&h, h.project(), "token", "t0ken", &h.secrets_dir());
+    assert_eq!(crate::service_moving::place(&h, h.project(), Some("PC"), &there), None);
+    eventually("it is on the PC", || files_in(&pc.secrets).len() == 1 && !here.exists());
+    let path = told_path(&h, t, h.project(), "token");
+    assert_eq!((path.parent(), std::fs::read_to_string(&path).unwrap()), (Some(pc.secrets.as_path()), "t0ken".to_string()));
+    h.wait_thread(t, |view| view.state == ThreadState::Active);
+    // Kapelle restarted meanwhile knows of it too.
+    h.restart_itself();
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC")));
+    h.send(Command::ReconnectMachine { name: "PC".into() });
+    h.wait(|e| matches!(e, Event::Machines { machines, .. } if machines.iter().any(|m| m.name == "PC" && m.connected)));
+    assert_eq!(crate::service_moving::place(&h, h.project(), None, &h.project_dir()), None);
+    eventually("it is here again", || files_in(&pc.secrets).is_empty() && files(&h).len() == 1);
+    let path = told_path(&h, t, h.project(), "token");
+    assert_eq!((path.starts_with(h.secrets_dir()), std::fs::read_to_string(&path).unwrap()), (true, "t0ken".to_string()));
+    // What the PC keeps of its answers doesn't have it.
+    for name in ["remote.sqlite", "remote.sqlite-wal"] {
+        let kept = std::fs::read(pc.paths.remote_database().with_file_name(name)).unwrap_or_default();
+        assert!(!kept.windows(6).any(|w| w == b"t0ken\0" || w.starts_with(b"t0ken")), "{name}");
+    }
+}
+
+#[test]
+fn a_secret_that_cant_go_along_is_said_to_be_left() {
+    let pc = Pc::start(MACHINE);
+    let there = pc.folder("clone");
+    let older = BeforeSecrets::new(&pc, false);
+    let h = Harness::with_config("turn", machines(), older.dialer());
+    let (t, here) = thread_given(&h, h.project(), "token", "t0ken", &h.secrets_dir());
+    assert_eq!(crate::service_moving::place(&h, h.project(), Some("PC"), &there), None);
+    eventually("the file here goes", || !here.exists());
+    let said = "You gave this thread “token”, which didn't come along (the Kapelle on PC is too old to take it). Its agent has to ask for it again.";
+    eventually("it is said", || common::items(&h, t).iter().any(|item| matches!(&item.body, kapelle_core::model::ItemBody::Notice { text, .. } if text == said)));
+    assert_eq!(files_in(&pc.secrets), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_thread_told_that_a_secret_was_left_is_still_one_nobody_touched() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let (t, _) = thread_given(&laptop, laptop.project(), "token", "t0ken", &laptop.secrets_dir());
+    let mut part = crate::service_moving::export(&laptop, t, 0).unwrap();
+    part.secrets[0].value = None;
+    assert!(crate::service_moving::import(&pc, pc.project(), t, part).unwrap());
+    let said = |h: &Harness| common::items(h, t).iter().any(|item| matches!(&item.body, kapelle_core::model::ItemBody::Notice { text, .. } if text.contains("“token”, which didn't come along")));
+    assert!(said(&pc));
+    // The move was cut there; the thread went on where it was, and is moved again.
+    laptop.send(Command::KeepThread { thread: t });
+    laptop.send(send(t, laptop.project(), "more"));
+    eventually("it went on", || user_texts(&laptop.log()).iter().any(|text| text.ends_with("more")));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active);
+    crate::service_moving::carry(&laptop, &pc, pc.project(), t);
+    let path = told_path(&pc, t, pc.project(), "token");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "t0ken");
 }
