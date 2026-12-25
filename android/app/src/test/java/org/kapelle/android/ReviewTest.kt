@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.besides
+import org.kapelle.android.model.stillWaiting
 import org.kapelle.android.model.ChatState
 import org.kapelle.android.model.EditDraft
 import org.kapelle.android.model.EditedFile
@@ -118,6 +119,14 @@ class ReviewTest {
         assertTrue(everywhere(here.copy(screen = true)).canReview(t))
         // A thread not made yet: as it was turned on here.
         assertTrue(state("claude", here).copy(reviewNew = setOf("new")).reviews("new"))
+    }
+
+    @Test
+    fun a_file_read_before_isnt_shown_for_a_card_that_says_something_else_now() {
+        val read = EditDraft(file = EditedFile("a\n", "b\n", 0), editing = true)
+        assertEquals(EditDraft(), mapOf("ask" to read).stillWaiting(listOf(ask()))["ask"])
+        val typed = read.copy(typed = "mine")
+        assertEquals(typed, mapOf("ask" to typed).stillWaiting(listOf(ask()))["ask"])
     }
 
     @Test

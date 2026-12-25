@@ -144,11 +144,28 @@ impl Win {
         });
     }
 
+    /// The edit `item`, which waits still, says something else than before: its file changed. What was
+    /// made from the file as it was isn't shown for it any more; what was typed is, until it is sent.
+    pub(super) fn edit_shown_anew(&self, item: &str) {
+        if self.shown.drafts.with_untracked(|drafts| drafts.get(item).is_some_and(|draft| draft.typed.is_none())) {
+            self.change_draft(item, |draft| (draft.file, draft.editing, draft.why_not) = (None, false, String::new()));
+        }
+    }
+
     /// A thread is opened: its cards show their diffs, with what was typed in them. An editor would
     /// be at the file's start, or take the keyboard to be at the change.
     pub(super) fn close_editors(&self) {
-        if self.shown.drafts.with_untracked(|drafts| drafts.values().any(|draft| draft.editing)) {
-            self.shown.drafts.update(|drafts| drafts.values_mut().for_each(|draft| draft.editing = false));
+        // Nor is a file read before kept where nothing was typed: it may be another by now.
+        let old = |draft: &Draft| draft.editing || draft.typed.is_none() && draft.file.is_some();
+        if self.shown.drafts.with_untracked(|drafts| drafts.values().any(old)) {
+            self.shown.drafts.update(|drafts| {
+                for draft in drafts.values_mut() {
+                    draft.editing = false;
+                    if draft.typed.is_none() {
+                        draft.file = None;
+                    }
+                }
+            });
         }
     }
 
@@ -730,6 +747,29 @@ mod tests {
         w.win.accept_rest(&w.ask.id.to_string());
         let answered = |item: &Item, answer| Command::AnswerEdit { thread, item: item.id, answer };
         assert_eq!(w.sent(), [answered(&w.ask, EditAnswer::AcceptRest), answered(&beside[0], EditAnswer::Accept)]);
+    }
+
+    #[test]
+    fn a_card_asked_about_anew_shows_the_file_as_it_is_now() {
+        let mut w = Window::new();
+        let item = w.ask.id.to_string();
+        w.win.edit_edit(&item);
+        w.win.take_proposal(&item, false, ProposalBody::Text { before: "one\ntwo\nthree\n".into(), after: "one\n2\nthree\n".into(), first_line: 1 });
+        w.win.change_draft(&item, |draft| draft.editing = false);
+        let mut anew = w.ask.clone();
+        let ItemBody::Approval { edit: Some(edit), .. } = &mut anew.body else { unreachable!() };
+        (edit.diff, edit.removed) = ("-theirs\n+2".into(), 1);
+        w.says(Event::ItemChanged { item: anew });
+        assert!(w.win.shown.drafts.with_untracked(|drafts| drafts[&item].file.is_none()));
+        // Nor is it kept through another thread; what was typed is.
+        let read = ProposalBody::Text { before: "theirs\n".into(), after: "2\n".into(), first_line: 0 };
+        for typed in [None, Some("mine".to_string())] {
+            w.win.take_proposal(&item, false, read.clone());
+            w.win.change_draft(&item, |draft| draft.typed = typed.clone());
+            w.open(1);
+            w.open(0);
+            assert_eq!(w.win.shown.drafts.with_untracked(|drafts| drafts[&item].file.is_some()), typed.is_some());
+        }
     }
 
     #[test]

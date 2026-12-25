@@ -289,6 +289,37 @@ fn a_link_that_a_patch_deletes_is_the_link() {
 }
 
 #[test]
+fn a_link_out_of_the_folder_is_the_folders_and_one_to_a_file_of_the_patch_is_deleted() {
+    // It leads elsewhere, and is still the project's to lose.
+    let h = Harness::with_codex("turn", "review");
+    let away = h.project_dir().with_file_name("away.txt");
+    std::fs::write(&away, "old\n").unwrap();
+    std::fs::write(h.project_dir().join("notes.txt"), NOTES).unwrap();
+    std::os::unix::fs::symlink(&away, h.project_dir().join("old.txt")).unwrap();
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::SetReviewEdits { thread: t, on: true });
+    go(&h, t, h.project(), "three", model("codex"), PermissionMode::FullAccess);
+    let [_, _, old] = three(&h);
+    assert_eq!(edit_of(&old).diff, "-old");
+    h.send(Command::Stop { thread: t });
+    at_rest(&h, t);
+    // One that leads to a file the same patch changes goes, though that was written first.
+    let link = h.project_dir().join("old.txt");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("notes.txt", &link).unwrap();
+    go(&h, t, h.project(), "three", model("codex"), PermissionMode::FullAccess);
+    let mut seen: Vec<Id> = items(&h, t).iter().filter(|item| matches!(&item.body, ItemBody::Approval { state, .. } if *state != ApprovalState::Pending)).map(|item| item.id).collect();
+    for _ in 0..3 {
+        let card = asks(&h, &mut seen);
+        let reject = edit_of(&card).path == "new/made.txt";
+        answer(&h, t, &card, if reject { EditAnswer::Reject { why: String::new() } } else { EditAnswer::Accept });
+    }
+    eventually("the link is gone", || std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(notes(&h), "one\n2\nthree\n");
+}
+
+#[test]
 fn a_file_that_goes_whole_is_looked_at_again_first() {
     let (h, t) = codex("three");
     let [made, notes_card, old] = three(&h);
@@ -400,6 +431,24 @@ fn a_file_there_that_changed_meanwhile_isnt_written_over() {
     answer(&h, t, &item, EditAnswer::Accept);
     assert!(!result(&mut client, 2).1);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "zero\none\n2\nthree\n");
+}
+
+#[test]
+fn a_whole_write_there_over_a_changed_file_is_asked_about_anew() {
+    let (_pc, h, t, file, mut client) = there("codex", PermissionMode::FullAccess);
+    call(&mut client, 2, "Write", json!({ "file_path": "notes.txt", "content": "new\n" }));
+    let item = asks(&h, &mut Vec::new());
+    std::fs::write(&file, "theirs\n").unwrap();
+    answer(&h, t, &item, EditAnswer::Accept);
+    eventually("its card says what it goes over now", || now(&h, t, item.id).1.diff == "-theirs\n+new");
+    // The agent never read that: what is typed over it couldn't land, and that is said first.
+    h.send(Command::ReadProposal { thread: t, item: item.id });
+    assert!(matches!(proposal(&h, t, &item, 1), (false, ProposalBody::None { why }) if why.contains("Reject this")));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n");
+    // Seen, and accepted as it is.
+    answer(&h, t, &item, EditAnswer::Accept);
+    assert!(!result(&mut client, 2).1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
 }
 
 #[test]

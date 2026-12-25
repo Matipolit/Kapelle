@@ -681,6 +681,9 @@ impl Win {
                 }
             }
             Event::ItemChanged { item } if Some(item.thread) == open => {
+                if self.view.borrow().edit_waits(item.id) {
+                    self.edit_shown_anew(&item.id.to_string());
+                }
                 let focused = self.view.borrow().focus() == Some(item.id);
                 let asks = asks(&item.body);
                 let ops = self.view.borrow_mut().item_changed(item);

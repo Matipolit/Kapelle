@@ -83,9 +83,15 @@ fun HostState.canReview(thread: String): Boolean {
 /** Whether the edits of `thread` wait for the user. */
 fun HostState.reviews(thread: String): Boolean = thread(thread)?.reviewEdits ?: (thread in reviewNew)
 
-/** The drafts without those of edits `items` show answered. */
+/**
+ * The drafts without those of edits `items` show answered; and without the file of one that waits still, where nothing
+ * was typed: it was read before, and the card may be of another by now.
+ */
 internal fun Map<String, EditDraft>.stillWaiting(items: List<Item>): Map<String, EditDraft> {
     if (isEmpty()) return this
     val answered = items.filter { (it.body as? ItemBody.Approval)?.state?.let { state -> state != "pending" } == true }.mapTo(HashSet()) { it.id }
-    return if (keys.none { it in answered }) this else filterKeys { it !in answered }
+    val waiting = items.mapNotNullTo(HashSet()) { it.id.takeIf { id -> id !in answered } }
+    fun old(entry: Map.Entry<String, EditDraft>) = entry.key in waiting && entry.value.typed == null && entry.value.file != null
+    if (keys.none { it in answered } && entries.none(::old)) return this
+    return filterKeys { it !in answered }.mapValues { if (old(it)) it.value.copy(file = null, editing = false) else it.value }
 }

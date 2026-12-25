@@ -108,10 +108,12 @@ pub fn entry(folder: &Path, path: &str) -> PathBuf {
 }
 
 /// Whether `tool` with `input` puts its text, or nothing, in place of all its file holds, whatever
-/// that is by then: what is replaced in a file has to be there still.
+/// that is by then: what is replaced in a file has to be there still. Not Claude Code's own `Write`,
+/// which it refuses itself over a file that changed since it read it.
 pub fn is_whole(tool: &str, input: &Value) -> bool {
     match tool {
-        "Write" | KAPELLE_WRITE | AGY_WRITE => true,
+        "Write" => false,
+        KAPELLE_WRITE | AGY_WRITE => true,
         PATCH => input["kind"]["type"] != "update",
         // Nothing Kapelle knows of it says otherwise.
         _ => change(tool, input).is_err(),
@@ -477,7 +479,8 @@ mod tests {
 
     #[test]
     fn what_goes_over_a_whole_file() {
-        assert!(is_whole("Write", &json!({})) && is_whole(PATCH, &patch("add", "")) && is_whole(PATCH, &patch("delete", "")) && is_whole("replace_file_content", &json!({})));
+        assert!(!is_whole("Write", &json!({})), "Claude Code sees to that");
+        assert!(is_whole(KAPELLE_WRITE, &json!({})) && is_whole(PATCH, &patch("add", "")) && is_whole(PATCH, &patch("delete", "")) && is_whole("replace_file_content", &json!({})));
         assert!(!is_whole("Edit", &edit("a", "b")) && !is_whole(PATCH, &patch("update", "")));
     }
 

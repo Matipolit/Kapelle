@@ -279,17 +279,20 @@ impl Service {
         let full = session.started_with.1 == PermissionMode::FullAccess && !asked.guarded;
         let waits = if let Some(changes) = asked.input["changes"].as_array() {
             let place = |path: &str| edits::place(&folder, path);
-            let ours = |change: &Value| [edits::path_of(change), edits::moved_to(change)].into_iter().flatten().any(|path| place(path).starts_with(&folder));
+            // One that goes is the entry named, not what a link leads to.
+            let goes = |change: &Value| edits::deletes(change) || edits::moved_to(change).is_some();
+            let source = |change: &Value| {
+                let named = edits::path_of(change).unwrap_or_default();
+                if goes(change) { edits::entry(&folder, named) } else { place(named) }
+            };
+            let ours = |change: &Value| source(change).starts_with(&folder) || edits::moved_to(change).is_some_and(|to| place(to).starts_with(&folder));
             let waits = review && changes.iter().any(ours);
             if waits && !rest {
                 let row = asked.call.and_then(|call| session.keys.get(call).copied());
                 let files = changes
                     .iter()
                     .map(|change| {
-                        let named = edits::path_of(change).unwrap_or_default();
-                        // One that goes is the entry named, not what a link leads to.
-                        let goes = edits::deletes(change) || edits::moved_to(change).is_some();
-                        let file = if goes { edits::entry(&folder, named) } else { place(named) };
+                        let file = source(change);
                         let mut path = files::display_path(&folder, &file);
                         if let Some(to) = edits::moved_to(change) {
                             path = format!("{path} → {}", files::display_path(&folder, &place(to)));
@@ -559,7 +562,12 @@ impl Service {
             (_, now) => {
                 let made = bytes.and_then(|bytes| edits::propose(&wait.tool, &wait.input, bytes.as_deref()));
                 *asked = card(&wait.tool, &wait.input, asked.call, path.clone(), made.as_ref().ok());
-                (wait.seen, wait.before) = (now, made.ok().map(|made| made.before));
+                wait.seen = now;
+                // Kapelle's Write won't go over what its agent hasn't read, whatever the user made of it
+                // (`EditWait::made`).
+                if wait.tool != edits::KAPELLE_WRITE {
+                    wait.before = made.ok().map(|made| made.before);
+                }
                 format!("{path} changed on the disk after you were shown this edit, so it hasn't landed. Its card shows what it does to the file as it is now.")
             }
         };
@@ -719,8 +727,10 @@ impl Service {
             files => {
                 let mut said = vec!["The user reviewed this patch, so it wasn't applied as you wrote it. Kapelle wrote what the user accepted, and it is on the disk:".to_owned()];
                 let (mut shown, mut added, mut removed) = (Vec::new(), 0, 0);
-                for file in files {
-                    let (line, landed) = file.land();
+                // Before any is written: one may be a link to another.
+                let changed: Vec<bool> = files.iter().map(PatchFile::changed_since).collect();
+                for (file, changed) in files.iter().zip(changed) {
+                    let (line, landed) = file.land(changed);
                     said.push(format!("- {}: {line}", file.path));
                     if let Some((diff, more, less)) = landed {
                         shown.push(format!("--- a/{0}\n+++ b/{0}\n{diff}", file.path));
@@ -752,7 +762,8 @@ impl PatchFile {
     }
 
     /// Does to its file what was decided: what the agent is told of it, and the diff of what landed.
-    fn land(&self) -> (String, Option<(String, u32, u32)>) {
+    /// `changed`: the file wasn't what the user was shown any more.
+    fn land(&self, changed: bool) -> (String, Option<(String, u32, u32)>) {
         let (decision, theirs) = match &self.decision {
             Some(Decision::Rejected(message)) => {
                 let why = message.strip_prefix("The user rejected this change, and says: ");
@@ -762,7 +773,7 @@ impl PatchFile {
             Some(Decision::AsWritten) | None => (None, false),
         };
         let made = read(&self.place).and_then(|bytes| edits::propose(edits::PATCH, &self.change, bytes.as_deref())).and_then(|made| match decision {
-            None if self.changed_since() => Err("The file changed on the disk meanwhile.".into()),
+            None if changed => Err("The file changed on the disk meanwhile.".into()),
             None => Ok(made),
             Some((text, before)) if *before == made.before => Ok(Proposal { after: text.clone(), ..made }),
             Some(_) => Err("The file changed on the disk meanwhile.".into()),
