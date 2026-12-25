@@ -56,6 +56,7 @@ mod queue;
 mod reader;
 mod review;
 mod secrets;
+mod secrets_moved;
 mod settings;
 mod show_me;
 mod tasks;
@@ -387,6 +388,10 @@ pub(crate) struct Service {
     /// The threads of projects on other machines given secrets, each with its machine's id: the
     /// files there go when the thread settles or is deleted.
     secrets_on_machines: HashMap<Id, Id>,
+    /// What each thread was given, and where it is.
+    secrets_given: HashMap<Id, Vec<crate::secrets::Given>>,
+    /// The secrets being read back from other machines, to go along with a thread or a folder.
+    reading_back: Vec<secrets_moved::ReadingBack>,
     /// The socket the service listens on for the bridges, once it does: without, no session is
     /// given one.
     tools_socket: Option<mcp::SocketFile>,
@@ -493,6 +498,8 @@ impl Service {
             secrets_dir: config.secrets,
             secret_files: HashMap::new(),
             secrets_on_machines: HashMap::new(),
+            secrets_given: HashMap::new(),
+            reading_back: Vec::new(),
             needs_told: HashSet::new(),
             task_notes: HashMap::new(),
             held: HashMap::new(),

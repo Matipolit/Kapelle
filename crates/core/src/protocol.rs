@@ -280,8 +280,22 @@ pub struct ThreadPart {
     /// In the first: the messages waiting their turn.
     pub queue: Vec<QueuedMessage>,
     pub files: Vec<MovedFile>,
+    /// In the first: the secrets the user gave them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<MovedSecret>,
     /// No part comes after it.
     pub last: bool,
+}
+
+/// A secret the user gave `thread`'s agent as `label`. Without its value, it couldn't be read back
+/// from where it was.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedSecret {
+    pub thread: Id,
+    pub label: String,
+    #[serde(default)]
+    pub value: Option<Secret>,
 }
 
 /// Where a computer keeps what its threads' messages link to.
@@ -1034,6 +1048,7 @@ mod tests {
             items: vec![Item { id: id(), thread: thread.id, parent: None, created_at: 1, updated_at: 2, body: ItemBody::UserMessage { text: "hi".into() } }],
             queue: vec![QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3, note: None }],
             files: vec![MovedFile { kind: MovedKind::Attached, folder: thread.id.to_string(), name: "a.log".into(), data: "AAAA".into() }],
+            secrets: vec![MovedSecret { thread: id(), label: "token".into(), value: Some(Secret("x".into())) }],
             last: true,
             digest: "d".into(),
             threads: vec![thread],

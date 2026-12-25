@@ -69,6 +69,15 @@ impl Server {
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::ReadSecret { thread, path } => {
+                // Only one put here for that thread.
+                let known = self.secret_files.get(&thread).and_then(|paths| paths.iter().find(|known| known.as_os_str() == path.as_str()));
+                match known.map(std::fs::read_to_string) {
+                    Some(Ok(value)) => Outcome::Done(Reply::Secret(Secret(value))),
+                    Some(Err(err)) => Outcome::Failed { message: format!("Couldn't read the secret on the PC: {err}") },
+                    None => Outcome::Failed { message: "The PC no longer has this secret.".into() },
+                }
+            }
             Request::DropFiles { thread } => {
                 let (dir, database) = (self.config.paths.attached_dir().join(thread.to_string()), self.config.paths.database());
                 return self.off_task(call, move || (drop_files(&dir, &database, thread), None));
@@ -166,6 +175,10 @@ impl Server {
     /// Holds a call's result until it is acknowledged, and sends it to its laptop if connected. One
     /// too large for a frame is a failure instead, or it would end the connection each time it is sent.
     pub(super) fn deliver(&mut self, call: CallId, outcome: Outcome) {
+        // A secret's value isn't written down: this once, or not at all.
+        if matches!(outcome, Outcome::Done(Reply::Secret(_))) {
+            return self.send_result(call, outcome);
+        }
         // Encoded once: its size decides, and the store keeps these bytes.
         let mut encoded = wire::encode(&outcome);
         let outcome = if encoded.len() + RESULT_OVERHEAD > MAX_FRAME {

@@ -5,7 +5,8 @@
 //! an event, and no `Debug` shows it.
 //!
 //! Each thread's files are in a folder named by its id (`thread_dir`), with a mark when its secrets
-//! are on another machine, so that a Kapelle starting again knows whose each is (`found`).
+//! are on another machine, and a note of what each was given as and where it is (`Given`), so that a
+//! Kapelle starting again knows whose each is (`found`).
 
 use std::fmt;
 use std::io::{self, Write};
@@ -91,6 +92,28 @@ pub fn mark_machine(dir: &Path, thread: Id, machine: Id) -> io::Result<()> {
     std::fs::write(folder.join(format!("{ON_MACHINE}{machine}")), "")
 }
 
+/// What Kapelle keeps of a secret given to a thread, besides its file: never its value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Given {
+    /// What the agent asked for: "sudo password for alice".
+    pub label: String,
+    /// Its file, here or on `machine`.
+    pub path: PathBuf,
+    #[serde(default)]
+    pub machine: Option<Id>,
+}
+
+/// The note in a thread's folder of the secrets it was given.
+const NOTE: &str = "given.json";
+
+/// Notes in `dir` all the secrets `thread` was `given`.
+pub fn note(dir: &Path, thread: Id, given: &[Given]) -> io::Result<()> {
+    let folder = thread_dir(dir, thread);
+    ensure_private_dir(&folder)?;
+    std::fs::write(folder.join(NOTE), serde_json::to_vec(given)?)
+}
+
 /// Deletes `thread`'s folder in `dir`, with whatever is in it.
 pub fn remove_thread(dir: &Path, thread: Id) {
     remove_all(&thread_dir(dir, thread));
@@ -114,6 +137,8 @@ pub struct Found {
     pub files: Vec<PathBuf>,
     /// The machine its secrets are on, if it was given some there.
     pub machine: Option<Id>,
+    /// What it was given, as far as it was noted.
+    pub given: Vec<Given>,
 }
 
 /// The threads' folders in `dir`, as `write` and `mark_machine` leave them. Anything else there
@@ -128,10 +153,14 @@ pub fn found(dir: &Path) -> Vec<Found> {
             remove_all(&path);
             continue;
         };
-        let mut found = Found { thread, files: Vec::new(), machine: None };
+        let mut found = Found { thread, files: Vec::new(), machine: None, given: Vec::new() };
         for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
             let inner = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
+            if name == NOTE {
+                found.given = std::fs::read(&inner).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+                continue;
+            }
             match name.strip_prefix(ON_MACHINE).map(str::parse::<Id>) {
                 Some(Ok(machine)) => found.machine = Some(machine),
                 None if inner.is_file() => found.files.push(inner),
@@ -209,6 +238,8 @@ mod tests {
         mark_machine(dir, there, machine).unwrap();
         let mine = write(&thread_dir(dir, both), &Secret("c".into())).unwrap();
         mark_machine(dir, both, machine).unwrap();
+        let given = vec![Given { label: "sudo".into(), path: mine.clone(), machine: None }, Given { label: "token".into(), path: "/run/x".into(), machine: Some(machine) }];
+        note(dir, both, &given).unwrap();
         // Whose no one can tell.
         let loose = write(dir, &Secret("d".into())).unwrap();
         std::fs::create_dir(dir.join("not-a-thread")).unwrap();
@@ -217,9 +248,9 @@ mod tests {
         let mut got = found(dir);
         got.sort_by_key(|found| found.thread.to_string());
         let mut wanted = vec![
-            Found { thread: here, files: written, machine: None },
-            Found { thread: there, files: Vec::new(), machine: Some(machine) },
-            Found { thread: both, files: vec![mine], machine: Some(machine) },
+            Found { thread: here, files: written, machine: None, given: Vec::new() },
+            Found { thread: there, files: Vec::new(), machine: Some(machine), given: Vec::new() },
+            Found { thread: both, files: vec![mine], machine: Some(machine), given },
         ];
         wanted.sort_by_key(|found| found.thread.to_string());
         assert_eq!(got, wanted);

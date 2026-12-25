@@ -26,7 +26,7 @@ use super::machines::Asked;
 use crate::model::{Id, ThreadState, thread_state};
 use crate::protocol::{Event, SecretAsk};
 use crate::machine::wire::{Outcome, Reply, Request};
-use crate::secrets::{self, Secret};
+use crate::secrets::{self, Given, Secret};
 
 /// What a call that waited too long is answered.
 const NO_ANSWER: &str = "No answer yet; ask again when you need it.";
@@ -112,7 +112,8 @@ impl Service {
         match written {
             Ok(path) => {
                 if wait.reply.send(Ok(given(&wait.ask.label, &path))).is_ok() {
-                    self.secret_files.entry(thread).or_default().push(path);
+                    self.secret_files.entry(thread).or_default().push(path.clone());
+                    self.note_given(thread, Given { label: wait.ask.label, path, machine: None });
                 } else {
                     // No one to read it.
                     secrets::remove(&[path]);
@@ -143,15 +144,20 @@ impl Service {
         };
         // Its files there go with the thread's, whatever the answer: the machine may have written
         // the file and lost the connection before it could say so.
+        self.secrets_go_to(thread, machine);
+        let (call, outcome) = link.call(Request::PutSecret { thread, value });
+        let asked = Asked::Secret { thread, machine: name, label: wait.ask.label, reply: wait.reply };
+        self.ask_until(call, asked, outcome, self.timings.ask_wait);
+    }
+
+    /// `thread`'s secrets are on `machine` from now on, whatever comes of the one about to go there.
+    pub(super) fn secrets_go_to(&mut self, thread: Id, machine: Id) {
         self.secrets_on_machines.insert(thread, machine);
         if let Some(dir) = &self.secrets_dir
             && let Err(err) = secrets::mark_machine(dir, thread, machine)
         {
-            log::warn!("couldn't mark that thread {thread}'s secrets are on {name}: {err}");
+            log::warn!("couldn't mark that thread {thread}'s secrets are on {}: {err}", self.machine_name(machine));
         }
-        let (call, outcome) = link.call(Request::PutSecret { thread, value });
-        let asked = Asked::Secret { thread, machine: name, label: wait.ask.label, reply: wait.reply };
-        self.ask_until(call, asked, outcome, self.timings.ask_wait);
     }
 
     /// The machine named `machine` answered, or not, where it wrote the secret `label` given to
@@ -160,7 +166,11 @@ impl Service {
         let answer = match outcome {
             // Deleted meanwhile: its files there were dropped after this one was written.
             _ if !self.threads.contains_key(&thread) => Err("The thread was deleted.".to_owned()),
-            Some(Outcome::Done(Reply::SecretPath(path))) => Ok(given(label, Path::new(&path))),
+            Some(Outcome::Done(Reply::SecretPath(path))) => {
+                let on = self.secrets_on_machines.get(&thread).copied();
+                self.note_given(thread, Given { label: label.to_owned(), path: path.clone().into(), machine: on });
+                Ok(given(label, Path::new(&path)))
+            }
             Some(Outcome::Failed { message }) if unknown_request(&message) => Err(too_old(machine)),
             Some(Outcome::Failed { message }) => Err(message),
             Some(other) => {
@@ -255,6 +265,7 @@ impl Service {
     /// on its machine. That machine's answer isn't waited for: the request waits across lost
     /// connections, and the PC's service deletes them all at its end anyway.
     pub(super) fn forget_secret_files(&mut self, thread: Id) {
+        self.secrets_given.remove(&thread);
         if let Some(paths) = self.secret_files.remove(&thread) {
             secrets::remove(&paths);
         }
@@ -284,6 +295,9 @@ impl Service {
             }
             if let Some(machine) = found.machine {
                 self.secrets_on_machines.insert(thread, machine);
+            }
+            if !found.given.is_empty() {
+                self.secrets_given.insert(thread, found.given);
             }
             let holds_any = self.secret_files.contains_key(&thread) || self.secrets_on_machines.contains_key(&thread);
             if !self.threads.contains_key(&thread) || !holds_any {

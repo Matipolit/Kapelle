@@ -465,9 +465,11 @@ impl Service {
         let provider = self.live.get(&thread).and_then(|live| live.session.as_ref()).map_or(known.provider.as_str(), |session| session.started_with.0.provider.as_str());
         let limit = self.adapter(provider).and_then(|adapter| adapter.message_bytes());
         let speaker = |at: Ts| self.agent_name(handover::speaker(known, at));
-        match handover::history(&items, &speaker, handover::budget(limit, text)) {
+        // The secrets it was given are where the history doesn't say.
+        let text = format!("{}{text}", self.told_of_secrets(thread).unwrap_or_default());
+        match handover::history(&items, &speaker, handover::budget(limit, &text)) {
             Some(history) => (format!("{history}{text}"), true),
-            None => (text.to_string(), false),
+            None => (text, false),
         }
     }
 

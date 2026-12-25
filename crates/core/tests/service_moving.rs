@@ -19,13 +19,13 @@ use machine_common::{MACHINE, Pc};
 use serde_json::json;
 
 /// Puts `project`'s folder at `path`, and says how that went.
-fn place(h: &Harness, project: Id, machine: Option<&str>, path: &Path) -> Option<String> {
+pub fn place(h: &Harness, project: Id, machine: Option<&str>, path: &Path) -> Option<String> {
     h.send(Command::SetProjectPlace { project, machine: machine.map(String::from), path: path.into() });
     let Event::ProjectPlaced { problem, .. } = h.wait(|e| matches!(e, Event::ProjectPlaced { project: placed, .. } if *placed == project)) else { unreachable!() };
     problem
 }
 
-fn export(h: &Harness, thread: Id, part: u32) -> Result<ThreadPart, String> {
+pub fn export(h: &Harness, thread: Id, part: u32) -> Result<ThreadPart, String> {
     h.send(Command::ExportThread { thread, part });
     match h.wait(|e| matches!(e, Event::ThreadExported { thread: given, .. } if *given == thread)) {
         Event::ThreadExported { part: Some(part), .. } => Ok(*part),
@@ -35,7 +35,7 @@ fn export(h: &Harness, thread: Id, part: u32) -> Result<ThreadPart, String> {
 }
 
 /// Whether the thread is there whole.
-fn import(h: &Harness, project: Id, thread: Id, part: ThreadPart) -> Result<bool, String> {
+pub fn import(h: &Harness, project: Id, thread: Id, part: ThreadPart) -> Result<bool, String> {
     h.send(Command::ImportThread { project, thread, part: Box::new(part) });
     match h.wait(|e| matches!(e, Event::ThreadImported { thread: taken, .. } if *taken == thread)) {
         Event::ThreadImported { problem: Some(problem), .. } => Err(problem),
@@ -60,7 +60,7 @@ fn copy(from: &Harness, to: &Harness, project: Id, thread: Id) -> (String, u32) 
     unreachable!()
 }
 
-fn carry(from: &Harness, to: &Harness, project: Id, thread: Id) -> u32 {
+pub fn carry(from: &Harness, to: &Harness, project: Id, thread: Id) -> u32 {
     let (digest, parts) = copy(from, to, project, thread);
     from.send(Command::ThreadMoved { thread, digest });
     from.wait(|e| matches!(e, Event::Sidebar { threads, .. } if !threads.iter().any(|view| view.thread.id == thread)));

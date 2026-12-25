@@ -607,10 +607,15 @@ impl Link {
     }
 
     async fn frame(&mut self, body: &[u8]) {
+        let decoded = wire::decode::<ToLaptop>(body);
         if let Some(capture) = self.connection.as_mut().and_then(|connection| connection.capture.as_mut()) {
-            capture.incoming(body);
+            // As what goes out: never a secret's value.
+            match &decoded {
+                Ok(Decoded::Message(msg)) if let Some(kept) = msg.without_secret() => capture.incoming(&wire::encode(&kept)),
+                _ => capture.incoming(body),
+            }
         }
-        let msg = match wire::decode::<ToLaptop>(body) {
+        let msg = match decoded {
             Ok(Decoded::Message(msg)) => msg,
             // A result this build can't read still answers its call, or the call would wait forever.
             Ok(Decoded::Skipped) => match wire::skipped_call(body) {
