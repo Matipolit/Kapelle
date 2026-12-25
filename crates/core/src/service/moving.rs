@@ -12,8 +12,9 @@
 //! Whether it is still that is told by a digest of all that is in it and its tasks (`digest`), not
 //! by a time: a task's news doesn't change its parent's, and a clock can be put back. A thread that
 //! arrived keeps the digest it was given with and its own (`Thread::arrived`), so that one given
-//! again is known: as it was, it is here already; changed there only, it takes the place of the
-//! copy here; changed on both, nobody but the user can say which it is.
+//! again is known: as it was, it is here already; gone on there and not here, it takes the place of
+//! the copy here, if all that is in that is in it too (it may come from a third computer, older);
+//! else nobody but the user can say which it is.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -33,6 +34,9 @@ use crate::protocol::{Command, Event, MovedFile, MovedFolders, MovedKind, Thread
 const PART_BYTES: usize = 4 << 20;
 /// How much of a file goes in one piece, before base64.
 const PIECE_BYTES: usize = 3 << 20;
+
+/// How many of a replaced thread's last rows those who have it open are sent.
+const SHOWN_AGAIN: usize = 150;
 
 #[derive(Default)]
 pub(super) struct Moving {
@@ -417,6 +421,10 @@ fn piece(file: &Source, from: u64) -> std::io::Result<(Vec<u8>, bool)> {
 
 // ---- A thread that arrives
 
+fn went_on_on_both(title: &str) -> String {
+    format!("“{title}” is on {} already, and went on on both computers. Delete it on one of them, then move again.", host_name())
+}
+
 /// What a computer has of a thread it is given.
 #[derive(Debug, PartialEq)]
 enum Has {
@@ -498,7 +506,7 @@ impl Service {
             return Err("A thread comes with its own tasks only.".into());
         }
         let here: HashSet<Id> = if self.threads.contains_key(&thread) { self.with_tasks(thread).into_iter().collect() } else { HashSet::new() };
-        let refused = || format!("“{}” is on {} already, and went on on both computers. Delete it on one of them, then move again.", first.title, host_name());
+        let refused = || went_on_on_both(&first.title);
         // An id of its tasks' that is another thread's here.
         if given.iter().any(|thread| self.threads.contains_key(&thread.id) && !here.contains(&thread.id)) {
             return Err(refused());
@@ -510,6 +518,18 @@ impl Service {
         }
         let untouched = !here.iter().any(|thread| self.thread_busy(*thread) || self.is_leaving(*thread)) && self.family(thread)?.digest() == arrived.kept;
         if untouched { Ok(Has::Older(here.into_iter().collect())) } else { Err(refused()) }
+    }
+
+    /// Whether all that `thread` and its tasks have here is in what `arriving` brings, but for the
+    /// note of its arrival: only then can it take their place.
+    fn holds_all_of(&mut self, arriving: &Arriving, thread: Id) -> Result<bool, String> {
+        let here = self.family(thread)?;
+        let note = here.threads.first().and_then(|thread| thread.arrived.as_ref()).map(|arrived| arrived.note);
+        let brought: HashMap<Id, &Item> = arriving.items.iter().map(|item| (item.id, item)).collect();
+        let waiting: HashMap<Id, &str> = arriving.queue.iter().map(|message| (message.id, message.text.as_str())).collect();
+        Ok(here.threads.iter().all(|thread| arriving.threads.iter().any(|brought| brought.id == thread.id))
+            && here.items.iter().all(|item| Some(item.id) == note || brought.get(&item.id) == Some(&item))
+            && here.queue.iter().all(|message| waiting.get(&message.id) == Some(&message.text.as_str())))
     }
 
     /// Writes a thread that arrived whole, all or nothing.
@@ -551,14 +571,19 @@ impl Service {
                 link.told = true;
             }
         }
+        let note = Id::new();
         let said = ItemBody::notice(format!("Moved to {}: its agent goes on with the history Kapelle gave it.", host_name()));
-        arriving.items.push(Item { id: Id::new(), thread, parent: None, created_at: now, updated_at: now, body: said });
+        arriving.items.push(Item { id: note, thread, parent: None, created_at: now, updated_at: now, body: said });
         // Each thread's together, as they are read again (`family`).
         let order: HashMap<Id, usize> = arriving.threads.iter().enumerate().map(|(at, thread)| (thread.id, at)).collect();
         arriving.items.sort_by_key(|item| order.get(&item.thread).copied());
         arriving.queue.sort_by_key(|message| (order.get(&message.thread).copied(), message.created_at));
         let kept = digest(&arriving.threads, &arriving.items, &arriving.queue);
-        arriving.threads[0].arrived = Some(Arrived { given: digest_given, kept });
+        arriving.threads[0].arrived = Some(Arrived { given: digest_given, kept, note });
+
+        if !instead.is_empty() && !self.holds_all_of(&arriving, thread)? {
+            return Err(went_on_on_both(&arriving.threads[0].title));
+        }
 
         let mut placed = Vec::new();
         let written = self.place_arrived(&arriving, &ids, &mut placed).and_then(|()| {
@@ -570,11 +595,16 @@ impl Service {
             }
             return Err(problem);
         }
+        // Whoever had the copy before open is shown the thread as it is now.
+        let viewers: Vec<(ClientId, Id)> = instead.iter().flat_map(|thread| self.sink.viewers(*thread).into_iter().map(|client| (client, *thread))).collect();
         for thread in instead {
             self.forget_thread(thread);
         }
         for thread in std::mem::take(&mut arriving.threads) {
             self.threads.insert(thread.id, thread);
+        }
+        for (client, thread) in viewers {
+            self.open_thread(client, thread, Some(SHOWN_AGAIN));
         }
         self.sidebar_dirty = true;
         Ok(())

@@ -1958,9 +1958,11 @@ The plan, with what was decided before building, is
   what waits in them, not a time: a task's news doesn't change its
   parent's `last_activity_at`, and a clock can be put back (both found by
   the review). `Thread::arrived` keeps the digest a thread came with and
-  its own then. Given again: the same as came, it is here already; changed
-  only where it comes from, it takes this copy's place; changed on both,
-  the user is told to delete one.
+  its own then. Given again: the same as came, it is here already; gone on
+  only where it comes from, it takes this copy's place, and only if every
+  item and waiting message of this copy is in it too (with three computers
+  an untouched copy can be the newer one); else the user is told to delete
+  one.
 - **A thread on both is the one that was opened** (`Router::opened`), and a
   row of the sidebar acts on its own section's: found by id alone, deleting
   the PC's stale copy deleted this computer's.

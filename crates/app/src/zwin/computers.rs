@@ -900,4 +900,45 @@ mod tests {
     fn a_move_ends_when_the_pc_is_connected_to_anew() {
         a_move_lost(|s| s.pc_says(Event::RemoteHost { name: "PC".into(), connected: true, reason: None }), "PC went away.");
     }
+
+    #[test]
+    fn a_second_move_has_its_own_time() {
+        use kapelle_core::window::moving::STEP_WAIT;
+        let s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.lets_projects("0.11.0");
+        let begin = std::time::Instant::now();
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        s.pc_says(Event::RemoteHost { name: "PC".into(), connected: false, reason: None });
+        assert!(!s.win.is_moving());
+        s.pc_says(Event::RemoteHost { name: "PC".into(), connected: true, reason: None });
+        // The page opened anew says nothing of it, also once the first one's time is up.
+        s.win.where_it_runs(s.ours.id);
+        zax::reactive::run_timers(begin + STEP_WAIT * 2);
+        assert_eq!(s.win.shown.moving.get_untracked(), None);
+        // The next one's first step is timed too.
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        assert!(s.win.is_moving());
+        zax::reactive::run_timers(begin + STEP_WAIT * 4);
+        assert!(!s.win.is_moving());
+        assert_eq!(s.win.shown.moving.get_untracked().map(|shown| shown.said), Some("PC didn't answer in time.".to_string()));
+    }
+
+    #[test]
+    fn a_task_of_the_copy_opened_is_opened_beside_it() {
+        // A thread and its task, on both computers.
+        let s = sections(|ours, theirs| {
+            let here = thread(ours, "Fix");
+            let mut task = thread(ours, "Count");
+            task.thread.task = Some(kapelle_core::model::TaskLink { parent: here.thread.id, title: "Count".into(), item: None, ended: Some(kapelle_core::model::TaskEnd::Done), told: true });
+            let there = |view: &ThreadView| ThreadView { thread: kapelle_core::model::Thread { project: theirs.id, ..view.thread.clone() }, ..view.clone() };
+            let both = [here, task];
+            (both.to_vec(), both.iter().map(there).collect())
+        });
+        let (t, task) = s.win.with(&Origin::Here, |_, threads| (threads[0].thread.id, threads[1].thread.id));
+        s.win.pick_thread(s.pc(), t);
+        s.win.open_task(&task.to_string());
+        assert_eq!((s.win.open(), s.win.open_origin()), (Some(task), s.pc()));
+        s.win.go_back();
+        assert_eq!((s.win.open(), s.win.open_origin()), (Some(t), s.pc()));
+    }
 }

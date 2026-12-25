@@ -175,6 +175,11 @@ impl Hub {
         self.views.values().any(|open| *open == thread)
     }
 
+    /// Who has `thread` open.
+    pub(crate) fn viewers(&self, thread: Id) -> Vec<ClientId> {
+        self.views.iter().filter(|(_, open)| **open == thread).map(|(client, _)| *client).collect()
+    }
+
     /// The threads someone has open.
     pub(crate) fn open_threads(&self) -> HashSet<Id> {
         self.views.values().copied().collect()

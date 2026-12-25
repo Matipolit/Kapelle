@@ -348,6 +348,44 @@ fn a_copy_nobody_touched_is_replaced_by_the_thread_as_it_went_on() {
 }
 
 #[test]
+fn an_older_copy_never_replaces_a_newer_one() {
+    let (a, b, c) = (Harness::new("turn"), Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&a, "first");
+    let at = a.thread(t).last_activity_at;
+    // Cut on its way from A to B: both have it.
+    copy(&a, &b, b.project(), t);
+    a.send(Command::KeepThread { thread: t });
+    // It goes on on B, and moves whole to C.
+    b.send(send(t, b.project(), "said on B"));
+    b.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    carry(&b, &c, c.project(), t);
+    let before = items(&c, t);
+    // A's is given to C. C's is as it came, and has what A's hasn't.
+    let refused = import(&c, c.project(), t, export(&a, t, 0).unwrap()).unwrap_err();
+    assert!(refused.contains("went on on both computers"), "{refused}");
+    assert_eq!(items(&c, t), before);
+    assert!(said(&c, t).contains(&"user: said on B".to_string()));
+}
+
+#[test]
+fn who_has_the_replaced_copy_open_goes_on_seeing_it() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let at = laptop.thread(t).last_activity_at;
+    copy(&laptop, &pc, pc.project(), t);
+    laptop.send(Command::KeepThread { thread: t });
+    items(&pc, t);
+    laptop.send(send(t, laptop.project(), "here"));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    copy(&laptop, &pc, pc.project(), t);
+    let says = |item: &Item, said: &str| matches!(&item.body, ItemBody::UserMessage { text } if text == said);
+    // Opened anew by itself, in the course of the move.
+    assert!(pc.has_seen(|e| matches!(e, Event::ThreadOpened { items, .. } if items.iter().any(|item| says(item, "here")))));
+    pc.send(send(t, pc.project(), "there"));
+    pc.wait(|e| matches!(e, Event::ItemAdded { item } if says(item, "there")));
+}
+
+#[test]
 fn what_was_said_in_a_task_since_isnt_lost() {
     let (mut laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
     let t = a_thread(&laptop, "first");

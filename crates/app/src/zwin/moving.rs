@@ -271,7 +271,7 @@ impl Win {
         let Some(step) = step.filter(|step| self.watched_step.replace(Some(*step)) != Some(*step)) else { return };
         let Some(win) = self.this.borrow().upgrade() else { return };
         let _ = zax::reactive::timeout(STEP_WAIT, move || {
-            let late = win.moving.borrow().as_ref().filter(|moving| moving.step() == step).map(|moving| format!("{} didn't answer in time.", moving.wanted.other_name));
+            let late = win.moving.borrow().as_ref().filter(|moving| moving.step() == step && matches!(moving.state(), MoveState::Going { .. })).map(|moving| format!("{} didn't answer in time.", moving.wanted.other_name));
             if let Some(why) = late {
                 win.end_move(&why);
             }

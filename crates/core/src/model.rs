@@ -212,6 +212,8 @@ pub struct Arrived {
     pub given: String,
     /// As it was kept here.
     pub kept: String,
+    /// The note saying that it moved here, which only the copy here has.
+    pub note: Id,
 }
 
 /// What makes a thread another thread's task.

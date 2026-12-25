@@ -593,7 +593,7 @@ impl Win {
             && !self.exists(open)
         {
             if self.exists(parent) {
-                self.open_thread(parent);
+                self.open_beside(parent);
             } else {
                 self.close_thread();
             }
@@ -1365,6 +1365,13 @@ impl Win {
         crate::zwin::notify::unnotify(thread);
     }
 
+    /// Opens `thread`, a task of the open one or the one that is a task of, from the same computer.
+    fn open_beside(&self, thread: Id) {
+        let origin = self.open_origin();
+        self.router.borrow_mut().opened(thread, origin);
+        self.open_thread(thread);
+    }
+
     /// The user picked `thread` in the section of `origin` in the sidebar: it is shown itself, not
     /// one of its subagents.
     pub fn pick_thread(&self, origin: Origin, thread: Id) {
@@ -1443,7 +1450,7 @@ impl Win {
         let Some(here) = self.shown_place() else { return };
         let task = self.with_threads(|threads| threads.iter().find(|view| view.thread.task.as_ref().is_some_and(|task| task.parent == here.thread && task.item == Some(item))).map(|view| view.thread.id));
         if let Some(task) = task {
-            self.open_thread(task);
+            self.open_beside(task);
             self.back.set(Some(here));
             return;
         }
@@ -1469,7 +1476,7 @@ impl Win {
         };
         let Some(back) = kept.or_else(|| here.focus.map(|_| Back { thread: here.thread, focus: None })).or_else(parent) else { return };
         if back.thread != here.thread {
-            self.open_thread(back.thread);
+            self.open_beside(back.thread);
             self.focus_when_open.set(back.focus);
             return;
         }
@@ -1667,7 +1674,7 @@ impl Win {
         let Some(here) = self.shown_place() else { return };
         let ours = self.with_threads(|threads| threads.iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread)));
         if ours {
-            self.open_thread(task);
+            self.open_beside(task);
             self.back.set(Some(here));
         }
     }

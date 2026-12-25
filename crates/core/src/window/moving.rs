@@ -89,9 +89,11 @@ pub struct Moving {
     moved: HashSet<Id>,
     /// The project on the computer it goes to, once it has it.
     target: Option<Id>,
-    /// Counts the steps, to tell one that is waited for too long from the next.
+    /// Which step it is at, among those of every move: what times one can't take another for it.
     steps: u64,
 }
+
+static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 type Commands = Vec<(Origin, Command)>;
 
@@ -132,14 +134,14 @@ impl Moving {
         self.moved.contains(&thread)
     }
 
-    /// Which step it is at: a number that only grows.
+    /// Which step it is at: a number no other step has, of this move or another.
     pub fn step(&self) -> u64 {
         self.steps
     }
 
     fn go(&mut self, step: Step) {
         self.step = step;
-        self.steps += 1;
+        self.steps = STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     }
 
     /// Ends it for a reason of the window's: a step took too long, a computer is no longer paired.
@@ -225,7 +227,14 @@ impl Moving {
                     }
                     (None, true) => {
                         self.go(Step::Removing { thread });
-                        vec![(self.wanted.from.clone(), Command::ThreadMoved { thread, digest })]
+                        let mut commands = vec![(self.wanted.from.clone(), Command::ThreadMoved { thread, digest })];
+                        // Gone already (its project was removed there): nothing more is said of it.
+                        if !self.from.threads.iter().any(|view| view.thread.id == thread) {
+                            self.moved.insert(thread);
+                            self.count();
+                            commands.extend(self.next_thread());
+                        }
+                        commands
                     }
                 },
                 _ => Vec::new(),
@@ -284,6 +293,11 @@ impl Moving {
                 self.go(Step::Giving { thread, part: 0, digest: String::new() });
                 vec![(from, Command::ExportThread { thread, part: 0 })]
             }
+            None if !self.from.projects.iter().any(|project| project.id == self.wanted.project.id) => {
+                self.go(Step::Over);
+                self.state = MoveState::Done;
+                Vec::new()
+            }
             None => {
                 self.go(Step::Closing);
                 vec![(from, Command::ProjectMoved { project: self.wanted.project.id })]
@@ -305,7 +319,9 @@ impl Moving {
             said.push_str(&format!(" {done} of {total} threads moved; use “Where it runs…” again to move the rest."));
         }
         self.state = MoveState::Failed(said);
-        match std::mem::replace(&mut self.step, Step::Over) {
+        let step = self.step.clone();
+        self.go(Step::Over);
+        match step {
             Step::Giving { thread, .. } | Step::Taking { thread, .. } => vec![(self.wanted.from.clone(), Command::KeepThread { thread })],
             _ => Vec::new(),
         }
@@ -498,6 +514,19 @@ mod tests {
             moving.take(&pc(), &lost);
             assert!(matches!(moving.state(), MoveState::Failed(_)), "{lost:?}");
         }
+    }
+
+    #[test]
+    fn a_thread_removed_there_meanwhile_isnt_waited_for() {
+        let (mut moving, _, there, threads) = going(1);
+        let made = Project { path: "/w/beds".into(), machine: there, title: "Beds".into(), ..project(Some(3)) };
+        moving.take(&pc(), &sidebar(&[made], &[], there));
+        let t = threads[0].thread.id;
+        moving.take(&Origin::Here, &Event::ThreadExported { thread: t, part: Some(Box::default()), problem: None });
+        // The user removes the project here while the PC takes the thread.
+        moving.take(&Origin::Here, &sidebar(&[], &[], moving.wanted.project.machine));
+        moving.take(&pc(), &Event::ThreadImported { thread: t, part: 0, done: true, problem: None });
+        assert_eq!(*moving.state(), MoveState::Done);
     }
 
     #[test]
