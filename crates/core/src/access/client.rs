@@ -180,19 +180,27 @@ impl crate::machine::link::Dial for PairedDial {
 async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>, id: crate::model::Id) -> Result<crate::machine::link::Streams, Refusal> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut receiver, mut sender) = dial(host.key, &host.direct, host.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
-    greet(&mut receiver, &mut sender, Hello { purpose: Purpose::Work, id: Some(id), ..hello(name, None, reach) }).await?;
+    let hello = Hello { purpose: Purpose::Work, id: Some(id), codecs: vec![super::deflate::NAME.into()], ..hello(name, None, reach) };
+    let welcome = greet(&mut receiver, &mut sender, hello).await?;
+    let mut codec = super::deflate::Work::new(welcome.codec.as_deref());
     let (near, mut far) = tokio::io::duplex(256 * 1024);
     crate::task::spawn(async move {
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             tokio::select! {
                 read = receiver.recv_bytes() => match read {
-                    Ok(Some(bytes)) => if far.write_all(&bytes).await.is_err() { break },
+                    Ok(Some(bytes)) => match codec.take(bytes) {
+                        Ok(bytes) => if far.write_all(&bytes).await.is_err() { break },
+                        Err(err) => {
+                            log::warn!("remote access: a work connection can't be read: {err}");
+                            break;
+                        }
+                    },
                     _ => break,
                 },
                 read = far.read(&mut buffer) => match read {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => if sender.send_bytes(&buffer[..n]).await.is_err() { break },
+                    Ok(n) => if sender.send_bytes(&codec.out(&buffer[..n])).await.is_err() { break },
                 },
             }
         }

@@ -15,8 +15,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use serde_json::{Map, Number, Value};
+
+use super::deflate::{Deflater, Inflater};
 
 /// The codec's name, in the hello's `codecs` and the welcome's `codec`.
 pub const NAME: &str = "kwire1";
@@ -31,8 +32,6 @@ const STATES_MAX: usize = 4096;
 const KEPT_ITEMS_MAX: usize = 2000;
 /// Integers in this range are times in milliseconds, and go as the change since the last one.
 const TIMES: std::ops::Range<u64> = 1_000_000_000_000..100_000_000_000_000;
-/// What a sync flush ends with: left off the wire, put back to read.
-const FLUSH_END: [u8; 4] = [0, 0, 0xff, 0xff];
 
 // What comes first in a frame.
 const WHOLE: u8 = 0;
@@ -79,25 +78,25 @@ fn broken(what: impl Into<String>) -> Broken {
 pub struct Encoder {
     writer: Writer,
     states: States,
-    deflate: Compress,
+    deflate: Deflater,
 }
 
 /// Reads the messages of one direction of a connection.
 pub struct Decoder {
     reader: Reader,
     states: States,
-    inflate: Decompress,
+    inflate: Inflater,
 }
 
 impl Default for Encoder {
     fn default() -> Self {
-        Encoder { writer: Writer::default(), states: States::default(), deflate: Compress::new(Compression::new(6), false) }
+        Encoder { writer: Writer::default(), states: States::default(), deflate: Deflater::new(6) }
     }
 }
 
 impl Default for Decoder {
     fn default() -> Self {
-        Decoder { reader: Reader::default(), states: States::default(), inflate: Decompress::new(false) }
+        Decoder { reader: Reader::default(), states: States::default(), inflate: Inflater::default() }
     }
 }
 
@@ -105,7 +104,7 @@ impl Encoder {
     /// `message` as the next frame on the wire.
     pub fn encode(&mut self, message: &Value) -> Vec<u8> {
         let frame = self.frame(message);
-        self.compress(&frame)
+        self.deflate.deflate(&frame)
     }
 
     /// `message` as the next frame, before compression.
@@ -133,33 +132,12 @@ impl Encoder {
         }
         out
     }
-
-    fn compress(&mut self, frame: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(frame.len() / 2 + 64);
-        let mut taken = 0;
-        loop {
-            if out.capacity() - out.len() < 64 {
-                out.reserve(out.capacity().max(64));
-            }
-            let before = self.deflate.total_in();
-            self.deflate.compress_vec(&frame[taken..], &mut out, FlushCompress::Sync).expect("deflate takes any bytes");
-            taken += (self.deflate.total_in() - before) as usize;
-            // Done once all is in and the flush had room to end.
-            if taken == frame.len() && out.len() < out.capacity() {
-                break;
-            }
-        }
-        if out.ends_with(&FLUSH_END) {
-            out.truncate(out.len() - FLUSH_END.len());
-        }
-        out
-    }
 }
 
 impl Decoder {
     /// The next frame off the wire, as the message it is.
     pub fn decode(&mut self, bytes: &[u8]) -> Result<Value, Broken> {
-        let frame = self.decompress(bytes)?;
+        let frame = self.inflate.inflate(bytes).map_err(Broken)?;
         self.read_frame(&frame)
     }
 
@@ -188,31 +166,6 @@ impl Decoder {
             self.states.after(event);
         }
         Ok(message)
-    }
-
-    fn decompress(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Broken> {
-        let mut input = Vec::with_capacity(bytes.len() + FLUSH_END.len());
-        input.extend_from_slice(bytes);
-        input.extend_from_slice(&FLUSH_END);
-        let mut out = Vec::with_capacity(bytes.len() * 4 + 64);
-        let mut taken = 0;
-        loop {
-            if out.capacity() - out.len() < 64 {
-                if out.len() >= super::noise::MAX_MESSAGE {
-                    return Err(broken("a message over the limit"));
-                }
-                out.reserve(out.capacity().max(64));
-            }
-            let before = self.inflate.total_in();
-            let status = self.inflate.decompress_vec(&input[taken..], &mut out, FlushDecompress::Sync).map_err(|err| broken(format!("deflate: {err}")))?;
-            taken += (self.inflate.total_in() - before) as usize;
-            if status == Status::StreamEnd {
-                return Err(broken("the stream ended"));
-            }
-            if taken == input.len() && out.len() < out.capacity() {
-                return Ok(out);
-            }
-        }
     }
 }
 
@@ -939,6 +892,123 @@ mod tests {
             println!("{kind:>14} {count:>6} {json:>12} {sent:>10}");
         }
         println!("{:>14} {:>6} {json:>12} {sent:>10}  ({:.2}% of the JSON, encoded and decoded in {elapsed:?})", "all", "", sent as f64 * 100.0 / json as f64);
+    }
+
+    /// The tag kwire2 would have for raw bytes, which JSON has none of.
+    const BYTES: u8 = 19;
+
+    /// The value `cbor` is at, as kwire would write it, with raw bytes: ids numbered, short strings
+    /// numbered, times as changes.
+    fn as_kwire(writer: &mut Writer, cbor: &mut minicbor::Decoder, out: &mut Vec<u8>) {
+        use minicbor::data::Type;
+        match cbor.datatype().unwrap() {
+            Type::Null | Type::Undefined => {
+                cbor.skip().unwrap();
+                out.push(NULL);
+            }
+            Type::Bool => writer.value(&json!(cbor.bool().unwrap()), out),
+            Type::Bytes => {
+                let bytes = cbor.bytes().unwrap();
+                match <[u8; 16]>::try_from(bytes) {
+                    Ok(id) => writer.string(&uuid::Uuid::from_bytes(id).to_string(), out),
+                    Err(_) => {
+                        out.push(BYTES);
+                        varint(bytes.len() as u64, out);
+                        out.extend_from_slice(bytes);
+                    }
+                }
+            }
+            Type::String => writer.string(cbor.str().unwrap(), out),
+            Type::Array => {
+                let len = cbor.array().unwrap().expect("minicbor writes how many");
+                out.push(ARR);
+                varint(len, out);
+                (0..len).for_each(|_| as_kwire(writer, cbor, out));
+            }
+            _ => writer.value(&json!(cbor.i64().unwrap()), out),
+        }
+    }
+
+    /// One direction of the connection, each way it could be written.
+    struct Ways {
+        writer: Writer,
+        /// Messages; bytes as CBOR, CBOR through one deflate stream, kwire2 without one, and through
+        /// one.
+        sizes: [usize; 5],
+        times: [std::time::Duration; 2],
+        cbor: Deflater,
+        kwire: Deflater,
+        /// What was sent, as CBOR.
+        frames: Vec<Vec<u8>>,
+    }
+
+    impl Ways {
+        fn new() -> Ways {
+            Ways { writer: Writer::default(), sizes: [0; 5], times: Default::default(), cbor: Deflater::new(6), kwire: Deflater::new(6), frames: Vec::new() }
+        }
+
+        fn send<T: minicbor::Encode<()>>(&mut self, message: &T) {
+            let cbor = crate::machine::wire::encode(message);
+            let started = std::time::Instant::now();
+            let deflated = self.cbor.deflate(&cbor).len();
+            let between = std::time::Instant::now();
+            let mut value = Vec::with_capacity(cbor.len());
+            as_kwire(&mut self.writer, &mut minicbor::Decoder::new(&cbor), &mut value);
+            let kwire = self.kwire.deflate(&value).len();
+            self.times[0] += between - started;
+            self.times[1] += between.elapsed();
+            // Each goes with a length of 4 bytes.
+            for (size, more) in self.sizes.iter_mut().zip([1, cbor.len() + 4, deflated + 4, value.len() + 4, kwire + 4]) {
+                *size += more;
+            }
+            self.frames.push(cbor);
+        }
+    }
+
+    /// `docs/kwire.md`, "The work connection": whether its messages gain from kwire over the CBOR they
+    /// are, on a corpus of `tools/work-corpus.py`.
+    #[test]
+    #[ignore = "WORK_CORPUS=<a file from tools/work-corpus.py>"]
+    fn work_measures_a_corpus() {
+        use crate::machine::job::{JobInfo, JobStatus};
+        use crate::machine::output::ToolOutput;
+        use crate::machine::wire::{Outcome, Reply, Request, ToLaptop, ToPc};
+        use crate::model::Id;
+        let text = std::fs::read_to_string(std::env::var("WORK_CORPUS").expect("WORK_CORPUS")).unwrap();
+        let (mut there, mut back) = (Ways::new(), Ways::new());
+        let laptop = Id::new();
+        for line in text.lines() {
+            let said: Value = serde_json::from_str(line).unwrap();
+            let word = |name: &str| said[name].as_str().unwrap().to_string();
+            let (call, session, at) = (Id::new(), word("session").parse::<Id>().unwrap(), said["at"].as_i64().unwrap());
+            there.send(&ToPc::Call { call, request: Request::Tool { session, dir: word("dir"), name: word("name"), input: word("input") } });
+            let mut output = if said["failed"] == true { ToolOutput::error(word("output")) } else { ToolOutput::text(word("output")) };
+            if said["name"] == "Bash" {
+                let command = serde_json::from_str::<Value>(&word("input")).ok().and_then(|input| input["command"].as_str().map(String::from)).unwrap_or_default();
+                let info = JobInfo { id: Id::new(), dir: word("dir"), command, label: word("title"), thread: Some(session), started_at: at, status: JobStatus::Exited { code: 0, ended_at: at + 900 }, output_bytes: word("output").len() as u64, foreground: true, cwd: None, by: Some(laptop) };
+                (output.job, output.job_info) = (Some(info.id), Some(Box::new(info)));
+            }
+            back.send(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::Tool(output)) });
+            there.send(&ToPc::Ack { calls: vec![call] });
+        }
+        println!("{:>10} {:>8} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10}", "", "messages", "CBOR", "CBOR+deflate", "kwire2 bare", "kwire2", "time CBOR", "time kwire2");
+        for (name, ways) in [("to the PC", &there), ("back", &back)] {
+            let [count, cbor, deflated, bare, kwire] = ways.sizes;
+            println!("{name:>10} {count:>8} {cbor:>12} {deflated:>12} {bare:>12} {kwire:>12} {:>10.0?} {:>10.0?}", ways.times[0], ways.times[1]);
+        }
+        let all = |at: usize| there.sizes[at] + back.sizes[at];
+        let of = |part: usize, whole: usize| part as f64 * 100.0 / whole as f64;
+        // What each level costs, both ways together.
+        for level in [1, 2, 3, 4, 6] {
+            let started = std::time::Instant::now();
+            let sent: usize = [&there, &back].iter().map(|ways| {
+                let mut stream = Deflater::new(level);
+                ways.frames.iter().map(|frame| stream.deflate(frame).len() + 4).sum::<usize>()
+            }).sum();
+            let took = started.elapsed();
+            println!("deflate level {level}: {:.1}% of CBOR, {:.0} MB/s", of(sent, all(1)), all(1) as f64 / 1e6 / took.as_secs_f64());
+        }
+        println!("CBOR+deflate is {:.1}% of CBOR; kwire2 is {:.1}% of CBOR, {:.1}% of CBOR+deflate", of(all(2), all(1)), of(all(4), all(1)), of(all(4), all(2)));
     }
 
     #[test]
