@@ -199,7 +199,7 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 /// folders are made. A file this user may not write is refused (a rename needs only the folder's
 /// permission). Where the new file can't be made beside it or given the old one's owner, it is
 /// written in place.
-fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = link_target(path)?;
     let parent = target.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(parent)?;

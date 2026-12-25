@@ -101,6 +101,13 @@ impl Connection {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": self.offer.tools().collect::<Vec<_>>() })),
             "tools/call" => return self.call(id, params).await,
+            REVIEW => {
+                let (let_go, gone) = oneshot::channel();
+                let key = id.to_string();
+                self.waiting.lock().unwrap().insert(key.clone(), Waiting::Held { _let_go: let_go });
+                crate::task::spawn(self.clone().run_review(id.clone(), key, params.clone(), gone));
+                return;
+            }
             NOTES => {
                 let notes = ask(&self.service, |reply| Internal::McpNotes { token: self.token.clone(), reply }).await.flatten();
                 Ok(json!({ "notes": notes }))
@@ -153,6 +160,22 @@ impl Connection {
         self.answer_call(&id, &key, result).await;
     }
 
+    /// Asks the service about an edit Antigravity is about to make (`REVIEW`), and answers with what
+    /// its hook says to that. Once `gone`, the service lets go of it.
+    async fn run_review(self: Arc<Self>, id: Value, key: String, params: Value, gone: oneshot::Receiver<()>) {
+        let text = |field: &str| params[field].as_str().unwrap_or_default().to_owned();
+        let (call, tool) = (text("call"), text("tool"));
+        let asked = ask(&self.service, |reply| Internal::McpReview { token: self.token.clone(), call, tool, input: params["input"].clone(), reply });
+        let verdict = tokio::select! {
+            verdict = asked => verdict.unwrap_or(Verdict::No("Kapelle is quitting.".into())),
+            _ = gone => {
+                let _ = self.service.send(Internal::McpLetGo);
+                return;
+            }
+        };
+        self.answer_call(&id, &key, crate::agent::antigravity::hook::verdict_answer(verdict)).await;
+    }
+
     /// Asks the service where the call goes and whether it may go, makes it there and answers with
     /// its outcome if the request is still waiting. Until the service says it may go, the request
     /// going away (`gone`) ends it, and the service is told to look; once sent, calls that went
@@ -176,10 +199,16 @@ impl Connection {
             let _ = self.service.send(Internal::McpLetGo);
             return;
         };
-        if let Err(message) = may.unwrap_or_else(|| Err("Kapelle is quitting.".into())) {
-            self.answer_call(&id, &key, tool_error(&message)).await;
-            return;
-        }
+        let changed = match may.unwrap_or(Verdict::No("Kapelle is quitting.".into())) {
+            Verdict::No(message) => {
+                self.answer_call(&id, &key, tool_error(&message)).await;
+                return;
+            }
+            Verdict::Go(changed) => changed,
+            Verdict::Usual { .. } => None,
+        };
+        let by_user = changed.is_some();
+        let input = changed.unwrap_or(input);
         // It goes: from here on it waits for its outcome. A request gone meanwhile isn't sent.
         match self.waiting.lock().unwrap().get_mut(&key) {
             Some(waiting) => *waiting = Waiting::Pc,
@@ -189,7 +218,14 @@ impl Connection {
         let _ = self.service.send(Internal::ToolCallStarted { thread, call, name: name.clone() });
         let outcome = outcome.await.ok();
         let outcome = if is_unknown_there(&name, outcome.as_ref()) { Some(Outcome::Failed { message: TOO_OLD.into() }) } else { outcome };
-        let delivered = self.answer_call(&id, &key, call_result(outcome.as_ref())).await;
+        let mut result = call_result(outcome.as_ref());
+        // As Claude Code says it of its own.
+        if by_user && result["isError"] == false
+            && let Some(content) = result["content"].as_array_mut()
+        {
+            content.push(json!({ "type": "text", "text": CHANGED }));
+        }
+        let delivered = self.answer_call(&id, &key, result).await;
         let _ = self.service.send(Internal::ToolCallEnded { thread, call, outcome, delivered });
     }
 
@@ -251,6 +287,9 @@ pub(super) fn initialized(params: &Value) -> Value {
         "serverInfo": { "name": "kapelle", "version": env!("CARGO_PKG_VERSION") },
     })
 }
+
+/// Said of an edit the user changed before it landed.
+const CHANGED: &str = "The user changed this edit before it landed, so the file doesn't hold what you wrote: what they left is what they want. Read the file again before you go on.";
 
 /// Said of a tool newer than the Kapelle on the thread's machine.
 const TOO_OLD: &str = "The Kapelle on the project's machine is too old for this tool; ask the user to update it there.";

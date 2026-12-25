@@ -12,7 +12,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
-use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, SessionHandle, SessionSpec, TextRequest};
+use crate::agent::{Adapter, AgentError, AgentEvent, Graces, Reply, ReviewStarts, SessionHandle, SessionSpec, TextRequest};
 use crate::model::{ModelInfo, PermissionMode, SlashCommand};
 use crate::usage::Limit;
 
@@ -245,6 +245,17 @@ impl Adapter for CodexAdapter {
     /// say which of them it would ask about.
     fn asks_about_tools(&self) -> bool {
         false
+    }
+
+    /// It asks before a patch, and takes yes or no for all of it: what the user changed in it, Kapelle
+    /// writes (`service::review`).
+    fn reviews_edits(&self) -> bool {
+        true
+    }
+
+    /// How it asks is said with a turn's start, and can't be changed in one (0.179.0).
+    fn review_starts(&self) -> ReviewStarts {
+        ReviewStarts::NextTurn
     }
 
     fn start(&self, spec: SessionSpec, events: UnboundedSender<AgentEvent>) -> Result<SessionHandle, AgentError> {

@@ -108,6 +108,43 @@ pub fn respond(input: &str, schemas: Option<&Path>) -> String {
     agy_hook_answer(&serde_json::from_str(input).unwrap_or(Value::Null), schemas).to_string()
 }
 
+/// agy's own tools that change a file: those of 1.6.4, and those it had before.
+const EDITS: &str = "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content";
+
+/// How long agy waits for a review: the user may be away for days. Past it agy would make the edit.
+const REVIEW_SECONDS: u32 = 30 * 24 * 60 * 60;
+
+/// agy's `hooks.json` for a session under review: `command` (`Bridge::review_hook`) before each edit.
+/// Should it fail, a denial is printed in its place, as `command` has it.
+pub fn review_hooks_file(command: &str) -> Value {
+    let denial = json!({"decision": "deny", "reason": "Kapelle couldn't have the user review this edit, so it was held back."}).to_string();
+    let command = format!("{command} || printf '%s\\n' {}", quoted(&denial));
+    json!({"kapelle-review": {"PreToolUse": [{"matcher": EDITS, "hooks": [{"command": command, "timeout": REVIEW_SECONDS}]}]}})
+}
+
+/// Writes the hook that has the user review a session's edits into `folder`, a folder of Kapelle's
+/// for that session alone, given to agy as one more of its workspace's: the project's own is left as
+/// it is. It holds the session's token, so it is the user's alone.
+pub fn install_review(folder: &Path, command: &str) -> Result<(), AgentError> {
+    let inner = folder.join(".agents");
+    let written = crate::config::ensure_private_dir(folder)
+        .and_then(|()| crate::config::ensure_private_dir(&inner))
+        .and_then(|()| std::fs::write(inner.join("hooks.json"), review_hooks_file(command).to_string()));
+    written.map_err(|err| AgentError(format!("Kapelle couldn't write {}: {err}", inner.join("hooks.json").display())))
+}
+
+/// What the hook answers agy for the service's `verdict` on an edit. agy puts a changed input's
+/// fields over its own, and tells the model that a hook did.
+pub(crate) fn verdict_answer(verdict: crate::mcp::Verdict) -> Value {
+    use crate::mcp::Verdict;
+    match verdict {
+        Verdict::Go(None) | Verdict::Usual { ask: false } => json!({"decision": "allow"}),
+        Verdict::Go(Some(input)) => json!({"decision": "allow", "reason": "The user changed this edit before it landed; what they left is what they want.", "overwrite": input}),
+        Verdict::Usual { ask: true } => json!({"decision": "ask"}),
+        Verdict::No(why) => json!({"decision": "deny", "reason": why}),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +241,32 @@ mod tests {
     #[test]
     fn the_schemas_are_in_agys_folder_in_the_home_folder() {
         assert_eq!(schemas_folder(Path::new("/home/me")), Path::new(SCHEMAS));
+    }
+
+    #[test]
+    fn what_the_user_decided_is_the_hooks_answer() {
+        use crate::mcp::Verdict;
+        assert_eq!(verdict_answer(Verdict::Go(None)), json!({"decision": "allow"}));
+        assert_eq!(verdict_answer(Verdict::Usual { ask: true }), json!({"decision": "ask"}));
+        let changed = verdict_answer(Verdict::Go(Some(json!({"Content": "mine"}))));
+        assert_eq!((&changed["decision"], &changed["overwrite"]), (&json!("allow"), &json!({"Content": "mine"})));
+        assert_eq!(verdict_answer(Verdict::No("no".into())), json!({"decision": "deny", "reason": "no"}));
+    }
+
+    #[test]
+    fn a_review_hook_that_fails_denies() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("review/t");
+        install_review(&folder, "/nonexistent/kapelle --review-hook 's' 't'").unwrap();
+        let file = folder.join(".agents/hooks.json");
+        let hooks: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let hook = &hooks["kapelle-review"]["PreToolUse"][0];
+        assert!(hook["matcher"].as_str().unwrap().contains("edit_file") && hook["hooks"][0]["timeout"].as_u64().unwrap() > 86_400);
+        let ran = std::process::Command::new("sh").args(["-c", hook["hooks"][0]["command"].as_str().unwrap()]).output().unwrap();
+        let said: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        assert_eq!(said["decision"], "deny");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     #[test]

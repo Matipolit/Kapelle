@@ -201,6 +201,7 @@ impl Service {
                 let _ = reply.send(self.machine_away(&token));
             }
             Internal::McpMayRun { token, name, input, reply } => self.may_run(&token, &name, input, reply),
+            Internal::McpReview { token, call, tool, input, reply } => self.review_call(&token, &call, tool, input, reply),
             Internal::McpLetGo => {
                 self.let_go_of_held();
                 self.let_go_of_secrets();

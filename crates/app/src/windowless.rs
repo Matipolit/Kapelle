@@ -103,6 +103,18 @@ pub fn note_hook_mode(socket: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `--review-hook <socket> <token>`: Antigravity's `PreToolUse` input for an edit on stdin; on
+/// stdout, once the user has answered in the running Kapelle, whether it is made, and as what.
+pub fn review_hook_mode(socket: &Path, token: &str) -> Result<(), String> {
+    use std::io::Read;
+    // Whole: a file to be written may be long.
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).map_err(|err| err.to_string())?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| err.to_string())?;
+    println!("{}", runtime.block_on(mcp::review_hook(&input, socket, token)));
+    Ok(())
+}
+
 /// `--agy-hook`: Antigravity's `PreToolUse` input on stdin, the answer on stdout: in a stand-in,
 /// its own tools are denied and the `kapelle` ones go on. Always succeeds, and always answers.
 pub fn agy_hook_mode() -> Result<(), String> {

@@ -53,6 +53,9 @@ pub struct SessionSpec {
     pub read_dirs: Vec<PathBuf>,
     /// It asks before each edit of a file, whatever its permission mode (`Adapter::reviews_edits`).
     pub review: bool,
+    /// With `review`: a folder of Kapelle's own for this session, for an agent that needs one to
+    /// have its edits reviewed (Antigravity, for its hook).
+    pub review_dir: Option<PathBuf>,
 }
 
 impl SessionSpec {
@@ -72,6 +75,7 @@ impl SessionSpec {
             tasks: false,
             read_dirs: Vec::new(),
             review: false,
+            review_dir: None,
         }
     }
 }
@@ -94,8 +98,18 @@ impl Bridge {
     /// The shell command of the session's hook that takes the notes waiting for its agent:
     /// `program --note-hook <socket> <token>`, each quoted for the shell.
     pub fn note_hook(&self) -> String {
+        self.hook("--note-hook")
+    }
+
+    /// The shell command of the session's hook that has the user review an edit:
+    /// `program --review-hook <socket> <token>`.
+    pub fn review_hook(&self) -> String {
+        self.hook("--review-hook")
+    }
+
+    fn hook(&self, mode: &str) -> String {
         let (socket, token) = (self.args.get(1).map_or("", String::as_str), self.args.get(2).map_or("", String::as_str));
-        format!("{} --note-hook {} {}", quoted(&self.program.to_string_lossy()), quoted(socket), quoted(token))
+        format!("{} {mode} {} {}", quoted(&self.program.to_string_lossy()), quoted(socket), quoted(token))
     }
 }
 
@@ -274,6 +288,16 @@ impl Default for Graces {
     }
 }
 
+/// From when on an agent asks before its edits, once it is told to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStarts {
+    NextEdit,
+    /// Its next turn: the one that runs goes on as it began.
+    NextTurn,
+    /// Its next session, which carries the conversation on.
+    NextSession,
+}
+
 /// One agent tool.
 pub trait Adapter: Send + Sync {
     /// What threads and model choices call it: `claude`.
@@ -286,9 +310,12 @@ pub trait Adapter: Send + Sync {
     fn asks_about_tools(&self) -> bool {
         true
     }
-    /// Whether it can be told to ask before each edit of a file, and takes another input for it.
+    /// Whether its edits of files can wait for the user, who may change them.
     fn reviews_edits(&self) -> bool {
         false
+    }
+    fn review_starts(&self) -> ReviewStarts {
+        ReviewStarts::NextEdit
     }
     /// The longest message, in bytes, it is given whole, for one that cuts the end off a longer
     /// one; `None`: it takes any Kapelle sends.

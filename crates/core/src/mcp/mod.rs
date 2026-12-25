@@ -38,11 +38,13 @@ use crate::service::Internal;
 /// The method by which a session's hook asks for the notes waiting for its agent: Kapelle's own,
 /// not MCP's.
 const NOTES: &str = "kapelle/notes";
+/// The method by which Antigravity's hook asks about an edit before it is made.
+const REVIEW: &str = "kapelle/review";
 
 mod bridge;
 mod connection;
 
-pub use bridge::{bridge, note_hook};
+pub use bridge::{bridge, note_hook, review_hook};
 use connection::*;
 
 /// The MCP version answered to a client that names none: the one Claude Code 2.1.332 asks for.
@@ -107,6 +109,18 @@ pub(crate) fn is_pc_tool(name: &str) -> bool {
 /// `request_secret`. None of them is ever asked about: `request_secret` asks the user itself.
 pub(crate) fn is_task_tool(name: &str) -> bool {
     [&TASK_TOOLS, &SECRET_TOOLS].into_iter().any(|listed| listed.as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name)))
+}
+
+/// What the service says of a tool call it was asked about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Verdict {
+    /// It goes; with this input instead of its own, if the user changed it.
+    Go(Option<Value>),
+    /// It doesn't, for this.
+    No(String),
+    /// Of a call of the agent's own tool: it goes as it would have without Kapelle, the user asked
+    /// about it or not.
+    Usual { ask: bool },
 }
 
 /// Where a session's tool calls go.
@@ -338,7 +352,7 @@ mod tests {
                         let _ = reply.send(away.map(str::to_owned));
                     }
                     Internal::McpMayRun { reply, .. } => {
-                        let _ = reply.send(Ok(()));
+                        let _ = reply.send(Verdict::Go(None));
                     }
                     other => {
                         let _ = told.send(other);

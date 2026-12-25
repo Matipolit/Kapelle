@@ -282,7 +282,10 @@ pub(crate) enum Internal {
     McpAway { token: String, reply: oneshot::Sender<Option<String>> },
     /// Whether the call of `name`, with `input`, by the session with `token` may go to its machine:
     /// at once, or once the user has answered; or why not.
-    McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<Result<(), String>> },
+    McpMayRun { token: String, name: String, input: Value, reply: oneshot::Sender<mcp::Verdict> },
+    /// The hook of the session with `token` asks about an edit its agent is about to make with its own
+    /// `tool`, in its call `call`: once the user has answered, if it is under review.
+    McpReview { token: String, call: String, tool: String, input: Value, reply: oneshot::Sender<mcp::Verdict> },
     /// A call held for the user, or a call of a task tool, went away: the held calls no one waits
     /// for any more are cancelled, and the secrets no one waits for any more aren't asked for.
     McpLetGo,

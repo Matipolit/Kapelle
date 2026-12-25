@@ -45,6 +45,7 @@ mod service_machine_jobs;
 mod service_machine_turns;
 mod service_requests;
 mod service_review;
+mod service_review_agents;
 mod service_scratch;
 mod service_secrets;
 mod service_sections;

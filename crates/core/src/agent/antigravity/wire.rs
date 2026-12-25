@@ -48,11 +48,20 @@ pub fn open_params(spec: &SessionSpec) -> Value {
         }]),
         None => json!([]),
     };
+    let review_dir = spec.review_dir.as_ref().filter(|_| spec.review);
+    let mut appended = prompt::appended(spec, false);
+    if let Some(dir) = review_dir {
+        appended.push_str(&format!("\n\nThe folder `{}` in your workspace is Kapelle's own, for having the user review your edits: nothing of the project is there. Don't look in it.", dir.display()));
+    }
     let mut params = json!({
         "cwd": spec.cwd,
         "mcpServers": servers,
-        "_meta": { "antigravity": { "systemPrompt": { "append": prompt::appended(spec, false) } } },
+        "_meta": { "antigravity": { "systemPrompt": { "append": appended } } },
     });
+    // Its hooks are read from every folder of the workspace.
+    if let Some(dir) = review_dir {
+        params["additionalDirectories"] = json!([dir]);
+    }
     if let Some(session) = &spec.resume {
         params["sessionId"] = json!(session);
     }
@@ -415,7 +424,7 @@ impl Translator {
     pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
         let Asked { id, allow_option, deny_option } = self.asked.remove(request)?;
         let option = match answer {
-            // Its edits aren't changed by the user (`reviews_edits`).
+            // An edit the user changes is asked about by its hook, not so (`hook::verdict_answer`).
             Answer::Allow | Answer::Change(_) => allow_option.as_deref(),
             Answer::Deny { .. } | Answer::Questions(_) => deny_option.as_deref(),
         };

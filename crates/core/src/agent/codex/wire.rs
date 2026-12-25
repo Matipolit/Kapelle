@@ -23,6 +23,12 @@ pub fn policy(mode: PermissionMode) -> (&'static str, &'static str) {
     }
 }
 
+/// `policy`'s approvals, for a session whose edits the user reviews if `review`: it asks before each
+/// patch then, and before commands too, which Kapelle answers as the mode has it.
+pub fn approvals(mode: PermissionMode, review: bool) -> &'static str {
+    policy(if review { PermissionMode::Ask } else { mode }).0
+}
+
 /// How a session's thread is opened.
 pub fn open_method(spec: &SessionSpec) -> &'static str {
     match (&spec.resume, spec.fork) {
@@ -34,7 +40,7 @@ pub fn open_method(spec: &SessionSpec) -> &'static str {
 
 /// The params of `open_method(spec)`.
 pub fn thread_params(spec: &SessionSpec) -> Value {
-    let (approval, sandbox) = policy(spec.permission_mode);
+    let (approval, sandbox) = (approvals(spec.permission_mode, spec.review), policy(spec.permission_mode).1);
     // Projects with only a CLAUDE.md give Codex the same instructions.
     let mut config = json!({ "project_doc_fallback_filenames": ["CLAUDE.md"] });
     if let Some(effort) = spec.options.get("effort") {
@@ -116,11 +122,16 @@ pub fn codex_limits(params: &Value) -> Vec<Limit> {
         .collect()
 }
 
-/// A user's message as `turn/start` takes it: the text, then each image as a data URL.
-pub fn turn_params(thread: &str, text: &str, images: &[PastedImage]) -> Value {
+/// A user's message as `turn/start` takes it: the text, then each image as a data URL; and when
+/// Codex asks from this turn on (`approvals`), if that changes.
+pub fn turn_params(thread: &str, text: &str, images: &[PastedImage], approvals: Option<&str>) -> Value {
     let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
     input.extend(images.iter().map(|image| json!({ "type": "image", "url": format!("data:{};base64,{}", image.media_type, image.data) })));
-    json!({ "threadId": thread, "input": input })
+    let mut params = json!({ "threadId": thread, "input": input });
+    if let Some(approvals) = approvals {
+        params["approvalPolicy"] = approvals.into();
+    }
+    params
 }
 
 /// The thread asked for isn't on disk (any more).
@@ -230,8 +241,8 @@ pub struct Translator {
     tasks: Vec<AgentTask>,
     /// Items started, by id.
     started: HashSet<String>,
-    /// The paths of file changes, by item id, for their approvals.
-    paths: HashMap<String, Vec<String>>,
+    /// The changes of file changes (`changes`, as Codex tells them), by item id, for their approvals.
+    changes: HashMap<String, Value>,
     /// Approvals waiting for the user, by request.
     asked: HashMap<String, Asked>,
     /// Kapelle's own notices, for their keys.
@@ -551,8 +562,7 @@ impl Translator {
         let Some(id) = item["id"].as_str() else { return Vec::new() };
         let key = keyed(thread, id);
         if item["type"] == "fileChange" {
-            let paths = item["changes"].as_array().into_iter().flatten().filter_map(|change| change["path"].as_str()).map(String::from).collect();
-            self.paths.insert(key.clone(), paths);
+            self.changes.insert(key.clone(), item["changes"].clone());
         }
         if item["type"] == "subAgentActivity" {
             return self.activity(item, &key, thread);
@@ -590,10 +600,18 @@ impl Translator {
     pub fn request(&mut self, id: &Value, method: &str, params: &Value) -> Vec<AgentEvent> {
         let request = id.to_string();
         let thread = self.child_of(params);
+        let call = params["itemId"].as_str().map(|item| keyed(thread.as_deref(), item));
+        // The changes a patch is asked about are in its item, not in the request.
+        let mut input = params.clone();
+        if method == "item/fileChange/requestApproval"
+            && let Some(changes) = call.as_ref().and_then(|call| self.changes.get(call))
+        {
+            input["changes"] = changes.clone();
+        }
         let (tool, summary) = match method {
             "item/commandExecution/requestApproval" => ("Bash", raw_command(params)),
             "item/fileChange/requestApproval" => {
-                let paths = params["itemId"].as_str().and_then(|item| self.paths.get(&keyed(thread.as_deref(), item))).cloned().unwrap_or_default();
+                let paths: Vec<&str> = input["changes"].as_array().into_iter().flatten().filter_map(|change| change["path"].as_str()).collect();
                 ("Edit", paths.join(", "))
             }
             _ => return vec![self.notice(format!("Codex asked for something Kapelle can't answer yet ({method}); it was declined."))],
@@ -603,14 +621,14 @@ impl Translator {
         // A subagent's is under its call, as its items are.
         let parent = thread.as_deref().and_then(|thread| self.call_of(thread));
         self.asked.insert(request, Asked { id: id.clone(), key: key.clone(), body: body.clone(), thread });
-        vec![AgentEvent::ApprovalAsked { key, parent, body, input: params.clone(), call: None, guarded: false }]
+        vec![AgentEvent::ApprovalAsked { key, parent, body, input, call, guarded: false }]
     }
 
     /// The user's answer to `request`, as Codex takes it; `None` if it isn't waiting.
     pub fn answer(&mut self, request: &str, answer: &Answer) -> Option<Reply> {
         let Asked { id, thread, .. } = self.asked.remove(request)?;
         let (decision, steer) = match answer {
-            // Its edits aren't changed by the user (`reviews_edits`).
+            // What the user changes in a patch is written by Kapelle, and the patch declined.
             Answer::Allow | Answer::Change(_) => ("accept", None),
             Answer::Deny { message } => ("decline", Some(message.clone()).filter(|message| !message.trim().is_empty())),
             Answer::Questions(_) => ("decline", None),
@@ -1158,9 +1176,16 @@ mod tests {
     }
 
     #[test]
+    fn under_review_it_asks_whatever_its_mode() {
+        assert_eq!((approvals(PermissionMode::FullAccess, false), approvals(PermissionMode::FullAccess, true), approvals(PermissionMode::Ask, true)), ("never", "untrusted", "untrusted"));
+        assert_eq!(turn_params("t", "x", &[], Some("untrusted"))["approvalPolicy"], "untrusted");
+        assert_eq!(turn_params("t", "x", &[], None).get("approvalPolicy"), None);
+    }
+
+    #[test]
     fn turn_params_send_images_as_data_urls() {
         let png = PastedImage { media_type: "image/png".into(), data: "iVBORw0KGgo=".into() };
-        let params = turn_params("thr-1", "look", &[png]);
+        let params = turn_params("thr-1", "look", &[png], None);
         assert_eq!(params["threadId"], "thr-1");
         assert_eq!(params["input"][0], json!({ "type": "text", "text": "look", "text_elements": [] }));
         assert_eq!(params["input"][1], json!({ "type": "image", "url": "data:image/png;base64,iVBORw0KGgo=" }));

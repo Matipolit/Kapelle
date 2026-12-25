@@ -113,6 +113,8 @@ struct Args {
     usage_hook: bool,
     /// `--note-hook <socket> <token>`: what Claude Code runs to be told of jobs and tasks that ended.
     note_hook: Option<(PathBuf, String)>,
+    /// `--review-hook <socket> <token>`: what Antigravity runs before an edit the user reviews.
+    review_hook: Option<(PathBuf, String)>,
     /// `--agy-hook`: what Antigravity runs before each tool call in a stand-in folder.
     agy_hook: bool,
     /// `--remote <name>`: a window on that other Kapelle.
@@ -189,6 +191,12 @@ fn parse_args() -> Result<Args, String> {
                 let socket = value(&arg)?;
                 args.note_hook = Some((socket.into(), value(&arg)?));
             }
+            // Internal: the hook Antigravity runs before each edit of a session whose edits the user
+            // reviews.
+            "--review-hook" => {
+                let socket = value(&arg)?;
+                args.review_hook = Some((socket.into(), value(&arg)?));
+            }
             // Internal: the hook Antigravity runs before each tool call in the stand-in of a
             // project on another machine.
             "--agy-hook" => args.agy_hook = true,
@@ -259,6 +267,8 @@ fn main() {
         Some(windowless::usage_hook_mode(&paths))
     } else if let Some((socket, token)) = &args.note_hook {
         Some(windowless::note_hook_mode(socket, token))
+    } else if let Some((socket, token)) = &args.review_hook {
+        Some(windowless::review_hook_mode(socket, token))
     } else if args.agy_hook {
         Some(windowless::agy_hook_mode())
     } else if args.serve {

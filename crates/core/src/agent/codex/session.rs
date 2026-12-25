@@ -8,6 +8,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::agent::rpc::{FromServer, NOT_HANDLED, RpcError, Server, Token};
 use super::wire::{self, Translator};
 use crate::agent::{AgentEvent, Graces, SessionCommand, SessionSpec, TurnOutcome};
+use crate::model::PermissionMode;
 
 /// What a request made on the side came back with.
 enum Done {
@@ -21,6 +22,7 @@ pub(super) fn spawn(server: Server, spec: SessionSpec, commands: UnboundedReceiv
 }
 
 async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<SessionCommand>, events: UnboundedSender<AgentEvent>, graces: Graces) {
+    let (spec_mode, spec_review) = (spec.permission_mode, spec.review);
     // While the thread opens, a stop or a close is heard; the rest waits for it.
     let opener = server.clone();
     let open = async move { opener.open(wire::open_method(&spec), wire::thread_params(&spec), None).await };
@@ -61,6 +63,7 @@ async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<
             return;
         }
     };
+    let (mode, review) = (spec_mode, spec_review);
     let thread = result["thread"]["id"].as_str().unwrap_or_default().to_string();
     let _ = events.send(AgentEvent::SessionStarted { session: thread.clone() });
     let (done_tx, done) = unbounded_channel::<Done>();
@@ -76,6 +79,9 @@ async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<
         starting: 0,
         stop_wanted: false,
         abandoned: None,
+        mode,
+        review,
+        approvals: Some(wire::approvals(mode, review)),
     };
     for command in waiting {
         if let Some(detail) = session.command(Some(command)) {
@@ -103,6 +109,11 @@ struct Session {
     stop_wanted: bool,
     /// The turn Kapelle gave up waiting on: nothing more of it is told.
     abandoned: Option<String>,
+    mode: PermissionMode,
+    /// Whether its edits are to be reviewed from its next turn on.
+    review: bool,
+    /// When it was last told to ask; `None`: it may not have taken it.
+    approvals: Option<&'static str>,
 }
 
 impl Session {
@@ -126,6 +137,7 @@ impl Session {
                     Done::TurnRefused(err) => {
                         self.starting = self.starting.saturating_sub(1);
                         self.stop_by = None;
+                        self.approvals = None;
                         self.send(AgentEvent::TurnFinished { outcome: TurnOutcome::Failed(err.message) });
                     }
                 },
@@ -192,7 +204,10 @@ impl Session {
         match command {
             Some(SessionCommand::User { text, images }) => {
                 self.starting += 1;
-                let (server, done_tx, params) = (self.server.clone(), self.done_tx.clone(), wire::turn_params(&self.thread, &text, &images));
+                let approvals = wire::approvals(self.mode, self.review);
+                let changed = (self.approvals != Some(approvals)).then_some(approvals);
+                self.approvals = Some(approvals);
+                let (server, done_tx, params) = (self.server.clone(), self.done_tx.clone(), wire::turn_params(&self.thread, &text, &images, changed));
                 crate::task::spawn(async move {
                     if let Err(err) = server.call("turn/start", params).await {
                         let _ = done_tx.send(Done::TurnRefused(err));
@@ -210,8 +225,8 @@ impl Session {
                 }
                 self.stop_by = Some(Instant::now() + self.graces.stop);
             }
-            // Its edits can't be reviewed (`reviews_edits`).
-            Some(SessionCommand::Review(_)) => {}
+            // With its next turn's start.
+            Some(SessionCommand::Review(on)) => self.review = on,
             Some(SessionCommand::Answer { request, answer }) => {
                 if let Some(reply) = self.translator.answer(&request, &answer) {
                     self.server.respond(reply.id, reply.result);

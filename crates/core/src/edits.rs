@@ -1,5 +1,7 @@
 //! An agent's edit of a file before it lands: the file as it would be, and what the user's own
-//! version of it answers the agent. Claude Code's `Edit` and `Write`, made as it makes them.
+//! version of it answers the agent. Each tool's edit is made as that tool makes it: Claude Code's
+//! `Edit` and `Write`, Kapelle's own of those names, Antigravity's `edit_file` and `write_file`, and
+//! one file's part of a Codex patch.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -13,9 +15,69 @@ pub fn is_edit(tool: &str) -> bool {
     EDITS.contains(&tool)
 }
 
+/// Kapelle's own, as their approvals name them.
+pub const KAPELLE_EDIT: &str = "mcp__kapelle__Edit";
+pub const KAPELLE_WRITE: &str = "mcp__kapelle__Write";
+
+/// Antigravity's own tools that change a file (agy 1.6.4).
+pub const AGY_EDITS: [&str; 2] = [AGY_EDIT, AGY_WRITE];
+const AGY_EDIT: &str = "edit_file";
+const AGY_WRITE: &str = "write_file";
+
+/// One file's part of a Codex patch, whose input is that change as Codex tells it: `{path, kind:
+/// {type, move_path}, diff}`.
+pub const PATCH: &str = "apply_patch";
+
 /// The file an edit names.
 pub fn path_of(input: &Value) -> Option<&str> {
-    input["file_path"].as_str().or_else(|| input["notebook_path"].as_str())
+    ["file_path", "notebook_path", "Path", "path", "TargetFile"].iter().find_map(|field| input[*field].as_str())
+}
+
+/// Where a file's part of a Codex patch puts the file, if it moves it.
+pub fn moved_to(input: &Value) -> Option<&str> {
+    input["kind"]["move_path"].as_str()
+}
+
+/// Whether a file's part of a Codex patch takes the file away.
+pub fn deletes(input: &Value) -> bool {
+    input["kind"]["type"] == "delete"
+}
+
+/// Whether what `tool` makes of a file is a text the user may change: not of a file it takes away
+/// or moves.
+pub fn is_text(tool: &str, input: &Value) -> bool {
+    tool != PATCH || !deletes(input) && moved_to(input).is_none()
+}
+
+/// What an edit does to its file's text.
+enum Change<'a> {
+    Whole(&'a str),
+    /// `line`: taking a line's text out takes its line break too, as Claude Code does it.
+    Replace { old: &'a str, new: &'a str, every: bool, line: bool },
+    Hunks(&'a str),
+}
+
+fn change<'a>(tool: &str, input: &'a Value) -> Result<Change<'a>, String> {
+    let text = |field: &str| input[field].as_str();
+    let whole = |field: &str| text(field).map(Change::Whole).ok_or_else(|| "The change doesn't say what to write.".to_string());
+    let replace = |old: &str, new: &str, every: &str, line: bool| match (text(old), text(new)) {
+        (Some(old), Some(new)) => Ok(Change::Replace { old, new, every: input[every].as_bool() == Some(true), line }),
+        _ => Err("The change doesn't say what to replace.".to_string()),
+    };
+    match tool {
+        "Write" | KAPELLE_WRITE => whole("content"),
+        AGY_WRITE => whole("Content"),
+        "Edit" => replace("old_string", "new_string", "replace_all", true),
+        KAPELLE_EDIT => replace("old_string", "new_string", "replace_all", false),
+        AGY_EDIT => replace("Target", "Replacement", "AllowMultiple", false),
+        PATCH => match input["kind"]["type"].as_str() {
+            Some("add") => whole("diff"),
+            Some("delete") => Ok(Change::Whole("")),
+            _ => text("diff").map(Change::Hunks).ok_or_else(|| "The change doesn't say what it changes.".to_string()),
+        },
+        "NotebookEdit" => Err("A notebook's cells can't be changed here.".into()),
+        _ => Err("Kapelle can't tell what this makes of the file.".into()),
+    }
 }
 
 /// Where `path`, as an agent working in `folder` names it, really is: its links followed, as far as
@@ -60,26 +122,26 @@ pub fn propose(tool: &str, input: &Value, file: Option<&[u8]>) -> Result<Proposa
         return Err("The file's lines end in more than one way.".into());
     }
     let before = text.replace("\r\n", "\n");
-    let after = match tool {
-        "Write" => input["content"].as_str().ok_or("The change doesn't say what to write.")?.replace("\r\n", "\n"),
-        "Edit" => {
-            let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) else {
-                return Err("The change doesn't say what to replace.".into());
-            };
+    // How agy ends the lines it puts into such a file isn't known.
+    if crlf && AGY_EDITS.contains(&tool) {
+        return Err("The file's lines end in \\r\\n.".into());
+    }
+    let after = match change(tool, input)? {
+        Change::Whole(text) => text.replace("\r\n", "\n"),
+        Change::Hunks(diff) => patched(&before, diff).ok_or("The change doesn't fit the file as it is now.")?,
+        Change::Replace { old, new, every, line } => {
             let new = &new.replace("\r\n", "\n");
-            // Taking a line's text out takes its line break too, as Claude Code does it.
             let whole = format!("{old}\n");
-            let old = if new.is_empty() && !old.is_empty() && !old.ends_with('\n') && before.contains(&whole) { &whole } else { old };
+            let old = if line && new.is_empty() && !old.is_empty() && !old.ends_with('\n') && before.contains(&whole) { &whole } else { old };
             match (old, before.matches(old).count()) {
                 ("", _) if before.is_empty() => new.to_string(),
                 ("", _) => return Err("The change is of an empty file, and this one isn't.".into()),
                 (_, 0) => return Err("What the change replaces isn't in the file.".into()),
                 (_, 1) => before.replacen(old, new, 1),
-                _ if input["replace_all"].as_bool() == Some(true) => before.replace(old, new),
+                _ if every => before.replace(old, new),
                 _ => return Err("What the change replaces is in the file more than once.".into()),
             }
         }
-        _ => return Err("A notebook's cells can't be changed here.".into()),
     };
     let first_line = before.split('\n').zip(after.split('\n')).take_while(|(a, b)| a == b).count();
     Ok(Proposal { before, after, first_line, crlf })
@@ -106,13 +168,91 @@ pub fn outcome(tool: &str, input: &Value, proposal: &Proposal, text: &str) -> Ou
         return Outcome::Kept;
     }
     let file = &input["file_path"];
-    Outcome::Changed(if tool == "Write" {
+    Outcome::Changed(match tool {
         // Written as it is given, where an Edit keeps the file's line endings itself.
-        let content = if proposal.crlf { text.replace('\n', "\r\n") } else { text.to_string() };
-        json!({ "file_path": file, "content": content })
-    } else {
-        json!({ "file_path": file, "old_string": proposal.before, "new_string": text })
+        "Write" | KAPELLE_WRITE => json!({ "file_path": file, "content": with_endings(text, proposal.crlf) }),
+        // Put over the agent's own by its hook, field by field.
+        AGY_WRITE => json!({ "Content": text }),
+        AGY_EDIT => json!({ "Target": proposal.before, "Replacement": text }),
+        // Written by Kapelle.
+        PATCH => json!({ "path": input["path"], "content": text }),
+        _ => json!({ "file_path": file, "old_string": proposal.before, "new_string": text }),
     })
+}
+
+/// `text`, which has `\n`, with the line endings of its file.
+pub fn with_endings(text: &str, crlf: bool) -> String {
+    if crlf { text.replace('\n', "\r\n") } else { text.to_string() }
+}
+
+/// `before` with the hunks of the unified diff `diff` made in it; `None` if one doesn't fit: each is
+/// looked for where it says it is, else where its lines are, if that is one place only.
+fn patched(before: &str, diff: &str) -> Option<String> {
+    let lines: Vec<&str> = before.split_inclusive('\n').collect();
+    let mut out = String::new();
+    // How many of `lines` are in `out`, or taken out.
+    let mut done = 0;
+    let mut hunks: Vec<(usize, Vec<(char, String)>)> = Vec::new();
+    for line in diff.split_inclusive('\n') {
+        let bare = line.strip_suffix('\n').unwrap_or(line);
+        if let Some(header) = bare.strip_prefix("@@") {
+            // `@@ -12,3 +12,4 @@`: the first line it is about, counted from 1; for one that only
+            // puts lines in, the line before them.
+            let old = header.trim_start().strip_prefix('-')?.split([' ', '@']).next()?;
+            let (first, count) = old.split_once(',').unwrap_or((old, "1"));
+            let first: usize = first.parse().ok()?;
+            hunks.push((if count == "0" { first } else { first.saturating_sub(1) }, Vec::new()));
+            continue;
+        }
+        let Some((_, hunk)) = hunks.last_mut() else {
+            // The file's headers.
+            continue;
+        };
+        match bare.chars().next() {
+            // "\ No newline at end of file", of the line before.
+            Some('\\') => drop(hunk.last_mut()?.1.pop()),
+            Some(kind @ (' ' | '-' | '+')) => hunk.push((kind, format!("{}\n", &bare[1..]))),
+            // An empty line whose space was trimmed.
+            None => hunk.push((' ', "\n".into())),
+            _ => return None,
+        }
+    }
+    for (first, hunk) in hunks {
+        let old: Vec<&str> = hunk.iter().filter(|(kind, _)| *kind != '+').map(|(_, line)| line.as_str()).collect();
+        // The file's last line may have no break where the diff's has.
+        let same = |line: &str, wanted: &str| line == wanted || line.trim_end_matches('\n') == wanted.trim_end_matches('\n');
+        let fits = |at: usize| at >= done && at + old.len() <= lines.len() && lines[at..].iter().zip(&old).all(|(line, wanted)| same(line, wanted));
+        let at = if fits(first) {
+            first
+        } else {
+            let mut places = (done..=lines.len()).filter(|at| !old.is_empty() && fits(*at));
+            let only = places.next()?;
+            if places.next().is_some() {
+                return None;
+            }
+            only
+        };
+        out.extend(lines[done..at].iter().copied());
+        done = at;
+        for (kind, line) in &hunk {
+            match kind {
+                '-' => done += 1,
+                ' ' => {
+                    out.push_str(lines[done]);
+                    done += 1;
+                }
+                _ => {
+                    // After a last line that had no break.
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(line);
+                }
+            }
+        }
+    }
+    out.extend(lines[done..].iter().copied());
+    Some(out)
 }
 
 /// What a result's `structuredPatch` says landed, as `window::change` writes a diff: its hunks,
@@ -272,6 +412,60 @@ mod tests {
         assert_eq!(place(&root.join("in"), "src/a.rs"), root.join("w/src/a.rs"));
         assert_eq!(place(&w, root.join("in/x").to_str().unwrap()), root.join("w/x"));
         assert!(!place(&w, root.join("wider/x").to_str().unwrap()).starts_with(place(&w, "")));
+    }
+
+    fn patch(kind: &str, diff: &str) -> Value {
+        json!({ "path": "/w/a.rs", "kind": { "type": kind, "move_path": null }, "diff": diff })
+    }
+
+    #[test]
+    fn a_codex_patch_is_made_file_by_file() {
+        let file = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let after = |diff: &str, file: &str| propose(PATCH, &patch("update", diff), Some(file.as_bytes())).map(|p| p.after);
+        assert_eq!(after("@@ -1,2 +1,2 @@\n-one\n+1\n two\n@@ -6,2 +6,3 @@\n six\n+6.5\n seven\n", file).unwrap(), "1\ntwo\nthree\nfour\nfive\nsix\n6.5\nseven\n");
+        // Lines above it came or went since: found by what it says, if it is there once.
+        assert_eq!(after("@@ -2,2 +2,2 @@\n-six\n+6\n seven\n", file).unwrap(), "one\ntwo\nthree\nfour\nfive\n6\nseven\n");
+        assert!(after("@@ -9,1 +9,1 @@\n-a\n+b\n", "a\nx\na\n").is_err(), "in two places");
+        assert!(after("@@ -1,1 +1,1 @@\n-gone\n+b\n", file).is_err());
+        // Only putting in; into an empty file; and ends without a line break.
+        assert_eq!(after("@@ -1,0 +2,1 @@\n+1.5\n", file).unwrap(), "one\n1.5\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        assert_eq!(after("@@ -0,0 +1,1 @@\n+new\n", "").unwrap(), "new\n");
+        assert_eq!(after("@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n", "a\nb").unwrap(), "a\nc");
+        assert_eq!(after("@@ -2,1 +2,2 @@\n b\n+c\n", "a\nb").unwrap(), "a\nb\nc\n");
+        // Its lines keep their endings.
+        let p = propose(PATCH, &patch("update", "@@ -1,1 +1,1 @@\n-a\n+b\n"), Some(b"a\r\nc\r\n")).unwrap();
+        assert_eq!((p.after.as_str(), p.crlf, with_endings(&p.after, p.crlf).as_str()), ("b\nc\n", true, "b\r\nc\r\n"));
+        let new = patch("add", "new\ntext\n");
+        assert_eq!(propose(PATCH, &new, None).unwrap().after, "new\ntext\n");
+        let p = propose(PATCH, &new, None).unwrap();
+        assert_eq!(outcome(PATCH, &new, &p, "mine\n"), Outcome::Changed(json!({ "path": "/w/a.rs", "content": "mine\n" })));
+        let gone = patch("delete", "old\n");
+        assert_eq!(propose(PATCH, &gone, Some(b"old\n")).unwrap().after, "");
+        assert!(deletes(&gone) && !is_text(PATCH, &gone) && is_text(PATCH, &new) && is_text("Edit", &gone));
+        let moved = json!({ "path": "/w/a.rs", "kind": { "type": "update", "move_path": "/w/b.rs" }, "diff": "" });
+        assert_eq!((moved_to(&moved), is_text(PATCH, &moved)), (Some("/w/b.rs"), false));
+        assert_eq!(propose(PATCH, &moved, Some(b"a\n")).unwrap().after, "a\n");
+    }
+
+    #[test]
+    fn antigravitys_edits() {
+        let input = json!({ "Path": "/w/a.rs", "Target": "two", "Replacement": "" });
+        let p = made(AGY_EDIT, &input, "one\ntwo\nthree\n");
+        assert_eq!(p.after, "one\n\nthree\n", "its line break stays");
+        assert_eq!(outcome(AGY_EDIT, &input, &p, "mine"), Outcome::Changed(json!({ "Target": "one\ntwo\nthree\n", "Replacement": "mine" })));
+        let write = json!({ "Path": "/w/b.rs", "Content": "x" });
+        let p = propose(AGY_WRITE, &write, None).unwrap();
+        assert_eq!((path_of(&write), p.after.as_str(), outcome(AGY_WRITE, &write, &p, "y")), (Some("/w/b.rs"), "x", Outcome::Changed(json!({ "Content": "y" }))));
+        assert!(propose(AGY_EDIT, &input, Some(b"two\r\n")).is_err());
+    }
+
+    #[test]
+    fn kapelles_own_edits_take_no_line_break_with_them() {
+        assert_eq!(made(KAPELLE_EDIT, &edit("two", ""), "one\ntwo\nthree\n").after, "one\n\nthree\n");
+        let write = json!({ "file_path": "/w/a.rs", "content": "new\n" });
+        let p = made(KAPELLE_WRITE, &write, "one\r\n");
+        let Outcome::Changed(sent) = outcome(KAPELLE_WRITE, &write, &p, "mine\n") else { panic!() };
+        assert_eq!(sent["content"], "mine\r\n");
     }
 
     #[test]

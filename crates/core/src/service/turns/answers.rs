@@ -39,9 +39,11 @@ impl Service {
         let answered = waiting.clone();
         session.active.remove(&item);
         session.last_active = Instant::now();
-        // A call Kapelle held for the user's answer goes, or is refused; the agent wasn't asked.
+        // A call Kapelle held for the user's answer goes, or is refused; the agent wasn't asked. A
+        // patch is answered once all its files are.
         match self.held.remove(&request) {
             Some(held) => held.answer(answer),
+            None if super::super::review::patch_of(&request).is_some() => self.patch_answered(thread, &request, &answer),
             None => session.handle.send(SessionCommand::Answer { request, answer }),
         }
         let stored = self.store.update_item(&answered);
