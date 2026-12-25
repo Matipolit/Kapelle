@@ -294,6 +294,11 @@ impl Router {
         }
     }
 
+    /// Whether the computer with `key` has `project`, as it last said.
+    pub fn computer_has(&self, key: &str, project: Id) -> bool {
+        self.computers.get(key).is_some_and(|known| known.projects.contains(&project))
+    }
+
     fn known_thread(&self, thread: Id) -> Option<Origin> {
         self.find(|known| known.threads.contains(&thread)).or_else(|| self.new.get(&thread).map(|project| self.project(*project)))
     }

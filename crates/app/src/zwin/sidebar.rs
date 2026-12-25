@@ -548,6 +548,10 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
         let w = win.clone();
         items.push(item("Open its programs on an invisible screen").checked(known.screen).enabled(!away).on_select(move || w.send(Command::SetProjectScreen { project: known.id, on: !known.screen })));
     }
+    if let Some(known) = known.clone().filter(|_| computer.is_some() || win.other_computers()) {
+        let w = win.clone();
+        items.push(item("Where it runs…").icon(Icon::Monitor).enabled(!away).on_select(move || w.where_it_runs(known.id)));
+    }
     items.push(MenuItem::separator());
     // Its colours, each a swatch; the one it has checked.
     let theme = super::theme_now();

@@ -33,6 +33,7 @@ mod grid_test;
 mod import;
 mod logos;
 mod machines;
+mod moving;
 pub(crate) mod notify;
 mod parts;
 mod reader;
@@ -218,6 +219,8 @@ fn shown(cx: &mut Cx) -> Shown {
         attached: cx.signal(Default::default()),
         outdated: cx.signal(None),
         use_plasma_colors: cx.signal(false),
+        moving: cx.signal(None),
+        where_runs: cx.signal(Default::default()),
     }
 }
 
@@ -495,7 +498,8 @@ fn views(cx: &mut Cx, win: &Shared) -> impl View + use<> {
             Page::Reader => zax::AnyView::new(reader::page(win.clone()).grow(1.0)),
             Page::Import => zax::AnyView::new(import::page(win.clone()).grow(1.0)),
             Page::ShowProjects { computer } => zax::AnyView::new(show_projects::page(win.clone(), computer).grow(1.0)),
-            Page::AddProject { on } => zax::AnyView::new(add_project::page(win.clone(), on).grow(1.0)),
+            Page::AddProject { on } => zax::AnyView::new(add_project::page(win.clone(), on, None).grow(1.0)),
+            Page::WhereItRuns { project } => zax::AnyView::new(add_project::page(win.clone(), None, Some(project)).grow(1.0)),
         })
     };
     let leaving = win.clone();
