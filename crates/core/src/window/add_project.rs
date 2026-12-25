@@ -155,6 +155,7 @@ mod tests {
             host: true,
             machine: machine.map(String::from),
             said: None,
+            kapelle: None,
         }
     }
 

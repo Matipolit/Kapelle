@@ -211,6 +211,8 @@ pub(super) struct Access {
     paired_with_host: Option<String>,
     /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
     said: HashMap<Key, String>,
+    /// And the version it said it is.
+    kapelle: HashMap<Key, String>,
     /// The `work` and `stream` connections, each with what closes it when dropped and the switch
     /// it needs.
     carrying: HashMap<ClientId, (UnboundedSender<Event>, Needed)>,
@@ -642,6 +644,7 @@ impl Service {
         let Some(host) = self.config.remote_hosts.iter_mut().find(|host| host.key == key) else { return };
         match result {
             Ok(welcome) => {
+                self.access.kapelle.insert(key, welcome.kapelle.clone());
                 if welcome.allows.is_none() {
                     self.access.said.insert(key, format!("It runs Kapelle {}, which doesn't say what it lets this computer do.", welcome.kapelle));
                 } else {
@@ -730,6 +733,7 @@ impl Service {
                 host: host.is_some(),
                 machine: machine(host),
                 said: self.access.said.get(&device.key).cloned(),
+                kapelle: self.access.kapelle.get(&device.key).cloned(),
             }
         });
         let hosts = self.config.remote_hosts.iter().filter(|host| !self.config.remote_access.devices.iter().any(|device| device.key == host.key)).map(|host| PairedView {
@@ -745,6 +749,7 @@ impl Service {
             host: true,
             machine: machine(Some(host)),
             said: self.access.said.get(&host.key).cloned(),
+            kapelle: self.access.kapelle.get(&host.key).cloned(),
         });
         devices.chain(hosts).collect()
     }

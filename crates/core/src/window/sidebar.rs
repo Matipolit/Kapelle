@@ -734,6 +734,7 @@ mod tests {
             host: false,
             machine: None,
             said: None,
+            kapelle: None,
         };
         let (pc, pixel, away) = (paired("PC", 1), paired("Pixel", 2), paired("Laptop", 0));
         assert_eq!(stop_question(&[turn("a"), resting.clone()], &[pc.clone(), away.clone()]), "1 thread is working and PC uses this computer.");

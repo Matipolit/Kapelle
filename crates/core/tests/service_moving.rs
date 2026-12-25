@@ -403,3 +403,219 @@ fn a_key_without_add_projects_moves_nothing() {
     c.wait(|e| matches!(e, Event::Problem { message } if message.contains("add projects")));
     assert!(h.sidebar().1.iter().any(|view| view.thread.id == t));
 }
+
+// ---- The whole move, as the window does it
+
+mod by_the_window {
+    use super::*;
+    use crate::service_access::machine_service_of;
+    use crate::service_sections::{Two, Window, paired};
+
+    use std::time::Instant;
+
+    use kapelle_core::model::Project;
+    use kapelle_core::window::computers::Origin;
+    use kapelle_core::window::moving::{MoveState, Moving, Seen, Wanted};
+
+    /// A window on the laptop with a connection to the PC, moving a project between them.
+    struct Mover {
+        two: Two,
+        window: Window,
+        seen_here: usize,
+        /// The PC's sidebar as last said.
+        pc: Seen,
+    }
+
+    fn mover(may: Allows) -> Mover {
+        let two = paired(may);
+        let mut window = Window::new(two.me.clone());
+        window.computers.sync(std::slice::from_ref(&two.host));
+        let mut mover = Mover { seen_here: 0, pc: Seen::default(), two, window };
+        mover.connected();
+        mover
+    }
+
+    impl Mover {
+        fn there(&self) -> Origin {
+            Origin::Computer(self.two.host.key.to_string())
+        }
+
+        fn connected(&mut self) {
+            let (_, event) = self.window.wait(|e| matches!(e, Event::Sidebar { projects, .. } if !projects.is_empty()));
+            self.pc = seen(&event);
+        }
+
+        fn here(&self) -> Seen {
+            self.two.laptop.settle(Duration::ZERO);
+            seen(&self.two.laptop.seen_or_wait(|e| matches!(e, Event::Sidebar { .. })))
+        }
+
+        fn wanted(&self, project: &Project, to_pc: bool, machine: Option<&str>, path: &Path) -> Wanted {
+            let (from, to) = if to_pc { (Origin::Here, self.there()) } else { (self.there(), Origin::Here) };
+            let to_name = if to_pc { "PC" } else { "this computer" }.to_string();
+            Wanted { project: project.clone(), from, to, to_name, other_name: "PC".into(), machine: machine.map(String::from), path: path.display().to_string(), profile: None }
+        }
+
+        /// Runs the move until it is over, or `cut` says to leave it there, given each command
+        /// before it is sent.
+        fn run(&mut self, wanted: Wanted, cut: impl Fn(&Command) -> bool) -> MoveState {
+            let (here, pc) = (self.here(), self.pc.clone());
+            let (from, to) = if wanted.from == Origin::Here { (here, pc) } else { (pc, here) };
+            self.seen_here = self.two.laptop.history().len();
+            let (mut moving, commands) = Moving::begin(wanted, from, to);
+            let mut commands: std::collections::VecDeque<_> = commands.into();
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                while let Some((origin, command)) = commands.pop_front() {
+                    if cut(&command) {
+                        return moving.state().clone();
+                    }
+                    match origin {
+                        Origin::Here => self.two.laptop.send(command),
+                        Origin::Computer(key) => self.window.computers.send(&key, command),
+                    }
+                }
+                if !matches!(moving.state(), MoveState::Going { .. }) {
+                    return moving.state().clone();
+                }
+                assert!(Instant::now() < until, "the move got no further: {:?}", moving.state());
+                self.two.laptop.settle(Duration::from_millis(5));
+                let news = self.two.laptop.history()[self.seen_here..].to_vec();
+                self.seen_here += news.len();
+                for event in news {
+                    commands.extend(moving.take(&Origin::Here, &event));
+                }
+                while let Some((origin, event)) = self.window.try_next() {
+                    if matches!(event, Event::Sidebar { .. }) {
+                        self.pc = seen(&event);
+                    }
+                    commands.extend(moving.take(&origin, &event));
+                }
+            }
+        }
+
+        /// The threads in the PC's `project`, and in the laptop's, by the services themselves.
+        fn on(&self, h: &Harness, title: &str) -> Vec<Id> {
+            h.settle(Duration::from_millis(100));
+            let (projects, threads) = h.sidebar();
+            let Some(project) = projects.iter().find(|project| project.title == title) else { return Vec::new() };
+            let mut ids: Vec<Id> = threads.iter().filter(|view| view.thread.project == project.id).map(|view| view.thread.id).collect();
+            ids.sort();
+            ids
+        }
+    }
+
+    fn seen(event: &Event) -> Seen {
+        let Event::Sidebar { projects, threads, here, .. } = event else { unreachable!() };
+        Seen { projects: projects.clone(), threads: threads.clone(), here: *here }
+    }
+
+    fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
+        ids.sort();
+        ids
+    }
+
+    fn named(h: &Harness, title: &str) -> Project {
+        h.sidebar().0.into_iter().find(|project| project.title == title).unwrap_or_else(|| panic!("no {title}"))
+    }
+
+    /// The laptop's project, renamed and coloured, with `count` threads.
+    fn beds(h: &Harness, count: usize) -> (Project, Vec<Id>) {
+        h.send(Command::RenameProject { project: h.project(), title: "Beds".into() });
+        h.send(Command::SetProjectColor { project: h.project(), color: 5 });
+        let threads = (0..count).map(|n| a_thread(h, &format!("thread {n}"))).collect();
+        h.settle(Duration::from_millis(50));
+        (named(h, "Beds"), sorted(threads))
+    }
+
+    #[test]
+    fn a_projects_agent_moves_to_the_pc_and_back() {
+        let mut m = mover(Allows { steer: true, files: true, projects: true });
+        let _service = machine_service_of(&m.two.pc, pc_id(&m), tempfile::tempdir().unwrap().path());
+        let (project, threads) = beds(&m.two.laptop, 3);
+        let before: Vec<Vec<Item>> = threads.iter().map(|t| items(&m.two.laptop, *t)).collect();
+        let clone = folder(&m.two.pc, "clone");
+        let wanted = m.wanted(&project, true, None, &clone);
+        assert_eq!(m.run(wanted, |_| false), MoveState::Done);
+        assert_eq!(m.on(&m.two.pc, "Beds"), threads);
+        eventually("it is gone from the laptop", || !m.two.laptop.sidebar().0.iter().any(|known| known.id == project.id));
+        assert!(m.two.laptop.sidebar().1.is_empty());
+        let there = named(&m.two.pc, "Beds");
+        assert_eq!((there.color, there.path.as_path(), there.screen), (Some(5), clone.as_path(), true));
+        for (thread, before) in threads.iter().zip(&before) {
+            assert_eq!(items(&m.two.pc, *thread)[..before.len()], before[..]);
+        }
+
+        // Back, its folder still on the PC: "files on PC".
+        let machine = kapelle_core::config::Config::load(&m.two.laptop.config_file()).machines.into_iter().next().expect("the PC holds folders for this one").name;
+        let wanted = m.wanted(&there, false, Some(&machine), &clone);
+        assert_eq!(m.run(wanted, |_| false), MoveState::Done);
+        assert_eq!(m.on(&m.two.laptop, "Beds"), threads);
+        eventually("it is gone from the PC", || !m.two.pc.sidebar().0.iter().any(|known| known.id == there.id));
+        let back = named(&m.two.laptop, "Beds");
+        assert_eq!((back.machine, back.path.as_path()), (there.machine, clone.as_path()));
+        for (thread, before) in threads.iter().zip(&before) {
+            assert_eq!(items(&m.two.laptop, *thread)[..before.len()], before[..]);
+        }
+    }
+
+    fn pc_id(m: &Mover) -> Id {
+        m.pc.here.expect("the PC said its id")
+    }
+
+    /// Each thread is on exactly one of the two.
+    fn on_one_side(m: &Mover, threads: &[Id]) -> (usize, usize) {
+        let (there, here) = (m.on(&m.two.pc, "Beds"), m.on(&m.two.laptop, "Beds"));
+        assert_eq!(sorted(there.iter().chain(&here).copied().collect()), threads, "there {there:?}, here {here:?}");
+        (there.len(), here.len())
+    }
+
+    #[test]
+    fn a_move_cut_halfway_leaves_each_thread_on_one_side_and_is_finished_later() {
+        let mut m = mover(Allows::PHONE);
+        let (project, threads) = beds(&m.two.laptop, 3);
+        let clone = folder(&m.two.pc, "clone");
+        // The PC goes away as the second thread is about to be given to it.
+        let wanted = m.wanted(&project, true, None, &clone);
+        let given = std::cell::Cell::new(0);
+        let state = m.run(wanted.clone(), |command| {
+            given.set(given.get() + usize::from(matches!(command, Command::ImportThread { .. })));
+            given.get() == 2
+        });
+        assert_eq!(state, MoveState::Going { total: 3, done: 1 });
+        m.two.pc.restart();
+        assert_eq!(on_one_side(&m, &threads), (1, 2));
+        // Asked for again: the project is found there, and the rest goes.
+        m.connected();
+        assert_eq!(m.run(wanted, |_| false), MoveState::Done);
+        assert_eq!(on_one_side(&m, &threads), (3, 0));
+        assert_eq!(m.two.pc.sidebar().0.iter().filter(|project| project.title == "Beds").count(), 1);
+    }
+
+    #[test]
+    fn a_move_cut_before_the_removal_is_finished_later() {
+        let mut m = mover(Allows::PHONE);
+        let (project, threads) = beds(&m.two.laptop, 2);
+        let clone = folder(&m.two.pc, "clone");
+        let wanted = m.wanted(&project, true, None, &clone);
+        m.run(wanted.clone(), |command| matches!(command, Command::ThreadMoved { .. }));
+        // For the moment it is on both; never on neither.
+        assert_eq!((m.on(&m.two.pc, "Beds").len(), m.on(&m.two.laptop, "Beds")), (1, threads.clone()));
+        let long = m.on(&m.two.pc, "Beds")[0];
+        let count = items(&m.two.pc, long).len();
+        assert_eq!(m.run(wanted, |_| false), MoveState::Done);
+        assert_eq!(on_one_side(&m, &threads), (2, 0));
+        assert_eq!(items(&m.two.pc, long).len(), count, "not brought in twice");
+    }
+
+    #[test]
+    fn a_folder_that_isnt_there_moves_no_thread() {
+        let mut m = mover(Allows::PHONE);
+        let (project, threads) = beds(&m.two.laptop, 1);
+        let missing = m.two.pc.project_dir().with_file_name("missing");
+        let wanted = m.wanted(&project, true, None, &missing);
+        let MoveState::Failed(why) = m.run(wanted, |_| false) else { panic!("it can't be done") };
+        assert!(why.contains("isn't a folder"), "{why}");
+        assert_eq!(m.on(&m.two.laptop, "Beds"), threads);
+    }
+}

@@ -655,6 +655,9 @@ pub struct PairedView {
     /// couldn't be reached.
     #[serde(default)]
     pub said: Option<String>,
+    /// The version of its Kapelle, as it last said.
+    #[serde(default)]
+    pub kapelle: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1414,6 +1417,7 @@ mod tests {
                         host: true,
                         machine: Some("Box".into()),
                         said: Some("It doesn't let this computer see its threads.".into()),
+                        kapelle: Some("0.10.6".into()),
                     }],
                     keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()), windowless: true },
                 },
