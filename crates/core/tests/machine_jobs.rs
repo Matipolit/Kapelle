@@ -46,7 +46,7 @@ impl Setup {
 
     fn start(&mut self, command: &str) -> JobInfo {
         let work = self.work();
-        self.jobs.start(&work, command, "test", None, false, None).unwrap()
+        self.jobs.start(&work, command, "test", None, false, None, None).unwrap()
     }
 
     fn log_path(&self, job: Id) -> PathBuf {
@@ -227,7 +227,7 @@ async fn stop_escalates_to_sigkill() {
 async fn a_missing_folder_is_refused() {
     local(async {
         let mut s = Setup::new();
-        assert_eq!(s.jobs.start("/nonexistent", "true", "test", None, false, None), Err("No folder /nonexistent on this machine.".to_owned()));
+        assert_eq!(s.jobs.start("/nonexistent", "true", "test", None, false, None, None), Err("No folder /nonexistent on this machine.".to_owned()));
         assert!(s.store.jobs_page(None, 0).0.is_empty());
     })
     .await;
@@ -247,7 +247,7 @@ async fn jobs_of_a_service_that_died_are_lost_or_adopted() {
             status: JobStatus::Running,
             output_bytes: 0,
             foreground: false,
-            cwd: None,
+            cwd: None, by: None,
         };
         let mut sleeper = std::process::Command::new("sleep").arg("1000").spawn().unwrap();
         let pid = sleeper.id() as i32;
@@ -292,7 +292,7 @@ async fn reading_stops_at_the_limit() {
 
 /// A job row as an earlier run of the service left it, running.
 fn running_row(command: &str) -> JobInfo {
-    JobInfo { id: Id::new(), dir: "/".into(), command: command.into(), label: "old".into(), thread: None, started_at: 1, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None }
+    JobInfo { id: Id::new(), dir: "/".into(), command: command.into(), label: "old".into(), thread: None, started_at: 1, status: JobStatus::Running, output_bytes: 0, foreground: false, cwd: None, by: None }
 }
 
 #[tokio::test]

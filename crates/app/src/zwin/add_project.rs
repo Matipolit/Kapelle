@@ -1,4 +1,5 @@
-//! Adding a project: where its folder is, and where its agent runs. The folder is typed or walked
+//! Adding a project: where its folder is, and where its agent runs; and changing that for one there
+//! is (`moving`). The folder is typed or walked
 //! to, listed by the computer it is on; that computer's answer is the path the project is kept
 //! by. What can be picked, and why not, is `kapelle_core::window::add_project`'s to say.
 
@@ -8,6 +9,7 @@ use kapelle_core::model::Id;
 use kapelle_core::protocol::Command;
 use kapelle_core::window::add_project::{Choice, FolderPlace, Lister, agent_choices, existing, folder_choices};
 use kapelle_core::window::computers::{Origin, Reach};
+use kapelle_core::window::moving::said_before;
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Icon, Signal, Tone, View, ViewExt, banner, button, column, icon, radius, rich, row, scroll, space, span, spinner, switch, text, text_input};
 
@@ -24,6 +26,8 @@ pub struct Adding {
     folder: FolderPlace,
     /// Its agent runs where its folder is, on another computer.
     agent_there: bool,
+    /// A project there is already, which is to run there from now on.
+    moving: Option<Id>,
 }
 
 /// A project being added on a paired computer, shown here once that computer says it has it.
@@ -42,8 +46,7 @@ impl Win {
     /// "Add project": the two questions, once there is another computer to ask them of; else a
     /// folder picked on this one.
     pub fn add_project(&self) {
-        let computers = self.shown.remote_access.with_untracked(|access| access.as_ref().is_some_and(|access| access.paired.iter().any(|paired| paired.host)));
-        if computers || !self.shown.machines.with_untracked(Vec::is_empty) {
+        if self.other_computers() {
             self.show_page(Page::AddProject { on: None });
         } else {
             self.pick_local_folder();
@@ -62,15 +65,15 @@ impl Win {
     }
 
     /// Adds the folder `path` of `folder` as a project, its agent there or here, once its computer
-    /// has said that it is one.
-    pub fn add_folder(&self, folder: FolderPlace, agent_there: bool, path: String) {
+    /// has said that it is one; or has the project `moving` run there.
+    pub fn add_folder(&self, folder: FolderPlace, agent_there: bool, path: String, moving: Option<Id>) {
         // Its own computer is asked, whoever will work on it.
         let from = match (&folder, agent_there) {
             (FolderPlace::There { key: Some(key), .. }, true) => Lister::Computer(key.clone()),
             _ => folder.lister(),
         };
         let request = self.list_folders(from, path);
-        *self.adding.borrow_mut() = Some(Adding { request, folder, agent_there });
+        *self.adding.borrow_mut() = Some(Adding { request, folder, agent_there, moving });
     }
 
     /// The folder asked for as `request` is `path` on its computer: if it is the one being added,
@@ -80,6 +83,9 @@ impl Win {
             return;
         }
         let Some(adding) = self.adding.take() else { return };
+        if let Some(project) = adding.moving {
+            return self.begin_move(project, adding.folder, adding.agent_there, path);
+        }
         let profile = self.shown_profile();
         let add = |machine: Option<String>| Command::AddProject { path: path.into(), profile, machine, screen: false };
         match adding.folder {
@@ -145,16 +151,20 @@ fn id_of(place: &FolderPlace) -> String {
     }
 }
 
-/// `on`: the computer picked at first, by name.
-pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
+/// `on`: the computer picked at first, by name. `moving`: the page is "Where it runs…" of this
+/// project, its answers as they are now.
+pub fn page(win: Shared, on: Option<String>, moving: Option<Id>) -> impl View + use<> {
     let theme = super::theme_now();
     let (access, machines, computers, folders) = (win.shown.remote_access, win.shown.machines, win.shown.computers, win.shown.folders);
     let paired = move || access.with(|access| access.as_ref().map(|access| access.paired.clone()).unwrap_or_default());
     let reach = move |key: &str| computers.with(|all| all.iter().find(|computer| computer.key == key).map_or(Reach::Connecting, |computer| computer.reach.clone()));
     let places = move || folder_choices(&paired(), &machines.get(), &reach);
     // The folder's computer, and whether the agent is to run there: as picked.
-    let picked = signal(String::new());
-    let there = signal(false);
+    let now = moving.and_then(|project| win.runs_now(project));
+    let picked = signal(now.as_ref().map(|now| now.folder_on.clone()).unwrap_or_default());
+    let there = signal(now.as_ref().is_some_and(|now| now.agent_there));
+    // What was listed for another page isn't this one's.
+    folders.set(FoldersShown::default());
     if let Some(name) = on {
         // Once it can be: the service has said its computers, and that one is reached.
         let done = signal(false);
@@ -182,7 +192,7 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
         if can(there.get()) { there.get() } else { can(true) }
     };
 
-    let path = signal(String::new());
+    let path = signal(now.as_ref().map(|now| now.path.clone()).unwrap_or_default());
     let browsing = signal(false);
     let lister = move || place().map_or(Lister::Service(String::new()), |choice| choice.place.lister());
     let list: Rc<dyn Fn(String)> = {
@@ -195,7 +205,7 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
     // Another computer: its folders, from its home on.
     {
         let list = list.clone();
-        let mut before = String::new();
+        let mut before = picked.get_untracked();
         effect(move || {
             let now = picked.get();
             if now != before {
@@ -218,7 +228,11 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
         }
     });
     let waiting = move || folders.with(|shown| shown.waiting);
-    let problem = move || folders.with(|shown| shown.problem.clone());
+    // A move under way, whichever project's, and why this one's ended.
+    let (move_shown, where_runs) = (win.shown.moving, win.shown.where_runs);
+    let going = move || move_shown.with(|shown| shown.as_ref().is_some_and(|shown| shown.going));
+    let failed = move || move_shown.with(|shown| shown.as_ref().filter(|shown| !shown.going && Some(shown.project) == moving).map(|shown| shown.said.clone()).unwrap_or_default());
+    let problem = move || Some(folders.with(|shown| shown.problem.clone())).filter(|problem| !problem.is_empty()).unwrap_or_else(failed);
 
     let where_folder = {
         let win = win.clone();
@@ -296,18 +310,75 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
         })
     };
 
-    let ready = move || !path.get().trim().is_empty() && !waiting() && place().is_some_and(|choice| choice.why.is_none()) && agents().iter().any(|choice| choice.why.is_none());
-    let add = {
+    let free = move || !path.get().trim().is_empty() && !waiting() && place().is_some_and(|choice| choice.why.is_none()) && agents().iter().any(|choice| choice.why.is_none());
+    let submit = {
         let win = win.clone();
-        button("Add").primary().icon(Icon::Plus).enabled(ready).on_click(move || {
+        move || {
             if let Some(choice) = untrack(place) {
-                win.add_folder(choice.place, untrack(agent_there), path.get_untracked().trim().to_string());
+                win.add_folder(choice.place, untrack(agent_there), path.get_untracked().trim().to_string(), moving);
             }
-        })
+        }
+    };
+    // What the move means, what it waits for, and how it goes.
+    let (moves, act): (AnyView, AnyView) = match (moving, now) {
+        (Some(project), Some(now)) => {
+            let same_agent = {
+                let agent = now.agent_there;
+                move || agent_there() == agent
+            };
+            let to = move || if agent_there() { place().map(|choice| choice.label).unwrap_or_default() } else { "this computer".to_string() };
+            let changed = {
+                let now = now.clone();
+                move || !same_agent() || picked.get() != now.folder_on || path.get().trim().trim_end_matches('/') != now.path.trim_end_matches('/')
+            };
+            let cant = {
+                let win = win.clone();
+                std::rc::Rc::new(move || {
+                    let key = place().filter(|_| agent_there()).and_then(|choice| match choice.place {
+                        FolderPlace::There { key, .. } => key,
+                        FolderPlace::Here => None,
+                    });
+                    win.cant_move(&paired(), project, key.as_deref())
+                })
+            };
+            let ready = {
+                let (cant, changed) = (cant.clone(), changed.clone());
+                move || free() && changed() && !going() && cant().is_empty() && where_runs.with(|shown| shown.busy.threads == 0 && shown.busy.jobs == 0)
+            };
+            let line = |said: Rc<dyn Fn() -> String>| {
+                let shows = said.clone();
+                when(move || !shows().is_empty(), move || {
+                    let said = said.clone();
+                    fit(text(move || said()).size(typo::META.size).dim())
+                })
+            };
+            // Each with the button that ends what it waits for.
+            let waits = |said: Rc<dyn Fn() -> String>, jobs: bool| {
+                let (win, shows) = (win.clone(), said.clone());
+                when(move || !shows().is_empty(), move || {
+                    let (win, said) = (win.clone(), said.clone());
+                    row((fit(text(move || said()).size(typo::META.size)).grow(1.0).min_width(0.0), button("Stop them").small().on_click(move || win.stop_busy(jobs)))).gap(space::S).align_center()
+                })
+            };
+            let progress = when(going, move || {
+                row((spinner(), fit(text(move || move_shown.with(|shown| shown.as_ref().map(|shown| shown.said.clone()).unwrap_or_default())).size(typo::META.size)))).gap(space::S).align_center()
+            });
+            let said = column((
+                line(Rc::new(move || if going() || !changed() { String::new() } else { said_before(where_runs.with(|shown| shown.threads), !same_agent(), &to()) })),
+                line(Rc::new(move || cant())),
+                waits(Rc::new(move || where_runs.with(|shown| shown.busy.threads_said())), false),
+                waits(Rc::new(move || where_runs.with(|shown| shown.busy.jobs_said(&shown.jobs_on))), true),
+                progress,
+            ))
+            .gap(space::S);
+            (AnyView::new(said), AnyView::new(button("Move").primary().icon(Icon::FolderInput).enabled(ready).on_click(submit)))
+        }
+        _ => (nothing(), AnyView::new(button("Add").primary().icon(Icon::Plus).enabled(free).on_click(submit))),
     };
     let cancel = {
         let win = win.clone();
-        button("Cancel").ghost().on_click(move || win.leave_page())
+        // One under way goes on: the page only goes.
+        button(move || if going() && moving.is_some() { "Close" } else { "Cancel" }.to_string()).ghost().on_click(move || win.leave_page())
     };
     let body = column((
         section_title("WHERE IS THE FOLDER?"),
@@ -317,10 +388,12 @@ pub fn page(win: Shared, on: Option<String>) -> impl View + use<> {
         listing,
         section_title("WHERE DOES THE AGENT RUN?"),
         where_agent,
-        row((column(()).grow(1.0), cancel, add)).gap(space::S).align_center(),
+        moves,
+        row((column(()).grow(1.0), cancel, act)).gap(space::S).align_center(),
     ))
     .gap(space::M);
-    page_frame(column((page_head(win, || "Add project".to_string()), page_body(body)))).background(theme.canvas)
+    let title = move || if moving.is_some() { where_runs.with(|shown| format!("Where {} runs", shown.title)) } else { "Add project".to_string() };
+    page_frame(column((page_head(win, title), page_body(body)))).background(theme.canvas)
 }
 
 /// One question's computers, one of them picked: each with what picking it means, or, greyed, why

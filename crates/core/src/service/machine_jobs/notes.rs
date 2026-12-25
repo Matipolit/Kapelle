@@ -214,7 +214,7 @@ mod tests {
 
     fn info(status: JobStatus) -> JobInfo {
         let id = Id(uuid::Uuid::from_bytes([7; 16]));
-        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false, cwd: None }
+        JobInfo { id, dir: "/w".into(), command: "make train".into(), label: "train".into(), thread: None, started_at: 1_000, status, output_bytes: 0, foreground: false, cwd: None, by: None }
     }
 
     #[test]

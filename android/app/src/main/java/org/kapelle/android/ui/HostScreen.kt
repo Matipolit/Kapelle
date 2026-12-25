@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -73,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,38 +105,61 @@ import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.HostStop
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.ListRow
 import org.kapelle.android.model.Notice
 import org.kapelle.android.model.RESTART_SHOWN_MS
+import org.kapelle.android.model.Reach
 import org.kapelle.android.model.SideRow
+import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.dotOf
-import org.kapelle.android.model.inProfile
+import org.kapelle.android.model.foldKey
+import org.kapelle.android.model.listRows
+import org.kapelle.android.model.listed
 import org.kapelle.android.model.profileOf
-import org.kapelle.android.model.sidebarRows
+import org.kapelle.android.model.reach
 import org.kapelle.android.model.waitingByProfile
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.ThreadView
 
+/**
+ * The threads of every computer: those that work on any on top, then a section for each. With one
+ * paired computer it is that computer's own screen, with nothing said of sections.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HostScreen(app: KapelleApp, session: HostSession) {
-    val state by session.state.collectAsState()
+fun ThreadsScreen(app: KapelleApp) {
+    val sessions by app.computers.sessions.collectAsState()
+    val listed by app.computers.listed.collectAsState(sessions.map { it.state.value.listed })
+    // A computer just removed is in neither.
+    val computers = listed.filter { state -> sessions.any { it.host.key == state.host.key } }
+    val only = computers.singleOrNull()
+    val byKey = computers.associateBy { it.host.key }
     val palette = KapellePalette.colors
     var closedProjects by rememberSaveable { mutableStateOf(setOf<String>()) }
     var openSettled by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var adding by rememberSaveable { mutableStateOf(false) }
+    /** The key of the computer a project is being added on. */
+    var adding by rememberSaveable { mutableStateOf<String?>(null) }
     /** What the list is narrowed to; null while the filter is put away. */
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val shown = state.shownProfile
-    val rows = remember(state.projects, state.threads, state.settings, shown, closedProjects, openSettled, filter) {
-        val (projects, threads) = inProfile(state.projects, state.threads, state.profiles, shown)
-        sidebarRows(projects, threads, closedProjects, openSettled, filter ?: "")
-    }
+    val rows = remember(computers, closedProjects, openSettled, filter) { listRows(computers, closedProjects, openSettled, filter ?: "") }
     BackHandler(enabled = filter != null) { filter = null }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(session) {
-        session.notices.collect { if (it is Notice.Problem) snackbar.showSnackbar(it.message) }
+    for (session in sessions) key(session) {
+        val name = session.host.name.takeIf { sessions.size > 1 }
+        LaunchedEffect(session, name) {
+            session.notices.collect { if (it is Notice.Problem) snackbar.showSnackbar(listOfNotNull(name, it.message).joinToString(": ")) }
+        }
     }
+    fun retry(host: String) = app.computers.session(host)?.reconnectNow()
+    /** Does `then` with the computer `row` is of, if it is there. */
+    fun on(row: ListRow, then: () -> Unit) {
+        if (row.away) scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar("${row.computer} isn't reachable.")
+        } else then()
+    }
+    fun open(row: ListRow, thread: String) = on(row) { app.openThread(ThreadRef(row.host, thread)) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -142,8 +168,10 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     navigationIcon = {
-                        IconButton(onClick = { if (filter != null) filter = null else app.back() }) {
+                        if (filter != null) IconButton(onClick = { filter = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        } else if (only?.pairing == true) IconButton(onClick = { app.dropPairing(only.host.key) }) {
+                            Icon(Icons.Default.Close, "Dismiss")
                         }
                     },
                     title = {
@@ -153,7 +181,7 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
-                                    state.host.name,
+                                    only?.host?.name ?: "Kapelle",
                                     style = MaterialTheme.typography.titleLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -162,9 +190,9 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    ConnectionDot(state.link)
+                                    only?.let { ConnectionDot(it) }
                                     Text(
-                                        linkText(state),
+                                        only?.let(::linkText) ?: connectedText(computers),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -176,20 +204,23 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                     },
                     actions = {
                         if (filter == null) {
-                            if (state.link !is Link.Online) {
-                                IconButton(onClick = { session.reconnectNow() }) {
+                            if (only != null && only.link !is Link.Online) {
+                                IconButton(onClick = { retry(only.host.key) }) {
                                     Icon(Icons.Default.Refresh, "Connect now")
                                 }
                             }
-                            if (state.synced) {
+                            if (computers.any { it.synced }) {
                                 IconButton(onClick = { filter = "" }) {
                                     Icon(Icons.Default.Search, "Filter threads")
                                 }
                             }
-                            if (state.link is Link.Online && state.synced) {
-                                IconButton(onClick = { adding = true }) {
+                            if (only != null && only.link is Link.Online && only.synced) {
+                                IconButton(onClick = { adding = only.host.key }) {
                                     Icon(Icons.Default.CreateNewFolder, "Add a project")
                                 }
+                            }
+                            IconButton(onClick = { app.showComputers() }) {
+                                Icon(Icons.Default.Settings, "Computers and settings")
                             }
                         } else if (filter!!.isNotEmpty()) {
                             IconButton(onClick = { filter = "" }) {
@@ -203,38 +234,30 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            val scratch = state.scratch
-            if (scratch != null && state.link is Link.Online) {
-                ExtendedFloatingActionButton(
-                    onClick = { app.newThread(scratch) },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(SwissRadius.Card),
-                    icon = { Icon(Icons.AutoMirrored.Filled.Chat, null) },
-                    text = { Text("New chat", fontWeight = FontWeight.SemiBold) },
-                )
-            }
+            NewChatButton(computers) { state -> state.scratch?.let { app.newThread(state.host.key, it) } }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-            LinkBanner(state, onRetry = { session.reconnectNow() })
-            if (!state.synced) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (state.link !is Link.Refused) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CircularProgressIndicator(strokeWidth = 2.5.dp)
-                            Text(
-                                linkText(state),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+            if (only != null) {
+                LinkBanner(only, onRetry = { retry(only.host.key) })
+                if (!only.synced) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (only.link !is Link.Refused) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator(strokeWidth = 2.5.dp)
+                                Text(
+                                    linkText(only),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
+                    return@Column
                 }
-                return@Column
+                if (only.profiles.size > 1) ProfileChips(only, onShow = { app.showProfile(only.host.key, it) })
+                UsageMeter(only.usage, only.settings)
             }
-            if (state.profiles.size > 1) ProfileChips(state, onShow = { app.showProfile(it) })
-            UsageMeter(state.usage, state.settings)
             if (rows.isEmpty() && !filter.isNullOrBlank()) {
                 Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -256,7 +279,7 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                         textAlign = TextAlign.Center,
                     )
                 }
-            } else if (rows.isEmpty()) {
+            } else if (rows.isEmpty() && only != null) {
                 Column(
                     Modifier.fillMaxSize().padding(32.dp),
                     verticalArrangement = Arrangement.Center,
@@ -276,14 +299,14 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                     Text("No projects yet", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Add a folder from ${state.host.name} to start working with agents.",
+                        "Add a folder from ${only.host.name} to start working with agents.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    if (state.link is Link.Online) {
+                    if (only.link is Link.Online) {
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = { adding = true }, shape = RoundedCornerShape(SwissRadius.Tight)) {
+                        Button(onClick = { adding = only.host.key }, shape = RoundedCornerShape(SwissRadius.Tight)) {
                             Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Add a project")
@@ -295,31 +318,55 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
                 ) {
-                    itemsIndexed(rows, key = { _, it -> it.key }) { idx, row ->
-                        when (row) {
-                            is SideRow.WorkingHeader -> SectionHeader("ACTIVE NOW", badge = row.count)
-                            is SideRow.Working -> WorkingThreadCard(row.thread, row.project) { app.openThread(row.thread.id) }
-                            is SideRow.ProjectRow -> {
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        color = palette.cardBorder.copy(alpha = 0.75f),
-                                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                    itemsIndexed(rows, key = { _, it -> it.key }) { idx, at ->
+                        // Greyed: nothing of a computer that isn't there can be opened.
+                        Box(if (at.away && at.row != SideRow.Computer) Modifier.alpha(0.45f) else Modifier) {
+                            when (val row = at.row) {
+                                is SideRow.WorkingHeader -> SectionHeader("ACTIVE NOW", badge = row.count)
+                                is SideRow.Working -> WorkingThreadCard(row.thread, row.project, at.computer) { open(at, row.thread.id) }
+                                SideRow.Computer -> byKey[at.host]?.let { state ->
+                                    ComputerHeader(
+                                        state,
+                                        divided = idx > 0,
+                                        brief = !filter.isNullOrBlank(),
+                                        onRetry = { retry(at.host) },
+                                        onAdd = { adding = at.host },
+                                        onProfile = { app.showProfile(at.host, it) },
+                                        onDrop = { app.dropPairing(at.host) },
                                     )
                                 }
-                                ProjectLine(
-                                    row.project,
-                                    row.open,
-                                    state,
-                                    session,
-                                    onToggle = { closedProjects = if (row.open) closedProjects + row.project.id else closedProjects - row.project.id },
-                                    onNew = { app.newThread(row.project.id) },
+                                SideRow.NoProjects -> Text(
+                                    "No projects yet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 )
+                                is SideRow.ProjectRow -> Column {
+                                    if (idx > 0 && rows[idx - 1].row != SideRow.Computer) {
+                                        HorizontalDivider(
+                                            color = palette.cardBorder.copy(alpha = 0.75f),
+                                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                                        )
+                                    }
+                                    val state = byKey[at.host]
+                                    val session = app.computers.session(at.host)
+                                    val fold = foldKey(at.host, row.project.id)
+                                    if (state != null && session != null) ProjectLine(
+                                        row.project,
+                                        row.open,
+                                        state,
+                                        session,
+                                        onToggle = { closedProjects = if (row.open) closedProjects + fold else closedProjects - fold },
+                                        onNew = { on(at) { app.newThread(at.host, row.project.id) } },
+                                    )
+                                }
+                                is SideRow.ThreadRow -> ThreadLine(row.thread, null, indent = true) { open(at, row.thread.id) }
+                                is SideRow.SettledHeader -> SettledLine(row.count, row.open) {
+                                    val fold = foldKey(at.host, row.project)
+                                    openSettled = if (row.open) openSettled - fold else openSettled + fold
+                                }
+                                is SideRow.Settled -> ThreadLine(row.thread, null, indent = true) { open(at, row.thread.id) }
                             }
-                            is SideRow.ThreadRow -> ThreadLine(row.thread, null, indent = true) { app.openThread(row.thread.id) }
-                            is SideRow.SettledHeader -> SettledLine(row.count, row.open) {
-                                openSettled = if (row.open) openSettled - row.project else openSettled + row.project
-                            }
-                            is SideRow.Settled -> ThreadLine(row.thread, null, indent = true) { app.openThread(row.thread.id) }
                         }
                     }
                 }
@@ -327,27 +374,108 @@ fun HostScreen(app: KapelleApp, session: HostSession) {
         }
     }
     BatteryAsk(app)
-    if (adding) {
+    adding?.let { host -> app.computers.session(host) }?.let { session ->
         AddProjectDialog(
             session,
+            several = only == null,
             onDone = { folder ->
-                adding = false
+                adding = null
                 scope.launch { snackbar.showSnackbar("Added ${folder.trimEnd('/').substringAfterLast('/')}.") }
             },
-            onDismiss = { adding = false },
+            onDismiss = { adding = null },
         )
     }
 }
 
+/** How many of several computers are connected. */
+fun connectedText(computers: List<HostState>): String {
+    val on = computers.count { it.link is Link.Online }
+    return if (on == computers.size) "$on computers connected" else "$on of ${computers.size} computers connected"
+}
+
+/** Begins a scratch chat: with several computers, on the one picked of those that are there. */
 @Composable
-private fun ConnectionDot(link: Link) {
+private fun NewChatButton(computers: List<HostState>, onNew: (HostState) -> Unit) {
+    val there = computers.filter { it.scratch != null && it.link is Link.Online }
+    if (there.isEmpty()) return
+    var picking by remember { mutableStateOf(false) }
+    Box {
+        ExtendedFloatingActionButton(
+            onClick = { if (computers.size == 1) onNew(there.single()) else picking = true },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(SwissRadius.Card),
+            icon = { Icon(Icons.AutoMirrored.Filled.Chat, null) },
+            text = { Text("New chat", fontWeight = FontWeight.SemiBold) },
+        )
+        SwissDropdownMenu(expanded = picking, onDismissRequest = { picking = false }) {
+            for (state in there) DropdownMenuItem(text = { Text("On ${state.host.name}") }, onClick = {
+                picking = false
+                onNew(state)
+            })
+        }
+    }
+}
+
+/**
+ * A computer's section begins: its name and how it is reached, and while it is, what is its own:
+ * adding a project there, its profiles and its usage (not when `brief`, over what a filter found).
+ * One still being paired can be let go of.
+ */
+@Composable
+private fun ComputerHeader(state: HostState, divided: Boolean, brief: Boolean, onRetry: () -> Unit, onAdd: () -> Unit, onProfile: (String) -> Unit, onDrop: () -> Unit) {
+    val there = state.link is Link.Online && state.synced
+    Column {
+        if (divided) HorizontalDivider(color = KapellePalette.colors.cardBorder, modifier = Modifier.padding(top = 12.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp).heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                state.host.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ConnectionDot(state)
+            Text(reachText(state), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.reach == Reach.Away) RetryLink(state, onRetry)
+            if (there) IconButton(onClick = onAdd, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.CreateNewFolder, "Add a project on ${state.host.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            if (state.pairing) IconButton(onClick = onDrop, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Close, "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+        }
+        (state.link as? Link.Refused)?.let {
+            Text(
+                it.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+            )
+        }
+        if (there && !brief) {
+            if (state.profiles.size > 1) ProfileChips(state, onShow = onProfile)
+            UsageMeter(state.usage, state.settings)
+        }
+    }
+}
+
+@Composable
+fun ConnectionDot(state: HostState) {
     val palette = KapellePalette.colors
-    val color = when (link) {
-        is Link.Online -> palette.online
-        is Link.Connecting -> palette.working
-        is Link.Retrying -> palette.waiting
-        is Link.Refused -> MaterialTheme.colorScheme.error
-        Link.Idle -> MaterialTheme.colorScheme.outline
+    val link = state.link
+    val color = when (state.reach) {
+        Reach.Connected -> palette.online
+        Reach.Connecting -> palette.working
+        Reach.Away -> when (link) {
+            is Link.Refused -> MaterialTheme.colorScheme.error
+            Link.Idle -> MaterialTheme.colorScheme.outline
+            else -> palette.waiting
+        }
     }
     if (link is Link.Connecting) {
         val pulse = rememberInfiniteTransition(label = "conn")
@@ -556,7 +684,7 @@ fun LetterTile(title: String, color: Int?, size: Int = 24) {
 }
 
 @Composable
-private fun WorkingThreadCard(thread: ThreadView, project: Project?, onClick: () -> Unit) {
+private fun WorkingThreadCard(thread: ThreadView, project: Project, computer: String?, onClick: () -> Unit) {
     val dot = dotOf(thread)
     val palette = KapellePalette.colors
     val waiting = dot == Dot.Waiting
@@ -594,15 +722,14 @@ private fun WorkingThreadCard(thread: ThreadView, project: Project?, onClick: ()
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        project?.let { p ->
-                            Text(
-                                if (p.scratch) "Chats" else p.title,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            listOfNotNull(computer, if (project.scratch) "Chats" else project.title).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                         if (thread.jobsRunning > 0) {
                             JobPill(thread.jobsRunning)
                         }

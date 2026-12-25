@@ -193,6 +193,18 @@ pub struct RemoteAccessConfig {
     pub relay_password: Option<String>,
     /// The clients let in.
     pub devices: Vec<Device>,
+    /// The computers removed whose jobs still run here (`service::jobs_here`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub departed: Vec<Departed>,
+}
+
+/// A computer that is no longer paired, listed until the jobs it started here have ended.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Departed {
+    pub name: String,
+    pub key: crate::access::Key,
+    pub id: Id,
 }
 
 impl RemoteAccessConfig {
@@ -209,7 +221,7 @@ impl RemoteAccessConfig {
 
 impl Default for RemoteAccessConfig {
     fn default() -> RemoteAccessConfig {
-        RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, relay_password: None, devices: Vec::new() }
+        RemoteAccessConfig { enabled: false, listen: Some(format!("0.0.0.0:{}", crate::access::DEFAULT_PORT)), relay: None, relay_password: None, devices: Vec::new(), departed: Vec::new() }
     }
 }
 
@@ -257,6 +269,10 @@ pub struct Device {
     /// Another computer's Kapelle, not a phone.
     #[serde(default)]
     pub computer: bool,
+    /// Its service's id, once it used this computer's files and commands: whose the jobs are that
+    /// it started here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
 }
 
 /// Another Kapelle this one can drive.
@@ -287,7 +303,7 @@ impl Config {
     pub fn keep_paired_host(&mut self, host: RemoteHost, now: i64) {
         self.remote_hosts.retain(|known| known.key != host.key && known.name != host.name);
         if !self.remote_access.devices.iter().any(|device| device.key == host.key) {
-            self.remote_access.devices.push(Device { name: host.name.clone(), key: host.key, paired: now, may: Allows::default(), computer: true });
+            self.remote_access.devices.push(Device { name: host.name.clone(), key: host.key, paired: now, may: Allows::default(), computer: true, id: None });
         }
         self.remote_hosts.push(host);
     }
@@ -465,7 +481,7 @@ mod tests {
                 listen: None,
                 relay: Some("relay.example.org:47101".into()),
                 relay_password: Some("hunter2".into()),
-                devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800, may: Allows { steer: true, files: true, projects: false }, computer: true }],
+                devices: vec![Device { name: "Pixel".into(), key: crate::access::Identity::generate().key(), paired: 1_765_756_800, may: Allows { steer: true, files: true, projects: false }, computer: true, id: None }], departed: Vec::new(),
             },
             remote_hosts: vec![RemoteHost {
                 name: "laptop".into(),

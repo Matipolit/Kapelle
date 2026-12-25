@@ -194,9 +194,26 @@ pub struct Thread {
     /// Each time its agent was changed, oldest first: who spoke before is told by these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switched: Vec<AgentSwitch>,
+    /// It came from another computer: by this, given it again, this computer tells whether it has it
+    /// already, or a copy nobody touched since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrived: Option<Arrived>,
     /// It is another thread's task: given to it by that thread's agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskLink>,
+}
+
+/// A thread that came from another computer, by digests of all that is in it and its tasks
+/// (`service::moving`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrived {
+    /// As it left there.
+    pub given: String,
+    /// As it was kept here.
+    pub kept: String,
+    /// The note saying that it moved here, which only the copy here has.
+    pub note: Id,
 }
 
 /// What makes a thread another thread's task.
@@ -620,6 +637,7 @@ pub(crate) mod tests {
             held: false,
             review_edits: false,
             switched: Vec::new(),
+            arrived: None,
             task: None,
         }
     }

@@ -17,7 +17,8 @@ fn the_window_is_on_the_grid() {
     win.handle(UiEvent::Service(Event::Sidebar { projects, threads, scratch: None, here: None }));
     open(&mut d, &win, thread, &items(&rng, thread, 200), &mut Vec::new());
     let mut off = std::collections::BTreeSet::new();
-    for page in [Page::Chat, Page::Settings, Page::Computers, Page::Import, Page::AddProject { on: None }] {
+    let project = win.projects()[0].id;
+    for page in [Page::Chat, Page::Settings, Page::Computers, Page::Import, Page::AddProject { on: None }, Page::WhereItRuns { project }] {
         win.show_page(page.clone());
         d.update();
         for line in d.design_lint() {

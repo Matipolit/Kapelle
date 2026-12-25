@@ -27,6 +27,7 @@ use zax::{Rows, Signal, WindowControl};
 
 use super::add_project::{Adding, Awaited};
 use super::computers::{ComputerShown, Connecting};
+use super::moving::{MoveShown, WhereShown};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
@@ -90,6 +91,8 @@ pub enum Page {
     AddProject { on: Option<String> },
     /// Which projects of the paired computer with this key are shown here.
     ShowProjects { computer: String },
+    /// Where this project's folder is and where its agent runs, to change that.
+    WhereItRuns { project: Id },
 }
 
 /// A file read for the reader, as the service said.
@@ -291,6 +294,10 @@ pub struct Shown {
     pub outdated: Signal<Option<(String, u32)>>,
     /// Use KDE Plasma's colours instead of Kapelle's Swiss Signal palette.
     pub use_plasma_colors: Signal<bool>,
+    /// The project being moved to run elsewhere, or why that ended.
+    pub moving: Signal<Option<MoveShown>>,
+    /// What "Where it runs…" says of its project.
+    pub where_runs: Signal<WhereShown>,
 }
 
 /// How many of a thread's rows are read at a time: its last as it opens, and those before as the
@@ -328,6 +335,13 @@ pub struct Win {
     /// The project being added, and those added on other computers that haven't said so yet.
     pub(super) adding: RefCell<Option<Adding>>,
     pub(super) awaited: RefCell<Vec<Awaited>>,
+    /// The move of a project under way, or the last that failed.
+    pub(super) moving: RefCell<Option<kapelle_core::window::moving::Moving>>,
+    /// The step of it whose answer is timed.
+    pub(super) watched_step: Cell<Option<u64>>,
+    /// The projects that moved here, and the computers (by key) that had them, until those say
+    /// they don't any more.
+    pub(super) left_behind: RefCell<Vec<(String, Id)>>,
     /// The open thread as rows.
     pub(super) view: RefCell<ChatView>,
     /// The rows asked for, before the first there is: of which thread, and that row's item.
@@ -426,6 +440,9 @@ impl Win {
             open_origin: RefCell::new(Origin::Here),
             adding: RefCell::default(),
             awaited: RefCell::default(),
+            moving: RefCell::default(),
+            left_behind: RefCell::default(),
+            watched_step: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             reading_earlier: Cell::new(None),
             settling: Cell::new(false),
@@ -522,15 +539,44 @@ impl Win {
                 };
                 self.window.show(token);
             }
-            UiEvent::Computer { key, event } => self.computer_said(key, *event),
+            UiEvent::Computer { key, event } => {
+                let news = self.news_of_move(&event);
+                let had = matches!(&*event, UiEvent::Service(Event::Sidebar { .. }));
+                self.computer_said(key.clone(), *event);
+                if had {
+                    self.forget_left_behind(&key);
+                }
+                self.after(&Origin::Computer(key), news);
+            }
             UiEvent::Service(event) => {
+                let event = UiEvent::Service(event);
+                let news = self.news_of_move(&event);
+                let UiEvent::Service(event) = event else { return };
                 let known_changes = matches!(event, Event::Sidebar { .. } | Event::Providers { .. } | Event::Background { .. });
                 self.service_event(event);
                 if known_changes {
                     self.share_known();
                 }
+                self.after(&Origin::Here, news);
             }
         }
+    }
+
+    /// `event` once more, for the move under way, if there is one.
+    fn news_of_move(&self, event: &UiEvent) -> Option<Event> {
+        match event {
+            UiEvent::Service(event) if self.is_moving() => Some(event.clone()),
+            _ => None,
+        }
+    }
+
+    /// What `origin` said was taken in: a project's move goes on, and a thread that went to
+    /// another computer is shown from there.
+    fn after(&self, origin: &Origin, news: Option<Event>) {
+        if let Some(event) = news {
+            self.follow_move(origin, &event);
+        }
+        self.follow_open();
     }
 
     /// The thread the open one is a task of.
@@ -547,7 +593,7 @@ impl Win {
             && !self.exists(open)
         {
             if self.exists(parent) {
-                self.open_thread(parent);
+                self.open_beside(parent);
             } else {
                 self.close_thread();
             }
@@ -600,6 +646,8 @@ impl Win {
                 self.refresh_thread();
             }
             Event::ThreadOpened { .. } | Event::FileOpened { .. } => {}
+            // The move's, which has them (`follow_move`).
+            Event::ProjectPlaced { .. } | Event::ThreadExported { .. } | Event::ThreadImported { .. } => {}
             Event::Proposal { item, stale, body, .. } => self.take_proposal(&item.to_string(), stale, body),
             Event::ItemsRead { thread, items, earlier } => {
                 // What was asked for, unless the thread was opened anew since.
@@ -1039,6 +1087,8 @@ impl Win {
         let waiting = all().filter(|view| view.needs_user).count() as u32;
         self.shown.counts.set((working, waiting));
         self.shown.quit_question.set(sidebar::quit_question(&threads, &self.machines.borrow()));
+        drop(states);
+        self.refresh_where();
     }
 
     /// What is shown of the open thread, from what is known of it.
@@ -1289,6 +1339,8 @@ impl Win {
 
     /// Shows a thread: its rows come when the service has read it.
     pub fn open_thread(&self, thread: Id) {
+        let origin = self.router.borrow().thread(thread);
+        self.router.borrow_mut().opened(thread, origin);
         self.back.set(None);
         self.focus_when_open.set(None);
         self.new_in.set(None);
@@ -1313,9 +1365,18 @@ impl Win {
         crate::zwin::notify::unnotify(thread);
     }
 
-    /// The user picked `thread` in the sidebar: it is shown itself, not one of its subagents.
-    pub fn pick_thread(&self, thread: Id) {
-        if self.open.get() != Some(thread) {
+    /// Opens `thread`, a task of the open one or the one that is a task of, from the same computer.
+    fn open_beside(&self, thread: Id) {
+        let origin = self.open_origin();
+        self.router.borrow_mut().opened(thread, origin);
+        self.open_thread(thread);
+    }
+
+    /// The user picked `thread` in the section of `origin` in the sidebar: it is shown itself, not
+    /// one of its subagents.
+    pub fn pick_thread(&self, origin: Origin, thread: Id) {
+        if self.open.get() != Some(thread) || self.open_origin() != origin {
+            self.router.borrow_mut().opened(thread, origin);
             return self.open_thread(thread);
         }
         self.back.set(None);
@@ -1366,15 +1427,16 @@ impl Win {
         }
     }
 
-    pub fn delete_thread(&self, thread: Id) {
-        let away = self.not_connected(&self.router.borrow().thread(thread));
+    /// Deletes `thread`, the one that `origin` has.
+    pub fn delete_thread(&self, origin: &Origin, thread: Id) {
+        let away = self.not_connected(origin);
         if !away.is_empty() {
             return self.set_problem(away);
         }
-        if self.open.get() == Some(thread) {
+        if self.open.get() == Some(thread) && self.open_origin() == *origin {
             self.close_thread();
         }
-        self.send(Command::DeleteThread { thread });
+        self.send_as(origin.clone(), Command::DeleteThread { thread });
     }
 
     fn shown_place(&self) -> Option<Back> {
@@ -1388,7 +1450,7 @@ impl Win {
         let Some(here) = self.shown_place() else { return };
         let task = self.with_threads(|threads| threads.iter().find(|view| view.thread.task.as_ref().is_some_and(|task| task.parent == here.thread && task.item == Some(item))).map(|view| view.thread.id));
         if let Some(task) = task {
-            self.open_thread(task);
+            self.open_beside(task);
             self.back.set(Some(here));
             return;
         }
@@ -1414,7 +1476,7 @@ impl Win {
         };
         let Some(back) = kept.or_else(|| here.focus.map(|_| Back { thread: here.thread, focus: None })).or_else(parent) else { return };
         if back.thread != here.thread {
-            self.open_thread(back.thread);
+            self.open_beside(back.thread);
             self.focus_when_open.set(back.focus);
             return;
         }
@@ -1612,7 +1674,7 @@ impl Win {
         let Some(here) = self.shown_place() else { return };
         let ours = self.with_threads(|threads| threads.iter().any(|view| view.thread.id == task && view.thread.task.as_ref().is_some_and(|link| link.parent == here.thread)));
         if ours {
-            self.open_thread(task);
+            self.open_beside(task);
             self.back.set(Some(here));
         }
     }
@@ -1809,7 +1871,7 @@ impl Win {
     /// A folder picked on this computer: it goes in the Add project page's field, or, picked
     /// without that page, becomes a project of the profile shown.
     pub fn folder_was_picked(&self, path: PathBuf) {
-        if self.shown.page.with_untracked(|page| matches!(page, Page::AddProject { .. })) {
+        if self.shown.page.with_untracked(|page| matches!(page, Page::AddProject { .. } | Page::WhereItRuns { .. })) {
             let n = self.shown.folder_chosen.with_untracked(|(n, _)| n + 1);
             return self.shown.folder_chosen.set((n, path.to_string_lossy().into_owned()));
         }
@@ -1818,7 +1880,7 @@ impl Win {
 
     /// The window shows `page` in place of the chat.
     pub fn show_page(&self, page: Page) {
-        if matches!(page, Page::Computers | Page::AddProject { .. }) {
+        if matches!(page, Page::Computers | Page::AddProject { .. } | Page::WhereItRuns { .. }) {
             self.send(Command::CheckComputers);
         }
         let before = self.shown.page.get_untracked();

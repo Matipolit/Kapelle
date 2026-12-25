@@ -41,12 +41,14 @@ mod access;
 mod dispatch;
 mod handover;
 mod import;
+mod jobs_here;
 mod lifetime;
 mod machine_attached;
 mod machine_files;
 mod machine_jobs;
 mod machine_sessions;
 mod machines;
+mod moving;
 mod notify;
 mod projects;
 mod queue;
@@ -242,6 +244,8 @@ pub(crate) enum Internal {
     /// A Kapelle this one opens was asked who it is and what it lets this one do: its
     /// welcome, or what it said instead.
     ComputerChecked { key: crate::access::Key, result: Result<crate::access::Welcome, String> },
+    /// A job a paired computer started on this one ended.
+    JobHereEnded { job: Id },
     /// From the window socket's tasks.
     Window(windows::WindowMessage),
     /// `systemctl` or `loginctl` ended.
@@ -338,6 +342,12 @@ pub(crate) struct Service {
     t3_home: PathBuf,
     /// The import from T3 Code under way.
     importing: Option<import::Importing>,
+    /// The threads on their way to another computer, or from one.
+    moving: moving::Moving,
+    /// How many titles the title model is writing for each thread.
+    titling: HashMap<Id, u32>,
+    /// The jobs paired computers started here.
+    jobs_here: jobs_here::JobsHere,
     dialer: Dialer,
     machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
     window_socket: Option<PathBuf>,
@@ -457,6 +467,9 @@ impl Service {
             next_epoch: 1,
             t3_home: config.t3_home,
             importing: None,
+            moving: Default::default(),
+            titling: HashMap::new(),
+            jobs_here: Default::default(),
             dialer: config.dialer,
             machine_starter: config.machine_starter,
             window_socket: config.window_socket,
@@ -494,6 +507,7 @@ impl Service {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.restore_pc_jobs();
         self.restore_tasks();
+        self.forget_arriving();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();

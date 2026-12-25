@@ -17,7 +17,7 @@ impl Server {
             Request::Ping => Outcome::Done(Reply::Pong),
             // At once, with the GPUs found so far.
             Request::Status => Outcome::Done(Reply::Status(machine_status(&self.config.kapelle, &self.gpus.get().cloned().unwrap_or_default(), self.waypipe, &self.config.screen_support))),
-            Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call)) {
+            Request::RunJob { dir, command, label, thread, foreground } => match self.jobs.start(&dir, &command, &label, thread, foreground, Some(call), Some(laptop)) {
                 Err(message) => Outcome::Failed { message },
                 Ok(info) => {
                     self.running.insert(info.id);

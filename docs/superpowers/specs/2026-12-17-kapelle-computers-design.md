@@ -1,6 +1,7 @@
 # Kapelle: computers
 
-Date: 2026-12-17 · Status: approved by the user, with changing a
+Date: 2026-12-17 · Status: built, 0.8.15 to 0.11.0 (stage 7 as measured:
+no kwire2, the work connection deflated); approved by the user, with changing a
 project's arrangement added to the first version. What the user decided is
 said as decided; the calls marked *(my call)* were made while writing and
 are theirs to change.

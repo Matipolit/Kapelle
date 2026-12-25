@@ -39,7 +39,7 @@ impl Client {
         Client { handle: client::spawn(host, me, "test client".into(), sink).unwrap(), events, seen: Vec::new() }
     }
 
-    fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+    pub(crate) fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
         let until = Instant::now() + WAIT;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -151,7 +151,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default(), show: None })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default(), show: None, id: None })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -646,7 +646,7 @@ fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None, id: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         (welcome, receiver.recv().await)
@@ -749,15 +749,20 @@ type Raw = (kapelle_core::access::noise::Receiver<tokio::io::ReadHalf<tokio::net
 
 /// A connection for `purpose` as `me` to the host on `port`: welcomed, or refused with why.
 async fn raw_hello(port: u16, me: &Identity, purpose: kapelle_core::access::Purpose) -> Result<Raw, String> {
+    raw_hello_offering(port, me, purpose, &[]).await.map(|(raw, _)| raw)
+}
+
+/// As `raw_hello`, offering `codecs`: the connection, and the one the welcome picked.
+async fn raw_hello_offering(port: u16, me: &Identity, purpose: kapelle_core::access::Purpose, codecs: &[&str]) -> Result<(Raw, Option<String>), String> {
     use kapelle_core::access::{Hello, Incoming, Message, noise};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
     let (r, w) = tokio::io::split(stream);
     let (mut receiver, mut sender) = noise::split(transport, r, w);
-    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose, show: None };
+    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: codecs.iter().map(|codec| codec.to_string()).collect(), reach: None, asking: false, purpose, show: None, id: None };
     sender.send(&Message::Hello(hello)).await.unwrap();
     match receiver.recv().await.unwrap() {
-        Some(Incoming::Message(Message::Welcome(_))) => Ok((receiver, sender)),
+        Some(Incoming::Message(Message::Welcome(welcome))) => Ok(((receiver, sender), welcome.codec)),
         Some(Incoming::Message(Message::Refused { reason })) => Err(reason),
         other => panic!("neither a welcome nor a refusal: {other:?}"),
     }
@@ -786,6 +791,37 @@ fn a_work_connection_is_piped_to_the_machine_service() {
         assert_eq!(round_trip(&mut raw, b"x").await.as_deref(), Some(&b"x"[..]));
     });
     view(&h, |view| view.paired.iter().any(|p| p.connected == 1));
+}
+
+#[test]
+fn a_work_connection_is_compressed_when_both_sides_can() {
+    use kapelle_core::access::{Purpose, deflate};
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host_allowing(port, &me, Allows { steer: false, files: true, projects: false });
+    echo_at(&h.paths().remote_socket());
+    host_key(&h);
+    runtime().block_on(async {
+        // What a laptop from before it offers gets the bytes as they are (`raw_hello`).
+        let (_, none) = raw_hello_offering(port, &me, Purpose::Work, &["kwire1"]).await.unwrap();
+        assert_eq!(none, None);
+        let (mut raw, codec) = raw_hello_offering(port, &me, Purpose::Work, &["deflate", "kwire1"]).await.unwrap();
+        assert_eq!(codec.as_deref(), Some("deflate"));
+        let mut streams = deflate::Work::new(codec.as_deref());
+        for _ in 0..20 {
+            // As much as either side sends at once.
+            let bytes = b"a line of a tool's answer\n".repeat(2_400);
+            let sent = streams.out(&bytes);
+            assert!(sent.len() < bytes.len() / 20, "{} of {}", sent.len(), bytes.len());
+            raw.1.send_bytes(&sent).await.unwrap();
+            let mut back = Vec::new();
+            while back.len() < bytes.len() {
+                let piece = tokio::time::timeout(Duration::from_secs(5), raw.0.recv_bytes()).await.expect("in time").unwrap().expect("not ended");
+                back.extend(streams.take(piece).unwrap());
+            }
+            assert!(back == bytes, "byte for byte");
+        }
+    });
 }
 
 #[test]
@@ -927,7 +963,7 @@ fn a_phone_link_doesnt_open_files_to_a_work_hello() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work, show: None };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work, show: None, id: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         receiver.recv().await.unwrap()
     });

@@ -49,6 +49,11 @@ fn no_files(name: &str) -> String {
     format!("{name} doesn't let this computer use its files and commands. Turn that on in Settings → Computers on {name}.")
 }
 
+/// Why the agent can't run on the computer named `name`.
+pub fn no_projects(name: &str) -> String {
+    format!("{name} doesn't let this computer add projects there. Turn that on in Settings → Computers on {name}.")
+}
+
 /// Why nothing of the paired computer can be had now, if so. `reach`: how the window's connection
 /// to it is, by key. One that lets its threads be seen is told by that; any other, which refuses
 /// such a connection, by its machine's link.
@@ -110,7 +115,7 @@ pub fn agent_choices(folder: &FolderPlace, paired: &[PairedView], machines: &[Ma
         let why = if *folder == FolderPlace::Here {
             Some("A folder here is worked on from here.".into())
         } else if !allows.projects || !allows.steer {
-            Some(format!("{name} doesn't let this computer add projects there. Turn that on in Settings → Computers on {name}."))
+            Some(no_projects(name))
         } else {
             out_of_reach(paired, machines, reach)
         };
@@ -155,6 +160,9 @@ mod tests {
             host: true,
             machine: machine.map(String::from),
             said: None,
+            kapelle: None,
+            jobs_here: 0,
+            gone: false,
         }
     }
 

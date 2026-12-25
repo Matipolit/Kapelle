@@ -71,7 +71,7 @@ impl Server {
         // Where the session's shell is: Show me starts the command again there. A small file, read
         // as the script will.
         let cwd = std::fs::read_to_string(&cwd_file).ok().and_then(|text| text.lines().next().map(str::to_owned)).filter(|cwd| !cwd.is_empty() && *cwd != dir);
-        let script = Script { id, command: &bash.command, runs: &runs, cwd: cwd.as_deref(), env: &env, unset: &unset };
+        let script = Script { id, command: &bash.command, runs: &runs, cwd: cwd.as_deref(), env: &env, unset: &unset, by: self.owners.get(&call).copied() };
         let info = match self.jobs.start_script(&dir, script, &bash.label, Some(session), !bash.background, Some(call)) {
             Ok(info) => info,
             Err(message) => return self.deliver(call, failed(message)),

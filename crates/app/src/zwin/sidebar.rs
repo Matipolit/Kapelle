@@ -5,7 +5,7 @@
 
 use kapelle_core::model::Id;
 use kapelle_core::protocol::Command;
-use kapelle_core::window::computers::Reach;
+use kapelle_core::window::computers::{Origin, Reach};
 use kapelle_core::window::sidebar::{SideKind, SideRow};
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
@@ -548,6 +548,10 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
         let w = win.clone();
         items.push(item("Open its programs on an invisible screen").checked(known.screen).enabled(!away).on_select(move || w.send(Command::SetProjectScreen { project: known.id, on: !known.screen })));
     }
+    if let Some(known) = known.clone().filter(|_| computer.is_some() || win.other_computers()) {
+        let w = win.clone();
+        items.push(item("Where it runs…").icon(Icon::Monitor).enabled(!away).on_select(move || w.where_it_runs(known.id)));
+    }
     items.push(MenuItem::separator());
     // Its colours, each a swatch; the one it has checked.
     let theme = super::theme_now();
@@ -615,7 +619,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                     rename_field(start, move |title| {
                         renaming.set(false);
                         if let (Some(title), Some(thread)) = (title.filter(|title| !title.trim().is_empty()), id(&side.with_untracked(|row| row.thread.clone()))) {
-                            win.send(Command::RenameThread { thread, title });
+                            win.send_as(row_origin(side), Command::RenameThread { thread, title });
                         }
                     })
                     .layout(row_field),
@@ -703,7 +707,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
-                    opener.pick_thread(thread);
+                    opener.pick_thread(row_origin(side), thread);
                 }
             })
             .context_menu(items);
@@ -758,11 +762,17 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
-                    opener.pick_thread(thread);
+                    opener.pick_thread(row_origin(side), thread);
                 }
             })
             .context_menu(items),
     )
+}
+
+/// Whose the row's thread is: a thread cut on its way between two computers has a row in each
+/// one's section, and each acts on its own.
+fn row_origin(side: Signal<SideRow>) -> Origin {
+    side.with_untracked(|row| row.computer.clone().map_or(Origin::Here, Origin::Computer))
 }
 
 /// A thread's menu.
@@ -775,13 +785,13 @@ fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> V
         item("Rename").icon(Icon::Pencil).enabled(!away).on_select(move || renaming.set(true)),
         item("Regenerate title").icon(Icon::Sparkles).enabled(!away).on_select(move || {
             if let Some(thread) = thread {
-                w1.send(Command::RegenerateTitle { thread });
+                w1.send_as(row_origin(side), Command::RegenerateTitle { thread });
             }
         }),
         // A working thread isn't settled.
         item(if settled { "Un-settle" } else { "Settle" }).icon(if settled { Icon::ArchiveRestore } else { Icon::Archive }).enabled(!away && (settled || !working)).on_select(move || {
             if let Some(thread) = thread {
-                w2.send(if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
+                w2.send_as(row_origin(side), if settled { Command::Unsettle { thread } } else { Command::Settle { thread } });
             }
         }),
     ];
@@ -795,8 +805,8 @@ fn thread_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> V
     items.push(MenuItem::separator());
     items.push(item("Delete").icon(Icon::Trash).enabled(!away).on_select(move || {
         let Some(thread) = thread else { return };
-        let doer = w3.clone();
-        w3.ask(Ask::new(format!("Delete \u{201c}{title}\u{201d}?"), "Its conversation is gone for good.", "Delete", move || doer.delete_thread(thread)));
+        let (doer, origin) = (w3.clone(), row_origin(side));
+        w3.ask(Ask::new(format!("Delete \u{201c}{title}\u{201d}?"), "Its conversation is gone for good.", "Delete", move || doer.delete_thread(&origin, thread)));
     }));
     items
 }

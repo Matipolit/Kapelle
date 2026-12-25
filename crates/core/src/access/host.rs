@@ -301,7 +301,7 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         receiver.speak_kwire();
     }
     if welcomed && let Some(service) = service {
-        let ended = pipe(&mut receiver, &mut sender, &mut admitted.events, service).await;
+        let ended = pipe(&mut receiver, &mut sender, &mut admitted.events, service, super::deflate::Work::new(codec)).await;
         let why = ended.err().map_or_else(|| "it closed".to_string(), |err| err.to_string());
         log::info!("remote access: work connection {client} ({}) left: {why}", peer.short());
     } else if welcomed && let Some(shown) = shown {
@@ -324,6 +324,7 @@ async fn pipe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     sender: &mut Sender<W>,
     events: &mut mpsc::UnboundedReceiver<Event>,
     service: tokio::net::UnixStream,
+    mut codec: super::deflate::Work,
 ) -> io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut from_service, mut to_service) = service.into_split();
@@ -333,12 +334,12 @@ async fn pipe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             // Nothing is sent on it but its end.
             event = events.recv() => if event.is_none() { return Ok(()) },
             read = receiver.recv_bytes() => match read? {
-                Some(bytes) => to_service.write_all(&bytes).await?,
+                Some(bytes) => to_service.write_all(&codec.take(bytes)?).await?,
                 None => return Ok(()),
             },
             read = from_service.read(&mut buffer) => match read? {
                 0 => return Ok(()),
-                n => sender.send_bytes(&buffer[..n]).await?,
+                n => sender.send_bytes(&codec.out(&buffer[..n])).await?,
             },
         }
     }

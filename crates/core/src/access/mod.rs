@@ -6,6 +6,7 @@
 //! the host `Event`s, as the window and the service exchange them in one process.
 
 pub mod client;
+pub mod deflate;
 pub mod host;
 pub mod kwire;
 pub mod noise;
@@ -148,7 +149,8 @@ pub struct Hello {
     /// The pairing secret, in hex, when pairing.
     #[serde(default)]
     pub pair: Option<String>,
-    /// The codecs it can speak after the welcome, best first (`kwire1`); none: JSON.
+    /// The codecs it can speak after the welcome, best first (`kwire1`; for a `work` connection,
+    /// `deflate`); none: JSON, or the bytes as they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codecs: Vec<String>,
     /// How to reach it back: a Kapelle that takes clients itself says so, and is kept as a
@@ -164,6 +166,10 @@ pub struct Hello {
     /// What a `stream` connection is to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<Show>,
+    /// The client's service id, on a `work` connection: its machine link's hello gives it too, and
+    /// by it the host tells whose the jobs are that it starts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::model::Id>,
 }
 
 /// What Show me runs on the host, its windows shown to the client (`stream`).
@@ -180,9 +186,16 @@ pub enum Show {
 
 impl Hello {
     /// What the host speaks with it after the welcome: kwire to a steering client that offers
-    /// it; none: JSON.
+    /// it, deflate over the bytes of a `work` connection that does; none: JSON, or the bytes as
+    /// they are.
     pub fn codec(&self) -> Option<&'static str> {
-        (self.purpose == Purpose::Steer && self.codecs.iter().any(|codec| codec == kwire::NAME)).then_some(kwire::NAME)
+        let codec = match self.purpose {
+            Purpose::Steer => kwire::NAME,
+            Purpose::Work => deflate::NAME,
+            // What waypipe sends is compressed by it.
+            Purpose::Stream => return None,
+        };
+        self.codecs.iter().any(|offered| offered == codec).then_some(codec)
     }
 }
 
@@ -341,7 +354,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None, id: None });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);

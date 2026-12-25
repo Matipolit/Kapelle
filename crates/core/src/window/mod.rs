@@ -1,6 +1,6 @@
 //! What the window shows, worked out without a window so that it can be tested: the chat's rows
 //! (`chat`), the sidebar's (`sidebar`), a Markdown file's in the reader (`reader`), the other
-//! computers it shows (`computers`), and what the window keeps across restarts.
+//! computers it shows (`computers`), a project moved between them (`moving`), and what the window keeps across restarts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +12,7 @@ pub mod add_project;
 pub mod change;
 pub mod chat;
 pub mod computers;
+pub mod moving;
 pub mod reader;
 pub mod sidebar;
 

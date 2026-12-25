@@ -1893,10 +1893,8 @@ Decided while building, beside the plan
   (`ui/lists.rs`: rows just put in have no height yet when it is picked).
   The chat goes back there by itself (`Win::settled`).
 
-Left for later: "Jobs it started" on a host's row (stage 2's open part);
-where a project runs can't be changed yet (stage 5), and the phone and the
-watch still show one computer at a time (stage 6). A `--remote` window's
-Show me still opens on the host.
+Left for later: a `--remote` window's Show me still opens on the host. (The
+rest of the design came in stages 5 to 7, below.)
 
 ## Reviewing edits (2026-12-23)
 
@@ -1944,3 +1942,65 @@ the disk says it is, which may not be where Claude Code takes it to be.
 Left for later: Codex and Antigravity, whose approvals take only yes or
 no; projects whose agent works through Kapelle's own tools, where Kapelle
 itself writes the file.
+
+## Changing where a project runs (computers stages 5 to 7, 2026-12-25)
+
+The plan, with what was decided before building, is
+`docs/superpowers/plans/2026-12-25-computers-stages-5-to-7.md`.
+
+- **A thread is never on neither computer.** It is given in parts
+  (`ThreadPart`, about 4 MiB: a thread here is 30 MB, and a message may be
+  64), kept aside where it arrives, and written in one transaction with
+  its last part; `ThreadMoved` removes it only after, and only as it was
+  when it was given. Cut between the two, it is on both until the move is
+  asked for again.
+- **"As it was" is a digest** of the thread, its tasks, all their items and
+  what waits in them, not a time: a task's news doesn't change its
+  parent's `last_activity_at`, and a clock can be put back (both found by
+  the review). `Thread::arrived` keeps the digest a thread came with and
+  its own then. Given again: the same as came, it is here already; gone on
+  only where it comes from, it takes this copy's place, and only if every
+  item and waiting message of this copy is in it too (with three computers
+  an untouched copy can be the newer one); else the user is told to delete
+  one.
+- **A thread on both is the one that was opened** (`Router::opened`), and a
+  row of the sidebar acts on its own section's: found by id alone, deleting
+  the PC's stale copy deleted this computer's.
+- **A step is done when the computer it was asked of shows it**: a thread
+  has moved once it is gone from where it was, the project after it. A
+  connection made anew, a computer removed, or three minutes without an
+  answer end the move, and the thread on its way is let go on.
+- **A thread and its tasks are one.** The spec moved threads one by one;
+  deleting a parent deletes its tasks, and a task without its parent is in
+  no list.
+- **What says that something is done comes after the sidebar that shows
+  it** (`placed`, `import_part`): who acts on the answer reads the sidebar.
+- **The window's open thread** is followed by one rule, for a move or
+  anything else: known on another computer than the one it is shown from,
+  it is opened there (`follow_open`).
+- **A project that came here is taken off the PC's section** only once the
+  PC says that it doesn't have it (`left_behind`): a thread may have begun
+  in it meanwhile, and then it stays there, and listed.
+- **Who started a job** is a field of it now (`JobInfo::by`); jobs from
+  before have none, and are counted for nobody. The Kapelle that shows them
+  reads the machine service's database without it (read only) and watches
+  the jobs' processes with pidfds; one that has ended and isn't waited for
+  yet is left out, or its end would be told over and over.
+- **kwire2 isn't built**: see `docs/kwire.md`, "The work connection".
+- **The phone** has a session for each paired computer, all live at once
+  (`model/Computers.kt`), and a thread is named by its computer's key and
+  its id (`ThreadRef`) wherever it is named: in a notification's tag and
+  buttons, a draft, what the watch sends back. What a computer last said it
+  has is kept (`files/seen.json`), so that its section is there, greyed,
+  when the app starts without reaching it. Seen on an emulator with two
+  demo hosts; not on a real phone or watch.
+- **Tests:** four copies of the integration binary at once time out here and
+  there; it runs its tests in parallel itself, in 36 s. Alone it passes.
+
+Left for later:
+
+- Secrets given to a thread's agent don't go with it.
+- A page open while another computer starts a job doesn't count it until it
+  is opened again (its end is heard at once).
+- A pasted image whose thread moved away stays on the disk, as one whose
+  thread was deleted does.

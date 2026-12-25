@@ -37,6 +37,31 @@ pub enum Command {
     },
     /// Whether a project whose folder is here opens its programs on an invisible screen.
     SetProjectScreen { project: Id, on: bool },
+    /// The project's folder is `path` from now on, on the machine named `machine` (`None`: this
+    /// computer): one that is there already, nothing is copied. Its threads stay, and each goes on
+    /// there with its history handed to its agent. Refused while any of them works. Answered with
+    /// `Event::ProjectPlaced`.
+    SetProjectPlace {
+        project: Id,
+        #[serde(default)]
+        machine: Option<String>,
+        path: PathBuf,
+    },
+    /// Every thread of the project went to another computer: it is removed here, if none is left.
+    ProjectMoved { project: Id },
+    /// The part `part` (from 0, one after another) of `thread` and its tasks, for another
+    /// computer: `Event::ThreadExported`. From the first on, nothing changes in the thread until
+    /// `ThreadMoved` or `KeepThread`, or whoever asked is gone. Refused while it works.
+    ExportThread { thread: Id, part: u32 },
+    /// A part of `thread`, exported by another computer, for `project` here: kept aside until its
+    /// last, then the thread is there whole, under the same ids, or not at all. Each is answered
+    /// with `Event::ThreadImported`.
+    ImportThread { project: Id, thread: Id, part: Box<ThreadPart> },
+    /// `thread` is on another computer now, as it was when its first part said this `digest`: it goes
+    /// from here, unless anything of it or its tasks changed since.
+    ThreadMoved { thread: Id, digest: String },
+    /// `thread`, exported, stays here after all.
+    KeepThread { thread: Id },
     RenameProject { project: Id, title: String },
     /// `color`: one of `model::PROJECT_COLORS`.
     SetProjectColor { project: Id, color: u8 },
@@ -219,6 +244,8 @@ pub enum Command {
     RemoveDevice { key: String },
     /// Pairs with the Kapelle whose pairing link is `link`, to open it from here.
     PairWithHost { link: String },
+    /// Stops the jobs that the paired computer with `key` started on this one.
+    StopJobsOf { key: String },
     /// Forgets the other Kapelle named `name`.
     RemoveRemoteHost { name: String },
     /// Asks each Kapelle this one opens what it lets this computer do now (and who it is),
@@ -233,6 +260,62 @@ pub enum Command {
     /// Lingering turned on, so that the unit runs from the computer's start.
     EnableLinger,
     Shutdown,
+}
+
+/// A part of a thread on its way to another computer: about 4 MiB, so that a long one doesn't
+/// travel in one message.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThreadPart {
+    /// Its place among them, from 0.
+    pub part: u32,
+    /// In the first: the thread, then its tasks.
+    pub threads: Vec<Thread>,
+    /// In the first: what `ThreadMoved` names it by, of all that is in them.
+    pub digest: String,
+    /// In the first: where the files its messages link to are on the computer it leaves.
+    pub folders: Option<MovedFolders>,
+    /// Their items, each thread's in order.
+    pub items: Vec<Item>,
+    /// In the first: the messages waiting their turn.
+    pub queue: Vec<QueuedMessage>,
+    pub files: Vec<MovedFile>,
+    /// No part comes after it.
+    pub last: bool,
+}
+
+/// Where a computer keeps what its threads' messages link to.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedFolders {
+    pub pasted: String,
+    pub attached: String,
+    pub imported: String,
+}
+
+/// Which of those folders a file is in.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum MovedKind {
+    /// An image pasted into a message, right in its folder.
+    Pasted,
+    /// A file attached to one, in its thread's folder there.
+    Attached,
+    /// One that came with a chat imported from T3 Code, in a folder of its own there.
+    Imported,
+}
+
+/// A file a message links to, or a piece of a large one: its pieces come one after another.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedFile {
+    pub kind: MovedKind,
+    /// The folder in the kind's folder it is in; empty for a pasted image.
+    #[serde(default)]
+    pub folder: String,
+    pub name: String,
+    /// In standard base64.
+    pub data: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -431,6 +514,29 @@ pub enum Event {
         #[serde(default)]
         problem: Option<String>,
     },
+    /// `SetProjectPlace` was done, or why it wasn't.
+    ProjectPlaced {
+        project: Id,
+        #[serde(default)]
+        problem: Option<String>,
+    },
+    /// What `ExportThread` asked for, or why the thread can't be given.
+    ThreadExported {
+        thread: Id,
+        #[serde(default)]
+        part: Option<Box<ThreadPart>>,
+        #[serde(default)]
+        problem: Option<String>,
+    },
+    /// The part `part` of `thread` was taken, or why the thread can't be. `done`: the thread is
+    /// here, whole; said to the first part of one that came before.
+    ThreadImported {
+        thread: Id,
+        part: u32,
+        done: bool,
+        #[serde(default)]
+        problem: Option<String>,
+    },
     /// New output of a job `WatchJob` watches, decoded lossily.
     JobOutput { thread: Id, job: Id, text: String },
     /// The plans' usage, sent when it changes; never while there is no reading of any agent's.
@@ -553,6 +659,15 @@ pub struct PairedView {
     /// couldn't be reached.
     #[serde(default)]
     pub said: Option<String>,
+    /// The version of its Kapelle, as it last said.
+    #[serde(default)]
+    pub kapelle: Option<String>,
+    /// How many jobs it started run on this computer now.
+    #[serde(default)]
+    pub jobs_here: u32,
+    /// It isn't paired any more: listed until those jobs end.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -766,6 +881,9 @@ impl Command {
             | Command::RemoveQueued { thread, .. }
             | Command::StopJob { thread, .. }
             | Command::ShowJob { thread, .. }
+            | Command::ExportThread { thread, .. }
+            | Command::ThreadMoved { thread, .. }
+            | Command::KeepThread { thread }
             | Command::WatchJob { thread, .. } => Some(*thread),
             Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } => *thread,
             Command::AddProject { .. }
@@ -773,6 +891,10 @@ impl Command {
             | Command::SetProjectColor { .. }
             | Command::RemoveProject { .. }
             | Command::SetProjectScreen { .. }
+            | Command::SetProjectPlace { .. }
+            | Command::ProjectMoved { .. }
+            // On the computer it leaves, a thread of this id is another's.
+            | Command::ImportThread { .. }
             | Command::MoveProject { .. }
             | Command::AddProfile { .. }
             | Command::RenameProfile { .. }
@@ -800,6 +922,7 @@ impl Command {
             | Command::RemoveDevice { .. }
             | Command::PairWithHost { .. }
             | Command::RemoveRemoteHost { .. }
+            | Command::StopJobsOf { .. }
             | Command::CheckComputers
             | Command::StopService { .. }
             | Command::SetKeepRunning { .. }
@@ -816,12 +939,18 @@ impl Command {
             | Command::SetProjectColor { project, .. }
             | Command::RemoveProject { project }
             | Command::SetProjectScreen { project, .. }
+            | Command::SetProjectPlace { project, .. }
+            | Command::ProjectMoved { project }
+            | Command::ImportThread { project, .. }
             | Command::MoveProject { project, .. }
             | Command::Send { project, .. }
             | Command::ReadFile { project, .. }
             | Command::ReadImage { project, .. }
             | Command::ListCommands { project } => Some(*project),
             Command::AddProject { .. }
+            | Command::ExportThread { .. }
+            | Command::ThreadMoved { .. }
+            | Command::KeepThread { .. }
             | Command::MoveThread { .. }
             | Command::AddProfile { .. }
             | Command::RenameProfile { .. }
@@ -870,6 +999,7 @@ impl Command {
             | Command::RemoveDevice { .. }
             | Command::PairWithHost { .. }
             | Command::RemoveRemoteHost { .. }
+            | Command::StopJobsOf { .. }
             | Command::CheckComputers
             | Command::StopService { .. }
             | Command::SetKeepRunning { .. }
@@ -894,6 +1024,20 @@ mod tests {
 
     fn id() -> Id {
         Id::new()
+    }
+
+    fn thread_part() -> ThreadPart {
+        let thread = thread_at(5);
+        ThreadPart {
+            part: 0,
+            folders: Some(MovedFolders { pasted: "/d/pasted".into(), attached: "/d/attached".into(), imported: "/d/imported".into() }),
+            items: vec![Item { id: id(), thread: thread.id, parent: None, created_at: 1, updated_at: 2, body: ItemBody::UserMessage { text: "hi".into() } }],
+            queue: vec![QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3, note: None }],
+            files: vec![MovedFile { kind: MovedKind::Attached, folder: thread.id.to_string(), name: "a.log".into(), data: "AAAA".into() }],
+            last: true,
+            digest: "d".into(),
+            threads: vec![thread],
+        }
     }
 
     #[test]
@@ -946,6 +1090,12 @@ mod tests {
             Command::SetProjectColor { project: id(), color: 3 },
             Command::RemoveProject { project: id() },
             Command::SetProjectScreen { project: id(), on: true },
+            Command::SetProjectPlace { project: id(), machine: Some("PC".into()), path: "/w/proj".into() },
+            Command::ProjectMoved { project: id() },
+            Command::ExportThread { thread: id(), part: 3 },
+            Command::ImportThread { project: id(), thread: id(), part: Box::new(thread_part()) },
+            Command::ThreadMoved { thread: id(), digest: "d".into() },
+            Command::KeepThread { thread: id() },
             Command::MoveProject { project: id(), profile: id() },
             Command::MoveThread { thread: id(), profile: id() },
             Command::AddProfile { name: "Work".into() },
@@ -1019,16 +1169,17 @@ mod tests {
             Command::RemoveDevice { key: "k1".into() },
             Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
             Command::RemoveRemoteHost { name: "Desk".into() },
+            Command::StopJobsOf { key: "k1".into() },
             Command::CheckComputers,
             Command::StopService { restart: true, when_idle: false },
             Command::SetKeepRunning { on: true },
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 63 variants (seven of them twice).
+        // One of each of the 70 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 63);
+        assert_eq!(names.len(), 70);
         commands.iter().for_each(round_trip);
     }
 
@@ -1232,6 +1383,9 @@ mod tests {
             Event::MachineTested { name: "Lab".into(), check: None, problem: Some("Lab didn't answer in time.".into()) },
             Event::Folders { request: id(), machine: "PC".into(), path: "/home/u".into(), folders: vec!["a b".into(), ".dot".into()], problem: None },
             Event::Folders { request: id(), machine: "PC".into(), path: String::new(), folders: Vec::new(), problem: Some("PC didn't answer in time.".into()) },
+            Event::ProjectPlaced { project: id(), problem: Some("/w isn't a folder.".into()) },
+            Event::ThreadExported { thread: thread.id, part: Some(Box::new(thread_part())), problem: None },
+            Event::ThreadImported { thread: thread.id, part: 2, done: true, problem: None },
             Event::JobOutput { thread: thread.id, job: id(), text: "epoch 3\n".into() },
             Event::Secrets {
                 thread: thread.id,
@@ -1277,6 +1431,9 @@ mod tests {
                         host: true,
                         machine: Some("Box".into()),
                         said: Some("It doesn't let this computer see its threads.".into()),
+                        kapelle: Some("0.10.6".into()),
+                        jobs_here: 3,
+                        gone: true,
                     }],
                     keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()), windowless: true },
                 },
@@ -1288,10 +1445,10 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 33 variants.
+        // One of each of the 36 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 36);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

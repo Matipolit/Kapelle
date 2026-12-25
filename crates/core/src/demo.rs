@@ -42,6 +42,7 @@ fn made_up_thread(project: Id, title: &str, at: Ts) -> Thread {
         held: false,
         review_edits: false,
         switched: Vec::new(),
+        arrived: None,
         task: None,
     }
 }

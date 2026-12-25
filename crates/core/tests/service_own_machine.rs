@@ -487,3 +487,80 @@ fn a_real_program_is_shown_through_waypipe() {
     }
 }
 
+
+/// A laptop paired with a PC that lets it use its files, with a project there and a job of its
+/// thread's running: the PC, its machine service, the laptop, the job and its folder.
+fn a_job_from_the_laptop() -> (Harness, Own, Harness, Id, PathBuf) {
+    let port = crate::service_access::free_port();
+    let pc = crate::service_access::host(port, &[]);
+    let own = own_machine(&pc);
+    pc.send(Command::PairDevice { may: Some(FILES) });
+    let shown = crate::service_access::view(&pc, |view| view.pairing.is_some()).pairing.unwrap();
+    let mut link = kapelle_core::access::pairing::PairingLink::parse(&shown.link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{port}")];
+    let laptop = Harness::new("pc_jobs");
+    laptop.send(Command::PairWithHost { link: link.to_url() });
+    let machines = laptop.wait(|e| matches!(e, Event::Machines { machines, .. } if !machines.is_empty()));
+    let Event::Machines { machines, .. } = machines else { unreachable!() };
+    let folder = pc.project_dir().with_file_name("work");
+    std::fs::create_dir(&folder).unwrap();
+    laptop.send(Command::AddProject { path: folder.clone(), profile: None, machine: Some(machines[0].name.clone()), screen: false });
+    let event = laptop.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.path == folder)));
+    let Event::Sidebar { projects, .. } = event else { unreachable!() };
+    let project = projects.into_iter().find(|p| p.path == folder).unwrap();
+    let (thread, approval, mut client) = begin(&laptop, project.id);
+    let job = client.background(2, "wait", WAIT_FOR_GO);
+    approve(&laptop, thread, approval);
+    laptop.wait_thread(thread, |view| view.jobs_running == 1);
+    (pc, own, laptop, job, folder)
+}
+
+/// How many jobs the PC says the laptop has there, and whether it is listed for them alone.
+fn jobs_said(pc: &Harness) -> Vec<(u32, bool)> {
+    pc.send(Command::CheckComputers);
+    pc.settle(Duration::from_millis(150));
+    let view = pc.history().into_iter().rev().find_map(|e| if let Event::RemoteAccess { view } = e { Some(view) } else { None });
+    view.unwrap().paired.iter().map(|paired| (paired.jobs_here, paired.gone)).collect()
+}
+
+#[test]
+fn a_computers_jobs_here_are_counted_and_stopped() {
+    let (pc, _own, laptop, _job, _folder) = a_job_from_the_laptop();
+    let _jobs = stop_jobs_of(&pc);
+    assert_eq!(jobs_said(&pc), [(1, false)]);
+    // Its connection lost, and its switch turned off: the job runs on, and is still said.
+    let key = pc.history().into_iter().rev().find_map(|e| if let Event::RemoteAccess { view } = e { Some(view.paired[0].key.clone()) } else { None }).unwrap();
+    pc.send(Command::SetAllows { key: key.clone(), may: Allows::default() });
+    assert_eq!(jobs_said(&pc), [(1, false)]);
+    pc.send(Command::StopJobsOf { key });
+    pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired[0].jobs_here == 0));
+    drop(laptop);
+}
+
+#[test]
+fn a_computers_jobs_are_still_listed_after_it_is_removed() {
+    let (mut pc, _own, laptop, _job, folder) = a_job_from_the_laptop();
+    let _jobs = stop_jobs_of(&pc);
+    assert_eq!(jobs_said(&pc), [(1, false)]);
+    let (name, key) = pc.history().into_iter().rev().find_map(|e| if let Event::RemoteAccess { view } = e { Some((view.paired[0].name.clone(), view.paired[0].key.clone())) } else { None }).unwrap();
+    pc.send(Command::RemoveDevice { key: key.clone() });
+    let gone = pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().any(|paired| paired.gone)));
+    let Event::RemoteAccess { view } = gone else { unreachable!() };
+    assert_eq!((view.paired.len(), view.paired[0].name.clone(), view.paired[0].jobs_here, view.paired[0].host), (1, name, 1, false));
+    // A database that can't be read says nothing of its jobs: it stays listed.
+    let database = pc.paths().remote_database();
+    let aside = database.with_extension("aside");
+    std::fs::rename(&database, &aside).unwrap();
+    std::fs::write(&database, "not a database, for now").unwrap();
+    pc.send(Command::CheckComputers);
+    pc.settle(Duration::from_millis(200));
+    assert_eq!(Config::load(&pc.config_file()).remote_access.departed.len(), 1);
+    std::fs::rename(&aside, &database).unwrap();
+    // Over a restart too, and gone with the job's end, told by its process alone.
+    pc.restart();
+    pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().any(|paired| paired.gone && paired.jobs_here == 1)));
+    std::fs::write(folder.join("go"), "").unwrap();
+    pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.is_empty()));
+    assert!(Config::load(&pc.config_file()).remote_access.departed.is_empty());
+    drop(laptop);
+}

@@ -375,6 +375,18 @@ computer's are, with its agents and accounts, and Working lists every
 section's. A computer that goes away says so in its open thread, which
 opens again by itself once it is back.
 
+**Where it runs…** in a project's menu changes both answers later. Moving
+the folder points the project at one that is already there (a clone, a
+synced folder: Kapelle copies no files); its threads stay. Moving the
+agent takes every thread along, with its tasks, the messages waiting in it
+and the files its messages link to, one thread after another, and the
+project is listed under its new computer. Either way each thread's next
+message starts a new session, given the thread's history. What works has
+to be stopped first, or waited for. A move that is cut (the PC went away)
+leaves each thread on one side; asking for it again moves the rest. Both
+computers need Kapelle 0.11, and a paired one has to let this one add
+projects.
+
 **A project on the PC** added from here opens its programs on an invisible
 screen there and runs its commands as jobs, as a "files on PC" project
 does (below): it runs through the PC's own machine service. At any
@@ -473,8 +485,10 @@ bytes it can't read.
   Pairing works both ways at once: the computer that took the link lists
   the other too, which may do nothing there until switched on, and a
   Kapelle that takes connections itself tells the host how to reach it.
-  Each row says what that computer lets this one do there, asked again at
-  start and whenever the page opens.
+  Each row says which Kapelle that computer runs and what it lets this one
+  do there, asked again at start and whenever the page opens; and how many
+  jobs it started are running here, with Stop them: a switch turned off, or
+  the computer removed, ends its connections, not its jobs.
 - **What a paired device may do** is three switches on its row: **See and
   steer threads** (a phone's; without it a device isn't let in), **Use
   files and run commands** (projects whose folder is here and whose agent
@@ -524,7 +538,9 @@ The design, with the protocol, is
 `android/README.md` builds and installs the app. Clients that speak it
 (the app, another Kapelle) switch to kwire after the welcome
 (`docs/kwire.md`): patches against what the other side has, a binary
-encoding and one deflate stream, about 0.6% of the JSON during a turn.
+encoding and one deflate stream, about 0.6% of the JSON during a turn. A
+connection for a project's files and commands is one deflate stream each
+way, about a third of what it carries.
 
 ## What it needs
 
@@ -557,7 +573,8 @@ crates/core/src/            everything but the window (kapelle-core)
                             codex/ and antigravity/ each speak as a `Dialect`, claude/
   window/                   what a window shows, without a window: chat rows, sidebar
                             rows, reader rows, what is kept in ui.json, the other
-                            computers it shows (computers.rs) and Add project's choices
+                            computers it shows (computers.rs), Add project's choices and
+                            a project moved between computers (moving.rs)
   machine/                  the machine service, which runs a project's commands and
                             files on the computer its folder is on (server/, tools/),
                             and the link to it, over ssh or a paired connection

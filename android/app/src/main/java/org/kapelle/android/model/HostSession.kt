@@ -48,10 +48,22 @@ class HostSession(
     private val backoff: Backoff = Backoff(),
     /** The profile the user last picked to see on this host. */
     profile: String? = null,
+    /** What it said of itself in an earlier run. */
+    seen: Seen? = null,
     /** Whether the app is away: a host gone for long is then tried only every [GONE_RETRY_MS]. */
     private val away: () -> Boolean = { false },
 ) {
-    private val _state = MutableStateFlow(HostState(host, pairing = pairSecret != null, profile = profile))
+    private val _state = MutableStateFlow(
+        HostState(
+            host,
+            pairing = pairSecret != null,
+            profile = profile,
+            kapelle = seen?.kapelle,
+            allows = seen?.allows,
+            projects = seen?.projects ?: emptyList(),
+            seenProfiles = seen?.profiles ?: emptyList(),
+        ),
+    )
     val state: StateFlow<HostState> = _state.asStateFlow()
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices.asSharedFlow()
@@ -88,39 +100,47 @@ class HostSession(
 
     val running get() = job?.isActive == true
 
+    /** Writes what is queued, from the first connection on until [stop]. */
+    private var sender: Job? = null
+    private var stopped = false
+
     /** A new run of the loop, the one before let go. */
     private fun startLoop() {
+        // The host was removed: a request still waiting for it doesn't bring it back.
+        if (stopped) return
+        if (sender == null) sender = scope.launch(Dispatchers.IO) { sendQueued() }
         job?.cancel()
         val gen = generation.incrementAndGet()
         job = scope.launch(Dispatchers.IO) { run(gen) }
     }
 
     fun start() {
-        if (running) return
-        startLoop()
-        scope.launch(Dispatchers.IO) {
-            for (command in outbox) {
-                val conn = connection
-                try {
-                    if (conn != null && conn.isOpen) conn.send(command)
-                } catch (e: Exception) {
-                    conn?.close()
-                } finally {
-                    handled.update { it + 1 }
-                }
+        if (!running) startLoop()
+    }
+
+    private suspend fun sendQueued() {
+        for (command in outbox) {
+            val conn = connection
+            try {
+                if (conn != null && conn.isOpen) conn.send(command)
+            } catch (e: Exception) {
+                conn?.close()
+            } finally {
+                handled.update { it + 1 }
             }
         }
     }
 
-    /** Ends the connection and stops trying. */
+    /** Ends the connection and stops trying, for good. */
     fun stop() {
+        stopped = true
         pause()
         outbox.close()
     }
 
     /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
     fun pause() {
-        android.util.Log.i("Kapelle", "session: paused")
+        android.util.Log.i("Kapelle", "session: ${host.name} paused")
         generation.incrementAndGet()
         job?.cancel()
         job = null
@@ -149,7 +169,7 @@ class HostSession(
     fun networkChanged() {
         val link = _state.value.link
         if (link is Link.Refused || (link is Link.Idle && !running)) return
-        android.util.Log.i("Kapelle", "session: the network changed, dialling again")
+        android.util.Log.i("Kapelle", "session: the network changed, dialling ${host.name} again")
         connection?.close()
         backoff.reset()
         startLoop()
@@ -163,7 +183,7 @@ class HostSession(
             attempt++
             // A wake asked for before this try is answered by it.
             wake.tryReceive()
-            _state.update { it.copy(link = Link.Connecting(attempt)) }
+            _state.update { it.copy(link = Link.Connecting(attempt, it.link.gone)) }
             val conn = try {
                 // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
                 // right after.
@@ -174,7 +194,7 @@ class HostSession(
                     }
                 }
             } catch (e: RefusedException) {
-                if (current()) _state.update { it.copy(link = Link.Refused(e.reason), pairing = false) }
+                if (current()) _state.update { it.copy(link = Link.Refused(e.reason)) }
                 return
             } catch (e: WrongKeyException) {
                 if (current()) _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
@@ -198,7 +218,7 @@ class HostSession(
             stopping = null
             downAt = null
             connection = conn
-            _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle)) }
+            _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle), kapelle = conn.welcome.kapelle, allows = conn.welcome.allows) }
             val closed = CompletableDeferred<Throwable?>()
             conn.start(onMessage = ::received, onClosed = { closed.complete(it) })
             // The thread shown is opened again: its rows come anew and
@@ -260,6 +280,18 @@ class HostSession(
     }
 
     val online get() = _state.value.link is Link.Online
+
+    /**
+     * Asks the host again what it lets this phone do, which only a welcome says: over a connection
+     * of its own, let go at once, since a switch turned there doesn't end the one there is.
+     */
+    fun askAllows() {
+        if (!online) return
+        scope.launch(Dispatchers.IO) {
+            val welcome = runCatching { Connection.open(host, identity, null, dialer).run { close(); welcome } }.getOrNull() ?: return@launch
+            _state.update { it.copy(kapelle = welcome.kapelle, allows = welcome.allows) }
+        }
+    }
 
     private fun command(json: JsonObject): Boolean {
         if (!online) return false

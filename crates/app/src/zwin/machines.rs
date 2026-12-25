@@ -391,7 +391,7 @@ fn paired_section(win: Shared) -> impl View + use<> {
         })
     };
 
-    let keys = move || access.with(|access| access.as_ref().map(|access| access.paired.iter().map(|paired| paired.key.clone()).collect::<Vec<_>>()).unwrap_or_default());
+    let keys = move || access.with(|access| access.as_ref().map(|access| access.paired.iter().map(|paired| (paired.key.clone(), paired.gone)).collect::<Vec<_>>()).unwrap_or_default());
     let list = switch(keys, move |keys| {
         if keys.is_empty() {
             return AnyView::new(hairline_panel((
@@ -399,11 +399,11 @@ fn paired_section(win: Shared) -> impl View + use<> {
             )));
         }
         let mut rows: Vec<AnyView> = Vec::new();
-        for (i, key) in keys.into_iter().enumerate() {
+        for (i, (key, gone)) in keys.into_iter().enumerate() {
             if i > 0 {
                 rows.push(AnyView::new(separator()));
             }
-            rows.push(AnyView::new(paired_row(win.clone(), key)));
+            rows.push(AnyView::new(paired_row(win.clone(), key, gone)));
         }
         AnyView::new(hairline_panel(rows))
     });
@@ -412,8 +412,8 @@ fn paired_section(win: Shared) -> impl View + use<> {
 }
 
 /// One paired device: compact 2-line summary with at-a-glance permission chips and a 1-click
-/// expandable permission rail.
-fn paired_row(win: Shared, key: String) -> impl View + use<> {
+/// expandable permission rail. `gone`: it isn't paired any more, and is listed for its jobs here.
+fn paired_row(win: Shared, key: String, gone: bool) -> impl View + use<> {
     let theme = super::theme_now();
     let access = win.shown.remote_access;
     let machines = win.shown.machines;
@@ -568,7 +568,21 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
             .tooltip("Remove device")
     };
 
-    let head = panel_row((dot, words, toggle_perms, open, remove));
+    // "3 jobs it started are running here", with what ends them.
+    let jobs = {
+        let (win, key, get) = (win.clone(), key.clone(), get.clone());
+        let said = move || get().map(|paired| started_here(paired.jobs_here)).unwrap_or_default();
+        let shows = said.clone();
+        when(move || !shows().is_empty(), move || {
+            let (win, key, said) = (win.clone(), key.clone(), said.clone());
+            panel_row((
+                text(said).size(typo::META.size).elide().grow(1.0).min_width(0.0),
+                button("Stop them").small().on_click(move || win.send(Command::StopJobsOf { key: key.clone() })),
+            ))
+        })
+    };
+    // No longer paired, it is listed for those alone.
+    let head: AnyView = if gone { AnyView::new(panel_row((dot, words))) } else { AnyView::new(panel_row((dot, words, toggle_perms, open, remove))) };
 
     // Expandable permissions rail + optional SSH twin.
     let drawer = {
@@ -621,7 +635,16 @@ fn paired_row(win: Shared, key: String) -> impl View + use<> {
         })
     };
 
-    column((head, drawer))
+    column((head, jobs, drawer))
+}
+
+/// What a computer has going on this one, whatever its switches say now; empty when nothing.
+fn started_here(jobs: u32) -> String {
+    match jobs {
+        0 => String::new(),
+        1 => "1 job it started is running here".into(),
+        n => format!("{n} jobs it started are running here"),
+    }
 }
 
 /// What a paired row's switches let, in words.
@@ -647,6 +670,12 @@ fn detail(paired: &PairedView) -> String {
     }
     if !paired.direct.is_empty() || paired.relay.is_some() {
         parts.push(if paired.direct.is_empty() { "relay".into() } else { "direct".into() });
+    }
+    if paired.gone {
+        parts.push("no longer paired".into());
+    }
+    if let Some(kapelle) = &paired.kapelle {
+        parts.push(format!("Kapelle {}", kapelle.split('+').next().unwrap_or(kapelle)));
     }
     if paired.paired > 0 {
         parts.push(super::parts::short_date(paired.paired));

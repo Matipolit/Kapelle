@@ -409,3 +409,36 @@ function is over 5% of the program's code, and no crate but Rust's `core`,
 `kapelle-core`, the window and zax.
 Before optimising, serde is a quarter of core's IR, for the most part
 `Command` and `Event`.
+
+## The work connection, 2026-12-25
+
+target: what a `work` connection (another computer's files and commands)
+  sends: the CBOR it is, that through one deflate stream each way, and the
+  same messages as kwire values with raw bytes (kwire2) through one.
+command: `tools/work-corpus.py > corpus.jsonl`, then
+  `WORK_CORPUS=corpus.jsonl cargo test -p kapelle-core --lib work_measures --
+  --ignored --nocapture`. The corpus: the last 1,500 tool calls of each of
+  the four threads here with the most of them, 29.5 MB of messages.
+machine: the laptop of the baseline (i7-1365U), the desktop in use.
+
+| | to the PC | back | both, of the CBOR |
+|---|---|---|---|
+| CBOR | 5.77 MB | 23.70 MB | |
+| CBOR, deflate 6 | 1.71 MB | 6.79 MB | 28.8% |
+| kwire2, no deflate | 5.56 MB | 23.45 MB | 98.4% |
+| kwire2, deflate 6 | 1.70 MB | 6.76 MB | 28.7% |
+
+| deflate level | of the CBOR | speed |
+|---|---|---|
+| 1 | 38.5% | 117 MB/s |
+| 2 | 31.9% | 99 MB/s |
+| 3 | 29.8% | 72 MB/s |
+| 4 | 29.4% | 69 MB/s |
+| 6 | 28.8% | 41 MB/s |
+
+- **There is no kwire2:** it would send 0.5% less than CBOR in deflate.
+- **The connection is deflated, at level 2** (it wasn't compressed at all,
+  though its design said so): a third of the bytes, about as fast as a
+  gigabit network takes them.
+- Not measured: pictures, which are compressed already and gain nothing
+  either way; the relay.

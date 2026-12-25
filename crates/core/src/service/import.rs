@@ -183,6 +183,7 @@ impl Service {
             held: false,
             review_edits: false,
             switched: Vec::new(),
+            arrived: None,
             task: None,
         };
         let unsaved = |err: crate::store::StoreError| format!("Kapelle couldn't save it: {err}");

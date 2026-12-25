@@ -35,6 +35,7 @@ mod service_import;
 mod service_lifetime;
 mod service_machines;
 mod service_mcp;
+mod service_moving;
 mod service_notify;
 mod service_own_machine;
 mod service_pasted;

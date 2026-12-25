@@ -13,9 +13,15 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import kotlinx.coroutines.launch
 import org.kapelle.android.model.Host
+import org.kapelle.android.model.HostState
+import org.kapelle.android.model.Link
+import org.kapelle.android.model.ThreadRef
+import org.kapelle.android.model.knownThreads
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
+import org.kapelle.wearlink.ActionKind
+import org.kapelle.wearlink.WatchAction
 
 /** What a waiting thread asks, for its notification's buttons. */
 sealed interface Ask {
@@ -45,6 +51,35 @@ fun pendingAsk(items: List<Item>): Ask? {
     return null
 }
 
+/** What the keeping service's notification says: the computers connected, those tried again, and how many threads work. */
+data class Keeping(val online: List<String>, val trying: List<String>, val working: Int) {
+    private fun names(all: List<String>) = if (all.size < 2) all.firstOrNull() ?: "Kapelle" else all.dropLast(1).joinToString() + " and " + all.last()
+
+    private val where get() = if (online.isEmpty() && trying.isNotEmpty()) "Trying to reach ${names(trying)}" else "Connected to ${names(online)}"
+
+    val title get() = when (working) {
+        0 -> where
+        1 -> "A thread is working"
+        else -> "$working threads are working"
+    }
+    val text get() = if (working == 0) "Tells you when a thread wants you" else where
+}
+
+fun keepingOf(computers: List<HostState>): Keeping {
+    val known = knownThreads(computers)
+    return Keeping(
+        online = known.filter { it.link is Link.Online }.map { it.host.name },
+        trying = known.filter { it.link is Link.Connecting || it.link is Link.Retrying }.map { it.host.name },
+        working = known.sumOf { it.working },
+    )
+}
+
+/** The tag a thread's notification goes by: its computer's key in it, so that no two computers' share one. */
+fun notificationTag(at: ThreadRef) = "${at.host}/${at.thread}"
+
+/** What tells a notification's intents apart: whose thread, and which button (`which`; each option's too). */
+fun notificationUri(at: ThreadRef, which: String) = "kapelle-notification://${notificationTag(at)}/$which"
+
 /** The app's notifications: a thread that wants the user, and the keeping service's own. */
 class Notifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -65,22 +100,24 @@ class Notifications(private val context: Context) {
 
     private fun allowed() = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun openIntent(host: String?, thread: String?, request: Int): PendingIntent {
+    /** Opens the app, at the thread `at` if there is one. */
+    private fun openIntent(at: ThreadRef?): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            if (host != null && thread != null) {
+            if (at != null) {
                 action = ACTION_OPEN_THREAD
-                putExtra(EXTRA_HOST, host)
-                putExtra(EXTRA_THREAD, thread)
+                data = android.net.Uri.parse(notificationUri(at, "open"))
+                putExtra(EXTRA_HOST, at.host)
+                putExtra(EXTRA_THREAD, at.thread)
             }
         }
-        return PendingIntent.getActivity(context, request, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        // The data tells one thread's from another's, so the request's number needn't.
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** A button's intent: `what` done to `thread` (and its request `item`) of the host `host`. */
+    /** A button's intent: `what` done to the thread `at` (and its request `item`). */
     private fun actionIntent(
-        host: String,
-        thread: String,
+        at: ThreadRef,
         what: String,
         item: String?,
         typed: Boolean,
@@ -92,9 +129,9 @@ class Notifications(private val context: Context) {
         val which = what + (chosen?.let { "/" + android.net.Uri.encode(it) } ?: "")
         val intent = Intent(context, NotificationActions::class.java).apply {
             action = what
-            data = android.net.Uri.parse("kapelle-notification://$host/$thread/$which")
-            putExtra(EXTRA_HOST, host)
-            putExtra(EXTRA_THREAD, thread)
+            data = android.net.Uri.parse(notificationUri(at, which))
+            putExtra(EXTRA_HOST, at.host)
+            putExtra(EXTRA_THREAD, at.thread)
             putExtra(EXTRA_ITEM, item)
             if (question != null) {
                 putExtra(EXTRA_QUESTION, question.question)
@@ -104,7 +141,7 @@ class Notifications(private val context: Context) {
         }
         // A reply's words are filled in by the system: the intent must be mutable for them.
         val mutability = if (typed) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getBroadcast(context, (thread + which).hashCode(), intent, mutability or PendingIntent.FLAG_UPDATE_CURRENT)
+        return PendingIntent.getBroadcast(context, 0, intent, mutability or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     private fun button(title: String, intent: PendingIntent) =
@@ -120,11 +157,11 @@ class Notifications(private val context: Context) {
 
     /**
      * `event`'s notification. A waiting thread's gets the buttons of what it asks once that is
-     * known (`ask`, posted again then, without a second sound); a finished one's, a reply.
+     * known (`ask`, posted `again` then, without a second sound); a finished one's, a reply.
      */
-    fun thread(host: Host, event: Event.Notify, ask: Ask? = null) {
+    fun thread(host: Host, event: Event.Notify, ask: Ask? = null, again: Boolean = false) {
         if (!allowed()) return
-        val id = event.thread.hashCode()
+        val at = ThreadRef(host.key, event.thread)
         val body = when (ask) {
             is Ask.Approval -> listOf(event.body, ask.summary).filter { it.isNotBlank() }.joinToString("\n")
             else -> event.body
@@ -137,22 +174,21 @@ class Notifications(private val context: Context) {
             .setSubText(host.name)
             .setCategory(if (event.kind == "waiting") Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
             .setAutoCancel(true)
-            // Posted again with its buttons: heard once.
-            .setOnlyAlertOnce(ask != null)
-            .setContentIntent(openIntent(host.key, event.thread, id))
+            .setOnlyAlertOnce(again)
+            .setContentIntent(openIntent(at))
         when (ask) {
             is Ask.Approval -> {
-                builder.addAction(button("Allow", actionIntent(host.key, event.thread, ACTION_ALLOW, ask.item, false)))
-                builder.addAction(button("Deny", actionIntent(host.key, event.thread, ACTION_DENY, ask.item, false)))
-                builder.addAction(button("Stop", actionIntent(host.key, event.thread, ACTION_STOP, null, false)))
+                builder.addAction(button("Allow", actionIntent(at, ACTION_ALLOW, ask.item, false)))
+                builder.addAction(button("Deny", actionIntent(at, ACTION_DENY, ask.item, false)))
+                builder.addAction(button("Stop", actionIntent(at, ACTION_STOP, null, false)))
             }
             is Ask.Question -> {
                 // Each option a button of its own: a watch shows buttons, but may leave out a reply's
                 // suggestions (a Galaxy Watch offers its own canned replies instead). The phone has
                 // room for three: two options and Answer, whose suggestions are all of them.
-                fun option(label: String) = button(label, actionIntent(host.key, event.thread, ACTION_ANSWER, ask.item, false, ask, chosen = label))
-                val answer = typed("Answer", ask.question, ask.options, actionIntent(host.key, event.thread, ACTION_ANSWER, ask.item, true, ask))
-                val stop = button("Stop", actionIntent(host.key, event.thread, ACTION_STOP, null, false))
+                fun option(label: String) = button(label, actionIntent(at, ACTION_ANSWER, ask.item, false, ask, chosen = label))
+                val answer = typed("Answer", ask.question, ask.options, actionIntent(at, ACTION_ANSWER, ask.item, true, ask))
+                val stop = button("Stop", actionIntent(at, ACTION_STOP, null, false))
                 ask.options.take(PHONE_OPTIONS).forEach { builder.addAction(option(it)) }
                 builder.addAction(answer)
                 if (ask.options.isEmpty()) builder.addAction(stop)
@@ -166,18 +202,19 @@ class Notifications(private val context: Context) {
                 )
             }
             null -> if (event.kind != "waiting") {
-                builder.addAction(typed("Reply", "Reply", emptyList(), actionIntent(host.key, event.thread, ACTION_REPLY, null, true)))
+                builder.addAction(typed("Reply", "Reply", emptyList(), actionIntent(at, ACTION_REPLY, null, true)))
             }
         }
-        manager.notify(id, builder.build())
+        manager.notify(notificationTag(at), THREAD_ID, builder.build())
     }
 
     /** Says on `thread`'s notification that what the user did there didn't go through. */
     fun failed(host: Host, thread: String, message: String) {
         if (!allowed()) return
-        val id = thread.hashCode()
+        val at = ThreadRef(host.key, thread)
         manager.notify(
-            id,
+            notificationTag(at),
+            THREAD_ID,
             Notification.Builder(context, THREADS)
                 .setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle("Couldn't send to ${host.name}")
@@ -185,39 +222,40 @@ class Notifications(private val context: Context) {
                 .setStyle(Notification.BigTextStyle().bigText(message))
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(openIntent(host.key, thread, id))
+                .setContentIntent(openIntent(at))
                 .build(),
         )
     }
 
-    /** Whether `thread`'s notification is still shown. */
-    fun shown(thread: String) = manager.activeNotifications.any { it.id == thread.hashCode() }
+    /** Whether the notification of the thread `at` is still shown. */
+    fun shown(at: ThreadRef) = notificationTag(at).let { tag -> manager.activeNotifications.any { it.tag == tag } }
 
-    fun cancel(thread: String) = manager.cancel(thread.hashCode())
+    fun cancel(at: ThreadRef) = manager.cancel(notificationTag(at), THREAD_ID)
 
-    fun keeping(hostName: String, working: Int): Notification =
+    /** Takes away what the threads of the computer with key `host` said. */
+    fun cancelAll(host: String) = manager.activeNotifications
+        .filter { it.tag?.startsWith("$host/") == true }
+        .forEach { manager.cancel(it.tag, it.id) }
+
+    fun keeping(now: Keeping): Notification =
         Notification.Builder(context, KEEPING)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(
-                when (working) {
-                    0 -> "Connected to ${hostName.ifEmpty { "Kapelle" }}"
-                    1 -> "A thread is working"
-                    else -> "$working threads are working"
-                },
-            )
-            .setContentText(if (working == 0) "Tells you when a thread wants you" else "Connected to ${hostName.ifEmpty { "Kapelle" }}")
+            .setContentTitle(now.title)
+            .setContentText(now.text)
             .setOngoing(true)
-            .setContentIntent(openIntent(null, null, 0))
+            .setContentIntent(openIntent(null))
             .build()
 
-    fun updateKeeping(hostName: String, working: Int) {
-        if (allowed() && manager.activeNotifications.any { it.id == KEEPING_ID }) manager.notify(KEEPING_ID, keeping(hostName, working))
+    fun updateKeeping(now: Keeping) {
+        if (allowed() && manager.activeNotifications.any { it.id == KEEPING_ID }) manager.notify(KEEPING_ID, keeping(now))
     }
 
     companion object {
         const val THREADS = "threads"
         const val KEEPING = "keeping"
         const val KEEPING_ID = 1
+        /** Every thread's: their tags tell them apart. */
+        const val THREAD_ID = 2
         const val ACTION_OPEN_THREAD = "org.kapelle.android.OPEN_THREAD"
         const val ACTION_ALLOW = "org.kapelle.android.ALLOW"
         const val ACTION_DENY = "org.kapelle.android.DENY"
@@ -249,11 +287,18 @@ class NotificationActions : BroadcastReceiver() {
         // Words typed (or said) for Answer, or the option whose own button it was.
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.KEY_TEXT)?.toString()?.trim()
             ?: intent.getStringExtra(Notifications.EXTRA_CHOSEN)
-        val action = intent.action ?: return
+        val kind = when (intent.action) {
+            Notifications.ACTION_ALLOW -> ActionKind.Allow
+            Notifications.ACTION_DENY -> ActionKind.Deny
+            Notifications.ACTION_ANSWER -> ActionKind.Answer
+            Notifications.ACTION_REPLY -> ActionKind.Reply
+            Notifications.ACTION_STOP -> ActionKind.Stop
+            else -> return
+        }
         val pending = goAsync()
         app.scope.launch {
             try {
-                app.fromNotification(host, thread, action, item, question, options, text)
+                app.fromNotification(WatchAction(host, thread, kind, item, question, options, text))
             } finally {
                 pending.finish()
             }

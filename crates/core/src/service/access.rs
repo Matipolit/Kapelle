@@ -175,6 +175,11 @@ impl Hub {
         self.views.values().any(|open| *open == thread)
     }
 
+    /// Who has `thread` open.
+    pub(crate) fn viewers(&self, thread: Id) -> Vec<ClientId> {
+        self.views.iter().filter(|(_, open)| **open == thread).map(|(client, _)| *client).collect()
+    }
+
     /// The threads someone has open.
     pub(crate) fn open_threads(&self) -> HashSet<Id> {
         self.views.values().copied().collect()
@@ -211,6 +216,8 @@ pub(super) struct Access {
     paired_with_host: Option<String>,
     /// What each Kapelle this one opens said when last asked, when it didn't welcome it.
     said: HashMap<Key, String>,
+    /// And the version it said it is.
+    kapelle: HashMap<Key, String>,
     /// The `work` and `stream` connections, each with what closes it when dropped and the switch
     /// it needs.
     carrying: HashMap<ClientId, (UnboundedSender<Event>, Needed)>,
@@ -415,7 +422,7 @@ impl Service {
             self.access.pairing = None;
             // A link from `--pair-device` lets in what a phone needs.
             let may = if by_link { self.access.pairing_may } else { Allows::PHONE };
-            self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may, computer: hello.reach.is_some() });
+            self.config.remote_access.devices.push(Device { name, key, paired: self.clock.now() / 1000, may, computer: hello.reach.is_some(), id: None });
             self.save_config();
         }
         // Checked once the key is paired, also when it paired in this hello: a link's switches
@@ -437,6 +444,7 @@ impl Service {
         if let Some(reach) = &hello.reach {
             self.keep_reach(key, &hello.name, reach);
         }
+        self.learned_device_id(key, hello.id);
         let client = self.access.new_client();
         let (events, receiver) = unbounded_channel();
         let work = match hello.purpose {
@@ -486,12 +494,30 @@ impl Service {
         self.emit_remote_access();
     }
 
+    /// The device with `key` goes by `id` on its own computer. Paired again, it is no longer one
+    /// that left.
+    fn learned_device_id(&mut self, key: Key, id: Option<Id>) {
+        let access = &mut self.config.remote_access;
+        let left = access.departed.len();
+        let id = id.or_else(|| access.departed.iter().find(|gone| gone.key == key).map(|gone| gone.id));
+        access.departed.retain(|gone| gone.key != key);
+        let changed = access.departed.len() != left;
+        let device = access.devices.iter_mut().find(|device| device.key == key).filter(|device| id.is_some() && device.id != id);
+        let learned = device.map(|device| device.id = id).is_some();
+        if changed || learned {
+            self.save_config();
+        }
+    }
+
     fn client_gone(&mut self, client: ClientId) {
         if self.access.clients.remove(&client).is_none() {
             return;
         }
         self.sink.clients.remove(&client);
-        self.access.carrying.remove(&client);
+        if self.access.carrying.remove(&client).is_some_and(|(_, needs)| needs == Needed::Files) {
+            self.read_jobs_here();
+        }
+        self.mover_gone(client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }
@@ -543,7 +569,7 @@ impl Service {
             Some(device) => device.may = may,
             None => {
                 let Some(host) = self.config.remote_hosts.iter().find(|host| host.key == key) else { return };
-                let device = Device { name: host.name.clone(), key, paired: self.clock.now() / 1000, may, computer: true };
+                let device = Device { name: host.name.clone(), key, paired: self.clock.now() / 1000, may, computer: true, id: None };
                 self.config.remote_access.devices.push(device);
             }
         }
@@ -567,6 +593,7 @@ impl Service {
 
     pub(super) fn remove_device(&mut self, key: &str) {
         let Ok(key) = key.parse::<Key>() else { return };
+        self.departs(key);
         self.config.remote_access.devices.retain(|device| device.key != key);
         self.save_config();
         self.let_clients_go(|connected| *connected == key);
@@ -617,6 +644,7 @@ impl Service {
 
     /// Asks each Kapelle this one opens who it is and what it lets this one do, each on its own.
     pub(super) fn check_computers(&mut self) {
+        self.read_jobs_here();
         if self.config.remote_hosts.is_empty() {
             return;
         }
@@ -641,6 +669,7 @@ impl Service {
         let Some(host) = self.config.remote_hosts.iter_mut().find(|host| host.key == key) else { return };
         match result {
             Ok(welcome) => {
+                self.access.kapelle.insert(key, welcome.kapelle.clone());
                 if welcome.allows.is_none() {
                     self.access.said.insert(key, format!("It runs Kapelle {}, which doesn't say what it lets this computer do.", welcome.kapelle));
                 } else {
@@ -729,6 +758,9 @@ impl Service {
                 host: host.is_some(),
                 machine: machine(host),
                 said: self.access.said.get(&device.key).cloned(),
+                kapelle: self.access.kapelle.get(&device.key).cloned(),
+                jobs_here: self.jobs_here_of(device.id),
+                gone: false,
             }
         });
         let hosts = self.config.remote_hosts.iter().filter(|host| !self.config.remote_access.devices.iter().any(|device| device.key == host.key)).map(|host| PairedView {
@@ -744,8 +776,28 @@ impl Service {
             host: true,
             machine: machine(Some(host)),
             said: self.access.said.get(&host.key).cloned(),
+            kapelle: self.access.kapelle.get(&host.key).cloned(),
+            jobs_here: 0,
+            gone: false,
         });
-        devices.chain(hosts).collect()
+        let departed = self.config.remote_access.departed.iter().map(|gone| PairedView {
+            name: gone.name.clone(),
+            key: gone.key.to_string(),
+            computer: true,
+            connected: 0,
+            paired: 0,
+            may: Allows::default(),
+            allows: None,
+            direct: Vec::new(),
+            relay: None,
+            host: false,
+            machine: None,
+            said: None,
+            kapelle: None,
+            jobs_here: self.jobs_here_of(Some(gone.id)),
+            gone: true,
+        });
+        devices.chain(hosts).chain(departed.filter(|gone| !self.config.remote_hosts.iter().any(|host| host.key.to_string() == gone.key))).collect()
     }
 
     pub(super) fn emit_remote_access(&self) {

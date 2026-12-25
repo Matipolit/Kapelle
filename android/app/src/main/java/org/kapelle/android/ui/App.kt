@@ -25,10 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudQueue
@@ -63,11 +62,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -83,21 +82,24 @@ import org.kapelle.android.KapelleApp
 import org.kapelle.android.R
 import org.kapelle.android.Screen
 import org.kapelle.android.model.Host
+import org.kapelle.android.model.HostState
 import org.kapelle.android.model.PairingLink
+import org.kapelle.android.model.Reach
+import org.kapelle.android.model.reach
 import org.kapelle.android.noise.toHex
 
 private fun Screen.depth(): Int = when (this) {
-    Screen.Hosts -> 0
-    is Screen.Host -> 1
-    is Screen.Thread -> 2
+    Screen.Threads -> 0
+    Screen.Computers, is Screen.Thread -> 1
 }
 
 @Composable
 fun App(app: KapelleApp, incomingLink: MutableStateFlow<String?>, onExit: () -> Unit) {
     val screen by app.screen.collectAsState()
-    val session by app.session.collectAsState()
-    BackHandler(enabled = screen != Screen.Hosts) { app.back() }
+    val sessions by app.computers.sessions.collectAsState()
+    BackHandler(enabled = screen != Screen.Threads) { app.back() }
     val link by incomingLink.collectAsState()
+    val kept = rememberSaveableStateHolder()
 
     AnimatedContent(
         targetState = screen,
@@ -109,10 +111,13 @@ fun App(app: KapelleApp, incomingLink: MutableStateFlow<String?>, onExit: () -> 
         },
         label = "screen-transition",
     ) { at ->
-        when (at) {
-            Screen.Hosts -> HostsScreen(app)
-            is Screen.Host -> session?.let { HostScreen(app, it) } ?: HostsScreen(app)
-            is Screen.Thread -> session?.let { ThreadScreen(app, it, at.thread) } ?: HostsScreen(app)
+        val session = (at as? Screen.Thread)?.let { thread -> sessions.firstOrNull { it.host.key == thread.at.host } }
+        when {
+            // The thread's own computer's session, whatever else is shown elsewhere.
+            session != null -> ThreadScreen(app, session, (at as Screen.Thread).at.thread)
+            at == Screen.Computers || sessions.isEmpty() -> ComputersScreen(app)
+            // Where it was scrolled to, and what was folded in it, are there again after a thread.
+            else -> kept.SaveableStateProvider("threads") { ThreadsScreen(app) }
         }
     }
 
@@ -124,10 +129,16 @@ fun App(app: KapelleApp, incomingLink: MutableStateFlow<String?>, onExit: () -> 
     }
 }
 
+/** The paired computers, each with what it lets this phone do, and the app's own settings. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HostsScreen(app: KapelleApp) {
-    val hosts by app.hosts.collectAsState()
+fun ComputersScreen(app: KapelleApp) {
+    val kept by app.hosts.collectAsState()
+    val screen by app.screen.collectAsState()
+    val sessions by app.computers.sessions.collectAsState()
+    val computers by app.computers.listed.collectAsState(emptyList())
+    // What each lets this phone do may have changed there since it was connected.
+    LaunchedEffect(sessions) { sessions.forEach { it.askAllows() } }
     val settings by app.settings.collectAsState()
     val palette = KapellePalette.colors
     var adding by remember { mutableStateOf(false) }
@@ -139,6 +150,11 @@ fun HostsScreen(app: KapelleApp) {
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    navigationIcon = {
+                        if (screen == Screen.Computers) IconButton(onClick = { app.back() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        }
+                    },
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Image(
@@ -147,10 +163,10 @@ fun HostsScreen(app: KapelleApp) {
                                 modifier = Modifier.size(28.dp),
                             )
                             Column {
-                                Text("Kapelle", style = MaterialTheme.typography.titleLarge)
-                                if (hosts.isNotEmpty()) {
+                                Text(if (kept.isEmpty()) "Kapelle" else "Computers", style = MaterialTheme.typography.titleLarge)
+                                if (kept.isNotEmpty()) {
                                     Text(
-                                        "${hosts.size} paired ${if (hosts.size == 1) "computer" else "computers"}",
+                                        "${kept.size} paired ${if (kept.size == 1) "computer" else "computers"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -163,19 +179,19 @@ fun HostsScreen(app: KapelleApp) {
             }
         },
         floatingActionButton = {
-            if (hosts.isNotEmpty()) {
+            if (sessions.isNotEmpty()) {
                 ExtendedFloatingActionButton(
                     onClick = { adding = true },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     shape = RoundedCornerShape(SwissRadius.Card),
                     icon = { Icon(Icons.Default.Add, null) },
-                    text = { Text("Add a Kapelle", fontWeight = FontWeight.SemiBold) },
+                    text = { Text("Add a computer", fontWeight = FontWeight.SemiBold) },
                 )
             }
         },
     ) { padding ->
-        if (hosts.isEmpty()) {
+        if (sessions.isEmpty()) {
             EmptyHostsHero(
                 onPair = { adding = true },
                 modifier = Modifier.fillMaxSize().padding(padding),
@@ -202,12 +218,14 @@ fun HostsScreen(app: KapelleApp) {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column {
-                            hosts.forEachIndexed { idx, host ->
+                            computers.forEachIndexed { idx, state ->
                                 if (idx > 0) HorizontalDivider(color = palette.cardBorder)
-                                HostRow(
-                                    host = host,
-                                    onOpen = { app.openHost(host) },
-                                    onRemove = { removing = host },
+                                val host = state.host
+                                ComputerRow(
+                                    state = state,
+                                    onRetry = { app.computers.session(host.key)?.reconnectNow() },
+                                    // One that never was paired is only let go.
+                                    onRemove = { if (kept.any { it.key == host.key }) removing = host else app.dropPairing(host.key) },
                                 )
                             }
                         }
@@ -250,8 +268,8 @@ fun HostsScreen(app: KapelleApp) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("Stay connected in the background", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        if (settings.stayConnected) "The open computer stays linked while away so alerts arrive immediately."
-                                        else "Stays connected while a thread works; Android disconnects shortly after.",
+                                        if (settings.stayConnected) "Every computer stays linked while away so alerts arrive immediately."
+                                        else "Each computer stays connected while a thread works on it; Android disconnects shortly after.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -420,7 +438,7 @@ private fun EmptyHostsHero(onPair: () -> Unit, modifier: Modifier = Modifier) {
         ) {
             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Pair a Kapelle", style = MaterialTheme.typography.labelLarge)
+            Text("Pair a computer", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -446,17 +464,17 @@ private fun StepRow(number: String, text: String) {
     }
 }
 
+/** A computer: how it is reached now, and what it lets this phone do, as it last said. */
 @Composable
-private fun HostRow(host: Host, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun ComputerRow(state: HostState, onRetry: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    val host = state.host
     val colorIndex = remember(host.key) { host.key.hashCode().and(0x7fffffff) % PROJECT_COLORS }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
             .padding(start = 14.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LetterTile(host.name, colorIndex, size = 36)
@@ -466,6 +484,27 @@ private fun HostRow(host: Host, onOpen: () -> Unit, onRemove: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ConnectionDot(state)
+                Text(
+                    listOfNotNull(reachText(state), state.kapelle?.let { "Kapelle $it" }).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (state.reach == Reach.Away) RetryLink(state, onRetry)
+            }
+            whyAway(state)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                allowsText(state),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(vertical = 2.dp),
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -479,12 +518,6 @@ private fun HostRow(host: Host, onOpen: () -> Unit, onRemove: () -> Unit) {
                 }
             }
         }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
@@ -557,7 +590,7 @@ fun AddHostDialog(initial: String, onDismiss: () -> Unit, onPair: (PairingLink) 
                 Icon(Icons.Default.Link, null, tint = MaterialTheme.colorScheme.primary)
             }
         },
-        title = { Text("Add a Kapelle", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Add a computer", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(

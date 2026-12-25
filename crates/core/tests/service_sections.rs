@@ -64,6 +64,11 @@ impl Window {
         Window { computers: Computers::new(me, "laptop".into(), sink), events, seen: RefCell::default() }
     }
 
+    /// What came next, if anything has.
+    pub fn try_next(&self) -> Option<(Origin, Event)> {
+        self.events.try_recv().ok()
+    }
+
     pub fn wait(&self, wanted: impl Fn(&Event) -> bool) -> (Origin, Event) {
         let until = Instant::now() + WAIT;
         loop {

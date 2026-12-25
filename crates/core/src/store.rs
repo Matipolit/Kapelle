@@ -18,9 +18,19 @@ use crate::model::{Id, Item, ItemBody, Project, ProviderInfo, QueuedMessage, Thr
 const PUT_THREAD: &str = "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)
      ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body";
 
+/// Adds a thread; fails if there is one with its id.
+const ADD_THREAD: &str = "INSERT INTO threads (id, project, body) VALUES (?1, ?2, ?3)";
+
+/// Adds a waiting message; fails if there is one with its id.
+const ADD_QUEUED: &str = "INSERT INTO queued (id, thread, created_at, body) VALUES (?1, ?2, ?3, ?4)";
+
 /// Puts an item at the end of its thread.
 const APPEND_ITEM: &str = "INSERT INTO items (id, thread, position, body)
      VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE thread = ?2), ?3)";
+
+/// Adds a waiting message, or replaces the one with its id.
+const PUT_QUEUED: &str = "INSERT INTO queued (id, thread, created_at, body) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (id) DO UPDATE SET body = excluded.body";
 
 /// What `PRAGMA user_version` says of a database this code wrote.
 const SCHEMA_VERSION: i64 = 1;
@@ -167,10 +177,25 @@ impl Store {
 
     /// The thread and its items, in order, all or none.
     pub fn import_thread(&self, thread: &Thread, items: &[Item]) -> StoreResult<()> {
+        self.import_threads(&[], std::slice::from_ref(thread), items, &[])
+    }
+
+    /// The threads, their items (each thread's in order) and the messages waiting in them, all or
+    /// none: in the place of the threads `instead`, which go with all that is theirs. None may be
+    /// there otherwise: nothing else is replaced.
+    pub fn import_threads(&self, instead: &[Id], threads: &[Thread], items: &[Item], queue: &[QueuedMessage]) -> StoreResult<()> {
         let tx = self.db.unchecked_transaction()?;
-        tx.execute(PUT_THREAD, params![thread.id.to_string(), thread.project.to_string(), json(thread)?])?;
+        for thread in instead {
+            tx.execute("DELETE FROM threads WHERE id = ?1", [thread.to_string()])?;
+        }
+        for thread in threads {
+            tx.execute(ADD_THREAD, params![thread.id.to_string(), thread.project.to_string(), json(thread)?])?;
+        }
         for item in items {
             tx.execute(APPEND_ITEM, params![item.id.to_string(), item.thread.to_string(), json(item)?])?;
+        }
+        for message in queue {
+            tx.execute(ADD_QUEUED, params![message.id.to_string(), message.thread.to_string(), message.created_at, json(message)?])?;
         }
         tx.commit()?;
         Ok(())
@@ -268,8 +293,7 @@ impl Store {
 
     pub fn put_queued(&self, message: &QueuedMessage) -> StoreResult<()> {
         self.exec(
-            "INSERT INTO queued (id, thread, created_at, body) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET body = excluded.body",
+            PUT_QUEUED,
             params![message.id.to_string(), message.thread.to_string(), message.created_at, json(message)?],
         )
     }

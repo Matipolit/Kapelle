@@ -40,6 +40,11 @@ impl Win {
             Command::CloseThread => self.open_origin.borrow().clone(),
             command => self.router.borrow().origin_of(command),
         };
+        self.send_as(origin, command);
+    }
+
+    /// Sends `command` to `origin`, whose what it names is: a row of its section says so.
+    pub fn send_as(&self, origin: Origin, command: Command) {
         // Which profile lists a paired computer's project is this window's own business.
         if let (Origin::Computer(key), Command::MoveProject { project, profile }) = (&origin, &command) {
             return self.move_shown(key, *project, *profile);
@@ -164,7 +169,7 @@ impl Win {
         let asked = |key: &str| self.shown.page.with_untracked(|page| match page {
             Page::ShowProjects { computer } => computer == key,
             // Any of them may be picked.
-            Page::AddProject { .. } => true,
+            Page::AddProject { .. } | Page::WhereItRuns { .. } => true,
             _ => false,
         });
         let wanted: Vec<RemoteHost> = {
@@ -173,7 +178,7 @@ impl Win {
             let may = |paired: &PairedView| paired.allows.is_none_or(|allows| allows.steer);
             // One a project was just added on says so yet.
             let awaited = |key: &str| self.awaited.borrow().iter().any(|awaited| awaited.key == key);
-            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || awaited(&paired.key) || asked(&paired.key) && may(paired)).filter_map(host_of).collect()
+            paired.iter().filter(|paired| state.shown.iter().any(|shown| shown.computer == paired.key) || awaited(&paired.key) || self.moves_with(&paired.key) || asked(&paired.key) && may(paired)).filter_map(host_of).collect()
         };
         if self.computers.borrow().is_none() {
             if wanted.is_empty() {
@@ -185,6 +190,7 @@ impl Win {
             }
         }
         // In the order they are listed in Settings; what is known of each is kept.
+        // Reached another way from now on, or no longer: what a move had on its way is lost.
         let gone: Vec<Origin> = {
             let mut states = self.states.borrow_mut();
             let mut before = std::mem::take(&mut *states);
@@ -199,6 +205,7 @@ impl Win {
             before.into_iter().map(|state| Origin::Computer(state.key)).collect()
         };
         for origin in &gone {
+            self.lose_move(origin);
             self.router.borrow_mut().forget(origin);
             if self.open_origin() == *origin {
                 self.close_thread();
@@ -340,7 +347,7 @@ impl Win {
 
     /// Which projects of other computers are shown changed: kept, and their computers connected
     /// to, or no longer.
-    fn shown_changed(&self) {
+    pub(super) fn shown_changed(&self) {
         self.shown.shown_projects.set(self.state.borrow().shown.clone());
         self.save_state();
         self.sync_computers();
@@ -534,7 +541,7 @@ mod tests {
         let mut s = sections(|_, _| Default::default());
         s.win.show_page(Page::AddProject { on: None });
         let pc = FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None };
-        s.win.add_folder(pc, true, "~/code".into());
+        s.win.add_folder(pc, true, "~/code".into(), None);
         let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
         // The PC says which folder that is.
         let answer = |path: &str, problem: Option<&str>| UiEvent::Service(Event::Folders { request, machine: String::new(), path: path.into(), folders: Vec::new(), problem: problem.map(String::from) });
@@ -554,7 +561,7 @@ mod tests {
         s.win.show_page(Page::AddProject { on: None });
         s.reached(true);
         s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Sidebar { projects: Vec::new(), threads: Vec::new(), scratch: None, here: Some(s.theirs.machine) }));
-        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into());
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into(), None);
         let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
         s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: "/w".into(), folders: Vec::new(), problem: None }));
         // The page is gone, and nothing of the PC's is shown yet: still connected, to hear of it.
@@ -569,7 +576,7 @@ mod tests {
         let s = not_reached_yet(false);
         s.win.show_page(Page::AddProject { on: None });
         s.reached(true);
-        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into());
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/w".into(), None);
         let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
         s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: "/w".into(), folders: Vec::new(), problem: None }));
         zax::reactive::run_timers(std::time::Instant::now() + std::time::Duration::from_secs(60));
@@ -606,7 +613,7 @@ mod tests {
             s.win.send(command);
             assert_eq!(s.win.shown.problem.get_untracked(), "PC isn't reachable");
         }
-        s.win.delete_thread(there);
+        s.win.delete_thread(&s.pc(), there);
         assert_eq!(s.win.open(), Some(there), "it isn't deleted");
         // What the window asks for by itself says nothing.
         s.win.set_problem(String::new());
@@ -633,7 +640,7 @@ mod tests {
     fn a_folder_that_isnt_there_keeps_the_page_and_says_so() {
         let s = sections(|_, _| Default::default());
         s.win.show_page(Page::AddProject { on: None });
-        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/nope".into());
+        s.win.add_folder(FolderPlace::There { name: "PC".into(), key: Some(s.pc.clone()), machine: None }, true, "/nope".into(), None);
         let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
         s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Folders { request, machine: String::new(), path: String::new(), folders: Vec::new(), problem: Some("/nope isn't a folder on PC.".into()) }));
         assert!(matches!(s.win.shown.page.get_untracked(), Page::AddProject { .. }));
@@ -684,5 +691,254 @@ mod tests {
         assert_eq!(s.win.shown.chat.len_untracked(), 0);
         s.win.computer_said(s.pc.clone(), UiEvent::Service(Event::Problem { message: "no".into() }));
         assert_eq!(s.win.shown.problem.get_untracked(), "PC: no");
+    }
+
+    // ---- "Where it runs…"
+
+    impl Sections {
+        /// Something the PC, or this Kapelle's service, says, as it comes to the window.
+        fn pc_says(&self, event: Event) {
+            self.win.handle(UiEvent::Computer { key: self.pc.clone(), event: Box::new(UiEvent::Service(event)) });
+        }
+
+        fn here_says(&self, event: Event) {
+            self.win.handle(UiEvent::Service(event));
+        }
+
+        /// The PC lets this computer add projects, and runs `kapelle`.
+        fn lets_projects(&self, kapelle: &str) {
+            let mut view = self.win.shown.remote_access.get_untracked().unwrap();
+            view.paired[0].allows = Some(kapelle_core::config::Allows::PHONE);
+            view.paired[0].kapelle = Some(kapelle.into());
+            self.here_says(Event::RemoteAccess { view });
+        }
+
+        /// What reached this Kapelle's service of a move since the last asking.
+        fn moved_here(&mut self) -> Vec<Command> {
+            let of_a_move = |command: &Command| matches!(command, Command::SetProjectPlace { .. } | Command::ExportThread { .. } | Command::ImportThread { .. } | Command::ThreadMoved { .. } | Command::KeepThread { .. } | Command::ProjectMoved { .. } | Command::AddProject { .. });
+            std::iter::from_fn(|| self.commands.try_recv().ok()).filter(of_a_move).collect()
+        }
+
+        fn there(&self) -> FolderPlace {
+            FolderPlace::There { name: "PC".into(), key: Some(self.pc.clone()), machine: None }
+        }
+    }
+
+    fn said(projects: &[&Project], threads: &[ThreadView], here: Id) -> Event {
+        Event::Sidebar { projects: projects.iter().map(|project| (*project).clone()).collect(), threads: threads.to_vec(), scratch: None, here: Some(here) }
+    }
+
+    #[test]
+    fn where_it_runs_opens_as_it_is() {
+        use super::super::moving::RunsNow;
+        let s = sections(|_, _| Default::default());
+        assert_eq!(s.win.runs_now(s.ours.id), Some(RunsNow { folder_on: String::new(), agent_there: false, path: "/w".into() }));
+        assert_eq!(s.win.runs_now(s.theirs.id), Some(RunsNow { folder_on: s.pc.clone(), agent_there: true, path: "/w".into() }));
+        s.win.where_it_runs(s.theirs.id);
+        assert_eq!(s.win.shown.page.get_untracked(), Page::WhereItRuns { project: s.theirs.id });
+        assert_eq!(s.win.shown.where_runs.with_untracked(|shown| (shown.title.clone(), shown.jobs_on.clone())), ("gta 6".to_string(), "PC".to_string()));
+        // Both computers have their part in it: one that can't take it says why.
+        let paired = || s.win.shown.remote_access.with_untracked(|access| access.as_ref().unwrap().paired.clone());
+        assert_eq!(s.win.cant_move(&paired(), s.ours.id, None), "");
+        assert_eq!(s.win.cant_move(&paired(), s.ours.id, Some(&s.pc)), "PC doesn't let this computer add projects there. Turn that on in Settings → Computers on PC.");
+        s.lets_projects("0.9.4");
+        assert_eq!(s.win.cant_move(&paired(), s.ours.id, Some(&s.pc)), "PC runs Kapelle 0.9.4; update it to move projects there.");
+        assert_eq!(s.win.cant_move(&paired(), s.theirs.id, None), "PC runs Kapelle 0.9.4; update it to move projects there.");
+        s.lets_projects("0.11.0");
+        assert_eq!(s.win.cant_move(&paired(), s.theirs.id, None), "");
+    }
+
+    #[test]
+    fn a_busy_project_waits_and_can_be_stopped() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        let mut working = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
+        (working.state, working.turn_running) = (kapelle_core::model::ThreadState::Working, true);
+        s.win.where_it_runs(s.ours.id);
+        assert_eq!(s.win.shown.where_runs.with_untracked(|shown| (shown.threads, shown.busy.threads)), (1, 0));
+        s.here_says(said(&[&s.ours], &[working.clone()], s.ours.machine));
+        assert_eq!(s.win.shown.where_runs.with_untracked(|shown| shown.busy.threads_said()), "1 thread is working: Stop it, or wait until it finishes.");
+        s.sent_here();
+        s.win.stop_busy(false);
+        assert_eq!(s.sent_here(), [Command::Stop { thread: working.thread.id }]);
+    }
+
+    #[test]
+    fn the_open_thread_goes_along() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        let fix = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
+        let (t, there) = (fix.thread.id, s.theirs.machine);
+        s.lets_projects("0.11.0");
+        s.win.open_thread(t);
+        s.win.where_it_runs(s.ours.id);
+        s.win.add_folder(s.there(), true, "~/kapelle".into(), Some(s.ours.id));
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        s.pc_says(Event::Folders { request, machine: String::new(), path: "/home/me/kapelle".into(), folders: Vec::new(), problem: None });
+        assert_eq!(s.win.shown.moving.get_untracked().map(|shown| (shown.said, shown.going)), Some(("Moving 1 thread to PC…".to_string(), true)));
+        assert_eq!(s.win.shown.page.get_untracked(), Page::WhereItRuns { project: s.ours.id }, "it shows how it goes");
+        // The PC has it: it is listed here from then on.
+        let made = Project { path: "/home/me/kapelle".into(), machine: there, title: "Kapelle".into(), ..project("Kapelle") };
+        let theirs = s.theirs.clone();
+        s.pc_says(said(&[&theirs, &made], &[], there));
+        assert!(s.win.state.borrow().shown.iter().any(|shown| shown.project == made.id));
+        assert_eq!(s.moved_here(), [Command::ExportThread { thread: t, part: 0 }]);
+        let part = kapelle_core::protocol::ThreadPart { threads: vec![fix.thread.clone()], digest: "d".into(), last: true, ..Default::default() };
+        s.here_says(Event::ThreadExported { thread: t, part: Some(Box::new(part)), problem: None });
+        let moved = ThreadView { thread: kapelle_core::model::Thread { project: made.id, ..fix.thread.clone() }, ..fix.clone() };
+        s.pc_says(said(&[&theirs, &made], &[moved], there));
+        assert_eq!(s.win.open_origin(), Origin::Here, "still here, as long as it is on both");
+        s.pc_says(Event::ThreadImported { thread: t, part: 0, done: true, problem: None });
+        assert_eq!(s.moved_here(), [Command::ThreadMoved { thread: t, digest: "d".into() }]);
+        s.here_says(said(&[&s.ours], &[], s.ours.machine));
+        assert_eq!((s.win.open(), s.win.open_origin()), (Some(t), s.pc()));
+        assert_eq!(s.moved_here(), [Command::ProjectMoved { project: s.ours.id }]);
+        assert!(s.win.shown.moving.get_untracked().is_some(), "not done until it is gone");
+        s.here_says(said(&[], &[], s.ours.machine));
+        assert_eq!(s.win.shown.thread.with_untracked(|shown| (shown.title.clone(), shown.computer.clone())), ("Fix".to_string(), "PC".to_string()));
+        assert_eq!((s.win.shown.page.get_untracked(), s.win.shown.moving.get_untracked()), (Page::Chat, None));
+        assert!(s.rows().contains(&(SideKind::Project, "Kapelle".to_string())), "{:?}", s.rows());
+    }
+
+    #[test]
+    fn a_project_that_came_here_is_no_longer_listed_under_the_pc() {
+        let mut s = sections(|_, theirs| (Vec::new(), vec![thread(theirs, "Vulkan")]));
+        s.lets_projects("0.11.0");
+        let fix = s.win.with(&s.pc(), |_, threads| threads[0].clone());
+        s.win.open_thread(fix.thread.id);
+        s.win.where_it_runs(s.theirs.id);
+        s.win.add_folder(FolderPlace::Here, false, "/w/gta".into(), Some(s.theirs.id));
+        let request = s.win.shown.folders.with_untracked(|shown| shown.request).unwrap();
+        s.here_says(Event::Folders { request, machine: String::new(), path: "/w/gta".into(), folders: Vec::new(), problem: None });
+        assert!(matches!(&s.moved_here()[..], [Command::AddProject { path, machine: None, screen: false, .. }] if path.to_str() == Some("/w/gta")));
+        let made = Project { path: "/w/gta".into(), machine: s.ours.machine, ..project("gta") };
+        let ours = s.ours.clone();
+        s.here_says(said(&[&ours, &made], &[], ours.machine));
+        s.moved_here();
+        s.pc_says(Event::ThreadExported { thread: fix.thread.id, part: Some(Box::new(kapelle_core::protocol::ThreadPart { threads: vec![fix.thread.clone()], digest: "d".into(), last: true, ..Default::default() })), problem: None });
+        let moved = ThreadView { thread: kapelle_core::model::Thread { project: made.id, ..fix.thread.clone() }, ..fix.clone() };
+        s.here_says(said(&[&ours, &made], &[moved], ours.machine));
+        assert_eq!(s.win.open_origin(), s.pc(), "as opened, while it is on both");
+        s.here_says(Event::ThreadImported { thread: fix.thread.id, part: 0, done: true, problem: None });
+        s.pc_says(said(&[&s.theirs.clone()], &[], s.theirs.machine));
+        assert_eq!(s.win.open_origin(), Origin::Here, "it is here now, and shown from here");
+        s.pc_says(said(&[], &[], s.theirs.machine));
+        assert_eq!(s.win.shown.moving.get_untracked(), None);
+        assert!(s.win.state.borrow().shown.is_empty(), "{:?}", s.win.state.borrow().shown);
+        assert!(!s.rows().iter().any(|(kind, title)| *kind == SideKind::Computer && title == "PC"), "{:?}", s.rows());
+    }
+
+    #[test]
+    fn a_move_the_pc_goes_away_from_says_how_far_it_came() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.lets_projects("0.11.0");
+        let t = s.win.with(&Origin::Here, |_, threads| threads[0].thread.id);
+        s.win.where_it_runs(s.ours.id);
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        s.moved_here();
+        s.win.leave_page();
+        assert_eq!(s.win.shown.computers.with_untracked(|all| all.len()), 1);
+        s.pc_says(Event::RemoteHost { name: "PC".into(), connected: false, reason: Some("no route".into()) });
+        assert_eq!(s.win.shown.problem.get_untracked(), "PC went away.");
+        assert!(s.win.exists(t));
+        // Said on the page if it shows; opened again, it says nothing of the last time.
+        s.win.where_it_runs(s.ours.id);
+        assert_eq!(s.win.shown.moving.get_untracked(), None);
+    }
+
+    #[test]
+    fn a_row_acts_on_the_copy_it_shows() {
+        // Cut on its way, a thread is on both computers.
+        let mut s = sections(|ours, theirs| {
+            let here = thread(ours, "Fix");
+            let there = ThreadView { thread: kapelle_core::model::Thread { project: theirs.id, ..here.thread.clone() }, ..here.clone() };
+            (vec![here], vec![there])
+        });
+        let t = s.win.with(&Origin::Here, |_, threads| threads[0].thread.id);
+        s.sent_here();
+        // Deleting the PC's, as told to, leaves this computer's alone.
+        s.win.delete_thread(&s.pc(), t);
+        s.win.send_as(s.pc(), Command::RenameThread { thread: t, title: "x".into() });
+        assert_eq!(s.sent_here(), []);
+        // Opened from the PC's section, it is the PC's that is written in.
+        s.win.pick_thread(s.pc(), t);
+        assert_eq!(s.win.open_origin(), s.pc());
+        s.win.stop();
+        assert_eq!(s.sent_here(), []);
+        s.win.pick_thread(Origin::Here, t);
+        assert_eq!(s.win.open_origin(), Origin::Here);
+        s.win.delete_thread(&Origin::Here, t);
+        assert!(s.sent_here().contains(&Command::DeleteThread { thread: t }));
+    }
+
+    /// A move to the PC begun, its thread asked for; `lose` ends it. The thread is let go on here.
+    fn a_move_lost(lose: impl Fn(&Sections), said: &str) {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.lets_projects("0.11.0");
+        let t = s.win.with(&Origin::Here, |_, threads| threads[0].thread.id);
+        // The PC has the project already.
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        assert_eq!(s.moved_here(), [Command::ExportThread { thread: t, part: 0 }]);
+        lose(&s);
+        assert!(!s.win.is_moving());
+        assert_eq!(s.win.shown.problem.get_untracked(), said);
+        assert_eq!(s.moved_here(), [Command::KeepThread { thread: t }]);
+    }
+
+    #[test]
+    fn a_move_ends_when_the_pc_is_removed() {
+        a_move_lost(|s| s.here_says(Event::RemoteAccess { view: RemoteAccessView::default() }), "PC isn't connected any more.");
+    }
+
+    #[test]
+    fn a_move_ends_when_a_step_is_never_answered() {
+        let later = |_: &Sections| {
+            zax::reactive::run_timers(std::time::Instant::now() + kapelle_core::window::moving::STEP_WAIT * 2);
+        };
+        a_move_lost(later, "PC didn't answer in time.");
+    }
+
+    #[test]
+    fn a_move_ends_when_the_pc_is_connected_to_anew() {
+        a_move_lost(|s| s.pc_says(Event::RemoteHost { name: "PC".into(), connected: true, reason: None }), "PC went away.");
+    }
+
+    #[test]
+    fn a_second_move_has_its_own_time() {
+        use kapelle_core::window::moving::STEP_WAIT;
+        let s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.lets_projects("0.11.0");
+        let begin = std::time::Instant::now();
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        s.pc_says(Event::RemoteHost { name: "PC".into(), connected: false, reason: None });
+        assert!(!s.win.is_moving());
+        s.pc_says(Event::RemoteHost { name: "PC".into(), connected: true, reason: None });
+        // The page opened anew says nothing of it, also once the first one's time is up.
+        s.win.where_it_runs(s.ours.id);
+        zax::reactive::run_timers(begin + STEP_WAIT * 2);
+        assert_eq!(s.win.shown.moving.get_untracked(), None);
+        // The next one's first step is timed too.
+        s.win.begin_move(s.ours.id, s.there(), true, "/w");
+        assert!(s.win.is_moving());
+        zax::reactive::run_timers(begin + STEP_WAIT * 4);
+        assert!(!s.win.is_moving());
+        assert_eq!(s.win.shown.moving.get_untracked().map(|shown| shown.said), Some("PC didn't answer in time.".to_string()));
+    }
+
+    #[test]
+    fn a_task_of_the_copy_opened_is_opened_beside_it() {
+        // A thread and its task, on both computers.
+        let s = sections(|ours, theirs| {
+            let here = thread(ours, "Fix");
+            let mut task = thread(ours, "Count");
+            task.thread.task = Some(kapelle_core::model::TaskLink { parent: here.thread.id, title: "Count".into(), item: None, ended: Some(kapelle_core::model::TaskEnd::Done), told: true });
+            let there = |view: &ThreadView| ThreadView { thread: kapelle_core::model::Thread { project: theirs.id, ..view.thread.clone() }, ..view.clone() };
+            let both = [here, task];
+            (both.to_vec(), both.iter().map(there).collect())
+        });
+        let (t, task) = s.win.with(&Origin::Here, |_, threads| (threads[0].thread.id, threads[1].thread.id));
+        s.win.pick_thread(s.pc(), t);
+        s.win.open_task(&task.to_string());
+        assert_eq!((s.win.open(), s.win.open_origin()), (Some(task), s.pc()));
+        s.win.go_back();
+        assert_eq!((s.win.open(), s.win.open_origin()), (Some(t), s.pc()));
     }
 }

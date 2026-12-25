@@ -186,7 +186,8 @@ fn opened(win: &Shared, thread: Id, token: Option<String>) {
         if let Some(profile) = win.profile_of_thread(thread) {
             win.show_profile(profile);
         }
-        win.pick_thread(thread);
+        let origin = win.router.borrow().thread(thread);
+        win.pick_thread(origin, thread);
         if win.shown.page.with_untracked(|page| *page != Page::Chat) {
             win.leave_page();
         }

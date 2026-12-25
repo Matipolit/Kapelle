@@ -126,3 +126,18 @@ After each message `{"event": E, …}` (whole or patched), in this order:
    `item:<id>` as `{"type": "itemAdded", "item": <the item>}`.
 
 A writer may send an event whose key is kept as a patch against what is kept, or whole.
+
+## The work connection
+
+A `work` connection (another computer's files and commands: the machine link's CBOR messages) isn't
+kwire. A kwire2, with a value for raw bytes, was to carry it if it gained enough. Measured on 6,000
+tool calls of real threads (`tools/work-corpus.py`; `PERF_LEDGER.md`, "The work connection"), it
+doesn't: CBOR through one deflate stream is 28.8% of the CBOR, the same messages as kwire values
+through one 28.7%. The messages are a tool's input and its answer, text that deflate takes care of;
+CBOR's fields are numbered already, and there is nothing to patch, as no message is a new version of
+one before.
+
+So the bytes go as they are, through deflate: the client's hello lists `"codecs": ["deflate"]`, the
+welcome names it, and from then on each Noise message's bytes are one more piece of its direction's
+raw deflate stream, sync-flushed, the flush's `00 00 FF FF` left off, as kwire's frames are
+(`access::deflate`). A side that doesn't offer it, or doesn't know it, sends the bytes as they are.
