@@ -446,8 +446,9 @@ impl Service {
                     models: Vec::new(),
                     permission_modes: adapter.permission_modes(),
                     reviews_edits: false,
+                    reviews_everywhere: false,
                 });
-                ProviderInfo { reviews_edits: adapter.reviews_edits(), ..known }
+                ProviderInfo { reviews_edits: adapter.reviews_edits(), reviews_everywhere: adapter.reviews_edits(), ..known }
             })
             .collect();
         let (internal, internal_events) = unbounded_channel();

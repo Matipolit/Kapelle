@@ -111,6 +111,10 @@ class ReviewTest {
         assertFalse(state("codex", here).canReview(t))
         assertFalse(state("claude", here.copy(machine = "pc")).canReview(t))
         assertFalse(state("claude", here.copy(screen = true)).canReview(t))
+        // A Kapelle that reviews what goes through its own tools says so.
+        val everywhere = { project: Project -> state("claude", project).copy(providers = listOf(ProviderInfo("claude", "Claude", reviewsEdits = true, reviewsEverywhere = true))) }
+        assertTrue(everywhere(here.copy(machine = "pc")).canReview(t))
+        assertTrue(everywhere(here.copy(screen = true)).canReview(t))
         // A thread not made yet: as it was turned on here.
         assertTrue(state("claude", here).copy(reviewNew = setOf("new")).reviews("new"))
     }
@@ -122,6 +126,7 @@ class ReviewTest {
         assertEquals("", nearDiff(" same", 2))
         assertEquals("", nearDiff("", 2))
         assertEquals(setOf(3, 9), linesPutIn(diff))
+        assertEquals(" a\n-b\n+c", changeOf("""{"Path":"a","Target":"a\nb","Replacement":"a\nc"}""")!!.diff)
         // What the user made of an edit is its diff.
         assertEquals("-a\n+mine", changeOf("""{"file_path":"a","old_string":"a","new_string":"b","landed":"-a\n+mine"}""")!!.diff)
     }

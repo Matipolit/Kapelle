@@ -1255,6 +1255,7 @@ mod tests {
             }],
             permission_modes: vec![PermissionMode::FullAccess, PermissionMode::Ask],
             reviews_edits: true,
+            reviews_everywhere: true,
         };
         let events = [
             Event::Sidebar {

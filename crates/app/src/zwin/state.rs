@@ -965,6 +965,12 @@ impl Win {
         self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map_or_else(|| provider.to_string(), |known| known.name.clone()))
     }
 
+    /// The name of the open thread's agent.
+    pub(super) fn open_agent(&self) -> String {
+        let provider = self.open.get().and_then(|open| self.thread(open)).map(|view| view.thread.provider);
+        provider.map_or_else(|| "The agent".to_string(), |provider| self.provider_name(&provider))
+    }
+
     fn speakers(&self) -> Speakers {
         let name = |provider: &str| self.provider_name(provider);
         let open = self.open.get();
@@ -1188,12 +1194,12 @@ impl Win {
             }
             _ => {}
         }
+        let tools = !shown.machine.is_empty();
         let reviews = self.shown.picked.with_untracked(|picked| {
             let provider = picked.as_ref().map(|(model, _)| model.provider.clone())?;
-            self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits))
+            self.shown.thread_providers.with_untracked(|providers| providers.iter().find(|known| known.id == provider).map(|known| known.reviews_edits && (known.reviews_everywhere || !tools)))
         });
-        // Not where its agent works through Kapelle's own tools.
-        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty() && shown.machine.is_empty()).then(|| match &known {
+        self.shown.review.set((reviews == Some(true) && shown.id.is_some() && shown.read_only.is_empty()).then(|| match &known {
             Some(view) => view.thread.review_edits,
             None => shown.id.is_some_and(|thread| self.review_new.borrow().get(&thread) == Some(&true)),
         }));

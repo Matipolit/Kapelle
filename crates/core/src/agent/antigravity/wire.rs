@@ -2,6 +2,7 @@
 //! session (`session.rs`) does the talking.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -233,6 +234,9 @@ struct KapelleCall {
 pub struct Translator {
     /// Unique prefix for message/reasoning keys in this session.
     prefix: String,
+    /// The folder it works in, by which it names files: with a second folder in its workspace
+    /// (`SessionSpec::review_dir`), agy names them from outside of both.
+    folder: Option<PathBuf>,
     seq: u64,
     /// Currently streaming assistant message `(key, accumulated_text)`.
     message: Option<(String, String)>,
@@ -254,6 +258,23 @@ pub struct Translator {
 impl Translator {
     pub fn new(prefix: String) -> Translator {
         Translator { prefix, ..Default::default() }
+    }
+
+    /// Has files named as they are from `folder`.
+    pub fn from_folder(self, folder: &Path) -> Translator {
+        Translator { folder: Some(folder.to_path_buf()), ..self }
+    }
+
+    /// `body`, a file's row that `update` is of, titled as if its folder were the only one.
+    fn retitled(&self, mut body: ItemBody, update: &Value) -> ItemBody {
+        if let ItemBody::ToolCall { title, .. } = &mut body
+            && title.contains("../")
+            && let Some(path) = update["locations"][0]["path"].as_str().or_else(|| update["rawInput"]["Path"].as_str())
+            && let Some(inner) = self.folder.as_ref().and_then(|folder| Path::new(path).strip_prefix(folder).ok())
+        {
+            *title = format!("File {}", inner.display());
+        }
+        body
     }
 
     fn next_key(&mut self, kind: &str) -> String {
@@ -349,6 +370,7 @@ impl Translator {
                         None => tool_body(update, None),
                     },
                 };
+                let body = self.retitled(body, update);
                 // Once agy's own subagent ends, its view says why it shows only the prompt.
                 let ended = matches!(body, ItemBody::ToolCall { tool: ToolKind::Subagent, status: ToolStatus::Done | ToolStatus::Failed, .. })
                     && self.subagents.get_mut(call_id).is_some_and(|(_, told)| !std::mem::replace(told, true));
@@ -654,7 +676,6 @@ fn tool_title(tool: &str, parameters: &Value) -> String {
 mod tests {
     use super::*;
     use crate::agent::prompt::{KAPELLE_PROMPT, TASKS_PROMPT};
-    use std::path::Path;
     use crate::agent::approval_summary;
     use crate::agent::{Bridge, MachineSession};
 
@@ -785,6 +806,19 @@ mod tests {
     /// A subagent of agy's own as agy 1.5.23 reported one: `invoke_subagent`, its update repeating
     /// the call and giving no content. Its view gets the prompt and, once it ends, a notice that
     /// agy says no more of it.
+    #[test]
+    fn a_file_is_titled_from_the_projects_folder_whatever_else_is_in_the_workspace() {
+        let update = |title: &str, path: &str| json!({ "update": { "sessionUpdate": "tool_call", "toolCallId": path, "name": "edit_file", "kind": "edit", "title": title, "locations": [{ "path": path }], "rawInput": { "Path": path } } });
+        let mut tr = Translator::new("t1".into()).from_folder(Path::new("/w/proj"));
+        let mut titled = |title: &str, path: &str| match &tr.notification("session/update", &update(title, path))[..] {
+            [AgentEvent::ItemStarted { body: ItemBody::ToolCall { title, .. }, .. }] => title.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(titled("File ../../w/proj/src/a.rs", "/w/proj/src/a.rs"), "File src/a.rs");
+        assert_eq!(titled("File b.rs", "/w/proj/b.rs"), "File b.rs");
+        assert_eq!(titled("File ../else/c.rs", "/w/else/c.rs"), "File ../else/c.rs");
+    }
+
     #[test]
     fn agys_own_subagents_are_subagents() {
         let mut tr = Translator::new("t1".into());

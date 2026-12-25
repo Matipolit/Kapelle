@@ -67,7 +67,8 @@ fun withoutTwice(items: List<Item>): List<Item> {
 /** Whether the edits of `thread` (one not made yet: in `project`) can wait for the user, with the agent picked for it. */
 fun HostState.canReview(thread: String): Boolean {
     val choice = choice(thread) ?: return false
-    if (providers.provider(choice.model.provider)?.reviewsEdits != true) return false
+    val agent = providers.provider(choice.model.provider)?.takeIf { it.reviewsEdits } ?: return false
+    if (agent.reviewsEverywhere) return true
     val project = (thread(thread)?.project ?: chat?.takeIf { it.thread == thread }?.newIn)?.let(::project) ?: return false
     return !project.screen && (project.machine.isEmpty() || project.machine == here)
 }

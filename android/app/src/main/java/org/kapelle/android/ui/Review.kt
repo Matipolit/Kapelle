@@ -235,7 +235,7 @@ private fun Rejecting(item: String, draft: EditDraft, actions: EditActions) {
         value = draft.why,
         onValueChange = { why -> actions.change(item) { it.copy(why = why) } },
         shape = RoundedCornerShape(SwissRadius.Tight),
-        label = { Text("What should Claude do instead?") },
+        label = { Text("What should the agent do instead?") },
         supportingText = { Text("May be left empty") },
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier.fillMaxWidth(),
@@ -272,7 +272,7 @@ private fun EditorDialog(item: String, edit: EditAsked, draft: EditDraft, worked
                         },
                         actions = {
                             IconButton(enabled = draft.typed != null && draft.now == null, onClick = { actions.change(item) { it.copy(typed = null) } }) {
-                                Icon(Icons.AutoMirrored.Filled.Undo, "Claude's version")
+                                Icon(Icons.AutoMirrored.Filled.Undo, "The agent's version")
                             }
                             Box(Modifier.padding(end = 8.dp)) { AcceptButton(item, draft, actions) }
                         },

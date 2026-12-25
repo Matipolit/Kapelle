@@ -19,6 +19,7 @@ mod codex_server;
 mod live;
 mod live_antigravity;
 mod live_review;
+mod live_review_agents;
 mod machine_jobs;
 mod machine_link;
 mod machine_serve;

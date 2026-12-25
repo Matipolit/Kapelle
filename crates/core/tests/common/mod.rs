@@ -625,7 +625,8 @@ fn start(dir: &Path, scenario: &str, program: &Path, clock: Arc<OffsetClock>, di
             secret_wait: waits.secret,
         },
         dialer,
-        bridge_program: PathBuf::from("/usr/bin/kapelle"),
+        // The real one, for a live test whose agent runs it.
+        bridge_program: std::env::var_os("KAPELLE_LIVE_PROGRAM").map_or_else(|| PathBuf::from("/usr/bin/kapelle"), PathBuf::from),
         secrets: waits.secrets.then(|| dir.join("secrets")),
         waypipe: dir.join("waypipe").to_string_lossy().into_owned(),
         machine_starter: None,

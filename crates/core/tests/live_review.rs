@@ -12,7 +12,7 @@ use common::*;
 use kapelle_core::model::{ApprovalState, EditAsked, Id, Item, ItemBody, ModelChoice, PermissionMode, ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, EditAnswer, Event};
 
-const NOTES: &str = "one\ntwo\nthree\n";
+pub const NOTES: &str = "one\ntwo\nthree\n";
 /// For a step of a turn: the real thing takes its time.
 const STEP: Duration = Duration::from_secs(90);
 
@@ -66,7 +66,7 @@ fn until<T>(h: &Harness, t: Id, what: &str, found: impl Fn(&[Item]) -> Option<T>
 }
 
 /// The edit that waits now: its item, and what is asked. Anything else that asks is a failure.
-fn waits(h: &Harness, t: Id) -> (Id, EditAsked) {
+pub fn waits(h: &Harness, t: Id) -> (Id, EditAsked) {
     until(h, t, "an edit waits", |items| {
         items.iter().find_map(|item| match &item.body {
             ItemBody::Approval { state: ApprovalState::Pending, edit: Some(edit), .. } => Some((item.id, edit.clone())),
@@ -77,7 +77,7 @@ fn waits(h: &Harness, t: Id) -> (Id, EditAsked) {
 }
 
 /// Waits for the edit of `path`, reads the proposal as the window does, and answers.
-fn answers(h: &Harness, t: Id, path: &str, answer: EditAnswer) {
+pub fn answers(h: &Harness, t: Id, path: &str, answer: EditAnswer) {
     let (item, edit) = waits(h, t);
     assert_eq!((edit.path.as_str(), edit.editable), (path, true));
     h.send(Command::ReadProposal { thread: t, item });
@@ -91,7 +91,7 @@ fn state(h: &Harness, t: Id) -> ThreadState {
 }
 
 /// Waits for the turn's end and gives Claude's last words.
-fn ends(h: &Harness, t: Id) -> String {
+pub fn ends(h: &Harness, t: Id) -> String {
     let deadline = Instant::now() + STEP;
     while state(h, t) != ThreadState::Active {
         assert!(Instant::now() < deadline, "the turn didn't end: {:#?}", items(h, t));
@@ -108,12 +108,12 @@ fn ends(h: &Harness, t: Id) -> String {
     last
 }
 
-fn text(h: &Harness, name: &str) -> String {
+pub fn text(h: &Harness, name: &str) -> String {
     std::fs::read_to_string(h.project_dir().join(name)).unwrap()
 }
 
 /// The user's version `text` of the file as `before`.
-fn typed(before: &str, text: &str) -> EditAnswer {
+pub fn typed(before: &str, text: &str) -> EditAnswer {
     EditAnswer::Text { text: text.into(), before: before.into() }
 }
 

@@ -171,6 +171,8 @@ data class ProviderInfo(
     val permissionModes: List<PermissionMode> = emptyList(),
     /** Its edits can wait for the user, who may change them. */
     val reviewsEdits: Boolean = false,
+    /** In a project whose agent works through Kapelle's own tools too: not from an older Kapelle. */
+    val reviewsEverywhere: Boolean = false,
 )
 
 /** An image that goes with a message: its bytes in standard base64. */

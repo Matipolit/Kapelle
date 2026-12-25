@@ -259,13 +259,14 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
         });
     }
 
+    let agent = win.open_agent();
     let (warning, accent) = (theme.warning, theme.accent);
     let ui = TypeSize { size: 13.0, line: 20.0 };
     let head = {
         let (typed, opener) = (typed.clone(), win.clone());
         row((
             icon(Icon::FilePen).size(16.0).color(warning),
-            rich(vec![span("Claude wants to change").weight(600)]).size(ui).color(warning).layout(|s| s.flex_shrink = 0.0),
+            rich(vec![span(format!("{agent} wants to change")).weight(600)]).size(ui).color(warning).layout(|s| s.flex_shrink = 0.0),
             rich(move || vec![span(chat.with(|row| row.title.clone())).mono()])
                 .size(ui)
                 .color(theme.link)
@@ -354,7 +355,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                     AnyView::new(
                         row((
                             button("Back to the diff").small().ghost().icon(Icon::ArrowLeft).on_click(act(|win, item| win.change_draft(item, |draft| draft.editing = false))),
-                            button("Claude's version").small().ghost().icon(Icon::Undo).enabled(typed && !stale).on_click(act(|win, item| {
+                            button(format!("{agent}'s version")).small().ghost().icon(Icon::Undo).enabled(typed && !stale).on_click(act(|win, item| {
                                 win.change_draft(item, |draft| {
                                     draft.typed = None;
                                     draft.set += 1;
@@ -367,7 +368,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                 } else if typed {
                     nothing()
                 } else {
-                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(|win, item| win.answer_edit(item, EditAnswer::AcceptRest))).tooltip("This edit and those after it land by themselves until Claude is done"))
+                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(|win, item| win.answer_edit(item, EditAnswer::AcceptRest))).tooltip(format!("This edit and those after it land by themselves until {agent} is done")))
                 };
                 let edit = if editing || !editable { nothing() } else { AnyView::new(button("Edit").small().icon(Icon::Pencil).on_click(act(|win, item| win.edit_edit(item)))) };
                 AnyView::new(
@@ -428,7 +429,7 @@ fn reject(win: Shared, item: String) -> impl View + use<> {
     row((
         text_input()
             .value(why)
-            .placeholder("What should Claude do instead? (may be left empty)")
+            .placeholder(format!("What should {} do instead? (may be left empty)", win.open_agent()))
             .autofocus(grab)
             .on_key(move |ev| {
                 if ev.key == Key::Enter {
@@ -549,7 +550,9 @@ mod tests {
     }
 
     fn provider(id: &str, reviews_edits: bool) -> ProviderInfo {
-        ProviderInfo { id: id.into(), name: id.into(), account: String::new(), available: true, problem: String::new(), models: Vec::new(), permission_modes: vec![kapelle_core::model::PermissionMode::FullAccess], reviews_edits }
+        // As they are called: Claude, Codex.
+        let name = id[..1].to_uppercase() + &id[1..];
+        ProviderInfo { id: id.into(), name, account: String::new(), available: true, problem: String::new(), models: Vec::new(), permission_modes: vec![kapelle_core::model::PermissionMode::FullAccess], reviews_edits, reviews_everywhere: false }
     }
 
     fn item(thread: Id, body: ItemBody) -> Item {
@@ -681,7 +684,8 @@ mod tests {
         assert_eq!(w.win.shown.review.get_untracked(), Some(true));
         w.click("Review edits");
         assert_eq!(w.sent(), [Command::SetReviewEdits { thread: w.ask.thread, on: false }]);
-        // Codex's can't be; nor those of a project whose agent works through Kapelle's tools.
+        // One whose agent says it can't has none; nor, from an older Kapelle, does a project whose
+        // agent works through Kapelle's tools.
         w.threads[0].thread.provider = "codex".into();
         w.threads[0].thread.model = ModelChoice { provider: "codex".into(), model: "m".into(), options: Default::default() };
         w.sidebar();
@@ -693,10 +697,23 @@ mod tests {
         w.project.screen = true;
         w.sidebar();
         assert!(!w.shows("Review edits"));
+        w.says(Event::Providers { providers: vec![ProviderInfo { reviews_everywhere: true, ..provider("claude", true) }] });
+        assert!(w.shows("Review edits"));
         w.project.screen = false;
         // A service that doesn't say so can't.
         w.says(Event::Providers { providers: vec![provider("claude", false)] });
         assert!(!w.shows("Review edits"));
+    }
+
+    #[test]
+    fn the_card_is_its_agents() {
+        let mut w = Window::new();
+        assert!(w.shows("Claude wants to change"));
+        w.threads[0].thread.provider = "codex".into();
+        w.sidebar();
+        w.open(1);
+        w.open(0);
+        assert!(w.shows("Codex wants to change"));
     }
 
     #[test]
