@@ -86,7 +86,7 @@ class ProtocolTest {
         assertEquals(ItemBody.Notice("Stopped.", false), read[7])
         assertEquals(ItemBody.Notice("Compacting…", true), read[8])
         assertEquals(ItemBody.TurnStart, read[9])
-        assertEquals(ItemBody.JobNote("2 jobs ended", "Job …"), read[10])
+        assertEquals(ItemBody.JobNote("2 jobs ended", "Job …", inTurn = true), read[10])
         assertTrue(read[11] is ItemBody.Unknown)
     }
 

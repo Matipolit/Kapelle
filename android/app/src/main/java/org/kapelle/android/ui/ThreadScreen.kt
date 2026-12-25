@@ -26,8 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -71,6 +71,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,8 +86,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -104,22 +109,31 @@ import kotlinx.coroutines.withContext
 import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.Attachment
 import org.kapelle.android.model.Dot
+import org.kapelle.android.model.EditDraft
 import org.kapelle.android.model.EFFORT
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
 import org.kapelle.android.model.Notice
+import org.kapelle.android.model.canReview
 import org.kapelle.android.model.dotOf
 import org.kapelle.android.model.label
 import org.kapelle.android.model.modeName
 import org.kapelle.android.model.model
 import org.kapelle.android.model.profileOf
 import org.kapelle.android.model.provider
+import org.kapelle.android.model.reviews
+import org.kapelle.android.model.reviewsOf
+import org.kapelle.android.model.tasksOf
+import org.kapelle.android.model.tokens
 import org.kapelle.android.model.withModel
 import org.kapelle.android.model.withOption
+import org.kapelle.android.model.withoutTwice
+import org.kapelle.android.protocol.ContextUse
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.QueuedMessage
 import org.kapelle.android.protocol.SecretAsk
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,8 +144,14 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val view = state.thread(thread)
     val project = (view?.project ?: chat?.newIn)?.let { state.project(it) }
     val snackbar = remember { SnackbarHostState() }
-    var draft by rememberSaveable(thread, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
-    val listState = rememberLazyListState()
+    // Kept by the app as it is typed, so that it is there when the thread is opened again.
+    var draft by rememberSaveable(thread, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(app.drafts[thread].let { TextFieldValue(it, TextRange(it.length)) })
+    }
+    fun write(value: TextFieldValue) {
+        draft = value
+        app.drafts[thread] = value.text
+    }
     val attachments by session.attachments.byThread.collectAsState()
     val attached = attachments[thread] ?: emptyList()
     val watched by app.finishWatched.collectAsState()
@@ -148,14 +168,12 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             }
         }
     }
-    var stick by remember(thread) { mutableStateOf(true) }
-    var sent by remember(thread) { mutableStateOf(0) }
     LaunchedEffect(session, thread) {
         session.notices.collect { notice ->
             when (notice) {
                 is Notice.Problem -> snackbar.showSnackbar(notice.message)
                 is Notice.SendFailed -> if (notice.thread == thread) {
-                    if (draft.text.isBlank()) draft = TextFieldValue(notice.text, TextRange(notice.text.length))
+                    if (draft.text.isBlank()) write(TextFieldValue(notice.text, TextRange(notice.text.length)))
                     snackbar.showSnackbar(notice.message)
                 }
             }
@@ -165,14 +183,32 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         object : RowActions {
             override fun answerQuestion(item: String, answers: Map<String, List<String>>) = session.answerQuestion(thread, item, answers)
             override fun answerApproval(item: String, allow: Boolean) = session.answerApproval(thread, item, allow)
+            override fun openTask(thread: String) = app.openThread(thread)
         }
     }
-    val items = chat?.items ?: emptyList()
+    val editActions = remember(session, thread) {
+        object : EditActions {
+            override fun change(item: String, change: (EditDraft) -> EditDraft) = session.changeEdit(item, change)
+            override fun edit(item: String) = session.editEdit(thread, item)
+            override fun accept(item: String) = session.acceptEdit(thread, item)
+            override fun acceptRest(item: String) = session.acceptRest(thread, item)
+            override fun reject(item: String) = session.rejectEdit(thread, item)
+        }
+    }
+    val edits = remember(state.edits, editActions) { Edits(state.edits, editActions) }
+    val all = chat?.items ?: emptyList()
+    val items = remember(all) { withoutTwice(all) }
+    val tasks = remember(state.threads, thread) { state.tasksOf(thread) }
+    val info = remember(tasks, all) { RowInfo(tasks, reviewsOf(all)) }
     val (top, children) = remember(items) {
         val ids = items.mapTo(HashSet()) { it.id }
         val byParent = items.filter { it.parent != null && it.parent in ids }.groupBy { it.parent!! }
         items.filter { it.parent == null || it.parent !in ids } to byParent
     }
+    val follow = rememberFollow(thread, top)
+    val listState = follow.list
+    // The thread whose agent handed this one out, if it is a task.
+    val parent = view?.task?.let { state.thread(it.parent) }
     val childrenOf: (String) -> List<Item> = { children[it] ?: emptyList() }
     val working = view?.state == "working"
     val running = view?.turnRunning == true || (working && !view.needsUser)
@@ -243,27 +279,33 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                                 )
                                 val dot = view?.let { dotOf(it) }
                                 val under = listOfNotNull(
-                                    project?.let { if (it.scratch) "Chats" else it.title },
+                                    if (view?.task != null) "Task of ${parent?.title ?: "a deleted thread"}"
+                                    else project?.let { if (it.scratch) "Chats" else it.title },
                                     dot?.let(::dotLabel),
                                     if (state.link !is Link.Online) linkText(state).lowercase() else null,
                                 )
-                                Text(
-                                    under.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = when (dot) {
-                                        Dot.Waiting -> palette.waiting
-                                        Dot.Working -> palette.working
-                                        Dot.Failed -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        under.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when (dot) {
+                                            Dot.Waiting -> palette.waiting
+                                            Dot.Working -> palette.working
+                                            Dot.Failed -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    view?.context?.let { ContextMeter(it) }
+                                }
                             }
                         }
                     },
                     actions = {
-                        IconButton(onClick = {
+                        // A task tells its parent's agent when it ends, not the user.
+                        if (view?.task == null) IconButton(onClick = {
                             app.setFinishWatched(state.host.key, thread, !tellsFinish)
                             scope.launch {
                                 snackbar.currentSnackbarData?.dismiss()
@@ -341,13 +383,23 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     machine = project?.let { state.machineOf(it) },
                     onWatch = { job, watch -> session.watchJob(thread, job, watch) },
                     onStop = { session.stopJob(thread, it) },
+                    onOpenTask = { app.openThread(it) },
+                    onStopTask = { session.stopThread(it) },
                 )
-                chat?.queue?.forEach { queued -> QueuedLine(queued, session, thread) }
+                chat?.queue?.forEach { queued ->
+                    QueuedLine(queued, session, thread, onEdit = {
+                        // Its text goes after what the composer holds, to be sent again; the lines of what
+                        // was attached to it with it, which the host finds it by.
+                        session.removeQueued(thread, queued.id)
+                        val text = listOf(draft.text.trimEnd(), queued.text).filter { it.isNotEmpty() }.joinToString("\n\n")
+                        write(TextFieldValue(text, TextRange(text.length)))
+                    })
+                }
                 if (attached.isNotEmpty()) AttachmentChips(attached, onRemove = { session.attachments.remove(thread, it) })
                 CommandSuggestions(
                     draft.text,
                     commands,
-                    onPick = { "/${it.name} ".let { picked -> draft = TextFieldValue(picked, TextRange(picked.length)) } },
+                    onPick = { "/${it.name} ".let { picked -> write(TextFieldValue(picked, TextRange(picked.length))) } },
                 )
                 HorizontalDivider(
                     color = if (composerFocused) MaterialTheme.colorScheme.primary else palette.cardBorder,
@@ -357,16 +409,15 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     thread = thread,
                     session = session,
                     text = draft,
-                    onText = { draft = it },
+                    onText = ::write,
                     onFocusChanged = { composerFocused = it },
                     canSend = state.link is Link.Online && (draft.text.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
                     running = running,
                     onAttach = { pick.launch(arrayOf("*/*")) },
                     onSend = {
                         if (session.send(draft.text.trim())) {
-                            draft = TextFieldValue("")
-                            stick = true
-                            sent++
+                            write(TextFieldValue(""))
+                            follow.toEnd()
                         }
                     },
                     onStop = { session.stopThread(thread) },
@@ -405,37 +456,31 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                         )
                     }
                     else -> {
-                        LaunchedEffect(listState) {
-                            snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect {
-                                stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
-                            }
-                        }
                         val earlier = chat.earlier
                         LaunchedEffect(listState, earlier, top.size) {
-                            if (earlier) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                                .filter { it >= top.size - EARLIER_AHEAD }
+                            if (earlier) snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: top.size }
+                                .filter { it <= EARLIER_AHEAD }
                                 .collect { session.readEarlier() }
                         }
-                        LaunchedEffect(top.size, top.lastOrNull()?.id, sent) {
-                            if (stick && top.isNotEmpty()) listState.scrollToItem(0)
-                        }
-                        CompositionLocalProvider(LocalChatLinks provides links) {
+                        CompositionLocalProvider(LocalChatLinks provides links, LocalRowInfo provides info, LocalEdits provides edits, LocalFollow provides follow) {
                             LazyColumn(
                                 state = listState,
-                                reverseLayout = true,
-                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.Bottom,
+                                modifier = Modifier.fillMaxSize().onGloballyPositioned { follow.place = it },
                                 contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                             ) {
-                                items(top.asReversed(), key = { it.id }) { item ->
+                                items(top, key = { it.id }) { item ->
                                     ItemRow(item, childrenOf(item.id), childrenOf, actions)
-                                }
-                                if (earlier) item(key = "earlier") {
-                                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                                    }
                                 }
                             }
                         }
+                        // Over the list, not a row of it: the list holds its first row that shows, and that
+                        // must be one that stays as earlier ones come above it.
+                        val atStart by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
+                        if (earlier && atStart) {
+                            CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(16.dp).size(22.dp), strokeWidth = 2.dp)
+                        }
+                        ToNewest(follow, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
                     }
                 }
             }
@@ -556,6 +601,10 @@ private fun PickersRow(state: HostState, thread: String, session: HostSession, m
                 }
             }
         }
+        if (state.canReview(thread)) {
+            val on = state.reviews(thread)
+            ReviewPill(on) { session.setReview(thread, !on) }
+        }
         val modes = providers.provider(choice.model.provider)?.permissionModes ?: emptyList()
         var access by remember { mutableStateOf(false) }
         Box {
@@ -572,6 +621,48 @@ private fun PickersRow(state: HostState, thread: String, session: HostSession, m
                     )
                 }
             }
+        }
+    }
+}
+
+/** How much of the model's context the thread fills: amber from 70%, red from 90%, as the desktop's. */
+@Composable
+private fun ContextMeter(context: ContextUse) {
+    if (context.window <= 0) return
+    val share = (context.used.toFloat() / context.window).coerceIn(0f, 1f)
+    val tint = when {
+        share >= 0.9f -> MaterialTheme.colorScheme.error
+        share >= 0.7f -> KapellePalette.colors.waiting
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        Modifier.clearAndSetSemantics { contentDescription = "Context: ${context.used} of ${context.window} tokens, ${(share * 100).roundToInt()}%" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.width(26.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))) {
+            Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(tint))
+        }
+        Text("${tokens(context.used)} / ${tokens(context.window)}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = tint, maxLines = 1)
+    }
+}
+
+/** "Review edits": each of the agent's edits waits for the user while it is on. */
+@Composable
+private fun ReviewPill(on: Boolean, onClick: () -> Unit) {
+    val tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(SwissRadius.Tight),
+        border = BorderStroke(1.dp, if (on) MaterialTheme.colorScheme.primary else KapellePalette.colors.cardBorder),
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(SwissRadius.Tight))
+            .toggleable(on, role = Role.Switch) { onClick() },
+    ) {
+        Row(Modifier.padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(Icons.Default.Visibility, null, Modifier.size(12.dp), tint = tint)
+            Text("Review edits", style = MaterialTheme.typography.labelSmall, color = if (on) tint else MaterialTheme.colorScheme.onSurface, maxLines = 1)
         }
     }
 }
@@ -790,7 +881,7 @@ private fun SecretCard(ask: SecretAsk, session: HostSession, thread: String) {
 }
 
 @Composable
-private fun QueuedLine(queued: QueuedMessage, session: HostSession, thread: String) {
+private fun QueuedLine(queued: QueuedMessage, session: HostSession, thread: String, onEdit: () -> Unit) {
     val palette = KapellePalette.colors
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -817,6 +908,8 @@ private fun QueuedLine(queued: QueuedMessage, session: HostSession, thread: Stri
                 }
                 TextButton(onClick = { session.sendQueuedNow(thread, queued.id) }) { Text("Send now") }
                 if (queued.note == null) {
+                    // One simply waiting its turn goes by itself; a held one is the user's to change.
+                    if (queued.held) TextButton(onClick = onEdit) { Text("Edit") }
                     IconButton(onClick = { session.removeQueued(thread, queued.id) }) {
                         Icon(Icons.Default.Close, "Remove", Modifier.size(18.dp))
                     }

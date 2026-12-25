@@ -101,6 +101,10 @@ data class HostState(
     val profile: String? = null,
     val reading: Reading? = null,
     val browsing: Browsing? = null,
+    /** By item: what was done here with the edits that wait for the user. */
+    val edits: Map<String, EditDraft> = emptyMap(),
+    /** The threads not made yet whose agents' edits are to be reviewed. */
+    val reviewNew: Set<String> = emptySet(),
 ) {
     fun thread(id: String): ThreadView? = threads.firstOrNull { it.id == id }
     fun project(id: String): Project? = projects.firstOrNull { it.id == id }
@@ -141,7 +145,7 @@ fun HostState.apply(event: Event): HostState = when (event) {
     is Event.ThreadOpened ->
         if (chat?.thread != event.thread) this
         // Watched output starts again from the job's last 64 KiB.
-        else copy(chat = chat.copy(loaded = true, items = event.items, queue = event.queue, jobOutputs = chat.jobOutputs.mapValues { "" }, earlier = event.earlier, readingEarlier = false))
+        else copy(edits = edits.stillWaiting(event.items), chat = chat.copy(loaded = true, items = event.items, queue = event.queue, jobOutputs = chat.jobOutputs.mapValues { "" }, earlier = event.earlier, readingEarlier = false))
     // Earlier rows go before the ones shown; a read for a notification is no business of the chat's.
     is Event.ItemsRead -> withChat(event.thread) { chat ->
         if (!chat.readingEarlier) chat
@@ -151,7 +155,8 @@ fun HostState.apply(event: Event): HostState = when (event) {
         }
     }
     is Event.ItemAdded -> withItem(event.item)
-    is Event.ItemChanged -> withItem(event.item)
+    is Event.ItemChanged -> withItem(event.item).copy(edits = edits.stillWaiting(listOf(event.item)))
+    is Event.Proposal -> edits[event.item]?.let { copy(edits = edits + (event.item to it.take(event))) } ?: this
     is Event.TextAppended -> withChat(event.thread) { chat ->
         val at = chat.items.indexOfFirst { it.id == event.item }
         if (at < 0) chat

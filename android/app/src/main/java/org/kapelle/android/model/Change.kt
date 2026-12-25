@@ -28,6 +28,8 @@ fun changeOf(input: String): Change? {
         null
     } ?: return null
     fun string(key: String) = (json[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    // What the user made of an edit before it landed: the diff itself.
+    string("landed")?.let { return Change(it, false) }
     val old = string("old_string")
     val new = string("new_string")
     if (old != null && new != null) return Change(diffLines(old, new), (json["replace_all"] as? JsonPrimitive)?.booleanOrNull == true)
@@ -57,6 +59,27 @@ fun diffLines(old: String, new: String): String {
     a.subList(a.size - end, a.size).mapTo(out) { " $it" }
     return out.joinToString("\n")
 }
+
+/** `diff` with only the lines it changes and `around` of those next to them; `@@` stands for what is left out between. */
+fun nearDiff(diff: String, around: Int): String {
+    val lines = if (diff.isEmpty()) emptyList() else diff.split('\n')
+    val out = mutableListOf<String>()
+    var shown = 0
+    for (at in lines.indices) {
+        if (lines[at].startsWith(" ")) continue
+        val from = maxOf(at - around, shown)
+        if (from > shown && out.isNotEmpty()) out += "@@"
+        val to = minOf(at + around + 1, lines.size)
+        out += lines.subList(minOf(from, to), to)
+        shown = maxOf(shown, to)
+    }
+    return out.joinToString("\n")
+}
+
+/** The lines `diff` puts in, by where they are in the new text, counted from 0. */
+fun linesPutIn(diff: String): Set<Int> =
+    if (diff.isEmpty()) emptySet()
+    else diff.split('\n').filter { !it.startsWith("-") }.withIndex().filter { it.value.startsWith("+") }.mapTo(HashSet()) { it.index }
 
 /** What lies between the kept ends: the longest run of lines both have is kept; in each stretch between, what was taken out comes first. */
 private fun middle(old: List<String>, new: List<String>, out: MutableList<String>) {

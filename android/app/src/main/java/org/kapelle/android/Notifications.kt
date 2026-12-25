@@ -30,7 +30,11 @@ sealed interface Ask {
 fun pendingAsk(items: List<Item>): Ask? {
     for (item in items.asReversed()) {
         when (val body = item.body) {
-            is ItemBody.Approval -> if (body.state == "pending") return Ask.Approval(item.id, body.tool, body.summary)
+            is ItemBody.Approval -> if (body.state == "pending") {
+                // An edit under review: its input, as JSON, says little; its file and size do.
+                val summary = body.edit?.let { "${it.path}  +${it.added} −${it.removed}" } ?: body.summary
+                return Ask.Approval(item.id, body.tool, summary)
+            }
             is ItemBody.QuestionBody -> if (body.state == "pending") {
                 val q = body.questions.singleOrNull() ?: return null
                 return Ask.Question(item.id, q.question, q.options.map { it.label })

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,11 +66,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.kapelle.android.model.Attached
+import org.kapelle.android.model.Change
 import org.kapelle.android.model.DiffLine
+import org.kapelle.android.model.Task
+import org.kapelle.android.model.TaskState
+import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.changeOf
 import org.kapelle.android.model.diffKinds
 import org.kapelle.android.model.isUnified
+import org.kapelle.android.model.languageOf
 import org.kapelle.android.model.splitAttached
+import org.kapelle.android.model.turnTime
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
 
@@ -77,7 +84,14 @@ import org.kapelle.android.protocol.ItemBody
 interface RowActions {
     fun answerQuestion(item: String, answers: Map<String, List<String>>)
     fun answerApproval(item: String, allow: Boolean)
+    /** Opens the thread of a task the agent handed to another. */
+    fun openTask(thread: String)
 }
+
+/** What the rows show of the thread besides its items: its tasks, and its edits' reviews, by the call each is. */
+class RowInfo(val tasks: Map<String, Task> = emptyMap(), val reviews: Map<String, Item> = emptyMap())
+
+val LocalRowInfo = compositionLocalOf { RowInfo() }
 
 /** A tool's output is shown up to this many lines until asked for all (as the desktop does). */
 const val OUTPUT_LINES = 40
@@ -89,7 +103,7 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
     val endPad = if (depth < 0) 0.dp else 16.dp
     val pad = Modifier.padding(start = startPad, end = endPad)
     when (val body = item.body) {
-        is ItemBody.UserMessage -> UserMessage(body.text, pad)
+        is ItemBody.UserMessage -> UserMessage(body.text, item.createdAt, pad)
         is ItemBody.AssistantMessage -> Column(pad.padding(top = 8.dp, bottom = 6.dp)) {
             Markdown(body.text.ifEmpty { if (body.streaming) "…" else "" })
             if (!body.streaming && body.text.isNotBlank()) {
@@ -115,7 +129,9 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
         }
         is ItemBody.ToolCall -> ToolRow(item, body, children, childrenOf, actions, depth, pad)
         is ItemBody.QuestionBody -> QuestionCard(item.id, body, actions, pad)
-        is ItemBody.Approval -> ApprovalCard(item.id, body, actions, pad)
+        is ItemBody.Approval ->
+            if (body.edit != null && body.state == "pending") EditCard(item.id, body.edit, pad)
+            else ApprovalCard(item.id, body, actions, pad)
         is ItemBody.Error -> Surface(
             color = MaterialTheme.colorScheme.errorContainer,
             shape = RoundedCornerShape(SwissRadius.Card),
@@ -143,31 +159,20 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
                 modifier = Modifier.padding(start = if (body.working) 8.dp else 0.dp),
             )
         }
-        ItemBody.TurnStart -> Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
-            Text(
-                "AGENT TURN",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-            HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
-        }
-        is ItemBody.JobNote -> TimelineFoldable(
-            key = item.id,
-            modifier = pad,
-            dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = "Kapelle · ${body.title}",
-            running = false,
-            muted = true,
-        ) {
-            CodeBlock(body.text)
+        ItemBody.TurnStart -> TurnLine(item.createdAt)
+        is ItemBody.JobNote -> Column {
+            // Kapelle's note begins a turn of the agent's, unless it came inside one.
+            if (!body.inTurn) TurnLine(item.createdAt)
+            TimelineFoldable(
+                key = item.id,
+                modifier = pad,
+                dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                title = "Kapelle · ${body.title}",
+                running = false,
+                muted = true,
+            ) {
+                CodeBlock(body.text)
+            }
         }
         is ItemBody.Unknown -> Text(
             "Something this app can't show yet (${body.kind}).",
@@ -178,14 +183,30 @@ fun ItemRow(item: Item, children: List<Item>, childrenOf: (String) -> List<Item>
     }
 }
 
+/** Where a turn the agent began by itself starts, and when. */
+@Composable
+private fun TurnLine(at: Long) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
+        Text(
+            listOf("AGENT TURN", turnTime(at)).filter { it.isNotEmpty() }.joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f), color = KapellePalette.colors.cardBorder)
+    }
+}
+
 /**
  * Editorial Stream prompt block: quiet left vermilion signal bar + crisp sans `YOU` overline +
  * clean sans prose — no loud messenger bubbles, matching desktop 1:1.
  */
 @Composable
-private fun UserMessage(text: String, modifier: Modifier = Modifier) {
+private fun UserMessage(text: String, at: Long, modifier: Modifier = Modifier) {
     val (shown, attached) = remember(text) { splitAttached(text) }
     val palette = KapellePalette.colors
+    val links = LocalChatLinks.current
     Column(modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (shown.isNotEmpty() || attached.isEmpty()) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
@@ -197,7 +218,7 @@ private fun UserMessage(text: String, modifier: Modifier = Modifier) {
                 )
                 Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        "YOU",
+                        listOf("YOU", turnTime(at)).filter { it.isNotEmpty() }.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 1.1.sp,
@@ -218,7 +239,9 @@ private fun UserMessage(text: String, modifier: Modifier = Modifier) {
         if (attached.isNotEmpty()) {
             Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (thing in attached) {
-                    Surface(
+                    if (thing is Attached.Image) HostImage("Attached image", thing.path, links, tallest = 220.dp)
+                    if (thing is Attached.File) Surface(
+                        onClick = { links?.openFile(thing.path) },
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = RoundedCornerShape(SwissRadius.Tight),
                         border = BorderStroke(1.dp, palette.cardBorder),
@@ -229,16 +252,13 @@ private fun UserMessage(text: String, modifier: Modifier = Modifier) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                if (thing is Attached.File) Icons.Default.AttachFile else Icons.Default.Image,
+                                Icons.Default.AttachFile,
                                 null,
                                 Modifier.size(14.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                when (thing) {
-                                    is Attached.File -> "${thing.name} · ${thing.size}"
-                                    Attached.Image -> "Image"
-                                },
+                                "${thing.name} · ${thing.size}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -264,6 +284,8 @@ private fun TimelineFoldable(
     title: String,
     running: Boolean,
     muted: Boolean = false,
+    /** Opens something of its own in place of what is under it. */
+    onOpen: (() -> Unit)? = null,
     titleColor: Color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
     status: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
@@ -277,7 +299,7 @@ private fun TimelineFoldable(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(SwissRadius.Tight))
-                .clickable { open = !open }
+                .clickable { if (onOpen != null) onOpen() else open = !open }
                 .padding(horizontal = 2.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -308,7 +330,7 @@ private fun TimelineFoldable(
                 modifier = Modifier.size(16.dp).rotate(chevronRotation),
             )
         }
-        if (open) {
+        if (open && onOpen == null) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 2.dp, bottom = 8.dp, top = 2.dp)) {
                 Box(Modifier.width(1.dp).fillMaxHeight().background(palette.cardBorder))
                 Column(
@@ -327,7 +349,13 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
     val failed = body.status == "failed"
     val running = body.status == "running"
     val palette = KapellePalette.colors
+    val info = LocalRowInfo.current
+    val task = info.tasks[item.id]
+    val review = info.reviews[item.id]?.body as? ItemBody.Approval
+    // What a subagent asks is asked under its row too, until answered.
+    val asks = remember(children) { asksUnder(item.id, childrenOf) }
     val dotColor = when {
+        task?.state == TaskState.Waiting || asks.isNotEmpty() -> palette.waiting
         failed -> MaterialTheme.colorScheme.error
         running -> palette.working
         else -> palette.online
@@ -337,39 +365,28 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         modifier = modifier,
         dotColor = dotColor,
         title = body.title.ifEmpty { body.tool },
-        running = running,
+        running = running || task?.state == TaskState.Running,
+        onOpen = task?.let { { actions.openTask(it.thread) } },
         titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
         status = {
-            if (body.added != null || body.removed != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (body.added != null) {
-                        Surface(color = palette.addedBg, shape = RoundedCornerShape(4.dp)) {
-                            Text(
-                                "+${body.added}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
-                                color = palette.added,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                    if (body.removed != null) {
-                        Surface(color = palette.removedBg, shape = RoundedCornerShape(4.dp)) {
-                            Text(
-                                "−${body.removed}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
-                                color = palette.removed,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                }
+            if (task != null) {
+                Text(
+                    task.state.words,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (task.state == TaskState.Waiting) palette.waiting else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+            review?.edit?.let { ReviewTag(review.state, it.changed) }
+            LineCounts(body.added, body.removed)
         },
     ) {
-        val change = remember(body.input) { if (body.tool == "fileChange") changeOf(body.input) else null }
+        // The user's version of an edit that then failed: it is nowhere else.
+        val lost = review?.takeIf { failed && it.state == "allowed" && it.edit?.changed == true }?.edit?.diff
+        val change = remember(body.input, lost) { if (lost != null) Change(lost, false) else if (body.tool == "fileChange") changeOf(body.input) else null }
+        val lang = if (body.tool == "fileChange") languageOf(review?.edit?.path ?: body.title) else ""
         if (change != null) {
-            OverlineLabel(if (change.every) "CHANGE · EVERY OCCURRENCE" else "CHANGE")
-            Clipped(change.diff, diff = true)
+            OverlineLabel(if (lost != null) "YOUR VERSION, WHICH DIDN'T LAND" else if (change.every) "CHANGE · EVERY OCCURRENCE" else "CHANGE")
+            Clipped(change.diff, diff = true, lang = lang)
         } else if (body.input.isNotBlank()) {
             OverlineLabel("INPUT")
             CodeBlock(body.input)
@@ -377,27 +394,28 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         if (body.output.isNotBlank()) {
             val diff = body.tool == "fileChange" && body.input.isBlank() && isUnified(body.output)
             OverlineLabel(if (diff) "CHANGE" else "OUTPUT")
-            Clipped(body.output, diff)
+            Clipped(body.output, diff, lang)
         }
         if (children.isNotEmpty()) {
             OverlineLabel("SUBAGENT")
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (child in children) ItemRow(child, childrenOf(child.id), childrenOf, actions, depth = -1)
+                for (child in children) if (child !in asks) ItemRow(child, childrenOf(child.id), childrenOf, actions, depth = -1)
             }
         }
         if (body.input.isBlank() && body.output.isBlank() && children.isEmpty()) {
             Text("Waiting for details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    for (ask in asks) ItemRow(ask, emptyList(), childrenOf, actions, depth = depth)
 }
 
-/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; `diff`: as a diff. */
+/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; `diff`: as a diff, of code in `lang`. */
 @Composable
-private fun Clipped(text: String, diff: Boolean = false) {
+fun Clipped(text: String, diff: Boolean = false, lang: String = "") {
     var all by remember { mutableStateOf(false) }
     val lines = remember(text) { text.trimEnd('\n').split('\n') }
     val shown = if (all || lines.size <= OUTPUT_LINES) text.trimEnd('\n') else lines.take(OUTPUT_LINES).joinToString("\n")
-    if (diff) DiffBlock(shown) else CodeBlock(shown)
+    if (diff) DiffBlock(shown, lang) else CodeBlock(shown)
     if (!all && lines.size > OUTPUT_LINES) {
         TextButton(onClick = { all = true }) { Text("Show all ${lines.size} lines") }
     }
@@ -405,10 +423,11 @@ private fun Clipped(text: String, diff: Boolean = false) {
 
 /**
  * A diff: the lines it took out on red, the ones it put in on green, between the ones it kept,
- * wrapped rather than scrolled.
+ * wrapped rather than scrolled; its code coloured as `lang`, a line at a time.
  */
 @Composable
-fun DiffBlock(diff: String) {
+fun DiffBlock(diff: String, lang: String = "") {
+    val colors = codeColors()
     val lines = remember(diff) { diff.split('\n') }
     val kinds = remember(diff) { diffKinds(diff) }
     val palette = KapellePalette.colors
@@ -446,8 +465,13 @@ fun DiffBlock(diff: String) {
                         .background(background),
                 ) {
                     Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent))
+                    val code = kind == DiffLine.Added || kind == DiffLine.Removed || kind == DiffLine.Kept
                     Text(
-                        line.ifEmpty { " " },
+                        remember(line, code, lang, colors) {
+                            // Its mark, then its code.
+                            if (code && line.isNotEmpty()) AnnotatedString(line.take(1)) + coloured(line.drop(1), lang, colors)
+                            else AnnotatedString(line.ifEmpty { " " })
+                        },
                         style = style,
                         color = color,
                         modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp),

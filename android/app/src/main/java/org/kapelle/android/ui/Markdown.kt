@@ -58,6 +58,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import org.kapelle.android.model.CodeClass
+import org.kapelle.android.model.highlight
 
 /** A block of Markdown, as the app shows it. */
 sealed interface MdBlock {
@@ -523,7 +525,21 @@ private fun MdTable(rows: List<List<String>>, inline: (String) -> AnnotatedStrin
     }
 }
 
-/** Code, scrolled sideways; with a `header` (a reply's code: its language, perhaps `""`), a header bar with Copy. */
+/** `code` in the language `lang`, coloured by what each stretch is; plain in one that isn't known. */
+fun coloured(code: String, lang: String, colors: CodeColors): AnnotatedString = buildAnnotatedString {
+    append(code)
+    for (stretch in highlight(code, lang)) addStyle(SpanStyle(color = colors.of(stretch.kind)), stretch.start, stretch.end)
+}
+
+fun CodeColors.of(kind: CodeClass): Color = when (kind) {
+    CodeClass.Keyword -> keyword
+    CodeClass.Type -> type
+    CodeClass.String -> string
+    CodeClass.Comment -> comment
+    CodeClass.Number, CodeClass.Literal -> number
+}
+
+/** Code, scrolled sideways, coloured as `header`'s language; with a `header` (a reply's code: its language, perhaps `""`), a header bar with Copy. */
 @Composable
 fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = null) {
     val palette = KapellePalette.colors
@@ -560,8 +576,9 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = nul
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
+                val colors = codeColors()
                 Text(
-                    text,
+                    remember(text, header, colors) { coloured(text, header ?: "", colors) },
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                     color = MaterialTheme.colorScheme.onSurface,

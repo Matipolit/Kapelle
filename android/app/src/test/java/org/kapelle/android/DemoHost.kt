@@ -44,7 +44,7 @@ class DemoHost {
     private val scratch = "6f1c0f3e-0000-4000-8000-0000000000a3"
     private val now = System.currentTimeMillis()
 
-    private data class T(val id: String, val project: String, var title: String, var state: String, var needsUser: Boolean = false, var turnRunning: Boolean = false, var at: Long, var settled: Long? = null, var profile: String? = null)
+    private data class T(val id: String, val project: String, var title: String, var state: String, var needsUser: Boolean = false, var turnRunning: Boolean = false, var at: Long, var settled: Long? = null, var profile: String? = null, val task: String? = null, var review: Boolean = false)
 
     private data class P(val id: String, var title: String, val path: String, var color: Int?, val at: Long, val scratch: Boolean = false, var profile: String? = null, val machine: String = "m")
 
@@ -65,7 +65,12 @@ class DemoHost {
         T("6f1c0f3e-0000-4000-8000-0000000000b6", kapelle, "Version 0.7.12", "settled", at = now - 5 * 86_400_000, settled = now - 4 * 86_400_000),
         T("6f1c0f3e-0000-4000-8000-0000000000b7", scratch, "What's a good name for a cat?", "active", at = now - 600_000),
         T("6f1c0f3e-0000-4000-8000-0000000000b8", scratch, "Recipes for the weekend", "active", at = now - 900_000, profile = "personal"),
+        // One the first thread's agent handed to Codex, waiting for the user.
+        T(TASK, kapelle, "Check the icons on a phone", "working", needsUser = true, at = now - 20_000, task = "6f1c0f3e-0000-4000-8000-0000000000b1"),
     )
+    /** Held messages: their thread, id and text. */
+    private val queue = mutableListOf(Triple("6f1c0f3e-0000-4000-8000-0000000000b3", "q1", "Then round the weekly limit down too."))
+
     /** Items by thread. */
     private val items = mutableMapOf<String, MutableList<JsonObject>>()
     private val clients = mutableListOf<Client>()
@@ -85,7 +90,7 @@ class DemoHost {
         val a = threads[0].id
         val sub = UUID.randomUUID().toString()
         items[a] = mutableListOf(
-            item(a, """{"kind":"userMessage","text":${str("Show the thread's rows on the phone: messages, tools, questions.")}}"""),
+            item(a, """{"kind":"userMessage","text":${str("Show the thread's rows on the phone: messages, tools, questions.\n\n![Pasted image](</d/pasted/sketch.png>)\n[notes.txt](</d/attached/$a/notes.txt> \"1.2 KB\")")}}"""),
             item(a, """{"kind":"reasoning","text":${str("The desktop's ChatView has the kinds; the phone needs a row for each, one line for tools.")},"streaming":false}"""),
             item(a, """{"kind":"toolCall","tool":"fileRead","title":"Read crates/core/src/view.rs","input":"crates/core/src/view.rs","output":${str((1..60).joinToString("\n") { "$it  // line $it of view.rs" })},"status":"done","added":null,"removed":null}"""),
             item(a, """{"kind":"toolCall","tool":"subagent","title":"Explore: find the item kinds","input":"Find every ItemBody kind and where the window draws it.","output":"Ten kinds, drawn in qml/rows.","status":"done","added":null,"removed":null}""", id = sub),
@@ -95,8 +100,15 @@ class DemoHost {
             item(a, """{"kind":"toolCall","tool":"command","title":"./gradlew assembleDebug","input":"./gradlew assembleDebug","output":"","status":"failed","added":null,"removed":null}"""),
             item(a, """{"kind":"assistantMessage","text":${str(FILES)},"streaming":false}"""),
             item(a, """{"kind":"assistantMessage","text":${str(MARKDOWN)},"streaming":false}"""),
+            item(a, """{"kind":"toolCall","tool":"subagent","title":"Check the icons on a phone","input":${str("""{"task":"Check the icons"}""")},"output":"","status":"done","added":null,"removed":null}""", id = TASK_CALL),
+            item(a, """{"kind":"toolCall","tool":"fileChange","title":"src/find.rs","input":${str(EDIT)},"output":"","status":"running","added":null,"removed":null}""", id = EDIT_CALL),
+            item(a, """{"kind":"approval","request":"r3","tool":"Edit","summary":"{}","state":"pending","edit":{"call":"$EDIT_CALL","path":"src/find.rs","diff":${str(FOUND_DIFF)},"added":1,"removed":1,"editable":true,"changed":false}}""", id = EDIT_ASK),
             item(a, """{"kind":"approval","request":"r1","tool":"Bash","summary":"rm -rf android/app/build","state":"pending"}"""),
             item(a, """{"kind":"question","request":"r2","questions":[{"question":"Which theme should the app follow?","header":"Theme","options":[{"label":"The system's","description":"Light or dark as the phone is"},{"label":"Always dark","description":""}],"multiSelect":false}],"state":"pending","answers":{}}"""),
+        )
+        items[TASK] = mutableListOf(
+            item(TASK, """{"kind":"userMessage","text":"Check the icons on a phone."}"""),
+            item(TASK, """{"kind":"approval","request":"r7","tool":"Bash","summary":"adb shell screencap","state":"pending"}"""),
         )
         val b = threads[1].id
         items[b] = mutableListOf(
@@ -141,7 +153,8 @@ class DemoHost {
             """{"id":"${t.id}","project":"${t.project}","title":${str(t.title)},"titleSource":"firstLine","provider":"claude","session":null,
               "model":{"provider":"claude","model":"opus","options":{"effort":"high"}},"permissionMode":"acceptEdits","createdAt":${t.at},
               "lastActivityAt":${t.at},"settledAt":${t.settled ?: "null"},"unsettledAt":null,"state":"${t.state}","needsUser":${t.needsUser},
-              "failed":false,"turnRunning":${t.turnRunning},"jobsRunning":${jobs[t.id].orEmpty().size},"profile":${t.profile?.let { "\"$it\"" } ?: "null"},"pcJobs":$pcJobs}"""
+              "failed":false,"turnRunning":${t.turnRunning},"jobsRunning":${jobs[t.id].orEmpty().size},"profile":${t.profile?.let { "\"$it\"" } ?: "null"},"pcJobs":$pcJobs,
+              "context":{"used":${if (t.needsUser) 152_000 else 62_000},"window":200000},"reviewEdits":${t.review},"task":${t.task?.let { """{"parent":"$it","title":"task","item":"$TASK_CALL","ended":null,"told":false}""" } ?: "null"}}"""
         }
         return """{"type":"sidebar","projects":$projects,"threads":[$views],"scratch":"$scratch","here":"m"}"""
     }
@@ -170,8 +183,8 @@ class DemoHost {
             devices += key
         }
         val client = Client(stream)
-        client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.8.10-demo","key":"${static.public.toHex()}"}}""")
-        client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"]}]}""")
+        client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.10.4-demo","key":"${static.public.toHex()}"}}""")
+        client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"],"reviewsEdits":true}]}""")
         client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
             "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
         client.event("""{"type":"machines","machines":[{"name":"Lab","id":"m2","connected":true,"since":1,"reason":null,"jobsRunning":1}]}""")
@@ -203,7 +216,10 @@ class DemoHost {
                 client.open = thread
                 val all = items[thread!!] ?: emptyList()
                 val (list, earlier) = c["rows"]?.jsonPrimitive?.content?.toInt()?.let { page(all, null, it) } ?: (all to false)
-                client.event("""{"type":"threadOpened","thread":"$thread","items":[${list.joinToString(",")}],"queue":[],"earlier":$earlier}""")
+                client.event("""{"type":"threadOpened","thread":"$thread","items":[${list.joinToString(",")}],"queue":[${queue.filter { it.first == thread }.joinToString(",") { (_, id, text) -> """{"id":"$id","thread":"$thread","text":${str(text)},"held":true,"createdAt":3}""" }}],"earlier":$earlier}""")
+                if (thread == threads[0].id && threads.any { it.id == TASK && it.needsUser }) {
+                    client.event("""{"type":"background","thread":"$thread","tasks":[{"id":"$TASK","kind":"task","agent":"Codex","description":"Check the icons on a phone","item":"$TASK_CALL","lastTool":"","startedAt":$now,"state":"needs the user"}]}""")
+                }
                 if (thread == threads[0].id) {
                     client.event("""{"type":"secrets","thread":"$thread","asks":[{"id":"ask1","label":"the sudo password","reason":"To install adb's udev rules.","placeholder":"password"}]}""")
                 }
@@ -227,6 +243,23 @@ class DemoHost {
                 buildJsonObject { body.forEach { (k, v) -> put(k, v) }; put("state", "answered"); put("answers", c["answers"]!!) }
             }
             "giveSecret", "refuseSecret" -> viewers(thread!!, """{"type":"secrets","thread":"$thread","asks":[]}""")
+            "setReviewEdits" -> threads.firstOrNull { it.id == thread }?.let { it.review = c.s("on") == "true"; everyone(sidebar()) }
+            "readProposal" -> client.event("""{"type":"proposal","thread":"$thread","item":"${c.s("item")}","stale":false,"body":{"kind":"text","before":${str(FOUND)},"after":${str(FOUND.replace("line_40 = 40", "line_40 = 41"))},"firstLine":39}}""")
+            "answerEdit" -> {
+                val answer = c["answer"]!!.jsonObject
+                change(thread!!, c.s("item")) { body ->
+                    buildJsonObject {
+                        body.forEach { (k, v) -> put(k, v) }
+                        put("state", if (answer.s("kind") == "reject") "denied" else "allowed")
+                        if (answer.s("kind") == "text") put("edit", buildJsonObject { body["edit"]!!.jsonObject.forEach { (k, v) -> put(k, v) }; put("changed", true) })
+                    }
+                }
+                change(thread, EDIT_CALL) { body -> buildJsonObject { body.forEach { (k, v) -> put(k, v) }; put("status", if (answer.s("kind") == "reject") "failed" else "done") } }
+            }
+            "removeQueued" -> {
+                queue.removeAll { it.second == c.s("queued") }
+                viewers(thread!!, """{"type":"queueChanged","thread":"$thread","queue":[]}""")
+            }
             "stop" -> {
                 threads.firstOrNull { it.id == thread }?.let { it.state = "active"; it.turnRunning = false; it.needsUser = false }
                 add(thread!!, """{"kind":"notice","text":"Stopped."}""")
@@ -256,7 +289,11 @@ class DemoHost {
                 everyone(sidebar())
             }
             "readFile" -> client.event(file(c.s("request"), c.s("target")))
-            "readImage" -> client.event("""{"type":"imageRead","project":${str(c.s("project"))},"thread":${str(thread!!)},"target":${str(c.s("target"))},"body":${imageBody(c.s("target"))}}""")
+            "readImage" -> thread(isDaemon = true) {
+                // As over a slow link, to see what is read stay still as it comes.
+                Thread.sleep(1500)
+                client.event("""{"type":"imageRead","project":${str(c.s("project"))},"thread":${str(thread!!)},"target":${str(c.s("target"))},"body":${imageBody(c.s("target"))}}""")
+            }
             "watchJob" -> if (c.s("watch") == "true") thread(isDaemon = true) {
                 val job = c.s("job")
                 for (epoch in 1..40) {
@@ -314,7 +351,7 @@ class DemoHost {
         val tool = add(thread, """{"kind":"toolCall","tool":"command","title":"ls","input":"ls","output":"","status":"running","added":null,"removed":null}""")
         Thread.sleep(900)
         change(thread, tool["id"]!!.jsonPrimitive.content) { buildJsonObject { it.forEach { (k, v) -> put(k, v) }; put("status", "done"); put("output", "Cargo.toml\nandroid\ncrates\ndocs") } }
-        val answer = "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
+        val answer = if ("long" in text) (1..60).joinToString("\n\n") { "Paragraph $it: ${"the agent goes on with what it has to say, ".repeat(1 + it % 4)}" } else "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
         val item = add(thread, """{"kind":"assistantMessage","text":"","streaming":true}""")
         val id = item["id"]!!.jsonPrimitive.content
         answer.chunked(12).forEach { piece ->
@@ -399,6 +436,15 @@ class DemoHost {
     }
 
     companion object {
+        const val TASK = "6f1c0f3e-0000-4000-8000-0000000000d1"
+        const val TASK_CALL = "6f1c0f3e-0000-4000-8000-0000000000d2"
+        const val EDIT_CALL = "6f1c0f3e-0000-4000-8000-0000000000d3"
+        const val EDIT_ASK = "6f1c0f3e-0000-4000-8000-0000000000d4"
+
+        /** A file under review, and what the edit changes in it. */
+        val FOUND = (1..120).joinToString("\n", postfix = "\n") { "    let line_$it = $it; // of find.rs" }
+        val FOUND_DIFF = " ${"    let line_39 = 39; // of find.rs"}\n-    let line_40 = 40; // of find.rs\n+    let line_40 = 41; // of find.rs\n     let line_41 = 41; // of find.rs"
+
         val FILES = """
             The rows are drawn in `android/app/src/main/java/org/kapelle/android/ui/Rows.kt:75`, and the
             plan is in [the plan](docs/plan.md). A file that's gone: `docs/missing.md`.
