@@ -273,7 +273,7 @@ impl Router {
             | Event::Proposal { thread, .. } => self.thread(*thread) == *origin,
             Event::ImageRead { project, .. } | Event::Commands { project, .. } => self.project(*project) == *origin,
             // Taken by who asked, by the request's id.
-            Event::FileOpened { .. } | Event::Folders { .. } => true,
+            Event::FileOpened { .. } | Event::Folders { .. } | Event::ProjectPlaced { .. } | Event::ThreadExported { .. } | Event::ThreadImported { .. } => true,
             Event::Sidebar { .. }
             | Event::Providers { .. }
             | Event::Settings { .. }

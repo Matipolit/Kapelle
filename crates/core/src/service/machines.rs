@@ -20,6 +20,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use crate::access::host::ClientId;
 use crate::config::MachineConfig;
 use crate::model::{Id, Ts};
 use crate::protocol::{Event, FileBody, ImageBody, MachineCheck, MachineView};
@@ -68,6 +69,8 @@ pub(crate) struct MachineState {
 pub(super) enum Asked {
     /// Whether the folder `path` is there, to add it as a project in `profile`.
     Folder { machine: String, path: PathBuf, profile: Option<Id> },
+    /// Whether the folder `path` is there, to be `project`'s from now on: `client` asked.
+    Place { machine: String, project: Id, client: ClientId },
     Status { machine: String },
     /// What the machine says of itself, for `TestMachine`.
     Test { machine: String },
@@ -112,7 +115,7 @@ impl Asked {
     /// The name of the machine asked, where it is kept.
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
-            Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
+            Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
             Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
         }
@@ -281,7 +284,7 @@ impl Service {
         let there = |thread: &Id| self.machine_of(*thread).as_deref() == Some(machine);
         let session = self.live.iter().any(|(thread, live)| (live.session.is_some() || live.starting.is_some()) && there(thread));
         let asked = self.machines.asked.iter().any(|waiting| match &waiting.asked {
-            Asked::Folder { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
+            Asked::Folder { machine: of, .. } | Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
             Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
         });
@@ -375,7 +378,7 @@ impl Service {
         self.machines.asked = waiting;
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
-                Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
+                Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
                 Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
             };
@@ -400,6 +403,7 @@ impl Service {
             }
             match asked {
                 Asked::Folder { .. } => self.emit(Event::Problem { message }),
+                Asked::Place { project, client, .. } => self.placed(client, project, Err(message)),
                 Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
                 Asked::Folders { request, machine } => self.no_folders(request, machine, message),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
@@ -449,6 +453,7 @@ impl Service {
                 }
             }
             (Asked::Folder { .. }, Some(Outcome::Failed { message })) => self.emit(Event::Problem { message }),
+            (Asked::Place { machine, project, client }, outcome) => self.place_answered(client, project, &machine, outcome),
             (Asked::Status { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.learned_status(&machine, status),
             (Asked::Test { machine }, Some(Outcome::Done(Reply::Status(status)))) => self.tested(machine, status),
             (Asked::Test { machine }, Some(Outcome::Failed { message })) => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
@@ -600,7 +605,7 @@ impl Service {
         let asked = self.machines.asked.iter().filter(|waiting| match &waiting.asked {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
-            Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
+            Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
             Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
         });
@@ -781,6 +786,7 @@ impl Service {
             let message = no_machine(name);
             match asked {
                 Asked::Folders { request, .. } => self.no_folders(request, name.to_owned(), message),
+                Asked::Place { project, client, .. } => self.placed(client, project, Err(message)),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
                 Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
                 Asked::Secret { reply, .. } => {
@@ -917,6 +923,6 @@ impl Service {
 }
 
 /// What is said of a machine the settings don't have.
-fn no_machine(name: &str) -> String {
+pub(super) fn no_machine(name: &str) -> String {
     format!("No computer is named {name} in Kapelle's settings.")
 }

@@ -492,6 +492,7 @@ impl Service {
         }
         self.sink.clients.remove(&client);
         self.access.carrying.remove(&client);
+        self.mover_gone(client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }

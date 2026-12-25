@@ -8,6 +8,9 @@ impl Service {
             Command::AddProject { path, profile, machine: Some(machine), .. } => self.add_project_on(path, profile, machine),
             Command::AddProject { path, profile, machine: None, screen } => self.add_project(path, profile, screen),
             Command::SetProjectScreen { project, on } => self.set_project_screen(project, on),
+            Command::ProjectMoved { project } => self.project_moved(project),
+            Command::ThreadMoved { thread, at } => self.thread_moved(thread, at),
+            Command::KeepThread { thread } => self.keep_thread(thread),
             Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
                 if self.projects.iter().any(|known| known.id == project && known.scratch) =>
             {
@@ -24,6 +27,7 @@ impl Service {
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             // `command_from` handles them, knowing who sent them.
             Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread => {}
+            Command::SetProjectPlace { .. } | Command::ExportThread { .. } | Command::ImportThread { .. } => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
             }
@@ -96,14 +100,24 @@ impl Service {
                 _ => None,
             };
             if let Some(message) = refusal {
-                return self.sink.emit_to(client, Event::Problem { message });
+                // Who moves something waits for its answer.
+                return self.sink.emit_to(client, match command {
+                    Command::SetProjectPlace { project, .. } => Event::ProjectPlaced { project, problem: Some(message) },
+                    Command::ExportThread { thread, .. } => Event::ThreadExported { thread, part: None, problem: Some(message) },
+                    Command::ImportThread { thread, part, .. } => Event::ThreadImported { thread, part: part.part, done: false, problem: Some(message) },
+                    _ => Event::Problem { message },
+                });
             }
             if !may.files && !self.may_read(&command) {
                 return self.refuse_reading(client, command, &host);
             }
         }
+        let Some(command) = self.unless_moving(client, command) else { return };
         self.sink.asked(client, &command);
         match command {
+            Command::SetProjectPlace { project, machine, path } => self.set_project_place(client, project, machine, path),
+            Command::ExportThread { thread, part } => self.export_thread(client, thread, part),
+            Command::ImportThread { project, thread, part } => self.import_part(client, project, thread, *part),
             Command::OpenThread { thread } => self.open_thread(client, thread, None),
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
@@ -228,6 +242,12 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::SetProjectColor { .. }
         | Command::RemoveProject { .. }
         | Command::SetProjectScreen { .. }
+        | Command::SetProjectPlace { .. }
+        | Command::ProjectMoved { .. }
+        | Command::ExportThread { .. }
+        | Command::ImportThread { .. }
+        | Command::ThreadMoved { .. }
+        | Command::KeepThread { .. }
         | Command::MoveProject { .. }
         | Command::ListFolders { .. }
         | Command::AddProfile { .. }

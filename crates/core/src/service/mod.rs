@@ -47,6 +47,7 @@ mod machine_files;
 mod machine_jobs;
 mod machine_sessions;
 mod machines;
+mod moving;
 mod notify;
 mod projects;
 mod queue;
@@ -338,6 +339,8 @@ pub(crate) struct Service {
     t3_home: PathBuf,
     /// The import from T3 Code under way.
     importing: Option<import::Importing>,
+    /// The threads on their way to another computer, or from one.
+    moving: moving::Moving,
     dialer: Dialer,
     machine_starter: Option<Arc<dyn crate::machine::serve::Starter>>,
     window_socket: Option<PathBuf>,
@@ -457,6 +460,7 @@ impl Service {
             next_epoch: 1,
             t3_home: config.t3_home,
             importing: None,
+            moving: Default::default(),
             dialer: config.dialer,
             machine_starter: config.machine_starter,
             window_socket: config.window_socket,
@@ -494,6 +498,7 @@ impl Service {
         let mut internal = self.internal_events.take().expect("run is called once");
         self.restore_pc_jobs();
         self.restore_tasks();
+        self.forget_arriving();
         self.emit(Event::Providers { providers: self.providers.clone() });
         self.emit_settings();
         self.emit_machines();

@@ -194,6 +194,10 @@ pub struct Thread {
     /// Each time its agent was changed, oldest first: who spoke before is told by these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switched: Vec<AgentSwitch>,
+    /// It came from another computer: its `last_activity_at` as it left there, by which this
+    /// computer tells that it has it when it is given it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_at: Option<Ts>,
     /// It is another thread's task: given to it by that thread's agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskLink>,
@@ -620,6 +624,7 @@ pub(crate) mod tests {
             held: false,
             review_edits: false,
             switched: Vec::new(),
+            moved_at: None,
             task: None,
         }
     }

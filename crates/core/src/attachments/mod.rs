@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::model::{AttachedFile, PastedImage};
 
 pub mod attached;
+pub mod moved;
 pub mod pasted;
 
 /// `text` with the Markdown of `files` (as `markdown` writes it, a line each) after it, a blank

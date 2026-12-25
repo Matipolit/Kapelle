@@ -1,0 +1,405 @@
+//! Changing where a project runs: its folder put elsewhere, and its threads given to another
+//! service, part by part, with the test carrying them as the window does.
+
+use crate::common;
+use crate::machine_common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::*;
+use kapelle_core::access::Identity;
+use kapelle_core::config::Allows;
+use kapelle_core::files::base64;
+use kapelle_core::model::{AttachedFile, Id, Item, ItemBody, QueuedMessage, TaskEnd, TaskLink, Thread, ThreadState};
+use kapelle_core::protocol::{Command, Event, MovedFile, MovedKind, ThreadPart};
+use kapelle_core::service;
+use kapelle_core::store::Store;
+use machine_common::{MACHINE, Pc};
+use serde_json::json;
+
+/// Puts `project`'s folder at `path`, and says how that went.
+fn place(h: &Harness, project: Id, machine: Option<&str>, path: &Path) -> Option<String> {
+    h.send(Command::SetProjectPlace { project, machine: machine.map(String::from), path: path.into() });
+    let Event::ProjectPlaced { problem, .. } = h.wait(|e| matches!(e, Event::ProjectPlaced { project: placed, .. } if *placed == project)) else { unreachable!() };
+    problem
+}
+
+fn export(h: &Harness, thread: Id, part: u32) -> Result<ThreadPart, String> {
+    h.send(Command::ExportThread { thread, part });
+    match h.wait(|e| matches!(e, Event::ThreadExported { thread: given, .. } if *given == thread)) {
+        Event::ThreadExported { part: Some(part), .. } => Ok(*part),
+        Event::ThreadExported { problem, .. } => Err(problem.expect("one or the other")),
+        _ => unreachable!(),
+    }
+}
+
+/// Whether the thread is there whole.
+fn import(h: &Harness, project: Id, thread: Id, part: ThreadPart) -> Result<bool, String> {
+    h.send(Command::ImportThread { project, thread, part: Box::new(part) });
+    match h.wait(|e| matches!(e, Event::ThreadImported { thread: taken, .. } if *taken == thread)) {
+        Event::ThreadImported { problem: Some(problem), .. } => Err(problem),
+        Event::ThreadImported { done, .. } => Ok(done),
+        _ => unreachable!(),
+    }
+}
+
+/// Gives `thread` to `to`'s `project`; it isn't removed from `from`. Its `last_activity_at`, and how
+/// many parts there were.
+fn copy(from: &Harness, to: &Harness, project: Id, thread: Id) -> (i64, u32) {
+    let mut at = 0;
+    for number in 0.. {
+        let part = export(from, thread, number).unwrap();
+        at = part.threads.first().map_or(at, |thread| thread.last_activity_at);
+        if import(to, project, thread, part).unwrap() {
+            return (at, number + 1);
+        }
+    }
+    unreachable!()
+}
+
+fn carry(from: &Harness, to: &Harness, project: Id, thread: Id) -> u32 {
+    let (at, parts) = copy(from, to, project, thread);
+    from.send(Command::ThreadMoved { thread, at });
+    from.wait(|e| matches!(e, Event::Sidebar { threads, .. } if !threads.iter().any(|view| view.thread.id == thread)));
+    parts
+}
+
+/// A thread of `h`'s project with one turn done.
+fn a_thread(h: &Harness, text: &str) -> Id {
+    let thread = Id::new();
+    h.send(send(thread, h.project(), text));
+    h.wait_thread(thread, |view| view.state == ThreadState::Active);
+    thread
+}
+
+/// What was said in `thread`, by whom, in order.
+fn said(h: &Harness, thread: Id) -> Vec<String> {
+    let text = |item: &Item| match &item.body {
+        ItemBody::UserMessage { text } => Some(format!("user: {text}")),
+        ItemBody::AssistantMessage { text, .. } => Some(format!("agent: {text}")),
+        ItemBody::Notice { text, .. } => Some(format!("kapelle: {text}")),
+        _ => None,
+    };
+    items(h, thread).iter().filter_map(text).collect()
+}
+
+fn folder(h: &Harness, name: &str) -> PathBuf {
+    let folder = h.project_dir().with_file_name(name);
+    std::fs::create_dir(&folder).unwrap();
+    folder
+}
+
+const HANDED: &str = "Kapelle gave the agent the thread's history.";
+
+// ---- The folder
+
+#[test]
+fn a_moved_folder_starts_its_next_turn_there_with_the_history() {
+    let h = Harness::new("turn");
+    let t = a_thread(&h, "first");
+    assert!(h.thread(t).session.is_some());
+    let elsewhere = folder(&h, "clone");
+    assert_eq!(place(&h, h.project(), None, &elsewhere), None);
+    let (projects, _) = h.sidebar();
+    assert_eq!((projects.len(), &projects[0].path), (1, &elsewhere));
+    assert_eq!(h.thread(t).session, None);
+    h.send(send(t, h.project(), "second"));
+    h.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.session.is_some());
+    let argv = session_argvs(&h.log()).pop().unwrap();
+    assert!(argv.iter().any(|arg| arg == "--session-id") && !argv.iter().any(|arg| arg == "--resume"), "{argv:?}");
+    assert_eq!(session_cwds(&h.log()).last().map(String::as_str), elsewhere.to_str());
+    let sent = user_texts(&h.log()).pop().unwrap();
+    assert!(sent.starts_with("<thread-history>") && sent.contains("User: first") && sent.ends_with("second"), "{sent}");
+    assert!(said(&h, t).contains(&format!("kapelle: {HANDED}")));
+}
+
+#[test]
+fn a_folder_that_isnt_there_or_is_a_project_moves_nothing() {
+    let h = Harness::new("turn");
+    let other = folder(&h, "other");
+    h.send(Command::AddProject { path: other.clone(), profile: None, machine: None, screen: false });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2));
+    let missing = h.project_dir().with_file_name("missing");
+    assert_eq!(place(&h, h.project(), None, &missing), Some(format!("{} isn't a folder.", missing.display())));
+    assert_eq!(place(&h, h.project(), None, &other), Some(format!("{} is a project already: other.", other.display())));
+    assert_eq!(place(&h, h.project(), Some("Nowhere"), &other), Some("No computer is named Nowhere in Kapelle's settings.".into()));
+    assert!(h.sidebar().0.iter().any(|project| project.id == h.project() && project.path == h.project_dir()));
+}
+
+#[test]
+fn a_busy_project_isnt_moved() {
+    let h = Harness::new("question");
+    let t = Id::new();
+    h.send(send(t, h.project(), "ask me"));
+    h.wait_thread(t, |view| view.needs_user);
+    let elsewhere = folder(&h, "clone");
+    assert_eq!(place(&h, h.project(), None, &elsewhere), Some("Threads of project are working: stop them, or wait until they finish.".into()));
+    let refused = export(&h, t, 0).unwrap_err();
+    assert!(refused.contains("is working: stop it"), "{refused}");
+    h.send(Command::Stop { thread: t });
+    h.wait_thread(t, |view| view.state == ThreadState::Active);
+    assert_eq!(place(&h, h.project(), None, &elsewhere), None);
+}
+
+#[test]
+fn a_folder_goes_to_another_computer_and_back() {
+    let pc = Pc::start(MACHINE);
+    let there = pc.folder("clone");
+    let h = Harness::with_config("turn", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
+    let t = a_thread(&h, "first");
+    let missing = place(&h, h.project(), Some("PC"), &there.join("missing")).unwrap();
+    assert!(missing.contains("missing"), "{missing}");
+    assert_eq!(place(&h, h.project(), Some("PC"), &there), None);
+    let project = h.sidebar().0[0].clone();
+    assert_eq!((project.id, project.machine, &project.path), (h.project(), MACHINE, &there));
+    h.send(send(t, h.project(), "second"));
+    h.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.session.is_some());
+    // As any project there: from a stand-in, with Kapelle's tools.
+    assert_eq!(session_cwds(&h.log()).last().map(String::as_str), h.stand_in(h.project()).to_str());
+    assert!(user_texts(&h.log()).pop().unwrap().starts_with("<thread-history>"));
+    // The same thread's third turn, back here.
+    assert_eq!(place(&h, h.project(), None, &h.project_dir()), None);
+    eventually("the stand-in is gone", || !h.stand_in(h.project()).exists());
+    h.send(send(t, h.project(), "third"));
+    h.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.session.is_some());
+    assert_eq!(session_cwds(&h.log()).last().map(String::as_str), h.project_dir().to_str());
+    assert_eq!(said(&h, t).iter().filter(|line| line.starts_with("user: ")).count(), 3);
+}
+
+// ---- The threads
+
+#[test]
+fn a_thread_goes_to_another_service_and_back_with_its_ids() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    laptop.send(Command::RenameThread { thread: t, title: "The beds".into() });
+    laptop.wait_thread(t, |view| view.thread.title == "The beds");
+    let before = items(&laptop, t);
+    assert_eq!(carry(&laptop, &pc, pc.project(), t), 1);
+
+    let after = items(&pc, t);
+    assert_eq!(after[..before.len()], before[..], "every item, under its id");
+    let host = kapelle_core::access::pairing::host_name();
+    assert_eq!(said(&pc, t).last().unwrap(), &format!("kapelle: Moved to {host}: its agent goes on with the history Kapelle gave it."));
+    let thread = pc.thread(t);
+    assert_eq!((thread.title.as_str(), thread.project, thread.session.clone()), ("The beds", pc.project(), None));
+    // It goes on there.
+    pc.send(send(t, pc.project(), "second"));
+    pc.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.session.is_some());
+    assert!(user_texts(&pc.log()).pop().unwrap().contains("User: first"));
+
+    // And back, with what was said there.
+    let before = items(&pc, t);
+    carry(&pc, &laptop, laptop.project(), t);
+    assert_eq!(items(&laptop, t)[..before.len()], before[..]);
+    assert!(!pc.database().with_file_name("arriving").exists() || std::fs::read_dir(pc.database().with_file_name("arriving")).unwrap().next().is_none());
+}
+
+#[test]
+fn its_images_and_files_go_along() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = Id::new();
+    // Longer than a piece, and than a part.
+    let log: Vec<u8> = (0..7 << 20).map(|n: u32| (n % 251) as u8).collect();
+    let file = AttachedFile { name: "build & run.log".into(), data: base64(&log) };
+    let Command::Send { thread, project, text, model, permission_mode, profile, .. } = send(t, laptop.project(), "look") else { unreachable!() };
+    laptop.send(Command::Send { thread, project, text, images: vec![png()], files: vec![file], model, permission_mode, profile });
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active);
+    assert!(carry(&laptop, &pc, pc.project(), t) > 1);
+
+    let attached = pc.paths().attached_dir().join(t.to_string()).join("build & run.log");
+    assert!(std::fs::read(&attached).unwrap() == log, "byte for byte");
+    let pasted: Vec<PathBuf> = std::fs::read_dir(pc.pasted_dir()).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(base64(&std::fs::read(&pasted[0]).unwrap()), PNG_BASE64);
+    let first = said(&pc, t).remove(0);
+    assert!(first.contains(pasted[0].to_str().unwrap()) && !first.contains(laptop.paths().data_dir.to_str().unwrap()), "{first}");
+    // Where its agent finds it now.
+    pc.send(send(t, pc.project(), "again"));
+    pc.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.session.is_some());
+    let sent = user_texts(&pc.log()).pop().unwrap();
+    assert!(sent.contains(&format!("at {}", attached.display())), "{sent}");
+    assert!(!laptop.paths().attached_dir().join(t.to_string()).exists(), "they went with it");
+}
+
+/// A thread like `like`, written into the database of `h` while it is stopped.
+fn thread_like(like: &Thread, title: &str) -> Thread {
+    Thread { id: Id::new(), title: title.into(), session: None, ..like.clone() }
+}
+
+fn message(thread: Id, text: String) -> Item {
+    Item { id: Id::new(), thread, parent: None, created_at: 1, updated_at: 1, body: ItemBody::AssistantMessage { text, streaming: false } }
+}
+
+#[test]
+fn a_task_and_what_waits_go_with_the_thread() {
+    let (mut laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let like = laptop.thread(t);
+    laptop.stop();
+    let task = Thread { task: Some(TaskLink { parent: t, title: "Count".into(), item: None, ended: Some(TaskEnd::Done), told: true }), ..thread_like(&like, "Count") };
+    {
+        let store = Store::open(&laptop.database()).unwrap();
+        store.put_thread(&task).unwrap();
+        store.append_item(&message(task.id, "3 files".into())).unwrap();
+        store.put_queued(&QueuedMessage { id: Id::new(), thread: t, text: "next".into(), held: true, created_at: 1, note: None }).unwrap();
+    }
+    laptop.restart();
+    laptop.wait(|e| matches!(e, Event::Sidebar { .. }));
+    assert_eq!(export(&laptop, task.id, 0).unwrap_err(), "A task goes with the thread it is of.");
+    carry(&laptop, &pc, pc.project(), t);
+    assert!(laptop.sidebar().1.is_empty(), "both went");
+    assert_eq!(pc.thread(task.id).task.map(|link| (link.parent, link.ended, link.told)), Some((t, Some(TaskEnd::Done), true)));
+    assert_eq!(said(&pc, task.id), ["agent: 3 files"]);
+    pc.send(Command::OpenThread { thread: t });
+    let Event::ThreadOpened { queue, .. } = pc.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t)) else { unreachable!() };
+    assert_eq!(queue.iter().map(|message| (message.text.as_str(), message.held)).collect::<Vec<_>>(), [("next", true)]);
+}
+
+#[test]
+fn a_long_thread_goes_in_parts() {
+    let (mut laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    laptop.stop();
+    let long: Vec<Item> = (0..120).map(|n| message(t, format!("{n} {}", "x".repeat(250_000)))).collect();
+    {
+        let store = Store::open(&laptop.database()).unwrap();
+        long.iter().for_each(|item| store.append_item(item).unwrap());
+    }
+    laptop.restart();
+    laptop.wait(|e| matches!(e, Event::Sidebar { .. }));
+    // 30 MB: each part far from what a connection takes in one message.
+    let mut most = 0;
+    for number in 0.. {
+        let part = export(&laptop, t, number).unwrap();
+        most = most.max(serde_json::to_vec(&part).unwrap().len());
+        if import(&pc, pc.project(), t, part).unwrap() {
+            assert!(number >= 6, "{number} parts");
+            break;
+        }
+    }
+    assert!(most < 8 << 20, "{most} bytes");
+    let there = items(&pc, t);
+    assert!(there.windows(long.len()).any(|items| items == long), "all of it, in order");
+}
+
+#[test]
+fn a_moving_thread_takes_no_message() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let (at, _) = copy(&laptop, &pc, pc.project(), t);
+    laptop.send(send(t, laptop.project(), "wait for me"));
+    let Event::SendFailed { text, message, .. } = laptop.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
+    assert_eq!((text.as_str(), message.as_str()), ("wait for me", "This thread is moving to another computer."));
+    laptop.send(Command::DeleteThread { thread: t });
+    laptop.wait(|e| matches!(e, Event::Problem { message } if message == "This thread is moving to another computer."));
+    // Given up: it takes them again.
+    laptop.send(Command::KeepThread { thread: t });
+    laptop.send(send(t, laptop.project(), "second"));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    // And what was said since isn't lost to a removal that comes late.
+    laptop.send(Command::ThreadMoved { thread: t, at });
+    let Event::Problem { message } = laptop.wait(|e| matches!(e, Event::Problem { .. })) else { unreachable!() };
+    assert!(message.contains("went on here since it was moved"), "{message}");
+    assert_eq!(said(&laptop, t).iter().filter(|line| line.starts_with("user: ")).count(), 2);
+}
+
+#[test]
+fn a_thread_already_there_is_said_to_be() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let (at, _) = copy(&laptop, &pc, pc.project(), t);
+    laptop.send(Command::KeepThread { thread: t });
+    // It went on there: still it came whole, and what is here is what left.
+    pc.send(send(t, pc.project(), "there"));
+    pc.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    let before = items(&pc, t).len();
+    assert_eq!(import(&pc, pc.project(), t, export(&laptop, t, 0).unwrap()), Ok(true));
+    assert_eq!(items(&pc, t).len(), before, "not brought in again");
+    // It went on on both: nothing says which is the thread.
+    laptop.send(Command::KeepThread { thread: t });
+    laptop.send(send(t, laptop.project(), "here"));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    let refused = import(&pc, pc.project(), t, export(&laptop, t, 0).unwrap()).unwrap_err();
+    assert!(refused.contains("went on on both computers"), "{refused}");
+}
+
+#[test]
+fn an_import_given_up_leaves_nothing() {
+    let (laptop, mut pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = Id::new();
+    let Command::Send { thread, project, text, model, permission_mode, profile, .. } = send(t, laptop.project(), "look") else { unreachable!() };
+    let file = AttachedFile { name: "a.log".into(), data: base64(&vec![7; 6 << 20]) };
+    laptop.send(Command::Send { thread, project, text, images: Vec::new(), files: vec![file], model, permission_mode, profile });
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active);
+    let first = export(&laptop, t, 0).unwrap();
+    assert!(!first.last);
+    assert_eq!(import(&pc, pc.project(), t, first.clone()), Ok(false));
+    let aside = pc.paths().data_dir.join("arriving").join(t.to_string());
+    assert!(aside.exists() && !pc.sidebar().1.iter().any(|view| view.thread.id == t));
+    // A part out of turn ends it.
+    let third = ThreadPart { part: 2, last: true, ..ThreadPart::default() };
+    assert!(import(&pc, pc.project(), t, third).unwrap_err().contains("interrupted"));
+    assert!(!aside.exists());
+    // And what a Kapelle that ended meanwhile left goes as it starts.
+    assert_eq!(import(&pc, pc.project(), t, first), Ok(false));
+    std::fs::create_dir_all(&aside).unwrap();
+    pc.restart();
+    pc.wait(|e| matches!(e, Event::Sidebar { .. }));
+    assert!(!aside.exists() && !pc.paths().attached_dir().join(t.to_string()).exists());
+}
+
+#[test]
+fn a_part_cant_write_elsewhere() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let (t, theirs) = (a_thread(&laptop, "first"), a_thread(&pc, "mine"));
+    let first = export(&laptop, t, 0).unwrap();
+    let file = |folder: &str, name: &str| MovedFile { kind: MovedKind::Attached, folder: folder.into(), name: name.into(), data: base64(b"x") };
+    let with = |files: Vec<MovedFile>| ThreadPart { files, ..first.clone() };
+    for (folder, name) in [("..", "config.json"), (&*t.to_string(), "../../x"), (&*t.to_string(), "/tmp/kapelle-x")] {
+        assert_eq!(import(&pc, pc.project(), t, with(vec![file(folder, name)])), Err("A file of the thread has a name Kapelle doesn't take.".into()));
+    }
+    // Not over another thread's, nor in its folder.
+    let stolen = ThreadPart { threads: vec![Thread { id: theirs, ..first.threads[0].clone() }], ..first.clone() };
+    assert!(import(&pc, pc.project(), theirs, stolen).unwrap_err().contains("already"));
+    let items = vec![message(theirs, "I said this".into())];
+    assert_eq!(import(&pc, pc.project(), t, ThreadPart { items, ..first.clone() }), Err("A thread comes with its own messages only.".into()));
+    assert_eq!(import(&pc, pc.project(), t, with(vec![file(&theirs.to_string(), "x")])), Ok(true));
+    assert!(!pc.paths().attached_dir().join(theirs.to_string()).exists());
+    assert_eq!(said(&pc, theirs).iter().filter(|line| line.contains("I said this")).count(), 0);
+}
+
+#[test]
+fn a_moved_project_goes_only_when_it_is_empty() {
+    let h = Harness::new("turn");
+    let t = a_thread(&h, "first");
+    h.send(Command::ProjectMoved { project: h.project() });
+    h.settle(Duration::from_millis(100));
+    assert_eq!(h.sidebar().0.len(), 1);
+    h.send(Command::DeleteThread { thread: t });
+    h.send(Command::ProjectMoved { project: h.project() });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.is_empty()));
+    assert!(h.project_dir().is_dir());
+}
+
+#[test]
+fn a_key_without_add_projects_moves_nothing() {
+    let me = Identity::generate();
+    let port = crate::service_access::free_port();
+    let device = json!({ "name": "phone", "key": me.key().to_string(), "paired": 0, "may": Allows { steer: true, files: true, projects: false } });
+    let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": [device] } });
+    let h = Harness::with_config("turn", config, service::ssh_dialer());
+    let t = a_thread(&h, "first");
+    let mut c = crate::service_access::connected(&h, port, me);
+    let why = |problem: &Option<String>| problem.as_ref().is_some_and(|problem| problem.contains("add projects"));
+    c.send(Command::SetProjectPlace { project: h.project(), machine: None, path: "/".into() });
+    c.wait(|e| matches!(e, Event::ProjectPlaced { problem, .. } if why(problem)));
+    c.send(Command::ExportThread { thread: t, part: 0 });
+    c.wait(|e| matches!(e, Event::ThreadExported { part: None, problem, .. } if why(problem)));
+    c.send(Command::ImportThread { project: h.project(), thread: t, part: Box::default() });
+    c.wait(|e| matches!(e, Event::ThreadImported { done: false, problem, .. } if why(problem)));
+    c.send(Command::ThreadMoved { thread: t, at: h.thread(t).last_activity_at });
+    c.wait(|e| matches!(e, Event::Problem { message } if message.contains("add projects")));
+    assert!(h.sidebar().1.iter().any(|view| view.thread.id == t));
+}

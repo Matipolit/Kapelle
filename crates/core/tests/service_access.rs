@@ -39,7 +39,7 @@ impl Client {
         Client { handle: client::spawn(host, me, "test client".into(), sink).unwrap(), events, seen: Vec::new() }
     }
 
-    fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+    pub(crate) fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
         let until = Instant::now() + WAIT;
         loop {
             let left = until.saturating_duration_since(Instant::now());
