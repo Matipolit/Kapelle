@@ -231,8 +231,8 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     *win.this.borrow_mut() = Rc::downgrade(&win);
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
-    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, add, or add:<computer>; and the
-    // flags `--settings`, `--machines`, `--import-t3`, `--add-on <computer>`.
+    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, add, add:<computer>, or
+    // where:<project> ("Where it runs…", once its computer has said it has it); and the flags `--settings`, `--machines`, `--import-t3`, `--add-on <computer>`.
     let flag = |name: &str| std::env::args().any(|arg| arg == name);
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
@@ -240,6 +240,15 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
         "import" => win.show_page(Page::Import),
         "add" => win.show_page(Page::AddProject { on: None }),
         other if other.starts_with("add:") => win.show_page(Page::AddProject { on: Some(other["add:".len()..].to_string()) }),
+        other if other.starts_with("where:") => {
+            let (title, win) = (other["where:".len()..].to_string(), win.clone());
+            let _ = zax::reactive::timeout(std::time::Duration::from_millis(1500), move || {
+                let theirs = win.states.borrow().iter().flat_map(|state| state.projects.clone()).collect::<Vec<_>>();
+                if let Some(project) = win.projects().iter().chain(&theirs).find(|project| project.title == title) {
+                    win.where_it_runs(project.id);
+                }
+            });
+        }
         _ if flag("--settings") => win.show_page(Page::Settings),
         _ if flag("--machines") => win.show_page(Page::Computers),
         _ if flag("--import-t3") => win.show_page(Page::Import),
