@@ -7,6 +7,7 @@ pub mod bash;
 pub mod context;
 mod edit;
 mod read;
+pub mod screen_input;
 pub mod screenshot;
 mod search;
 
@@ -29,6 +30,11 @@ pub struct ToolContext<'a> {
     /// The project's folder: relative paths start here.
     pub dir: &'a Path,
     pub records: &'a ReadRecords,
+}
+
+/// Claude Code's words for a tool it doesn't have: how a machine answers one newer than itself.
+pub fn no_such_tool(name: &str) -> String {
+    format!("<tool_use_error>Error: No such tool available: {name}</tool_use_error>")
 }
 
 /// Runs a file tool; `None` if `name` isn't one.

@@ -319,6 +319,7 @@ pub trait Adapter: Send + Sync {
 pub(crate) fn approval_summary(name: &str, input: &Value) -> String {
     let all = match (name.strip_prefix(machine::TOOL_PREFIX).unwrap_or(name), input["command"].as_str()) {
         ("Bash", Some(command)) => command.to_string(),
+        ("ScreenInput", _) => crate::machine::tools::screen_input::steps(input, false).join("\n"),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     cut(all, MAX_APPROVAL_BYTES)

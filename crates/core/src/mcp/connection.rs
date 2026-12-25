@@ -17,10 +17,10 @@ pub(super) struct Connection {
 
 /// A call still to be answered.
 pub(super) enum Waiting {
-    /// A call of one of the ten, not sent yet: the service is asked whether it may go. Dropped,
+    /// A call of one of the eleven, not sent yet: the service is asked whether it may go. Dropped,
     /// it lets go of the service's answer, which the service sees.
     Held { _let_go: oneshot::Sender<()> },
-    /// A call of one of the ten, sent to the thread's machine.
+    /// A call of one of the eleven, sent to the thread's machine.
     Pc,
     /// A task tool's call, or `request_secret`'s. Dropped, it lets go of the service's answer,
     /// which the service sees.
@@ -186,8 +186,9 @@ impl Connection {
             None => return,
         }
         let (call, outcome) = link.call(Request::Tool { session: thread, dir, name: name.clone(), input: input.to_string() });
-        let _ = self.service.send(Internal::ToolCallStarted { thread, call, name });
+        let _ = self.service.send(Internal::ToolCallStarted { thread, call, name: name.clone() });
         let outcome = outcome.await.ok();
+        let outcome = if is_unknown_there(&name, outcome.as_ref()) { Some(Outcome::Failed { message: TOO_OLD.into() }) } else { outcome };
         let delivered = self.answer_call(&id, &key, call_result(outcome.as_ref())).await;
         let _ = self.service.send(Internal::ToolCallEnded { thread, call, outcome, delivered });
     }
@@ -249,6 +250,15 @@ pub(super) fn initialized(params: &Value) -> Value {
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "kapelle", "version": env!("CARGO_PKG_VERSION") },
     })
+}
+
+/// Said of a tool newer than the Kapelle on the thread's machine.
+const TOO_OLD: &str = "The Kapelle on the project's machine is too old for this tool; ask the user to update it there.";
+
+/// Whether the machine doesn't have the tool `name`, which only one older than the tool says.
+fn is_unknown_there(name: &str, outcome: Option<&Outcome>) -> bool {
+    let Some(Outcome::Done(Reply::Tool(output))) = outcome else { return false };
+    output.is_error && output.blocks.iter().any(|block| matches!(block, Block::Text(text) if *text == crate::machine::tools::no_such_tool(name)))
 }
 
 /// A `tools/call` result from the machine's outcome; `None`: the call was given up.

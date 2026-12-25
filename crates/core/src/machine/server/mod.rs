@@ -18,6 +18,7 @@
 
 mod calls;
 mod connection;
+mod input;
 pub mod jobs;
 mod machine;
 pub mod screen;
@@ -322,6 +323,8 @@ struct ScreenSlot {
     started: Option<Instant>,
     /// How many times in a row its KWin ended within `QUICK_END`.
     quick_ends: u32,
+    /// Held by the call whose clicks and keys go to it: two at once would mix.
+    input: Arc<std::sync::Mutex<()>>,
     screen: Screen,
 }
 

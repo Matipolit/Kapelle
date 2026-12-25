@@ -70,8 +70,8 @@ fn added(event: &Event, wanted: impl Fn(&ItemBody) -> bool) -> bool {
 }
 
 const FIRST: &str = "You are working on the machine `PC`";
-const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs and Screenshot); every path they take is on that machine. \
-This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you.";
+const TOOLS_SAY: &str = "Your file and shell tools are the `kapelle` tools (Read, Edit, Write, Glob, Grep, Bash, JobOutput, JobStop, Jobs, Screenshot and ScreenInput); every path they take is on that machine. \
+This computer's folder is a stand-in; don't use it. Apps with a window that your commands start there open on the project's invisible screen on that machine; Screenshot shows it to you, and ScreenInput clicks and types on it.";
 
 #[test]
 fn pc_session_starts_after_context() {

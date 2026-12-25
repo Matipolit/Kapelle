@@ -77,7 +77,7 @@ fn mcp_initialize_and_list() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     // A PC thread's are the nine PC tools, then the task tools, then `request_secret`.
-    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot", "agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
+    assert_eq!(names, ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "JobOutput", "JobStop", "Jobs", "Screenshot", "ScreenInput", "agents", "delegate_task", "task_status", "task_wait", "task_cancel", "request_secret"]);
     for tool in tools {
         assert!(tool["description"].as_str().is_some_and(|text| !text.is_empty()), "{tool}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");

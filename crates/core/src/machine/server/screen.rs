@@ -47,6 +47,9 @@ const SHOT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The desktop's variables, which the screen's KWin must not see: it would talk to the desktop's
 /// compositor, X server or bus.
 pub const DESKTOP_VARS: &[&str] = &["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "KDE_FULL_SESSION", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+/// Has KWin let any program on the screen give it input (`server::input`), and use whatever else it
+/// keeps for the desktop's own: all of them there are the project's.
+const INPUT_VAR: &str = "KWIN_WAYLAND_NO_PERMISSION_CHECKS";
 /// Xauthority's family for any address, and the cookie's kind.
 const FAMILY_WILD: u16 = 0xffff;
 const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
@@ -307,7 +310,7 @@ impl Screen {
         for var in DESKTOP_VARS {
             command.env_remove(var);
         }
-        command.envs(private_folders(&self.home)?);
+        command.envs(private_folders(&self.home)?).env(INPUT_VAR, "1");
         let fds = self.fds();
         // SAFETY: only async-signal-safe calls (setsid, fcntl) between fork and exec.
         unsafe {
@@ -361,6 +364,11 @@ impl Screen {
                 let _ = listener.set_nonblocking(false);
             }
         }
+    }
+
+    /// The Wayland socket's path.
+    pub fn socket(&self) -> &Path {
+        &self.wayland_path
     }
 
     /// Where a screenshot of this screen finds what it needs, once KWin is up.
