@@ -7,7 +7,7 @@ use kapelle_core::model::Id;
 use kapelle_core::protocol::{Event, PairedView, Place, place};
 use kapelle_core::window::add_project::{FolderPlace, no_projects};
 use kapelle_core::window::computers::Origin;
-use kapelle_core::window::moving::{Busy, MoveState, Moving, Seen, Wanted, busy, said_during, too_old};
+use kapelle_core::window::moving::{Busy, MoveState, Moving, STEP_WAIT, Seen, Wanted, busy, said_during, too_old};
 
 use super::state::{Page, Win};
 
@@ -146,6 +146,16 @@ impl Win {
                 return self.set_problem(away);
             }
         }
+        // By its id: the same path on another computer is another folder.
+        let machine = match machine {
+            Some(name) => {
+                let Some(id) = self.other_machines().into_iter().find(|known| known.name == name).and_then(|known| known.id) else {
+                    return self.set_problem(format!("{name} hasn't said which computer it is yet. Try again."));
+                };
+                Some((name, id))
+            }
+            None => None,
+        };
         let name = |origin: &Origin| self.of_computer(origin, |state| state.name.clone());
         let folder_on = match &folder {
             FolderPlace::There { name, .. } => Some(name.clone()),
@@ -227,6 +237,7 @@ impl Win {
         if self.shown.moving.with_untracked(|before| *before != shown) {
             self.shown.moving.set(shown.clone());
         }
+        self.watch_step();
         let on_its_page = self.shown.page.with_untracked(|page| *page == Page::WhereItRuns { project });
         match state {
             MoveState::Going { .. } => {}
@@ -239,7 +250,9 @@ impl Win {
             MoveState::Done => {
                 *self.moving.borrow_mut() = None;
                 if let Origin::Computer(key) = from {
-                    self.left_behind.borrow_mut().push((key, project));
+                    self.left_behind.borrow_mut().push((key.clone(), project));
+                    // Said already, by what ended the move.
+                    self.forget_left_behind(&key);
                 }
                 if on_its_page {
                     self.show_page(Page::Chat);
@@ -250,6 +263,36 @@ impl Win {
             // The computer it went to, or left, may have nothing more to do with this window.
             self.sync_computers();
         }
+    }
+
+    /// The move under way ends if the step it is at isn't answered in time.
+    fn watch_step(&self) {
+        let step = self.moving.borrow().as_ref().filter(|moving| matches!(moving.state(), MoveState::Going { .. })).map(Moving::step);
+        let Some(step) = step.filter(|step| self.watched_step.replace(Some(*step)) != Some(*step)) else { return };
+        let Some(win) = self.this.borrow().upgrade() else { return };
+        let _ = zax::reactive::timeout(STEP_WAIT, move || {
+            let late = win.moving.borrow().as_ref().filter(|moving| moving.step() == step).map(|moving| format!("{} didn't answer in time.", moving.wanted.other_name));
+            if let Some(why) = late {
+                win.end_move(&why);
+            }
+        });
+    }
+
+    /// The connection to `origin` is let go: a move with it can't go on.
+    pub(super) fn lose_move(&self, origin: &Origin) {
+        let Origin::Computer(key) = origin else { return };
+        if self.moves_with(key) {
+            let name = self.moving.borrow().as_ref().map(|moving| moving.wanted.other_name.clone()).unwrap_or_default();
+            self.end_move(&format!("{name} isn't connected any more."));
+        }
+    }
+
+    fn end_move(&self, why: &str) {
+        let commands = self.moving.borrow_mut().as_mut().map(|moving| moving.give_up(why)).unwrap_or_default();
+        for (origin, command) in commands {
+            self.send_to(&origin, command);
+        }
+        self.show_move();
     }
 
     /// The open thread went to another computer: it is shown from there.

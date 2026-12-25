@@ -9,7 +9,7 @@ impl Service {
             Command::AddProject { path, profile, machine: None, screen } => self.add_project(path, profile, screen),
             Command::SetProjectScreen { project, on } => self.set_project_screen(project, on),
             Command::ProjectMoved { project } => self.project_moved(project),
-            Command::ThreadMoved { thread, at } => self.thread_moved(thread, at),
+            Command::ThreadMoved { thread, digest } => self.thread_moved(thread, &digest),
             Command::KeepThread { thread } => self.keep_thread(thread),
             Command::RenameProject { project, .. } | Command::SetProjectColor { project, .. } | Command::RemoveProject { project }
                 if self.projects.iter().any(|known| known.id == project && known.scratch) =>
@@ -175,10 +175,13 @@ impl Service {
                     Err(err) => log::warn!("couldn't list the commands: {err}"),
                 }
             }
-            Internal::Titled { thread, replace, result } => match result {
-                Ok(raw) => self.titled(thread, replace, raw),
-                Err(err) => log::warn!("no title was written: {err}"),
-            },
+            Internal::Titled { thread, replace, result } => {
+                match result {
+                    Ok(raw) => self.titled(thread, replace, raw),
+                    Err(err) => log::warn!("no title was written: {err}"),
+                }
+                self.title_written(thread);
+            }
             Internal::T3Listed { result } => self.t3_listed(result),
             Internal::T3Read { id, result } => self.t3_read(id, result),
             Internal::Link { link, event } => self.link_event(link, event),

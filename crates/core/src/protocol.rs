@@ -57,9 +57,9 @@ pub enum Command {
     /// last, then the thread is there whole, under the same ids, or not at all. Each is answered
     /// with `Event::ThreadImported`.
     ImportThread { project: Id, thread: Id, part: Box<ThreadPart> },
-    /// `thread` is on another computer now, as it was when its `last_activity_at` was `at`: it goes
-    /// from here, unless something was said in it since.
-    ThreadMoved { thread: Id, at: Ts },
+    /// `thread` is on another computer now, as it was when its first part said this `digest`: it goes
+    /// from here, unless anything of it or its tasks changed since.
+    ThreadMoved { thread: Id, digest: String },
     /// `thread`, exported, stays here after all.
     KeepThread { thread: Id },
     RenameProject { project: Id, title: String },
@@ -271,6 +271,8 @@ pub struct ThreadPart {
     pub part: u32,
     /// In the first: the thread, then its tasks.
     pub threads: Vec<Thread>,
+    /// In the first: what `ThreadMoved` names it by, of all that is in them.
+    pub digest: String,
     /// In the first: where the files its messages link to are on the computer it leaves.
     pub folders: Option<MovedFolders>,
     /// Their items, each thread's in order.
@@ -1033,6 +1035,7 @@ mod tests {
             queue: vec![QueuedMessage { id: id(), thread: thread.id, text: "next".into(), held: true, created_at: 3, note: None }],
             files: vec![MovedFile { kind: MovedKind::Attached, folder: thread.id.to_string(), name: "a.log".into(), data: "AAAA".into() }],
             last: true,
+            digest: "d".into(),
             threads: vec![thread],
         }
     }
@@ -1091,7 +1094,7 @@ mod tests {
             Command::ProjectMoved { project: id() },
             Command::ExportThread { thread: id(), part: 3 },
             Command::ImportThread { project: id(), thread: id(), part: Box::new(thread_part()) },
-            Command::ThreadMoved { thread: id(), at: 7 },
+            Command::ThreadMoved { thread: id(), digest: "d".into() },
             Command::KeepThread { thread: id() },
             Command::MoveProject { project: id(), profile: id() },
             Command::MoveThread { thread: id(), profile: id() },

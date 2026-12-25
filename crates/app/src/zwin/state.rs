@@ -337,6 +337,8 @@ pub struct Win {
     pub(super) awaited: RefCell<Vec<Awaited>>,
     /// The move of a project under way, or the last that failed.
     pub(super) moving: RefCell<Option<kapelle_core::window::moving::Moving>>,
+    /// The step of it whose answer is timed.
+    pub(super) watched_step: Cell<Option<u64>>,
     /// The projects that moved here, and the computers (by key) that had them, until those say
     /// they don't any more.
     pub(super) left_behind: RefCell<Vec<(String, Id)>>,
@@ -440,6 +442,7 @@ impl Win {
             awaited: RefCell::default(),
             moving: RefCell::default(),
             left_behind: RefCell::default(),
+            watched_step: Cell::new(None),
             view: RefCell::new(ChatView::new("")),
             reading_earlier: Cell::new(None),
             settling: Cell::new(false),
@@ -1336,6 +1339,8 @@ impl Win {
 
     /// Shows a thread: its rows come when the service has read it.
     pub fn open_thread(&self, thread: Id) {
+        let origin = self.router.borrow().thread(thread);
+        self.router.borrow_mut().opened(thread, origin);
         self.back.set(None);
         self.focus_when_open.set(None);
         self.new_in.set(None);
@@ -1360,9 +1365,11 @@ impl Win {
         crate::zwin::notify::unnotify(thread);
     }
 
-    /// The user picked `thread` in the sidebar: it is shown itself, not one of its subagents.
-    pub fn pick_thread(&self, thread: Id) {
-        if self.open.get() != Some(thread) {
+    /// The user picked `thread` in the section of `origin` in the sidebar: it is shown itself, not
+    /// one of its subagents.
+    pub fn pick_thread(&self, origin: Origin, thread: Id) {
+        if self.open.get() != Some(thread) || self.open_origin() != origin {
+            self.router.borrow_mut().opened(thread, origin);
             return self.open_thread(thread);
         }
         self.back.set(None);
@@ -1413,15 +1420,16 @@ impl Win {
         }
     }
 
-    pub fn delete_thread(&self, thread: Id) {
-        let away = self.not_connected(&self.router.borrow().thread(thread));
+    /// Deletes `thread`, the one that `origin` has.
+    pub fn delete_thread(&self, origin: &Origin, thread: Id) {
+        let away = self.not_connected(origin);
         if !away.is_empty() {
             return self.set_problem(away);
         }
-        if self.open.get() == Some(thread) {
+        if self.open.get() == Some(thread) && self.open_origin() == *origin {
             self.close_thread();
         }
-        self.send(Command::DeleteThread { thread });
+        self.send_as(origin.clone(), Command::DeleteThread { thread });
     }
 
     fn shown_place(&self) -> Option<Back> {

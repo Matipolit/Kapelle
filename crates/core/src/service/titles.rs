@@ -100,9 +100,22 @@ impl Service {
         let request = TextRequest { model: model.model, instructions: title_instructions(), input: title_prompt(&conversation) };
         let writing = adapter.generate_text(request);
         let internal = self.internal.clone();
+        *self.titling.entry(thread).or_default() += 1;
         crate::task::spawn(async move {
             let _ = internal.send(Internal::Titled { thread, replace, result: writing.await });
         });
+    }
+
+    /// The title model answered for `thread`, or couldn't: one asked for to go to another computer
+    /// waited for that.
+    pub(super) fn title_written(&mut self, thread: Id) {
+        let left = self.titling.get(&thread).map_or(0, |asked| asked - 1);
+        if left > 0 {
+            self.titling.insert(thread, left);
+        } else {
+            self.titling.remove(&thread);
+            self.export_waiting(thread);
+        }
     }
 
     /// The title model answered.

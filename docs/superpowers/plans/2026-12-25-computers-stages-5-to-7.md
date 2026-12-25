@@ -16,6 +16,7 @@
 - **A thread being moved takes nothing** on the computer it leaves (a message comes back to the composer: "This thread is moving to another computer."), until it has gone, the window gives it up (`KeepThread`), or the window goes.
 - **`ThreadMoved { thread, at }` in place of `DeleteThread`:** it goes only as it was when it was given (`at`: its `last_activity_at`), so nothing said since is lost. `ProjectMoved { project }` likewise removes only a project with no threads left.
 - **A thread that arrived says so** (`Thread::moved_at`): asked to take it again, a computer answers that it has it, so a move cut between the import and the removal is finished by moving again. If the thread went on on both, it says so and nothing is removed.
+- *(After the review: `at` and `moved_at` below are digests of the thread with its tasks, `ThreadMoved { thread, digest }` and `Thread::arrived`; NOTES.md, "Changing where a project runs", says why.)*
 - **What a message had attached goes along:** pasted images, attached files, and files imported from T3; the links in its messages are rewritten to the folder they have there. A file gone from the disk stays a dead link, as it was.
 - **Not carried:** the agent's session, secrets given to it, jobs (there are none: a busy project isn't moved).
 - **An older Kapelle** on the other computer can't take part: `Event::RemoteHost` says its version, and the page says "PC runs Kapelle 0.10.6; update it to move projects there."

@@ -192,6 +192,9 @@ pub struct Router {
     new: HashMap<Id, Id>,
     /// Projects listed here as last seen, with their computer's key.
     shown: HashMap<Id, String>,
+    /// The thread the window opened last, and where: a thread cut on its way between two computers
+    /// is on both, and what is done in the one opened is done to that one.
+    opened: Option<(Id, Origin)>,
 }
 
 #[derive(Default)]
@@ -223,6 +226,19 @@ impl Router {
     /// `thread` is new in `project`: it goes with it until a computer says it has it.
     pub fn expect(&mut self, thread: Id, project: Id) {
         self.new.insert(thread, project);
+    }
+
+    /// `thread` was opened from `origin`: it is that computer's for as long as it has it.
+    pub fn opened(&mut self, thread: Id, origin: Origin) {
+        self.opened = Some((thread, origin));
+    }
+
+    fn has(&self, origin: &Origin, thread: Id) -> bool {
+        let known = match origin {
+            Origin::Here => Some(&self.here),
+            Origin::Computer(key) => self.computers.get(key),
+        };
+        known.is_some_and(|known| known.threads.contains(&thread))
     }
 
     /// Nothing is `origin`'s any more.
@@ -300,7 +316,8 @@ impl Router {
     }
 
     fn known_thread(&self, thread: Id) -> Option<Origin> {
-        self.find(|known| known.threads.contains(&thread)).or_else(|| self.new.get(&thread).map(|project| self.project(*project)))
+        let opened = self.opened.as_ref().filter(|(opened, origin)| *opened == thread && self.has(origin, thread)).map(|(_, origin)| origin.clone());
+        opened.or_else(|| self.find(|known| known.threads.contains(&thread))).or_else(|| self.new.get(&thread).map(|project| self.project(*project)))
     }
 
     /// Who has it: this computer before any other, which can't take over what is here.
@@ -616,6 +633,24 @@ mod tests {
         assert_eq!(runs_at("gta 6", "PC", ""), "gta 6 · on PC");
         assert_eq!(runs_at("render", "PC", "Lab"), "render · on PC, files on Lab");
         assert_eq!(runs_at("", "PC", ""), "on PC");
+    }
+
+    #[test]
+    fn a_thread_on_both_is_the_one_that_was_opened() {
+        let pc = Origin::Computer("k".into());
+        let (ours, theirs) = (project(None), project(None));
+        let t = Thread { project: ours.id, ..thread_at(1) };
+        let there = Thread { project: theirs.id, ..t.clone() };
+        let mut router = Router::default();
+        router.take(&Origin::Here, &sidebar(&[&ours], &[&t]));
+        router.take(&pc, &sidebar(&[&theirs], &[&there]));
+        assert_eq!(router.thread(t.id), Origin::Here);
+        router.opened(t.id, pc.clone());
+        assert_eq!(router.origin_of(&Command::Stop { thread: t.id }), pc);
+        assert!(router.may_say(&pc, &Event::QueueChanged { thread: t.id, queue: Vec::new() }));
+        // Gone from there, it is where it is.
+        router.take(&pc, &sidebar(&[&theirs], &[]));
+        assert_eq!(router.thread(t.id), Origin::Here);
     }
 
     #[test]

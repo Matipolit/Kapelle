@@ -8,6 +8,12 @@
 //! until it is moved again on both, never on neither. What it was given in the meantime can't be
 //! lost: from its first part on it takes nothing (`unless_moving`), and it is removed only as it
 //! was when it was given.
+//!
+//! Whether it is still that is told by a digest of all that is in it and its tasks (`digest`), not
+//! by a time: a task's news doesn't change its parent's, and a clock can be put back. A thread that
+//! arrived keeps the digest it was given with and its own (`Thread::arrived`), so that one given
+//! again is known: as it was, it is here already; changed there only, it takes the place of the
+//! copy here; changed on both, nobody but the user can say which it is.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -20,7 +26,7 @@ use crate::access::pairing::host_name;
 use crate::attachments::moved::{self, Source};
 use crate::files::{base64, base64_decode};
 use crate::machine::wire::{Outcome, Reply, Request};
-use crate::model::{Id, Item, ItemBody, QueuedMessage, TaskEnd, Thread, Ts};
+use crate::model::{Arrived, Id, Item, ItemBody, QueuedMessage, TaskEnd, Thread};
 use crate::protocol::{Command, Event, MovedFile, MovedFolders, MovedKind, ThreadPart};
 
 /// How much of a thread goes in one part: a part ends with what passes it.
@@ -32,6 +38,8 @@ const PIECE_BYTES: usize = 3 << 20;
 pub(super) struct Moving {
     /// By the thread asked for; its tasks go with it.
     leaving: HashMap<Id, Leaving>,
+    /// Asked for while a title was being written for it: given once it is.
+    waiting: HashMap<Id, ClientId>,
     arriving: HashMap<Id, Arriving>,
 }
 
@@ -53,7 +61,10 @@ struct Leaving {
 struct Arriving {
     client: ClientId,
     project: Id,
+    /// The number of the part that comes next.
     next: u32,
+    /// As its first part said.
+    digest: String,
     threads: Vec<Thread>,
     folders: MovedFolders,
     items: Vec<Item>,
@@ -200,9 +211,61 @@ fn forget_sessions(thread: &mut Thread) {
     }
 }
 
+/// What tells whether `threads` (a thread and its tasks) and what is in them are as they were: not
+/// their sessions, nor what Kapelle changes by itself as it starts (a queued message held).
+fn digest(threads: &[Thread], items: &[Item], queue: &[QueuedMessage]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut add = |value: serde_json::Result<Vec<u8>>| {
+        let bytes = value.unwrap_or_default();
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(&bytes);
+    };
+    for thread in threads {
+        let of = (&thread.id, &thread.title, &thread.model, thread.permission_mode, thread.review_edits, thread.last_activity_at, thread.settled_at, thread.unsettled_at);
+        add(serde_json::to_vec(&of));
+    }
+    items.iter().for_each(|item| add(serde_json::to_vec(item)));
+    queue.iter().for_each(|message| add(serde_json::to_vec(&(&message.id, &message.thread, &message.text))));
+    crate::access::hex(&hash.finalize())
+}
+
+/// A thread with its tasks, and all that is in them, each in order.
+struct Family {
+    threads: Vec<Thread>,
+    items: Vec<Item>,
+    queue: Vec<QueuedMessage>,
+}
+
+impl Family {
+    fn digest(&self) -> String {
+        digest(&self.threads, &self.items, &self.queue)
+    }
+}
+
 // ---- A thread that leaves
 
 impl Service {
+    /// `id` and its tasks, oldest first.
+    fn with_tasks(&self, id: Id) -> Vec<Id> {
+        let mut tasks: Vec<&Thread> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.parent == id)).collect();
+        tasks.sort_by_key(|task| (task.created_at, task.id));
+        std::iter::once(id).chain(tasks.into_iter().map(|task| task.id)).collect()
+    }
+
+    fn family(&mut self, id: Id) -> Result<Family, String> {
+        self.persist();
+        let threads: Vec<Thread> = self.with_tasks(id).iter().filter_map(|thread| self.threads.get(thread)).cloned().collect();
+        let title = threads.first().map(|thread| thread.title.clone()).unwrap_or_default();
+        let unread = |err: crate::store::StoreError| format!("Kapelle couldn't read “{title}”: {err}");
+        let (mut items, mut queue) = (Vec::new(), Vec::new());
+        for thread in &threads {
+            items.extend(self.store.items(thread.id).map_err(unread)?);
+            queue.extend(self.store.queue(thread.id).map_err(unread)?);
+        }
+        Ok(Family { threads, items, queue })
+    }
+
     fn is_leaving(&self, thread: Id) -> bool {
         self.moving.leaving.values().any(|leaving| leaving.threads.contains(&thread))
     }
@@ -222,6 +285,11 @@ impl Service {
     }
 
     pub(super) fn export_thread(&mut self, client: ClientId, thread: Id, part: u32) {
+        // Its title would come here, where it isn't any more.
+        if part == 0 && self.with_tasks(thread).iter().any(|thread| self.titling.contains_key(thread)) {
+            self.moving.waiting.insert(thread, client);
+            return;
+        }
         let made = if part == 0 { self.begin_leaving(client, thread) } else { self.next_part(client, thread, part) };
         let (part, problem) = match made {
             Ok(part) => (Some(Box::new(part)), None),
@@ -231,6 +299,14 @@ impl Service {
             }
         };
         self.sink.emit_to(client, Event::ThreadExported { thread, part, problem });
+    }
+
+    /// A title was written for `titled`: the thread that waited to be given for that is.
+    pub(super) fn export_waiting(&mut self, titled: Id) {
+        let of = self.threads.get(&titled).and_then(|known| known.task.as_ref()).map_or(titled, |link| link.parent);
+        if let Some(client) = self.moving.waiting.remove(&of) {
+            self.export_thread(client, of, 0);
+        }
     }
 
     /// The first part of `thread`: from here on it takes nothing.
@@ -244,20 +320,12 @@ impl Service {
         if self.projects.iter().any(|project| project.id == thread.project && project.scratch) {
             return Err("A scratch chat stays where its folder is.".into());
         }
-        let mut tasks: Vec<Thread> = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.parent == id)).cloned().collect();
-        tasks.sort_by_key(|task| (task.created_at, task.id));
-        let title = thread.title.clone();
-        let threads: Vec<Thread> = std::iter::once(thread).chain(tasks).collect();
-        if threads.iter().any(|thread| self.thread_busy(thread.id)) {
-            return Err(format!("“{title}” is working: stop it, or wait until it finishes."));
+        if self.with_tasks(id).iter().any(|thread| self.thread_busy(*thread)) {
+            return Err(format!("“{}” is working: stop it, or wait until it finishes.", thread.title));
         }
-        self.persist();
-        let unread = |err: crate::store::StoreError| format!("Kapelle couldn't read “{title}”: {err}");
-        let (mut items, mut queue) = (VecDeque::new(), Vec::new());
-        for thread in &threads {
-            items.extend(self.store.items(thread.id).map_err(unread)?);
-            queue.extend(self.store.queue(thread.id).map_err(unread)?);
-        }
+        let family = self.family(id)?;
+        let digest = family.digest();
+        let Family { threads, items, queue } = family;
         let mut files: VecDeque<Source> = VecDeque::new();
         let texts = items.iter().filter_map(|item| match &item.body {
             ItemBody::UserMessage { text } => Some(text),
@@ -269,10 +337,10 @@ impl Service {
                 files.push_back(file);
             }
         }
-        let leaving = Leaving { client, threads: threads.iter().map(|thread| thread.id).collect(), next: 0, items, files, read: 0 };
+        let leaving = Leaving { client, threads: threads.iter().map(|thread| thread.id).collect(), next: 0, items: items.into(), files, read: 0 };
         self.moving.leaving.insert(id, leaving);
         let first = self.next_part(client, id, 0)?;
-        Ok(ThreadPart { threads, queue, folders: Some(moved::folders(&self.paths)), ..first })
+        Ok(ThreadPart { threads, digest, queue, folders: Some(moved::folders(&self.paths)), ..first })
     }
 
     fn next_part(&mut self, client: ClientId, thread: Id, part: u32) -> Result<ThreadPart, String> {
@@ -303,19 +371,20 @@ impl Service {
         Ok(made)
     }
 
-    /// `thread` is on another computer, as it was when its last activity was `at`.
-    pub(super) fn thread_moved(&mut self, thread: Id, at: Ts) {
+    /// `thread` is on another computer, as it was when `given` was its digest.
+    pub(super) fn thread_moved(&mut self, thread: Id, given: &str) {
         self.moving.leaving.remove(&thread);
-        let Some(known) = self.threads.get(&thread) else { return };
-        let title = known.title.clone();
-        let tasks = self.threads.values().filter(|known| known.task.as_ref().is_some_and(|link| link.parent == thread)).map(|known| known.id);
-        if known.last_activity_at != at || tasks.chain([thread]).any(|thread| self.thread_busy(thread)) {
-            return self.emit(Event::Problem { message: format!("“{title}” went on here since it was moved, so it is on both computers now.") });
+        let Some(title) = self.threads.get(&thread).map(|known| known.title.clone()) else { return };
+        let busy = self.with_tasks(thread).iter().any(|thread| self.thread_busy(*thread));
+        let same = !busy && self.family(thread).is_ok_and(|family| family.digest() == given);
+        if !same {
+            return self.emit(Event::Problem { message: format!("“{title}” went on here since it was moved, so it is on both computers now. Move it again.") });
         }
         self.delete_thread(thread);
     }
 
     pub(super) fn keep_thread(&mut self, thread: Id) {
+        self.moving.waiting.remove(&thread);
         self.moving.leaving.remove(&thread);
     }
 
@@ -329,6 +398,7 @@ impl Service {
     /// Who carried threads is gone: those it was given stay, and those it hadn't given whole go.
     pub(super) fn mover_gone(&mut self, client: ClientId) {
         self.moving.leaving.retain(|_, leaving| leaving.client != client);
+        self.moving.waiting.retain(|_, waiting| *waiting != client);
         self.moving.arriving.retain(|_, arriving| arriving.client != client);
     }
 }
@@ -346,6 +416,16 @@ fn piece(file: &Source, from: u64) -> std::io::Result<(Vec<u8>, bool)> {
 }
 
 // ---- A thread that arrives
+
+/// What a computer has of a thread it is given.
+#[derive(Debug, PartialEq)]
+enum Has {
+    Nothing,
+    /// The thread as it is given.
+    It,
+    /// It as it was given before, and not touched since: these, its tasks among them.
+    Older(Vec<Id>),
+}
 
 impl Service {
     fn arriving_dir(&self) -> PathBuf {
@@ -377,17 +457,21 @@ impl Service {
             if !self.projects.iter().any(|known| known.id == project && !known.scratch) {
                 return Err(format!("The project isn't on {} any more.", host_name()));
             }
-            if self.has_already(thread, &part.threads)? {
+            if self.has_already(thread, &part.threads, &part.digest)? == Has::It {
                 return Ok(true);
             }
             let aside = self.arriving_dir().join(thread.to_string());
             let folders = part.folders.clone().unwrap_or_default();
-            let arriving = Arriving { client, project, next: 0, threads: Vec::new(), folders, items: Vec::new(), queue: Vec::new(), files: HashSet::new(), aside };
+            let arriving = Arriving { client, project, next: 0, digest: part.digest.clone(), threads: Vec::new(), folders, items: Vec::new(), queue: Vec::new(), files: HashSet::new(), aside };
             self.moving.arriving.insert(thread, arriving);
         }
         let arriving = self.moving.arriving.get_mut(&thread).filter(|arriving| arriving.client == client && arriving.project == project && arriving.next == part.part);
         let arriving = arriving.ok_or("The move was interrupted; move it again.")?;
         arriving.next += 1;
+        // Whose they are was looked at with the first.
+        if part.part > 0 && !(part.threads.is_empty() && part.queue.is_empty()) {
+            return Err("Only the first part of a thread names it.".into());
+        }
         arriving.threads.extend(part.threads);
         arriving.items.extend(part.items);
         arriving.queue.extend(part.queue);
@@ -406,23 +490,39 @@ impl Service {
         self.keep_arrived(arriving).map(|()| true)
     }
 
-    /// Whether `thread` came here before, as it is given now. `Err`: nothing says that what is
-    /// here is the same.
-    fn has_already(&self, thread: Id, given: &[Thread]) -> Result<bool, String> {
+    /// What of `thread`, given with its tasks (`given`) and `digest`, is here already. `Err`: it
+    /// went on here too, or what is here isn't it.
+    fn has_already(&mut self, thread: Id, given: &[Thread], digest: &str) -> Result<Has, String> {
         let first = given.first().filter(|first| first.id == thread && first.task.is_none()).ok_or("The first part of a thread names it.")?;
         if given[1..].iter().any(|task| task.task.as_ref().is_none_or(|link| link.parent != thread)) {
             return Err("A thread comes with its own tasks only.".into());
         }
-        match self.threads.get(&thread) {
-            Some(known) if known.moved_at.is_some_and(|at| at >= first.last_activity_at) => Ok(true),
-            None if !given.iter().any(|thread| self.threads.contains_key(&thread.id)) => Ok(false),
-            _ => Err(format!("“{}” is on {} already, and went on on both computers. Delete it on one of them, then move again.", first.title, host_name())),
+        let here: HashSet<Id> = if self.threads.contains_key(&thread) { self.with_tasks(thread).into_iter().collect() } else { HashSet::new() };
+        let refused = || format!("“{}” is on {} already, and went on on both computers. Delete it on one of them, then move again.", first.title, host_name());
+        // An id of its tasks' that is another thread's here.
+        if given.iter().any(|thread| self.threads.contains_key(&thread.id) && !here.contains(&thread.id)) {
+            return Err(refused());
         }
+        let Some(known) = self.threads.get(&thread) else { return Ok(Has::Nothing) };
+        let Some(arrived) = known.arrived.clone() else { return Err(refused()) };
+        if arrived.given == digest {
+            return Ok(Has::It);
+        }
+        let untouched = !here.iter().any(|thread| self.thread_busy(*thread) || self.is_leaving(*thread)) && self.family(thread)?.digest() == arrived.kept;
+        if untouched { Ok(Has::Older(here.into_iter().collect())) } else { Err(refused()) }
     }
 
     /// Writes a thread that arrived whole, all or nothing.
     fn keep_arrived(&mut self, mut arriving: Arriving) -> Result<(), String> {
         let now = self.clock.now();
+        // Once more: the parts took a while.
+        let thread = arriving.threads.first().map(|thread| thread.id).ok_or("The first part of a thread names it.")?;
+        let digest_given = arriving.digest.clone();
+        let instead = match self.has_already(thread, &arriving.threads, &digest_given)? {
+            Has::It => return Ok(()),
+            Has::Older(threads) => threads,
+            Has::Nothing => Vec::new(),
+        };
         let ids: HashSet<Id> = arriving.threads.iter().map(|thread| thread.id).collect();
         if !arriving.items.iter().all(|item| ids.contains(&item.thread)) || !arriving.queue.iter().all(|message| ids.contains(&message.thread)) {
             return Err("A thread comes with its own messages only.".into());
@@ -441,7 +541,7 @@ impl Service {
         for thread in &mut arriving.threads {
             forget_sessions(thread);
             thread.project = arriving.project;
-            thread.moved_at = Some(thread.last_activity_at);
+            thread.arrived = None;
             // Its profile and folder were the other computer's, and its jobs ended there.
             (thread.profile, thread.folder) = (None, None);
             thread.pc_jobs.clear();
@@ -451,19 +551,27 @@ impl Service {
                 link.told = true;
             }
         }
-        let thread = arriving.threads[0].id;
         let said = ItemBody::notice(format!("Moved to {}: its agent goes on with the history Kapelle gave it.", host_name()));
         arriving.items.push(Item { id: Id::new(), thread, parent: None, created_at: now, updated_at: now, body: said });
+        // Each thread's together, as they are read again (`family`).
+        let order: HashMap<Id, usize> = arriving.threads.iter().enumerate().map(|(at, thread)| (thread.id, at)).collect();
+        arriving.items.sort_by_key(|item| order.get(&item.thread).copied());
+        arriving.queue.sort_by_key(|message| (order.get(&message.thread).copied(), message.created_at));
+        let kept = digest(&arriving.threads, &arriving.items, &arriving.queue);
+        arriving.threads[0].arrived = Some(Arrived { given: digest_given, kept });
 
         let mut placed = Vec::new();
         let written = self.place_arrived(&arriving, &ids, &mut placed).and_then(|()| {
-            self.store.import_threads(&arriving.threads, &arriving.items, &arriving.queue).map_err(|err| format!("{} couldn't save the thread: {err}", host_name()))
+            self.store.import_threads(&instead, &arriving.threads, &arriving.items, &arriving.queue).map_err(|err| format!("{} couldn't save the thread: {err}", host_name()))
         });
         if let Err(problem) = written {
             for path in placed {
                 let _ = std::fs::remove_file(path);
             }
             return Err(problem);
+        }
+        for thread in instead {
+            self.forget_thread(thread);
         }
         for thread in std::mem::take(&mut arriving.threads) {
             self.threads.insert(thread.id, thread);

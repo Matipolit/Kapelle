@@ -35,8 +35,10 @@ impl Service {
         if known.is_empty() {
             return;
         }
+        // What is known stays: a computer that left is forgotten only once its jobs are known to be over.
+        let Some(running) = running_jobs(&self.paths.remote_database()) else { return };
         let mut by: HashMap<Id, Vec<JobId>> = HashMap::new();
-        for job in running_jobs(&self.paths.remote_database()) {
+        for job in running {
             let Some(who) = job.by.filter(|who| known.contains(who)) else { continue };
             by.entry(who).or_default().push(job.id);
             if self.jobs_here.watched.insert(job.id) {

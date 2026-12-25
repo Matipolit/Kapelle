@@ -152,7 +152,7 @@ impl Service {
             held: false,
             review_edits: false,
             switched: Vec::new(),
-            moved_at: None,
+            arrived: None,
             task: None,
         }
     }

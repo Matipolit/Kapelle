@@ -547,6 +547,15 @@ fn a_computers_jobs_are_still_listed_after_it_is_removed() {
     let gone = pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().any(|paired| paired.gone)));
     let Event::RemoteAccess { view } = gone else { unreachable!() };
     assert_eq!((view.paired.len(), view.paired[0].name.clone(), view.paired[0].jobs_here, view.paired[0].host), (1, name, 1, false));
+    // A database that can't be read says nothing of its jobs: it stays listed.
+    let database = pc.paths().remote_database();
+    let aside = database.with_extension("aside");
+    std::fs::rename(&database, &aside).unwrap();
+    std::fs::write(&database, "not a database, for now").unwrap();
+    pc.send(Command::CheckComputers);
+    pc.settle(Duration::from_millis(200));
+    assert_eq!(Config::load(&pc.config_file()).remote_access.departed.len(), 1);
+    std::fs::rename(&aside, &database).unwrap();
     // Over a restart too, and gone with the job's end, told by its process alone.
     pc.restart();
     pc.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().any(|paired| paired.gone && paired.jobs_here == 1)));

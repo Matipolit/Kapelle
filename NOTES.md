@@ -1953,8 +1953,21 @@ The plan, with what was decided before building, is
   64), kept aside where it arrives, and written in one transaction with
   its last part; `ThreadMoved` removes it only after, and only as it was
   when it was given. Cut between the two, it is on both until the move is
-  asked for again: `Thread::moved_at` says that it came, and it isn't
-  brought in twice.
+  asked for again.
+- **"As it was" is a digest** of the thread, its tasks, all their items and
+  what waits in them, not a time: a task's news doesn't change its
+  parent's `last_activity_at`, and a clock can be put back (both found by
+  the review). `Thread::arrived` keeps the digest a thread came with and
+  its own then. Given again: the same as came, it is here already; changed
+  only where it comes from, it takes this copy's place; changed on both,
+  the user is told to delete one.
+- **A thread on both is the one that was opened** (`Router::opened`), and a
+  row of the sidebar acts on its own section's: found by id alone, deleting
+  the PC's stale copy deleted this computer's.
+- **A step is done when the computer it was asked of shows it**: a thread
+  has moved once it is gone from where it was, the project after it. A
+  connection made anew, a computer removed, or three minutes without an
+  answer end the move, and the thread on its way is let go on.
 - **A thread and its tasks are one.** The spec moved threads one by one;
   deleting a parent deletes its tasks, and a task without its parent is in
   no list.

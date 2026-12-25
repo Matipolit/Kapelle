@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::computers::Origin;
-use crate::model::{Id, Project, ThreadState, Ts};
+use crate::model::{Id, Project, ThreadState};
 use crate::protocol::{Command, Event, ThreadView};
 
 /// Where a project is to run.
@@ -24,8 +24,8 @@ pub struct Wanted {
     pub to_name: String,
     /// What the other of the two that isn't this computer is called.
     pub other_name: String,
-    /// The machine its folder is on, by the name `to` has for it; `None`: `to` itself.
-    pub machine: Option<String>,
+    /// The machine its folder is on, by the name `to` has for it, and its id; `None`: `to` itself.
+    pub machine: Option<(String, Id)>,
     /// The folder, as its computer has it.
     pub path: String,
     /// The profile it is listed in here, if it comes here.
@@ -65,11 +65,19 @@ enum Step {
     /// The project, on the computer its agent goes to.
     Adding,
     /// A part of a thread, from the computer it leaves.
-    Giving { thread: Id, part: u32, at: Ts },
+    Giving { thread: Id, part: u32, digest: String },
     /// That the part was taken.
-    Taking { thread: Id, part: u32, at: Ts },
+    Taking { thread: Id, part: u32, digest: String },
+    /// That a thread the other computer has is gone from the one it left.
+    Removing { thread: Id },
+    /// That the project is.
+    Closing,
     Over,
 }
+
+/// How long a computer that is connected has to answer a step: a part of 4 MiB over a slow relay
+/// takes a while; a thread whose title is being written waits for that.
+pub const STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub struct Moving {
     pub wanted: Wanted,
@@ -81,6 +89,8 @@ pub struct Moving {
     moved: HashSet<Id>,
     /// The project on the computer it goes to, once it has it.
     target: Option<Id>,
+    /// Counts the steps, to tell one that is waited for too long from the next.
+    steps: u64,
 }
 
 type Commands = Vec<(Origin, Command)>;
@@ -88,19 +98,20 @@ type Commands = Vec<(Origin, Command)>;
 impl Moving {
     /// Begins: `from` and `to` as the two computers last said they are.
     pub fn begin(wanted: Wanted, from: Seen, to: Seen) -> (Moving, Commands) {
-        let mut moving = Moving { wanted, from, to, step: Step::Over, state: MoveState::Going { total: 0, done: 0 }, moved: HashSet::new(), target: None };
+        let mut moving = Moving { wanted, from, to, step: Step::Over, state: MoveState::Going { total: 0, done: 0 }, moved: HashSet::new(), target: None, steps: 0 };
         moving.count();
         let Wanted { to, machine, path, profile, project, .. } = moving.wanted.clone();
         if !moving.wanted.moves_threads() {
-            moving.step = Step::Placing;
-            return (moving, vec![(to, Command::SetProjectPlace { project: project.id, machine, path: path.into() })]);
+            moving.go(Step::Placing);
+            return (moving, vec![(to, Command::SetProjectPlace { project: project.id, machine: machine.map(|(name, _)| name), path: path.into() })]);
         }
         // Made already by a move that was cut, or by the user.
         if moving.find_target() {
             let commands = moving.next_thread();
             return (moving, commands);
         }
-        moving.step = Step::Adding;
+        moving.go(Step::Adding);
+        let machine = machine.map(|(name, _)| name);
         // One whose agent is on a paired computer opens its programs on an invisible screen there.
         let screen = to != Origin::Here;
         (moving, vec![(to, Command::AddProject { path: path.into(), profile, machine, screen })])
@@ -119,6 +130,21 @@ impl Moving {
     /// Whether `thread` has gone to the other computer.
     pub fn has_moved(&self, thread: Id) -> bool {
         self.moved.contains(&thread)
+    }
+
+    /// Which step it is at: a number that only grows.
+    pub fn step(&self) -> u64 {
+        self.steps
+    }
+
+    fn go(&mut self, step: Step) {
+        self.step = step;
+        self.steps += 1;
+    }
+
+    /// Ends it for a reason of the window's: a step took too long, a computer is no longer paired.
+    pub fn give_up(&mut self, why: &str) -> Commands {
+        if self.going() { self.fail(why) } else { Vec::new() }
     }
 
     fn going(&self) -> bool {
@@ -141,27 +167,47 @@ impl Moving {
                     self.to = seen;
                 }
                 self.count();
-                if to && self.step == Step::Adding && self.find_target() {
-                    let mut commands = self.dressed();
-                    commands.extend(self.next_thread());
-                    return commands;
+                match self.step.clone() {
+                    Step::Adding if to && self.find_target() => {
+                        let mut commands = self.dressed();
+                        commands.extend(self.next_thread());
+                        commands
+                    }
+                    Step::Removing { thread } if from && !self.from.threads.iter().any(|view| view.thread.id == thread) => {
+                        self.moved.insert(thread);
+                        self.count();
+                        self.next_thread()
+                    }
+                    Step::Closing if from => {
+                        if !self.from.projects.iter().any(|project| project.id == self.wanted.project.id) {
+                            self.go(Step::Over);
+                            self.state = MoveState::Done;
+                            Vec::new()
+                        } else if self.left().is_empty() {
+                            Vec::new()
+                        } else {
+                            // One began there meanwhile.
+                            self.next_thread()
+                        }
+                    }
+                    _ => Vec::new(),
                 }
-                Vec::new()
             }
             Event::Problem { message } if to && self.step == Step::Adding => self.fail(message),
+            Event::Problem { message } if from && matches!(self.step, Step::Removing { .. }) => self.fail(message),
             Event::ProjectPlaced { project, problem } if to && self.step == Step::Placing && *project == self.wanted.project.id => match problem {
                 Some(problem) => self.fail(problem),
                 None => {
-                    (self.step, self.state) = (Step::Over, MoveState::Done);
+                    self.go(Step::Over);
+                    self.state = MoveState::Done;
                     Vec::new()
                 }
             },
             Event::ThreadExported { thread: given, part, problem } if from => match self.step.clone() {
-                Step::Giving { thread, part: wanted, at } if thread == *given => match (part, problem) {
+                Step::Giving { thread, part: wanted, digest } if thread == *given => match (part, problem) {
                     (Some(part), _) if part.part == wanted => {
-                        // By this it is told that it went on since.
-                        let at = part.threads.first().map_or(at, |thread| thread.last_activity_at);
-                        self.step = Step::Taking { thread, part: wanted, at };
+                        let digest = if wanted == 0 { part.digest.clone() } else { digest };
+                        self.go(Step::Taking { thread, part: wanted, digest });
                         let project = self.target.unwrap_or(self.wanted.project.id);
                         vec![(self.wanted.to.clone(), Command::ImportThread { project, thread, part: part.clone() })]
                     }
@@ -171,23 +217,21 @@ impl Moving {
                 _ => Vec::new(),
             },
             Event::ThreadImported { thread: taken, part, done, problem } if to => match self.step.clone() {
-                Step::Taking { thread, part: wanted, at } if thread == *taken && *part == wanted => match (problem, done) {
+                Step::Taking { thread, part: wanted, digest } if thread == *taken && *part == wanted => match (problem, done) {
                     (Some(problem), _) => self.fail(problem),
                     (None, false) => {
-                        self.step = Step::Giving { thread, part: wanted + 1, at };
+                        self.go(Step::Giving { thread, part: wanted + 1, digest });
                         vec![(self.wanted.from.clone(), Command::ExportThread { thread, part: wanted + 1 })]
                     }
                     (None, true) => {
-                        self.moved.insert(thread);
-                        self.count();
-                        let mut commands = vec![(self.wanted.from.clone(), Command::ThreadMoved { thread, at })];
-                        commands.extend(self.next_thread());
-                        commands
+                        self.go(Step::Removing { thread });
+                        vec![(self.wanted.from.clone(), Command::ThreadMoved { thread, digest })]
                     }
                 },
                 _ => Vec::new(),
             },
-            Event::RemoteHost { connected: false, .. } => self.fail(&format!("{} went away.", self.wanted.other_name)),
+            // Also one connected anew: what the connection before it carried is lost.
+            Event::RemoteHost { .. } => self.fail(&format!("{} went away.", self.wanted.other_name)),
             Event::Service { connected: false, .. } | Event::Stopping { .. } if *origin == Origin::Here => self.fail("Kapelle stopped running on this computer."),
             _ => Vec::new(),
         }
@@ -210,9 +254,10 @@ impl Moving {
     /// Whether the computer it goes to has the project now.
     fn find_target(&mut self) -> bool {
         let (there, to) = (std::path::Path::new(&self.wanted.path), &self.to);
-        // Its folder on that computer itself, or on another it knows.
-        let elsewhere = self.wanted.machine.is_some();
-        let found = to.projects.iter().find(|project| !project.scratch && project.path == there && to.here.is_some_and(|here| project.is_remote(here)) == elsewhere);
+        // On that computer itself, or on the one its folder is on: the same path on another is
+        // another folder.
+        let Some(machine) = self.wanted.machine.as_ref().map(|(_, id)| *id).or(to.here) else { return false };
+        let found = to.projects.iter().find(|project| !project.scratch && project.path == there && project.machine == machine);
         self.target = found.map(|project| project.id);
         self.target.is_some()
     }
@@ -236,11 +281,11 @@ impl Moving {
         let from = self.wanted.from.clone();
         match self.left().first() {
             Some(&thread) => {
-                self.step = Step::Giving { thread, part: 0, at: 0 };
+                self.go(Step::Giving { thread, part: 0, digest: String::new() });
                 vec![(from, Command::ExportThread { thread, part: 0 })]
             }
             None => {
-                (self.step, self.state) = (Step::Over, MoveState::Done);
+                self.go(Step::Closing);
                 vec![(from, Command::ProjectMoved { project: self.wanted.project.id })]
             }
         }
@@ -351,13 +396,14 @@ pub fn said_during(state: &MoveState, wanted: &Wanted) -> String {
 /// The first Kapelle that gives and takes threads.
 const MOVES_SINCE: (u32, u32) = (0, 11);
 
-/// Why the paired computer `name`, which runs Kapelle `kapelle`, can't take part in a move; `None`:
-/// it can.
+/// Why the paired computer `name`, which runs Kapelle `kapelle` (`None`: it hasn't said yet), can't
+/// take part in a move; `None`: it can.
 pub fn too_old(name: &str, kapelle: Option<&str>) -> Option<String> {
-    let kapelle = kapelle?;
+    let Some(kapelle) = kapelle else { return Some(format!("{name} hasn't said yet which Kapelle it runs.")) };
     let mut parts = kapelle.split(['.', '+', '-']).map(|part| part.parse::<u32>().ok());
-    let version = (parts.next().flatten()?, parts.next().flatten()?);
-    (version < MOVES_SINCE && kapelle != env!("CARGO_PKG_VERSION")).then(|| format!("{name} runs Kapelle {kapelle}; update it to move projects there."))
+    let version = parts.next().flatten().zip(parts.next().flatten());
+    let able = kapelle == env!("CARGO_PKG_VERSION") || version.is_some_and(|version| version >= MOVES_SINCE);
+    (!able).then(|| format!("{name} runs Kapelle {kapelle}; update it to move projects there."))
 }
 
 #[cfg(test)]
@@ -408,7 +454,7 @@ mod tests {
             ]
         );
         assert_eq!(moving.target().map(|project| project.id), Some(made.id));
-        let part = |number: u32| Box::new(ThreadPart { part: number, threads: if number == 0 { vec![Thread { last_activity_at: 7, ..threads[0].thread.clone() }] } else { Vec::new() }, last: number == 1, ..ThreadPart::default() });
+        let part = |number: u32| Box::new(ThreadPart { part: number, digest: if number == 0 { "d".into() } else { String::new() }, last: number == 1, ..ThreadPart::default() });
         let given = |number: u32| Event::ThreadExported { thread: t, part: Some(part(number)), problem: None };
         let taken = |number: u32, done: bool| Event::ThreadImported { thread: t, part: number, done, problem: None };
         // Each is taken only from the computer it is asked of.
@@ -417,9 +463,69 @@ mod tests {
         assert_eq!(moving.take(&pc(), &taken(0, false)), [(Origin::Here, Command::ExportThread { thread: t, part: 1 })]);
         assert_eq!(*moving.state(), MoveState::Going { total: 1, done: 0 });
         moving.take(&Origin::Here, &given(1));
-        assert_eq!(moving.take(&pc(), &taken(1, true)), [(Origin::Here, Command::ThreadMoved { thread: t, at: 7 }), (Origin::Here, Command::ProjectMoved { project: moving.wanted.project.id })]);
-        assert_eq!(*moving.state(), MoveState::Done);
+        assert_eq!(moving.take(&pc(), &taken(1, true)), [(Origin::Here, Command::ThreadMoved { thread: t, digest: "d".into() })]);
+        // It has moved once it is gone from here, and the project after it: nothing is done before.
+        let (ours, here) = (moving.wanted.project.clone(), moving.wanted.project.machine);
+        assert_eq!(moving.take(&Origin::Here, &sidebar(&[ours.clone()], &threads, here)), []);
+        assert!(!moving.has_moved(t));
+        assert_eq!(moving.take(&Origin::Here, &sidebar(&[ours.clone()], &[], here)), [(Origin::Here, Command::ProjectMoved { project: ours.id })]);
         assert!(moving.has_moved(t));
+        assert_eq!(*moving.state(), MoveState::Going { total: 1, done: 1 });
+        // One begun there meanwhile goes too.
+        let late = view(&ours, ThreadState::Active);
+        assert_eq!(moving.take(&Origin::Here, &sidebar(&[ours.clone()], &[late.clone()], here)), [(Origin::Here, Command::ExportThread { thread: late.thread.id, part: 0 })]);
+        let given = Event::ThreadExported { thread: late.thread.id, part: Some(part(0)), problem: None };
+        moving.take(&Origin::Here, &given);
+        moving.take(&pc(), &Event::ThreadImported { thread: late.thread.id, part: 0, done: true, problem: None });
+        moving.take(&Origin::Here, &sidebar(&[ours], &[], here));
+        assert_eq!(moving.take(&Origin::Here, &sidebar(&[], &[], here)), []);
+        assert_eq!(*moving.state(), MoveState::Done);
+    }
+
+    #[test]
+    fn a_removal_refused_or_lost_ends_the_move_unfinished() {
+        for lost in [Event::Problem { message: "“t” went on here since it was moved".into() }, Event::RemoteHost { name: "PC".into(), connected: true, reason: None }] {
+            let ours = project(None);
+            let theirs = view(&ours, ThreadState::Active);
+            let made = Project { path: "/w/p".into(), ..project(None) };
+            let wanted = Wanted { project: ours.clone(), from: pc(), to: Origin::Here, to_name: "this computer".into(), other_name: "PC".into(), machine: None, path: "/w/p".into(), profile: None };
+            let from = Seen { here: Some(ours.machine), projects: vec![ours], threads: vec![theirs.clone()] };
+            let (mut moving, commands) = Moving::begin(wanted, from, Seen { here: Some(made.machine), projects: vec![made], threads: Vec::new() });
+            assert_eq!(commands.len(), 1, "it is there already: {commands:?}");
+            let t = theirs.thread.id;
+            moving.take(&pc(), &Event::ThreadExported { thread: t, part: Some(Box::default()), problem: None });
+            moving.take(&Origin::Here, &Event::ThreadImported { thread: t, part: 0, done: true, problem: None });
+            moving.take(&pc(), &lost);
+            assert!(matches!(moving.state(), MoveState::Failed(_)), "{lost:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_on_another_computer_is_that_computers() {
+        // This computer has the same path on another of its computers.
+        let (lab, pc_id) = (Id::new(), Id::new());
+        let theirs = Project { machine: pc_id, path: "/home/me/sim".into(), ..project(None) };
+        let on_lab = Project { machine: lab, path: "/home/me/sim".into(), ..project(None) };
+        let wanted = Wanted { project: theirs.clone(), from: pc(), to: Origin::Here, to_name: "this computer".into(), other_name: "PC".into(), machine: Some(("PC".into(), pc_id)), path: "/home/me/sim".into(), profile: None };
+        let here = Id::new();
+        let (mut moving, commands) = Moving::begin(wanted, Seen { projects: vec![theirs.clone()], ..Seen::default() }, Seen { here: Some(here), projects: vec![on_lab.clone()], threads: Vec::new() });
+        assert_eq!(commands, [(Origin::Here, Command::AddProject { path: "/home/me/sim".into(), profile: None, machine: Some("PC".into()), screen: false })]);
+        assert_eq!(moving.target(), None);
+        let made = Project { id: Id::new(), ..theirs };
+        moving.take(&Origin::Here, &sidebar(&[on_lab, made.clone()], &[], here));
+        assert_eq!(moving.target().map(|project| project.id), Some(made.id));
+    }
+
+    #[test]
+    fn a_step_nobody_answers_can_be_given_up() {
+        let (mut moving, _, there, threads) = going(1);
+        let before = moving.step();
+        let made = Project { path: "/w/beds".into(), machine: there, title: "Beds".into(), ..project(Some(3)) };
+        moving.take(&pc(), &sidebar(&[made], &[], there));
+        assert!(moving.step() > before);
+        assert_eq!(moving.give_up("PC didn't answer in time"), [(Origin::Here, Command::KeepThread { thread: threads[0].thread.id })]);
+        assert_eq!(*moving.state(), MoveState::Failed("PC didn't answer in time.".into()));
+        assert_eq!(moving.give_up("again"), []);
     }
 
     #[test]
@@ -432,6 +538,8 @@ mod tests {
         order.sort();
         give(&mut moving, order[0]);
         moving.take(&pc(), &Event::ThreadImported { thread: order[0], part: 0, done: true, problem: None });
+        let left: Vec<ThreadView> = threads.iter().filter(|view| view.thread.id != order[0]).cloned().collect();
+        moving.take(&Origin::Here, &sidebar(&[moving.wanted.project.clone()], &left, moving.wanted.project.machine));
         assert_eq!(*moving.state(), MoveState::Going { total: 3, done: 1 });
         assert_eq!(said_during(moving.state(), &moving.wanted), "Moving 3 threads to PC… 1 done");
         give(&mut moving, order[1]);
@@ -445,7 +553,7 @@ mod tests {
     #[test]
     fn a_folder_alone_is_moved_by_the_agents_computer() {
         let ours = project(None);
-        let wanted = Wanted { project: ours.clone(), from: Origin::Here, to: Origin::Here, to_name: "this computer".into(), other_name: "PC".into(), machine: Some("PC".into()), path: "/w/clone".into(), profile: None };
+        let wanted = Wanted { project: ours.clone(), from: Origin::Here, to: Origin::Here, to_name: "this computer".into(), other_name: "PC".into(), machine: Some(("PC".into(), Id::new())), path: "/w/clone".into(), profile: None };
         let begin = || Moving::begin(wanted.clone(), Seen::default(), Seen::default());
         let (mut moving, commands) = begin();
         assert_eq!(commands, [(Origin::Here, Command::SetProjectPlace { project: ours.id, machine: Some("PC".into()), path: "/w/clone".into() })]);
@@ -478,8 +586,10 @@ mod tests {
     #[test]
     fn an_older_kapelle_cant_take_part() {
         assert_eq!(too_old("PC", Some("0.10.5")), Some("PC runs Kapelle 0.10.5; update it to move projects there.".into()));
-        for able in [Some("0.11.0"), Some("0.11.2+20261226.gabc"), Some("1.0.0"), Some(env!("CARGO_PKG_VERSION")), None] {
+        for able in [Some("0.11.0"), Some("0.11.2+20261226.gabc"), Some("1.0.0"), Some(env!("CARGO_PKG_VERSION"))] {
             assert_eq!(too_old("PC", able), None, "{able:?}");
         }
+        assert_eq!(too_old("PC", None), Some("PC hasn't said yet which Kapelle it runs.".into()));
+        assert!(too_old("PC", Some("nightly")).is_some());
     }
 }

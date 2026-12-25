@@ -344,6 +344,8 @@ pub(crate) struct Service {
     importing: Option<import::Importing>,
     /// The threads on their way to another computer, or from one.
     moving: moving::Moving,
+    /// How many titles the title model is writing for each thread.
+    titling: HashMap<Id, u32>,
     /// The jobs paired computers started here.
     jobs_here: jobs_here::JobsHere,
     dialer: Dialer,
@@ -466,6 +468,7 @@ impl Service {
             t3_home: config.t3_home,
             importing: None,
             moving: Default::default(),
+            titling: HashMap::new(),
             jobs_here: Default::default(),
             dialer: config.dialer,
             machine_starter: config.machine_starter,

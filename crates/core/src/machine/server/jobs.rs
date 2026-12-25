@@ -565,17 +565,23 @@ impl RunningJob {
 }
 
 /// The jobs running now that the database at `path` knows, without the service whose they are:
-/// it is only read. Must be called on a tokio runtime.
-pub fn running_jobs(path: &Path) -> Vec<RunningJob> {
-    let Some(store) = JobStore::read(path) else { return Vec::new() };
+/// it is only read. `None`: it couldn't be, which says nothing of them. Must be called on a tokio
+/// runtime.
+pub fn running_jobs(path: &Path) -> Option<Vec<RunningJob>> {
+    // No machine service has run here.
+    if !path.exists() {
+        return Some(Vec::new());
+    }
+    let read = JobStore::read(path).and_then(|store| store.read_running());
+    let running = read.inspect_err(|err| log::warn!("remote: couldn't read the jobs in {}: {err}", path.display())).ok()?;
     let boot = boot_id();
-    let running = store.running().into_iter().filter_map(|(info, process)| {
+    let running = running.into_iter().filter_map(|(info, process)| {
         let process = process.filter(|process| process.boot.is_none() || boot.is_none() || process.boot == boot)?;
         // One that ended and that nobody has waited for yet is there still, as a zombie.
         let process = watch_process(process.pid, process.start).filter(|_| !is_zombie(process.pid))?;
         Some(RunningJob { id: info.id, by: info.by, process })
     });
-    running.collect()
+    Some(running.collect())
 }
 
 /// Whether any process is left in the group.

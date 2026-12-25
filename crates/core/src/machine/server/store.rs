@@ -140,13 +140,9 @@ impl JobStore {
         Ok(JobStore { db })
     }
 
-    /// The database at `path` as it is, to be read only; `None`: there is none, or it can't be read.
-    pub fn read(path: &Path) -> Option<JobStore> {
-        if !path.exists() {
-            return None;
-        }
-        let opened = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
-        opened.inspect_err(|err| log::warn!("remote: couldn't read {}: {err}", path.display())).ok().map(|db| JobStore { db })
+    /// The database at `path` as it is, to be read only.
+    pub fn read(path: &Path) -> rusqlite::Result<JobStore> {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map(|db| JobStore { db })
     }
 
     /// Adds a job or replaces what is known of it, with its process if it has one. A job keeps its
@@ -221,11 +217,14 @@ impl JobStore {
 
     /// The jobs not known to have ended, each with its process.
     pub fn running(&self) -> Vec<(JobInfo, Option<Process>)> {
-        let rows = || -> rusqlite::Result<Vec<ProcessRow>> {
-            let mut stmt = self.db.prepare("SELECT body, pid, pid_start, boot_id FROM jobs WHERE ended_at IS NULL ORDER BY rowid")?;
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect()
-        };
-        or_empty("the running jobs", rows()).into_iter().filter_map(|(body, pid, start, boot)| Some((read_info(&body)?, process_of(pid, start, boot)))).collect()
+        or_empty("the running jobs", self.read_running())
+    }
+
+    /// As `running`, or why they can't be read.
+    pub fn read_running(&self) -> rusqlite::Result<Vec<(JobInfo, Option<Process>)>> {
+        let mut stmt = self.db.prepare("SELECT body, pid, pid_start, boot_id FROM jobs WHERE ended_at IS NULL ORDER BY rowid")?;
+        let rows: Vec<ProcessRow> = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(body, pid, start, boot)| Some((read_info(&body)?, process_of(pid, start, boot)))).collect())
     }
 
     pub fn call(&self, call: CallId) -> Option<CallRecord> {

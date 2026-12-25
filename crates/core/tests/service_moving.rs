@@ -44,23 +44,25 @@ fn import(h: &Harness, project: Id, thread: Id, part: ThreadPart) -> Result<bool
     }
 }
 
-/// Gives `thread` to `to`'s `project`; it isn't removed from `from`. Its `last_activity_at`, and how
-/// many parts there were.
-fn copy(from: &Harness, to: &Harness, project: Id, thread: Id) -> (i64, u32) {
-    let mut at = 0;
+/// Gives `thread` to `to`'s `project`; it isn't removed from `from`. Its digest, and how many parts
+/// there were.
+fn copy(from: &Harness, to: &Harness, project: Id, thread: Id) -> (String, u32) {
+    let mut digest = String::new();
     for number in 0.. {
         let part = export(from, thread, number).unwrap();
-        at = part.threads.first().map_or(at, |thread| thread.last_activity_at);
+        if number == 0 {
+            digest = part.digest.clone();
+        }
         if import(to, project, thread, part).unwrap() {
-            return (at, number + 1);
+            return (digest, number + 1);
         }
     }
     unreachable!()
 }
 
 fn carry(from: &Harness, to: &Harness, project: Id, thread: Id) -> u32 {
-    let (at, parts) = copy(from, to, project, thread);
-    from.send(Command::ThreadMoved { thread, at });
+    let (digest, parts) = copy(from, to, project, thread);
+    from.send(Command::ThreadMoved { thread, digest });
     from.wait(|e| matches!(e, Event::Sidebar { threads, .. } if !threads.iter().any(|view| view.thread.id == thread)));
     parts
 }
@@ -288,7 +290,8 @@ fn a_long_thread_goes_in_parts() {
 fn a_moving_thread_takes_no_message() {
     let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
     let t = a_thread(&laptop, "first");
-    let (at, _) = copy(&laptop, &pc, pc.project(), t);
+    let at = laptop.thread(t).last_activity_at;
+    let (digest, _) = copy(&laptop, &pc, pc.project(), t);
     laptop.send(send(t, laptop.project(), "wait for me"));
     let Event::SendFailed { text, message, .. } = laptop.wait(|e| matches!(e, Event::SendFailed { .. })) else { unreachable!() };
     assert_eq!((text.as_str(), message.as_str()), ("wait for me", "This thread is moving to another computer."));
@@ -299,7 +302,7 @@ fn a_moving_thread_takes_no_message() {
     laptop.send(send(t, laptop.project(), "second"));
     laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
     // And what was said since isn't lost to a removal that comes late.
-    laptop.send(Command::ThreadMoved { thread: t, at });
+    laptop.send(Command::ThreadMoved { thread: t, digest });
     let Event::Problem { message } = laptop.wait(|e| matches!(e, Event::Problem { .. })) else { unreachable!() };
     assert!(message.contains("went on here since it was moved"), "{message}");
     assert_eq!(said(&laptop, t).iter().filter(|line| line.starts_with("user: ")).count(), 2);
@@ -309,7 +312,8 @@ fn a_moving_thread_takes_no_message() {
 fn a_thread_already_there_is_said_to_be() {
     let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
     let t = a_thread(&laptop, "first");
-    let (at, _) = copy(&laptop, &pc, pc.project(), t);
+    let at = laptop.thread(t).last_activity_at;
+    copy(&laptop, &pc, pc.project(), t);
     laptop.send(Command::KeepThread { thread: t });
     // It went on there: still it came whole, and what is here is what left.
     pc.send(send(t, pc.project(), "there"));
@@ -323,6 +327,83 @@ fn a_thread_already_there_is_said_to_be() {
     laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
     let refused = import(&pc, pc.project(), t, export(&laptop, t, 0).unwrap()).unwrap_err();
     assert!(refused.contains("went on on both computers"), "{refused}");
+}
+
+#[test]
+fn a_copy_nobody_touched_is_replaced_by_the_thread_as_it_went_on() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let at = laptop.thread(t).last_activity_at;
+    copy(&laptop, &pc, pc.project(), t);
+    // The move was cut there, and the user went on here.
+    laptop.send(Command::KeepThread { thread: t });
+    laptop.send(send(t, laptop.project(), "here"));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+    let before = items(&laptop, t);
+    carry(&laptop, &pc, pc.project(), t);
+    let there = items(&pc, t);
+    assert_eq!(there[..before.len()], before[..], "all that was said here");
+    assert_eq!(there.len(), before.len() + 1, "once, with where it moved");
+    assert_eq!(pc.sidebar().1.iter().filter(|view| view.thread.id == t).count(), 1);
+}
+
+#[test]
+fn what_was_said_in_a_task_since_isnt_lost() {
+    let (mut laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let t = a_thread(&laptop, "first");
+    let like = laptop.thread(t);
+    laptop.stop();
+    let task = Thread { task: Some(TaskLink { parent: t, title: "Count".into(), item: None, ended: Some(TaskEnd::Done), told: true }), ..thread_like(&like, "Count") };
+    let open = |laptop: &Harness| Store::open(&laptop.database()).unwrap();
+    open(&laptop).put_thread(&task).unwrap();
+    laptop.restart();
+    laptop.wait(|e| matches!(e, Event::Sidebar { .. }));
+    let (first, _) = copy(&laptop, &pc, pc.project(), t);
+    // Cut there. Something is said in the task, and the thread it is of says nothing of it.
+    laptop.stop();
+    open(&laptop).append_item(&message(task.id, "3 files, and a fourth".into())).unwrap();
+    laptop.restart();
+    laptop.wait(|e| matches!(e, Event::Sidebar { .. }));
+    assert_eq!(laptop.thread(t).last_activity_at, like.last_activity_at);
+    // A removal that comes late takes nothing.
+    laptop.send(Command::ThreadMoved { thread: t, digest: first });
+    laptop.wait(|e| matches!(e, Event::Problem { message } if message.contains("went on here")));
+    assert_eq!(laptop.sidebar().1.len(), 2);
+    // Moved again, it goes along.
+    carry(&laptop, &pc, pc.project(), t);
+    assert_eq!(said(&pc, task.id), ["agent: 3 files, and a fourth"]);
+}
+
+#[test]
+fn a_mover_that_leaves_lets_the_thread_go_on() {
+    let me = Identity::generate();
+    let port = crate::service_access::free_port();
+    let h = crate::service_access::host(port, &[&me]);
+    let t = a_thread(&h, "first");
+    let mut c = crate::service_access::connected(&h, port, me);
+    c.send(Command::ExportThread { thread: t, part: 0 });
+    // Told to it alone.
+    c.wait(|e| matches!(e, Event::ThreadExported { part: Some(_), .. }));
+    assert!(!h.has_seen(|e| matches!(e, Event::ThreadExported { .. })));
+    let at = h.thread(t).last_activity_at;
+    h.send(send(t, h.project(), "too soon"));
+    h.wait(|e| matches!(e, Event::SendFailed { .. }));
+    drop(c);
+    crate::service_access::view(&h, |view| view.paired.iter().all(|paired| paired.connected == 0));
+    h.wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().all(|paired| paired.connected == 0)));
+    h.send(send(t, h.project(), "second"));
+    h.wait_thread(t, |view| view.state == ThreadState::Active && view.thread.last_activity_at > at);
+}
+
+#[test]
+fn a_thread_whose_title_is_being_written_waits_for_it() {
+    let (laptop, pc) = (Harness::new("title_slow"), Harness::new("turn"));
+    let t = Id::new();
+    laptop.send(send(t, laptop.project(), "fix the list"));
+    laptop.wait_thread(t, |view| !view.turn_running);
+    assert_eq!(laptop.thread(t).title, "fix the list", "its title isn't written yet");
+    carry(&laptop, &pc, pc.project(), t);
+    assert_ne!(pc.thread(t).title, "fix the list");
 }
 
 #[test]
@@ -363,6 +444,19 @@ fn a_part_cant_write_elsewhere() {
     // Not over another thread's, nor in its folder.
     let stolen = ThreadPart { threads: vec![Thread { id: theirs, ..first.threads[0].clone() }], ..first.clone() };
     assert!(import(&pc, pc.project(), theirs, stolen).unwrap_err().contains("already"));
+    // Nor in a later part, once the first was let in.
+    for later in [
+        ThreadPart { part: 1, threads: vec![Thread { id: theirs, ..first.threads[0].clone() }], last: true, ..ThreadPart::default() },
+        ThreadPart { part: 1, queue: vec![QueuedMessage { id: Id::new(), thread: theirs, text: "x".into(), held: true, created_at: 1, note: None }], last: true, ..ThreadPart::default() },
+    ] {
+        assert_eq!(import(&pc, pc.project(), t, ThreadPart { last: false, ..first.clone() }), Ok(false));
+        assert_eq!(import(&pc, pc.project(), t, later), Err("Only the first part of a thread names it.".into()));
+    }
+    // Nor under a task's name.
+    let as_task = Thread { id: theirs, task: Some(TaskLink { parent: t, title: "x".into(), item: None, ended: None, told: false }), ..first.threads[0].clone() };
+    let with_it = ThreadPart { threads: vec![first.threads[0].clone(), as_task], ..first.clone() };
+    assert!(import(&pc, pc.project(), t, with_it).unwrap_err().contains("already"));
+    assert_eq!(pc.thread(theirs).title, "mine");
     let items = vec![message(theirs, "I said this".into())];
     assert_eq!(import(&pc, pc.project(), t, ThreadPart { items, ..first.clone() }), Err("A thread comes with its own messages only.".into()));
     assert_eq!(import(&pc, pc.project(), t, with(vec![file(&theirs.to_string(), "x")])), Ok(true));
@@ -399,7 +493,7 @@ fn a_key_without_add_projects_moves_nothing() {
     c.wait(|e| matches!(e, Event::ThreadExported { part: None, problem, .. } if why(problem)));
     c.send(Command::ImportThread { project: h.project(), thread: t, part: Box::default() });
     c.wait(|e| matches!(e, Event::ThreadImported { done: false, problem, .. } if why(problem)));
-    c.send(Command::ThreadMoved { thread: t, at: h.thread(t).last_activity_at });
+    c.send(Command::ThreadMoved { thread: t, digest: String::new() });
     c.wait(|e| matches!(e, Event::Problem { message } if message.contains("add projects")));
     assert!(h.sidebar().1.iter().any(|view| view.thread.id == t));
 }
@@ -450,10 +544,10 @@ mod by_the_window {
             seen(&self.two.laptop.seen_or_wait(|e| matches!(e, Event::Sidebar { .. })))
         }
 
-        fn wanted(&self, project: &Project, to_pc: bool, machine: Option<&str>, path: &Path) -> Wanted {
+        fn wanted(&self, project: &Project, to_pc: bool, machine: Option<(&str, Id)>, path: &Path) -> Wanted {
             let (from, to) = if to_pc { (Origin::Here, self.there()) } else { (self.there(), Origin::Here) };
             let to_name = if to_pc { "PC" } else { "this computer" }.to_string();
-            Wanted { project: project.clone(), from, to, to_name, other_name: "PC".into(), machine: machine.map(String::from), path: path.display().to_string(), profile: None }
+            Wanted { project: project.clone(), from, to, to_name, other_name: "PC".into(), machine: machine.map(|(name, id)| (name.to_string(), id)), path: path.display().to_string(), profile: None }
         }
 
         /// Runs the move until it is over, or `cut` says to leave it there, given each command
@@ -548,7 +642,7 @@ mod by_the_window {
 
         // Back, its folder still on the PC: "files on PC".
         let machine = kapelle_core::config::Config::load(&m.two.laptop.config_file()).machines.into_iter().next().expect("the PC holds folders for this one").name;
-        let wanted = m.wanted(&there, false, Some(&machine), &clone);
+        let wanted = m.wanted(&there, false, Some((&machine, there.machine)), &clone);
         assert_eq!(m.run(wanted, |_| false), MoveState::Done);
         assert_eq!(m.on(&m.two.laptop, "Beds"), threads);
         eventually("it is gone from the PC", || !m.two.pc.sidebar().0.iter().any(|known| known.id == there.id));
@@ -584,6 +678,7 @@ mod by_the_window {
         });
         assert_eq!(state, MoveState::Going { total: 3, done: 1 });
         m.two.pc.restart();
+        m.two.laptop.send(Command::KeepThread { thread: threads[0] });
         assert_eq!(on_one_side(&m, &threads), (1, 2));
         // Asked for again: the project is found there, and the rest goes.
         m.connected();
