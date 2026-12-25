@@ -315,7 +315,7 @@ fn main() {
         *start::START.lock().unwrap() = Some(start::Start {
             ui_file: paths.config_file.with_file_name(format!("ui-remote-{file_name}.json")),
             paths: None,
-            service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name() },
+            service: start::Backing::Remote { host, identity, name: kapelle_core::access::pairing::host_name(), dir: paths.runtime_dir.join("show-me") },
             instance: None,
             open_newest: args.shot || args.open_newest,
             open_file: args.open_file.clone(),

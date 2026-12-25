@@ -315,8 +315,12 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     }
     let started = match start.service {
         Backing::Local(config) => service::spawn(config, sink),
-        Backing::Remote { host, identity, name } => {
+        Backing::Remote { host, identity, name, dir } => {
             win.shown.service.set(format!("Connecting to {}…", host.name));
+            // Show me is asked for from here, over a connection of its own: its window opens here.
+            *win.onto.borrow_mut() = Some((host.clone(), dir));
+            let said = sink.clone();
+            *win.computers.borrow_mut() = Some(kapelle_core::window::computers::Computers::new(identity.clone(), name.clone(), Arc::new(move |_, event| said(event))));
             kapelle_core::access::client::spawn(host, identity, name, sink)
         }
         Backing::Service { socket } => {

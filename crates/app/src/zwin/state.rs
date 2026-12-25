@@ -326,6 +326,8 @@ pub struct Win {
     /// Paired computers whose projects are shown: how to connect to them (`None` in a window on
     /// another Kapelle), the connections, and what each last said.
     pub connecting: RefCell<Option<Connecting>>,
+    /// In a window on another Kapelle: which, and where the sockets of what it shows from there go.
+    pub(super) onto: RefCell<Option<(kapelle_core::config::RemoteHost, std::path::PathBuf)>>,
     pub computers: RefCell<Option<Computers>>,
     pub(super) states: RefCell<Vec<ComputerState>>,
     /// Whose each thread and project is.
@@ -434,6 +436,7 @@ impl Win {
             window,
             commands: RefCell::default(),
             connecting: RefCell::default(),
+            onto: RefCell::default(),
             computers: RefCell::default(),
             states: RefCell::default(),
             router: RefCell::default(),
@@ -525,7 +528,7 @@ impl Win {
             }
             UiEvent::File { request, path, display, line, markdown, body, rows } => {
                 let Some(project) = self.reading.borrow().as_ref().filter(|(asked, _, _)| *asked == request).map(|(_, project, _)| *project) else { return };
-                let remote = self.on_another_machine(project);
+                let remote = self.onto.borrow().is_some() || self.on_another_machine(project);
                 self.shown.reader.set(Some(ReaderShown { display, path, line, markdown, body, rows, remote }));
                 self.shown.page.set(Page::Reader);
             }

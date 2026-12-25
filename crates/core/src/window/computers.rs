@@ -431,8 +431,15 @@ impl Computers {
     /// window here, over a connection of its own. `waypipe` shows it, its socket in `dir`. If it
     /// hardly begins, why is told as a problem of that computer's.
     pub fn show_job(&mut self, key: &str, thread: Id, job: Id, waypipe: PathBuf, dir: PathBuf) {
-        let Some(host) = self.links.get(key).map(|link| link.host.clone()) else { return };
-        let (me, name, sink, origin) = (self.me.clone(), self.name.clone(), self.sink.clone(), Origin::Computer(key.to_owned()));
+        if let Some(host) = self.links.get(key).map(|link| link.host.clone()) {
+            self.show_job_of(host, thread, job, waypipe, dir);
+        }
+    }
+
+    /// `show_job` of `host`, whether or not there is a connection to it here: a window onto that
+    /// Kapelle alone has one of its own.
+    pub fn show_job_of(&mut self, host: RemoteHost, thread: Id, job: Id, waypipe: PathBuf, dir: PathBuf) {
+        let (me, name, sink, origin) = (self.me.clone(), self.name.clone(), self.sink.clone(), Origin::Computer(host.key.to_string()));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");

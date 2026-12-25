@@ -123,10 +123,23 @@ impl Win {
         }
     }
 
+    /// Whether the open thread's files are on another computer than the user is at: a paired one's
+    /// thread, or any in a window on another Kapelle.
+    pub fn open_elsewhere(&self) -> bool {
+        self.onto.borrow().is_some() || self.open_origin() != Origin::Here
+    }
+
     /// Starts the open thread's job `job` again with its window here ("Show me"): this Kapelle's
-    /// service does it for a thread of its own, the window for one on a paired computer.
+    /// service does it for a thread of its own, the window for one on a paired computer, or on the
+    /// one it is a window on.
     pub fn show_job(&self, job: Id) {
         let Some(thread) = self.open() else { return };
+        if let Some((host, dir)) = &*self.onto.borrow() {
+            if let Some(computers) = &mut *self.computers.borrow_mut() {
+                computers.show_job_of(host.clone(), thread, job, "waypipe".into(), dir.clone());
+            }
+            return;
+        }
         let Origin::Computer(key) = self.open_origin() else { return self.send(Command::ShowJob { thread, job }) };
         let Some(dir) = self.connecting.borrow().as_ref().map(|connecting| connecting.paths.runtime_dir.join("show-me")) else { return };
         if let Some(computers) = &mut *self.computers.borrow_mut() {
@@ -669,6 +682,35 @@ mod tests {
         s.win.open_thread(s.win.with(&s.pc(), |_, threads| threads[0].thread.id));
         super::super::chat::open_path(&s.win, "/no/such/file");
         assert!(s.win.reading.borrow().as_ref().is_some_and(|(_, project, target)| *project == s.theirs.id && target == "/no/such/file"));
+    }
+
+    /// In a window on another Kapelle all it shows is that computer's: a file is read from there, and
+    /// Show me isn't left to that computer, whose own desktop it would open on.
+    #[test]
+    fn a_window_on_another_kapelle_opens_things_where_its_user_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_driver, win, mut commands) = super::super::bench::driver_with_commands(dir.path());
+        let ours = project("Kapelle");
+        let view = thread(&ours, "Fix");
+        win.handle(sidebar(&ours, std::slice::from_ref(&view)));
+        win.open_thread(view.thread.id);
+        let problems = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let said = problems.clone();
+        let (me, host) = (Identity::generate(), RemoteHost { name: "PC".into(), key: Identity::generate().key(), direct: vec!["127.0.0.1:1".into()], relay: None, id: None, allows: None });
+        *win.computers.borrow_mut() = Some(Computers::new(me, "laptop".into(), Arc::new(move |_, event| said.lock().unwrap().push(event))));
+        *win.onto.borrow_mut() = Some((host, dir.path().join("show-me")));
+        while commands.try_recv().is_ok() {}
+        win.show_job(Id::new());
+        super::super::chat::open_path(&win, "/no/such/file");
+        assert!(win.reading.borrow().as_ref().is_some_and(|(_, _, target)| target == "/no/such/file"));
+        let sent: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(!sent.iter().any(|command| matches!(command, Command::ShowJob { .. })), "{sent:?}");
+        // Asked over a connection of its own, which nothing answers here.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !problems.lock().unwrap().iter().any(|event| matches!(event, Event::Problem { message } if message.starts_with("Show me couldn't start it: "))) {
+            assert!(std::time::Instant::now() < until, "Show me never said why it failed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
