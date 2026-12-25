@@ -12,7 +12,7 @@ impl Service {
         match mcp::listen(&socket) {
             Ok((listener, file)) => {
                 self.tools_socket = Some(file);
-                tokio::spawn(mcp::serve(listener, self.internal.clone()));
+                crate::task::spawn(mcp::serve(listener, self.internal.clone()));
             }
             Err(err) => {
                 log::error!("couldn't listen on {}: {err}", socket.display());

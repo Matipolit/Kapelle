@@ -50,7 +50,7 @@ impl Service {
     /// T3's chats, read in the background.
     pub(super) fn list_t3_chats(&self) {
         let (home, internal) = (self.t3_home.clone(), self.internal.clone());
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             let _ = internal.send(Internal::T3Listed { result: t3::list(&home) });
         });
     }
@@ -268,8 +268,8 @@ fn read(home: &Path, id: &str, thread: Id, pasted_dir: &Path, imported_dir: &Pat
 /// Runs `work` on a blocking worker and gives `done` what it returns. A
 /// panic there is a failure like any other, so an import goes on.
 fn on_worker<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static, done: impl FnOnce(Result<T, String>) + Send + 'static) {
-    let worker = tokio::task::spawn_blocking(work);
-    tokio::spawn(async move {
+    let worker = crate::task::spawn_blocking(work);
+    crate::task::spawn(async move {
         done(match worker.await {
             Ok(result) => result,
             Err(err) => Err(match err.try_into_panic() {

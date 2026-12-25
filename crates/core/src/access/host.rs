@@ -121,7 +121,7 @@ impl Host {
                 task.abort();
             }
             if let Some((relay, password)) = wanted {
-                let task = tokio::spawn(stay_registered(relay.clone(), password.clone(), self.me.clone(), self.tell.clone()));
+                let task = crate::task::spawn(stay_registered(relay.clone(), password.clone(), self.me.clone(), self.tell.clone()));
                 self.relay = Some(((relay, password), task));
             }
         }
@@ -136,9 +136,9 @@ impl Host {
         let task = match bind(&listen) {
             Ok(listener) => {
                 log::info!("remote access: listening on {listen}");
-                tokio::spawn(take_clients(listener, me, tell))
+                crate::task::spawn(take_clients(listener, me, tell))
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => tokio::spawn(async move {
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => crate::task::spawn(async move {
                 let until = Instant::now() + REBIND_FOR;
                 loop {
                     tokio::time::sleep(REBIND_EVERY).await;
@@ -165,7 +165,7 @@ async fn take_clients(listener: TcpListener, me: Arc<Identity>, tell: Tell) {
             Ok((stream, from)) => {
                 let _ = stream.set_nodelay(true);
                 log::debug!("remote access: a connection from {from}");
-                tokio::spawn(session(stream, me.clone(), tell.clone()));
+                crate::task::spawn(session(stream, me.clone(), tell.clone()));
             }
             Err(err) => {
                 log::warn!("remote access: couldn't take a connection: {err}");
@@ -214,7 +214,7 @@ async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, re
                 match serde_json::from_slice(&bytes) {
                     Ok(Control::Incoming(token)) => {
                         let (relay, me, tell) = (relay.to_string(), me.clone(), tell.clone());
-                        tokio::spawn(async move {
+                        crate::task::spawn(async move {
                             match relay::accept(&relay, &token).await {
                                 Ok(stream) => session(stream, me, tell).await,
                                 Err(err) => log::info!("remote access: couldn't take a client through the relay: {err}"),

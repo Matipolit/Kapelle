@@ -593,7 +593,7 @@ impl Service {
         self.emit_remote_access();
         let internal = self.internal.clone();
         let reach = self.config.remote_access.reach();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let result = crate::access::client::pair(&link, &identity, &host_name(), reach).await.map_err(|refusal| format!("Couldn't pair with {}: {refusal}", link.name));
             let _ = internal.send(Internal::PairedWithHost(result));
         });
@@ -627,7 +627,7 @@ impl Service {
         let reach = self.config.remote_access.reach();
         for host in self.config.remote_hosts.clone() {
             let (internal, identity, reach) = (self.internal.clone(), identity.clone(), reach.clone());
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 let result = crate::access::client::check(&host, &identity, &host_name(), reach).await.map_err(|refusal| match refusal {
                     crate::access::client::Refusal::Refused(reason) => reason,
                     crate::access::client::Refusal::Failed(reason) => format!("Not reachable: {reason}"),

@@ -117,7 +117,7 @@ impl Service {
         log::info!("show me: `{}` on {}, over a connection to it", info.label, host.name);
         let what = Show::Command { cwd: place(&info), command: info.command.clone() };
         let (waypipe, dir, internal) = (PathBuf::from(&self.waypipe), self.paths.runtime_dir.join("show-me"), self.internal.clone());
-        let task = tokio::spawn(async move {
+        let task = crate::task::spawn(async move {
             let (refused, said) = match stream::show(host, me, host_name(), what, waypipe, &dir).await {
                 Ok(mut shown) => (false, shown.ended().await.err()),
                 Err(why) => (true, Some(why)),
@@ -192,7 +192,7 @@ impl Service {
         self.shown.next += 1;
         self.shown.running.insert(key, Running { label: info.label.clone(), started: Instant::now(), way: Way::Process { group, log } });
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let ok = child.wait().await.is_ok_and(|status| status.success());
             let _ = internal.send(Internal::ShowMeEnded { key, ok });
         });

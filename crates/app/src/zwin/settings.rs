@@ -150,7 +150,7 @@ fn category(win: Shared, at: usize) -> AnyView {
 }
 
 /// A setting's row: what it sets on the left, its control on the right.
-fn setting<L: Into<String>, V: View>(label: L, control: V) -> impl View + use<L, V> {
+fn setting<L: Into<String>, V: View + 'static>(label: L, control: V) -> impl View + use<L, V> {
     panel_row((text(label.into()).size(typo::UI.size).grow(1.0).min_width(0.0), control))
 }
 
@@ -487,7 +487,7 @@ fn plasma_activities() -> Vec<(String, String)> {
 /// A view made with the `Cx` at hand, for what only it gives (a channel from another thread).
 struct WithCx<F>(F);
 
-impl<V: View, F: FnOnce(&mut Cx) -> V> View for WithCx<F> {
+impl<V: View + 'static, F: FnOnce(&mut Cx) -> V> View for WithCx<F> {
     fn build(self, cx: &mut Cx) -> NodeId {
         (self.0)(cx).build(cx)
     }

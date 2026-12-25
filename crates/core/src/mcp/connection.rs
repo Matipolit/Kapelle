@@ -124,11 +124,11 @@ impl Connection {
         if is_task_tool(name) {
             let (let_go, gone) = oneshot::channel();
             self.waiting.lock().unwrap().insert(key.clone(), Waiting::Task { _let_go: let_go });
-            tokio::spawn(self.clone().run_task_tool(id.clone(), key, name.to_owned(), input, gone));
+            crate::task::spawn(self.clone().run_task_tool(id.clone(), key, name.to_owned(), input, gone));
         } else {
             let (let_go, gone) = oneshot::channel();
             self.waiting.lock().unwrap().insert(key.clone(), Waiting::Held { _let_go: let_go });
-            tokio::spawn(self.clone().run_call(id.clone(), key, name.to_owned(), input, gone));
+            crate::task::spawn(self.clone().run_call(id.clone(), key, name.to_owned(), input, gone));
         }
     }
 

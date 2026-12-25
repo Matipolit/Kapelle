@@ -32,7 +32,7 @@ pub const CHAT_INSET: f32 = space::XL;
 pub const FOOTER_HEIGHT: f32 = 40.0;
 
 /// A crisp hairline panel on `surface` using the theme's `medium` corner radius (6 px default).
-pub fn hairline_panel<C: ViewSeq>(children: C) -> impl View + use<C> {
+pub fn hairline_panel<C: ViewSeq + 'static>(children: C) -> impl View + use<C> {
     let theme = super::theme_now();
     column(children).background(theme.surface).border(theme.controls.border, theme.border).radius(theme.radii.medium).clip()
 }
@@ -49,23 +49,23 @@ pub fn section_title(title: &'static str) -> impl View {
 }
 
 /// `body` under its title.
-pub fn section<V: View>(title: &'static str, body: V) -> impl View + use<V> {
+pub fn section<V: View + 'static>(title: &'static str, body: V) -> impl View + use<V> {
     column((section_title(title), body)).gap(space::S)
 }
 
 /// A bar across a column, `height` high and `inset` from its sides.
-pub fn bar<C: ViewSeq>(height: f32, inset: f32, children: C) -> impl View + use<C> {
+pub fn bar<C: ViewSeq + 'static>(height: f32, inset: f32, children: C) -> impl View + use<C> {
     row(children).gap(space::S).align_center().height(height).padding_xy(inset, 0.0)
 }
 
 /// A row of a panel: what it is, then what can be done with it.
-pub fn panel_row<C: ViewSeq>(children: C) -> impl View + use<C> {
+pub fn panel_row<C: ViewSeq + 'static>(children: C) -> impl View + use<C> {
     row(children).gap(space::S).align_center().padding_xy(space::M, space::S)
 }
 
 /// Padding on each side, for any view.
 pub trait Pad: ViewExt {
-    fn pad(self, left: f32, right: f32, top: f32, bottom: f32) -> zax::Styled<Self> {
+    fn pad(self, left: f32, right: f32, top: f32, bottom: f32) -> zax::Styled {
         let l = |v: f32| zax::taffy::LengthPercentage::length(v);
         self.layout(move |s| s.padding = zax::taffy::Rect { left: l(left), right: l(right), top: l(top), bottom: l(bottom) })
     }
@@ -143,7 +143,7 @@ pub fn letter_tile<T: Fn() -> String + 'static, C: Fn() -> i32 + 'static>(theme:
 
 /// A row that tints under the pointer and while `selected` holds, easing between them; `hovered`
 /// says whether the pointer is over it (for showing its buttons).
-pub fn tinted<V: View, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selected: S, hovered: Signal<bool>) -> impl View + use<V, S> {
+pub fn tinted<V: View + 'static, S: Fn() -> bool + 'static>(theme: &Theme, inner: V, selected: S, hovered: Signal<bool>) -> impl View + use<V, S> {
     let hover = theme.hover;
     let [tr, tg, tb, _] = theme.text;
     let picked: Color = [tr, tg, tb, if theme.dark { 0.085 } else { 0.075 }];

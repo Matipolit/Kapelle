@@ -211,7 +211,7 @@ impl Server {
         // A job moved to the background leaves the session's folder alone: the folder it recorded goes.
         if self.moved.remove(&info.id).is_some() {
             let job_cwd_file = self.job_cwd_file(info.id);
-            tokio::task::spawn_blocking(move || {
+            crate::task::spawn_blocking(move || {
                 if let Err(err) = std::fs::remove_file(&job_cwd_file) && err.kind() != io::ErrorKind::NotFound {
                     log::warn!("remote: couldn't remove {}: {err}", job_cwd_file.display());
                 }

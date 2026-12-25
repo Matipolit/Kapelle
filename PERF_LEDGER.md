@@ -336,3 +336,76 @@ machine: the laptop of the baseline (i7-1365U), on AC, powersave, the desktop
 
 Kept. A panic's backtrace still names files and lines, in the dependencies
 too, and gdb shows the variables of Kapelle's own code.
+
+## Build time again, 2026-12-25
+
+target: clean builds, and the release build, without a slower or a larger
+  program.
+command: `cargo build [--release] --locked -p kapelle --timings` into an
+  empty target folder, once each, nothing else compiling; release with
+  `RUSTFLAGS="-C target-cpu=x86-64-v3"`, as the packages. Edits: the one-line
+  edits of "Build time", median of five. The program's speed:
+  `zwin::bench::bench`, 25 to 33 rounds, the order rotated, `taskset -c 9`,
+  each stage's p50 against the old settings' in the same round.
+machine: the laptop of the baseline (i7-1365U), on AC, powersave. Under a
+  full build it slows down: SQLite's file takes 31 s with little else
+  running and 63 s in a clean build. Read the clean times to about ±5%.
+
+| | before | after |
+|---|---|---|
+| clean release build | 279 s | 234 s |
+| of it, `kapelle-core` alone | 52 s | 17 s |
+| the release program | 24.59 MB | 23.19 MB |
+| clean debug build | 191 s | 126 s |
+| debug build, edit in the window | 1.2 s | 1.1 s |
+| debug build, edit in `kapelle-core` | 2.9 s | 3.1 s |
+
+The debug "before" already had the smaller SQLite. The window's bench, over all
+stages: +0.2% (95%: −0.1 to +0.4) for 3 below, −0.5% (−0.6 to +0.1) for 5.
+What changed:
+
+1. **What only the build runs isn't optimised in debug builds.**
+   `[profile.dev.package."*"]` holds for syn and the derive macros too, over
+   cargo's own default for them: three builds of syn, 57 to 65 s each, and
+   everything with a derive waited. 191 → 145 s; syn as a library (of
+   `zvariant_utils`) and SQLite at `-O1` in debug, → 131 s. At `opt-level = 1`
+   syn and core's macros made no edit faster and the clean build 12 s slower.
+2. **SQLite at `-O2`, without FTS3, FTS5 and R-trees** (`.cargo/config.toml`).
+   `kapelle-core` waits for this one C file: 47 s at `-O3`, 30 s at `-O2`, a
+   quarter less again without those. 0.89 MB less program. The store's
+   statements replayed in memory, `-O2` against `-O3`: −1.3 to 0.0%, and
+   `json_extract` +1.4%.
+3. **`kapelle-core` in 16 codegen units in release.** Fat LTO still optimises
+   the program as one. 3% more program, which 2 more than pays for.
+4. **A task's type is erased before tokio sees it** (`kapelle_core::task`), as
+   zax does with its generics (its ledger, §20). Counted before optimising
+   (`--emit=llvm-ir -C no-prepopulate-passes`), 9% of `kapelle-core`'s code was
+   tokio's machinery for a task, compiled for each of some 85 spawns. Core's
+   IR 3.14 → 2.95 million lines; the program 24.43 → 23.69 MB; the last step
+   2.6% sooner (both at once, a P-core each). A task costs one more allocation.
+5. **zax's views are erased at their first modifier** (zax's ledger, §26): the
+   window's IR 1.91 → 1.72 million lines, the last step 4.6% sooner, 0.5 MB
+   less program.
+6. **The log's times are made here** (`kapelle_core::logging`): without
+   `env_logger`'s jiff and regex, six crates and about 12 s of processor time
+   less, off the longest chain. Its lines are the same to the byte.
+
+Tried and not kept:
+
+- JSON from bytes read as text, so that no type is compiled for both: 0.4%
+  less of core's IR.
+- 16 units for every crate: the program 6% larger, SQLite's saving aside, and
+  the last step slower (151 s against 136 s): there is more to optimise.
+- The window's crate split too: its own 23 s become 4 s with 16 units, but with
+  4 the window is already 0.5% slower (95%: +0.4 to +0.8).
+- `linker-plugin-lto` with rust-lld: the last step in 71 s instead of 135,
+  but it is ThinLTO (see "Compiler flags"), and the program 10% larger. Full
+  LTO there would write its code on every thread, but no rustc option was
+  found that asks for it.
+
+What is left of a release build is its last step, about 135 s on one thread:
+2.5 s rustc, 23 s the window's crate, 107 s fat LTO. No generic
+function is over 5% of the program's code, and no crate but Rust's `core`,
+`kapelle-core`, the window and zax.
+Before optimising, serde is a quarter of core's IR, for the most part
+`Command` and `Event`.

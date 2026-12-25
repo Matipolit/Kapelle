@@ -89,7 +89,7 @@ async fn take_lock(path: PathBuf) -> std::io::Result<File> {
     if let Some(folder) = path.parent() {
         ensure_private_dir(folder)?;
     }
-    tokio::task::spawn_blocking(move || {
+    crate::task::spawn_blocking(move || {
         use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -402,7 +402,7 @@ mod tests {
         crate::config::ensure_private_dir(&stage.fetcher.shared.dir).unwrap();
         let held = lock_file(&stage.fetcher.shared.lock());
         let fetcher = stage.fetcher.clone();
-        let waiting = tokio::spawn(async move { refresh_shared(&fetcher, || NOW, INTERVAL).await });
+        let waiting = crate::task::spawn(async move { refresh_shared(&fetcher, || NOW, INTERVAL).await });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!waiting.is_finished(), "it waits for the lock");
         let theirs = UsageFile { version: 1, fetched_at: Some(NOW - 1), response: Some(json!({"limits": []})), error: None, retry_after: None };

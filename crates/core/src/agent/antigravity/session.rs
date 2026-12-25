@@ -17,7 +17,7 @@ enum Done {
 
 /// Starts the session's task.
 pub(super) fn spawn(server: Server, spec: SessionSpec, commands: UnboundedReceiver<SessionCommand>, events: UnboundedSender<AgentEvent>, graces: Graces) {
-    tokio::spawn(run(server, spec, commands, events, graces));
+    crate::task::spawn(run(server, spec, commands, events, graces));
 }
 
 async fn run(server: Server, spec: SessionSpec, mut commands: UnboundedReceiver<SessionCommand>, events: UnboundedSender<AgentEvent>, graces: Graces) {
@@ -198,7 +198,7 @@ impl Session {
                 self.active_turn = Some(id);
                 self.send(AgentEvent::TurnStarted);
                 let (server, done_tx, params) = (self.server.clone(), self.done_tx.clone(), wire::prompt_params(&self.session_id, &text, &images));
-                tokio::spawn(async move {
+                crate::task::spawn(async move {
                     let result = server.call("session/prompt", params).await;
                     let _ = done_tx.send(Done::Turn { id, result });
                 });

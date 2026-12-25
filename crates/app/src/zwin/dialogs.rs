@@ -70,7 +70,7 @@ pub fn dialogs(cx: &mut Cx, win: Shared) -> Screen {
 }
 
 /// A question's card: what the screen shows over the window dimmed.
-fn card(content: impl View) -> impl View {
+fn card(content: impl View + 'static) -> impl View {
     let theme = super::theme_now();
     column((content,)).gap(space::M).padding(space::L).max_width(480.0).background(theme.raised).radius(radius::MEDIUM).shadow(theme.shadow_float).border(1.0, theme.border_strong)
 }

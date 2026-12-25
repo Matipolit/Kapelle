@@ -258,7 +258,7 @@ impl Adapter for CodexAdapter {
         // wait meanwhile, and a process that can't be had ends the session, saying why, as a
         // session that never began.
         let adapter = self.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             match adapter.pc_server(&spec.model).await {
                 Ok(server) => session::spawn(server, spec, receiver, events, adapter.graces),
                 Err(err) => {

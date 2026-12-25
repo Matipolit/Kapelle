@@ -125,7 +125,7 @@ impl Service {
             vec![user(&["disable", &name])]
         };
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let result = run(steps).await;
             let _ = internal.send(Internal::Unit(UnitDone::KeepRunning { on, result }));
         });
@@ -136,7 +136,7 @@ impl Service {
         let Some(unit) = self.unit.clone() else { return };
         self.unit_problem = None;
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let result = run(vec![(unit.loginctl.clone(), vec!["enable-linger".into()])]).await;
             let _ = internal.send(Internal::Unit(UnitDone::Linger { result }));
         });

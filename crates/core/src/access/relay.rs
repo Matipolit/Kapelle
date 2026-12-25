@@ -129,7 +129,7 @@ pub async fn serve(listener: TcpListener, me: Identity, password: Option<String>
         };
         let _ = stream.set_nodelay(true);
         let (state, me, password) = (state.clone(), me.clone(), password.clone());
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             if let Err(err) = connection(stream, state, me, password.as_deref()).await {
                 log::debug!("relay: {from}: {err}");
             }

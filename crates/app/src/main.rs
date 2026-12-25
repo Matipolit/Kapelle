@@ -244,7 +244,7 @@ fn main() {
     };
     // `--add-project` prints its outcome; the service's news would only bury it.
     let filter = if args.add_project.is_some() { "warn,kapelle::add_project=info" } else { "info" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
+    kapelle_core::logging::start(filter);
     if args.from_unit {
         login_env::take();
     }

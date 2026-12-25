@@ -101,7 +101,7 @@ impl Dial for SshDial {
                 return Err(io::Error::other("ssh was started without its pipes"));
             };
             let lines = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_LINES)));
-            let stderr = tokio::spawn(keep_last_lines(stderr, lines.clone()));
+            let stderr = crate::task::spawn(keep_last_lines(stderr, lines.clone()));
             let output = SshOutput { stdout, _child: child, stderr: Some(stderr), lines, grace: None };
             Ok((Box::new(output) as Box<dyn AsyncRead + Unpin + Send>, Box::new(stdin) as Box<dyn AsyncWrite + Unpin + Send>))
         })
@@ -294,7 +294,7 @@ pub fn spawn_link(config: LinkConfig, dial: Arc<dyn Dial>, events: UnboundedSend
         failures: 0,
         disconnected_at: None,
     };
-    tokio::spawn(link.run(receiver));
+    crate::task::spawn(link.run(receiver));
     LinkHandle { orders }
 }
 
@@ -437,7 +437,7 @@ impl Link {
         self.config.expected.get_or_insert(theirs.machine);
         let away_since = self.disconnected_at.take();
         let (frames_sender, frames) = mpsc::channel(FRAMES_QUEUED);
-        let reading = AbortOnDrop(tokio::spawn(read_frames(reader, frames_sender, name)));
+        let reading = AbortOnDrop(crate::task::spawn(read_frames(reader, frames_sender, name)));
         self.connection = Some(Connection { since: Instant::now(), writer: Some(writer), frames, _reading: reading, capture });
         let _ = self.events.send(LinkEvent::Connected { machine: theirs.machine, kapelle: theirs.kapelle });
         self.catch_up(away_since).await;

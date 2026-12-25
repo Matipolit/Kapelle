@@ -100,7 +100,7 @@ impl Service {
         let request = TextRequest { model: model.model, instructions: title_instructions(), input: title_prompt(&conversation) };
         let writing = adapter.generate_text(request);
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let _ = internal.send(Internal::Titled { thread, replace, result: writing.await });
         });
     }

@@ -43,7 +43,7 @@ impl Service {
                     let _ = internal.send(Internal::Window(message));
                 });
                 let (alive, done) = tokio::sync::mpsc::channel(1);
-                self.window_listener = Some((tokio::spawn(take_windows(listener, tell, alive)), done));
+                self.window_listener = Some((crate::task::spawn(take_windows(listener, tell, alive)), done));
             }
             Err(err) => log::error!("couldn't listen for windows at {}: {err}", path.display()),
         }
@@ -176,7 +176,7 @@ async fn take_windows(listener: UnixListener, tell: Tell, alive: tokio::sync::mp
         match listener.accept().await {
             Ok((stream, _)) => {
                 let (tell, alive) = (tell.clone(), alive.clone());
-                tokio::spawn(async move {
+                crate::task::spawn(async move {
                     window(stream, tell).await;
                     drop(alive);
                 });
@@ -288,7 +288,7 @@ mod tests {
         // What the window sent is still on its way when the event is written.
         let (messages_in, mut messages) = unbounded_channel();
         let thread = Id::new();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let _ = messages_in.send(Ok(Message::Command(Box::new(Command::OpenThread { thread }))));
         });
         let told = Arc::new(Mutex::new(Vec::new()));

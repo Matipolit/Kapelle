@@ -41,7 +41,7 @@ async fn initialize<T>(adapter: &ClaudeAdapter, folder: &Path, pick: impl Fn(&st
     let mut child = command.spawn().map_err(|err| adapter.start_error(err))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let stderr = tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
+    let stderr = crate::task::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
     let answer = timeout(DESCRIBE_TIMEOUT, async {
         stdin.write_all(format!("{}\n", wire::initialize_line()).as_bytes()).await.ok()?;
         stdin.flush().await.ok()?;

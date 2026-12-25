@@ -87,7 +87,7 @@ async fn connect(paths: &Paths, starter: &dyn Starter) -> io::Result<UnixStream>
 /// fails; with none, the first try is all. The start (systemd-run waits for its unit) runs on one
 /// of tokio's blocking threads, not on the caller's, which serves other connections.
 pub async fn connect_to(socket: &std::path::Path, starter: Option<Arc<dyn Starter>>) -> io::Result<UnixStream> {
-    let start = starter.map(|starter| async move { tokio::task::spawn_blocking(move || starter.start()).await.map_err(io::Error::other)? });
+    let start = starter.map(|starter| async move { crate::task::spawn_blocking(move || starter.start()).await.map_err(io::Error::other)? });
     connect_or_start(socket, start).await
 }
 

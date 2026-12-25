@@ -13,6 +13,7 @@ pub mod edits;
 pub mod files;
 pub mod highlight;
 pub mod local;
+pub mod logging;
 pub mod machine;
 pub mod markdown;
 pub mod mcp;
@@ -25,6 +26,7 @@ pub mod service;
 pub mod shell;
 pub mod store;
 pub mod t3;
+pub mod task;
 pub mod usage;
 pub mod window;
 

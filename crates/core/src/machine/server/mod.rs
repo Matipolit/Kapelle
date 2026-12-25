@@ -44,7 +44,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::task::{AbortHandle, JoinHandle, LocalSet, spawn_local};
+use tokio::task::{AbortHandle, JoinHandle, LocalSet};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::config::{Paths, ensure_private_dir};
@@ -57,6 +57,7 @@ use crate::machine::job::{JobId, JobInfo, JobStatus};
 use crate::machine::output::ToolOutput;
 use crate::machine::status::MachineStatus;
 use crate::secrets::{self, Secret};
+use crate::task::spawn_local;
 use crate::clock::{Clock, SystemClock};
 use crate::machine::tools::bash::{self, JobCall};
 use crate::machine::tools::{ReadRecords, ToolContext, context, run_file_tool};
@@ -200,7 +201,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     jobs.adopt_on_start();
     if let Some(screens) = config.screens.clone() {
         // Before any screen of this run is made: every session noted is a dead service's.
-        let _ = tokio::task::spawn_blocking(move || screen::sweep_stale(&screens)).await;
+        let _ = crate::task::spawn_blocking(move || screen::sweep_stale(&screens)).await;
     }
     if let Err(err) = store.sweep(config.clock.now(), &paths.job_logs(), config.keep_days, config.max_log_bytes) {
         log::error!("remote: couldn't let go of old jobs and results: {err}");
@@ -243,7 +244,7 @@ async fn run(config: ServerConfig) -> Result<(), ServeError> {
     // The screens' sessions are stopped together, off the task.
     let sessions: Vec<i32> = server.screens.values_mut().filter_map(|slot| slot.screen.ended()).collect();
     if !sessions.is_empty() {
-        let _ = tokio::task::spawn_blocking(move || screen::kill_sessions(&sessions)).await;
+        let _ = crate::task::spawn_blocking(move || screen::kill_sessions(&sessions)).await;
     }
     for (_, paths) in server.secret_files.drain() {
         secrets::remove(&paths);
@@ -582,7 +583,7 @@ impl Server {
     fn off_task(&mut self, call: CallId, answer: impl FnOnce() -> (Outcome, Option<ReadTo>) + Send + 'static) {
         self.pending.insert(call);
         let events = self.events.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             let (outcome, read) = answer();
             let _ = events.send(Event::Answered { call, outcome, read });
         });

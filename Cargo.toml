@@ -13,13 +13,46 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
-# Kapelle's own debug info stays beside the program instead of being linked
-# into every copy of it.
-[profile.dev]
-split-debuginfo = "unpacked"
+# Compiled on every thread, and optimised as one with the rest at the link all
+# the same: the program is as fast. The others aren't split: with the window
+# split it is slower, with the dependencies too it is larger and its link
+# takes longer (PERF_LEDGER.md, "Build time again").
+[profile.release.package.kapelle-core]
+codegen-units = 16
+
+# As SQLite's own build has it: as fast as at 3, sooner compiled and smaller.
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
 
 # Dependencies are built optimised even in debug, and with only the lines a
-# backtrace names: a debugger doesn't show their variables.
-[profile.dev.package."*"]
+# backtrace names: a debugger doesn't show their variables. That is the
+# profile's own setting, with Kapelle's crates as the exceptions, and not a
+# `package."*"`: that one also holds for what only the build runs (syn, the
+# derive macros), and optimising those took a quarter of a clean build.
+#
+# Debug info stays beside the program instead of being linked into every copy
+# of it.
+[profile.dev]
 opt-level = 2
 debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package.kapelle]
+opt-level = 0
+debug = true
+
+[profile.dev.package.kapelle-core]
+opt-level = 0
+debug = true
+
+[profile.dev.package.kapelle-relay]
+opt-level = 0
+debug = true
+
+# Only the build runs it, but a crate of zbus's lists it as any library.
+[profile.dev.package.syn]
+opt-level = 0
+
+# kapelle-core waits for it: half the time to compile, about as fast.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1

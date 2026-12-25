@@ -65,7 +65,7 @@ impl Server {
         let ran = slot.started.take().map(|started| started.elapsed());
         log::warn!("remote: the invisible screen {} of {dir} ended after {:.1} s; its log ends:\n{}", slot.screen.name(), ran.unwrap_or_default().as_secs_f32(), slot.screen.log_tail());
         if let Some(session) = slot.screen.ended() {
-            tokio::task::spawn_blocking(move || screen::kill_session(session));
+            crate::task::spawn_blocking(move || screen::kill_session(session));
         }
         if ran.is_some_and(|ran| ran >= QUICK_END) {
             slot.quick_ends = 0;

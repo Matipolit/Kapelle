@@ -180,7 +180,7 @@ async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>
     let (mut receiver, mut sender) = dial(host.key, &host.direct, host.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
     greet(&mut receiver, &mut sender, Hello { purpose: Purpose::Work, ..hello(name, None, reach) }).await?;
     let (near, mut far) = tokio::io::duplex(256 * 1024);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             tokio::select! {
