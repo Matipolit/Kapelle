@@ -70,6 +70,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("kapelle.link", providers.gradleProperty("kapelleLink").getOrElse(""))
     systemProperty("kapelle.say", providers.gradleProperty("kapelleSay").getOrElse(""))
     systemProperty("kapelle.demo", providers.gradleProperty("kapelleDemo").getOrElse(""))
+    systemProperty("kapelle.demoNames", providers.gradleProperty("kapelleDemoNames").getOrElse(""))
     systemProperty("kapelle.demoAddress", providers.gradleProperty("kapelleDemoAddress").getOrElse(""))
     testLogging { showStandardStreams = providers.gradleProperty("kapelleLink").isPresent || providers.gradleProperty("kapelleDemo").isPresent }
 }

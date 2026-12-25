@@ -11,9 +11,10 @@ class WearLinkTest {
             hostKey = "ab",
             connected = true,
             at = 5,
+            away = listOf("PC"),
             threads = listOf(
                 WatchThread("t1", "Fix it", "kapelle", ThreadState.Waiting, WatchAsk.Question("q", "Which?", listOf("A", "B"))),
-                WatchThread("t2", "Plan", "garden", ThreadState.Working, WatchAsk.Approval("a", "Bash", "rm -rf build")),
+                WatchThread("t2", "Plan", "garden", ThreadState.Working, WatchAsk.Approval("a", "Bash", "rm -rf build"), computer = "PC"),
                 WatchThread("t3", "Chat", "Chats", ThreadState.Idle),
             ),
         )
@@ -23,6 +24,26 @@ class WearLinkTest {
         val action = WatchAction("ab", "t1", ActionKind.Answer, item = "q", question = "Which?", options = listOf("A", "B"), text = "A")
         assertEquals(action, action.toBytes().read<WatchAction>())
         assertEquals(Done(false, "no"), Done(false, "no").toBytes().read<Done>())
+    }
+
+    @Test
+    fun a_thread_says_its_computer_and_the_list_what_cant_be_reached() {
+        val thread = WatchThread("t", "T", "garden", ThreadState.Idle)
+        assertEquals("garden", thread.place)
+        assertEquals("PC · garden", thread.copy(computer = "PC").place)
+        assertEquals("PC", thread.copy(computer = "PC", project = "").place)
+        val state = WatchState(host = "Kapelle", hostKey = "ab", connected = true)
+        assertEquals(null, state.trouble)
+        assertEquals("PC, lab not reachable", state.copy(away = listOf("PC", "lab")).trouble)
+        assertEquals("Not connected", state.copy(connected = false).trouble)
+        assertEquals(null, WatchState().trouble)
+    }
+
+    @Test
+    fun an_older_phone_is_still_read() {
+        val read = """{"host":"laptop","hostKey":"ab","connected":true,"at":1,"threads":[{"id":"t","title":"T","project":"p","state":"idle"}]}""".toByteArray().read<WatchState>()
+        assertEquals("p", read.threads.single().place)
+        assertEquals(null, read.trouble)
     }
 
     @Test

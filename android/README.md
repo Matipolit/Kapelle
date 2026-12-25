@@ -1,7 +1,21 @@
 # Kapelle for Android
 
-A client of a Kapelle host: its projects and threads, live, with the
-composer, questions, approvals and secret asks, Stop and settle.
+A client of one or more computers running Kapelle: their projects and
+threads, live, with the composer, questions, approvals and secret asks,
+Stop and settle.
+
+- **Several computers at once:** every paired computer is connected at the
+  same time and has a section of its own in one list, its name and how it
+  is reached on top, with its own profiles, usage meter and **Add a
+  project**. What works on any of them is above the sections, named with
+  its computer; **New chat** asks on which. One that can't be reached says
+  so, with **Retry**, and shows its last known projects greyed (kept
+  between runs too); the others go on. With one computer paired there are
+  no sections: the list is that computer's.
+- **Computers and settings** (the gear): each computer's row says how it is
+  reached and what it lets this phone do, as its welcome says it (asked
+  again when the screen opens; a Kapelle before the switches doesn't say).
+  Here a computer is added or removed, and the app's own settings are.
 
 - **Above the composer**, the agent and model, the model's effort and the
   permission mode the next message goes with. In a thread that is there a
@@ -15,22 +29,23 @@ composer, questions, approvals and secret asks, Stop and settle.
   secret) always says so; one whose turn ended only if its bell, in its
   top bar, is on. The app must be connected for them, and Android cuts a
   background app's network within seconds, so a foreground service keeps
-  the connection while the app is away: as long as a computer is open in
-  it (**Stay connected in the background**, on the list of computers, on
-  by default), or, turned off, only while a thread works. The app asks
+  the connections while the app is away: every computer's (**Stay
+  connected in the background**, in Computers and settings, on by
+  default), or, turned off, each only while a thread works there. Each
+  names its computer, and is told apart by it. The app asks
   once to be let off battery optimization (on a Samsung, also keep it out
   of Sleeping and Deep sleeping apps). A computer unreachable for 10
   minutes is tried every 5 minutes while the app is away. Started anew
-  (an update, Android making room), the app connects again to the
-  computer last open. Their buttons answer
+  (an update, Android making room), the app connects to its computers
+  again. Their buttons answer
   without opening the app: **Allow**, **Deny** or **Stop** on an approval,
   a button for each of a question's options (when it asks one thing),
   with **Answer** for words of your own, **Reply** on a turn that ended.
   The phone has room for two options' buttons, a watch for all of them. For a thread that isn't
   the one open, the app reads its last rows to learn what it waits on (a
   host before 0.8.10: opens it for a moment, then opens again the one that
-  was). A button connects to the host first
-  if need be. A watch paired with the phone shows the same buttons.
+  was). A button goes to the computer the thread is on and no other,
+  connecting to it first if need be. A watch paired with the phone shows the same buttons.
 - **Projects:** the folder button adds one, browsed on the host (or one of
   its machines) from its home folder, or typed. Each project's menu
   renames, colours, moves it to another profile or removes it.
@@ -44,7 +59,7 @@ composer, questions, approvals and secret asks, Stop and settle.
   title, moves a scratch chat to another profile, or deletes it.
 - **The usage meter**, as the desktop's: Claude's 5-hour and weekly
   limits, Codex's and Antigravity's; a tap unfolds or folds it.
-- **The magnifier** on a computer's list narrows it to the threads whose
+- **The magnifier** narrows the list, of every computer, to the threads whose
   title, or whose project's, holds every word typed, as the desktop's
   filter does.
 - **In a reply**, Copy under it takes the whole message (its Markdown), and
@@ -83,8 +98,9 @@ composer, questions, approvals and secret asks, Stop and settle.
 
 ## On a watch
 
-The Wear OS app (`wear/`) shows the computer open in the phone app: its
-threads, waiting ones first, then working ones, then the latest. A thread
+The Wear OS app (`wear/`) shows the threads of every computer in the phone
+app as one list, waiting ones first, then working ones, then the latest,
+each named with its computer when there are several. A thread
 shows what it asks (Allow or Deny, a question's options, Answer… by voice
 or keyboard), Reply, Stop while it works, and its last lines, newest first.
 
@@ -92,8 +108,10 @@ It has no connection of its own: the phone app tells it over the Wearable
 Data Layer (Google Play services, on both), what the two say is in
 `wearlink/`. The phone keeps a data item with the threads up to date while
 it runs, answers the watch's requests for a thread's lines through its own
-session, and does what is tapped as a notification's button does,
-connecting to the computer first if need be. The two must have one name and
+session with the thread's computer, and does what is tapped as a
+notification's button does, connecting to that computer first if need be.
+The id the watch knows a thread by has its computer's key in it, so that a
+watch app from before there were several asks the right one too. The two must have one name and
 one signing key, so install the watch app from `tools/build-apk.py`
 (`kapelle-wear-….apk`) beside the phone's from the same run, or both debug
 builds of one computer.
@@ -164,7 +182,7 @@ adb -s <watch>:<port> install -r target/android/kapelle-wear-<version>.apk
    good once, for 10 minutes:
    `kapelle://pair?v=1&k=<host key>&s=<secret>&n=<name>&d=<addr>,…&r=<relay>`
 2. On the phone, either open the link (the app takes `kapelle://pair`
-   links) or tap **Add a Kapelle** and paste it (a link on the clipboard is
+   links) or tap **Add a computer** and paste it (a link on the clipboard is
    filled in).
 3. The app connects (the direct addresses first, then the relay), checks
    the host's key is the link's, and sends the secret; the host lists the
@@ -172,8 +190,9 @@ adb -s <watch>:<port> install -r target/android/kapelle-wear-<version>.apk
    key, no secret.
 
 The phone's key lives in the app's private storage (`files/remote-key`),
-its hosts in `files/hosts.json`. Removing a host forgets it here; remove
-the phone on the host too to shut it out.
+its hosts in `files/hosts.json`, and what each last said of itself (its
+projects, what it lets the phone do) in `files/seen.json`. Removing a host
+forgets it here; remove the phone on the host too to shut it out.
 
 ## How it is laid out
 
@@ -187,12 +206,16 @@ the phone on the host too to shut it out.
   (unknown kinds are kept as "unknown", not errors), commands written.
 - `model/` — hosts and pairing links, the host's state (a reducer over
   events), the session (reconnects with a backoff of 1 s doubling to 30 s,
-  and opens the shown thread again), the sidebar's rows.
-- `ui/` — the hosts list, the sidebar, the thread view, Markdown.
-- `service/` — a foreground service that holds the process while a thread
-  works, so the connection (and its notifications) last while the app is
-  away. With nothing working, the app drops the connection after 5 minutes
-  in the background and connects again when opened.
+  and opens the shown thread again), the list's rows. `Computers` holds a
+  session for each host, all live at once; a thread is always named by its
+  host's key and its id (`ThreadRef`), since two computers may have one of
+  the same id, and what is done to it goes to that host's session.
+- `ui/` — the list of threads, the computers and settings, the thread view,
+  Markdown.
+- `service/` — a foreground service that holds the process, so the
+  connections (and their notifications) last while the app is away. Not
+  staying connected, a computer on which nothing works is let go after 5
+  minutes in the background and connected again when the app is opened.
 
 ## Tests
 
@@ -212,6 +235,10 @@ the phone on the host too to shut it out.
 - `SessionTest`: the whole connection against a host made of this app's
   responder over a real socket: pairing, a wrong key, a refusal, the
   reconnect that opens the thread again, ping/pong, the relay's `JOIN`.
+- `ComputersTest`: the demo host twice, as two computers with the same ids:
+  each one's threads are its own, what is sent or tapped goes only to the
+  computer it was meant for, one going away leaves the other working and
+  comes back.
 - `DemoHost`: not a test but a pretend host for trying the app by hand
   without a Kapelle (projects, every kind of row, a streamed reply,
   questions, approvals, a secret ask, notifications):
@@ -219,7 +246,9 @@ the phone on the host too to shut it out.
   serves for 20 minutes and prints a pairing link (also in
   `app/build/demo-link.txt`) with the address `10.0.2.2`, which is this
   computer as an emulator sees it; give `-PkapelleDemoAddress=<LAN address>`
-  for a phone. Open the link on the device with
+  for a phone. `-PkapelleDemoNames=laptop,PC` serves a computer for each
+  name, their links one a line; while `app/build/demo-away.txt` has a name
+  in it, that one is away. Open a link on the device with
   `adb shell "am start -a android.intent.action.VIEW -d '<link>'"`.
 - `LiveHostTest`: against a real host, only when given a fresh link:
   `./gradlew :app:testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?…'`

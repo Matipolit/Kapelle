@@ -8,6 +8,7 @@ import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Task
 import org.kapelle.android.model.TaskState
+import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.tasksOf
 import org.kapelle.android.model.tokens
@@ -59,14 +60,15 @@ class TasksTest {
     fun a_draft_is_found_again_and_so_is_the_new_thread_it_was_typed_for() {
         val drafts = Drafts()
         val first = drafts.newThread("host p") { false }
-        drafts[first] = "half a thought"
+        drafts[ThreadRef("h", first)] = "half a thought"
         assertEquals(first, drafts.newThread("host p") { false })
-        assertEquals("half a thought", drafts[first])
+        assertEquals("half a thought", drafts[ThreadRef("h", first)])
+        assertEquals("another computer's", "", drafts[ThreadRef("other", first)])
         assertNotEquals(first, drafts.newThread("host q") { false })
         // Sent to, it is a thread like any other.
         assertNotEquals(first, drafts.newThread("host p") { it == first })
-        drafts[first] = ""
-        assertEquals("", drafts[first])
+        drafts[ThreadRef("h", first)] = ""
+        assertEquals("", drafts[ThreadRef("h", first)])
     }
 
     @Test

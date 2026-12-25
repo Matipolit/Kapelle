@@ -28,13 +28,11 @@ import kotlin.concurrent.thread
  * that streams a reply, questions, approvals, a secret ask, notifications.
  * Speaks the real protocol with this app's own Noise responder.
  *
- * `./gradlew :app:testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=<minutes> [-PkapelleDemoAddress=10.0.2.2]`
- * prints the pairing link (also in app/build/demo-link.txt); an emulator
- * reaches this computer at 10.0.2.2.
+ * Any two have the same ids for their projects and threads, so that what
+ * mixes two computers up shows. `other`: its titles are others, and
+ * `allows` says what it lets a phone do (null: it doesn't say).
  */
-class DemoHost {
-    private val minutes = System.getProperty("kapelle.demo")?.toIntOrNull()
-    private val address = System.getProperty("kapelle.demoAddress")?.takeIf { it.isNotBlank() } ?: "10.0.2.2"
+class DemoComputer(val name: String, private val address: String, private val other: Boolean = false, private val allows: String? = null) {
     private val static = KeyPair.generate()
     private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHex()
     private val devices = mutableSetOf<String>()
@@ -49,8 +47,8 @@ class DemoHost {
     private data class P(val id: String, var title: String, val path: String, var color: Int?, val at: Long, val scratch: Boolean = false, var profile: String? = null, val machine: String = "m")
 
     private val projects = mutableListOf(
-        P(kapelle, "kapelle", "/home/u/kapelle", 5, now - 1000),
-        P(garden, "garden", "/home/u/garden", 3, now - 5000, profile = "personal"),
+        P(kapelle, if (other) "simulator" else "kapelle", "/home/u/kapelle", if (other) 1 else 5, now - 1000),
+        P(garden, if (other) "gta 6" else "garden", "/home/u/garden", if (other) 6 else 3, now - 5000, profile = "personal"),
         P(scratch, "Chats", "/d/scratch", null, 1, scratch = true),
     )
     /** By thread: its jobs on the machine, `id` to label and command. */
@@ -68,12 +66,21 @@ class DemoHost {
         // One the first thread's agent handed to Codex, waiting for the user.
         T(TASK, kapelle, "Check the icons on a phone", "working", needsUser = true, at = now - 20_000, task = "6f1c0f3e-0000-4000-8000-0000000000b1"),
     )
+
+    init {
+        if (other) for ((at, title) in listOf(0 to "Track fusion rewrite", 2 to "Drones drift at the map's edge", 3 to "Fix the usage meter's rounding", 6 to "Which GPU is it?")) threads[at].title = title
+    }
+
     /** Held messages: their thread, id and text. */
     private val queue = mutableListOf(Triple("6f1c0f3e-0000-4000-8000-0000000000b3", "q1", "Then round the weekly limit down too."))
 
     /** Items by thread. */
     private val items = mutableMapOf<String, MutableList<JsonObject>>()
     private val clients = mutableListOf<Client>()
+    /** Every command that came. */
+    val commands = java.util.concurrent.LinkedBlockingQueue<JsonObject>()
+    /** How many times a phone was let in. */
+    val welcomed = java.util.concurrent.atomic.AtomicInteger()
 
     private inner class Client(val stream: SecureStream) {
         var open: String? = null
@@ -170,20 +177,21 @@ class DemoHost {
         output.writeFrame(hs.writeMessage(ByteArray(0)))
         hs.readMessage(input.readFrame())
         val stream = SecureStream(input, output, hs.finish())
-        val key = hs.remoteStatic!!.toHex()
+        val device = hs.remoteStatic!!.toHex()
         val hello = wireJson.parseToJsonElement(String(stream.receive())).jsonObject["hello"]!!.jsonObject
         val pair = (hello["pair"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        println("Hello from ${hello["name"]} (${key.take(8)}), pair=${pair != null}")
-        if (key !in devices) {
+        println("$name: hello from ${hello["name"]} (${device.take(8)}), pair=${pair != null}")
+        if (device !in devices) {
             if (pair != secret) {
-                stream.send("""{"refused":{"reason":"This device isn't paired with the demo host."}}""".toByteArray())
+                stream.send("""{"refused":{"reason":"This device isn't paired with $name."}}""".toByteArray())
                 socket.close()
                 return
             }
-            devices += key
+            devices += device
         }
+        welcomed.incrementAndGet()
         val client = Client(stream)
-        client.send("""{"welcome":{"protocol":1,"name":"Demo host","kapelle":"0.10.4-demo","key":"${static.public.toHex()}"}}""")
+        client.send("""{"welcome":{"protocol":1,"name":${str(name)},"kapelle":"0.10.4-demo","key":"$key"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
         client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"],"reviewsEdits":true}]}""")
         client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
             "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
@@ -210,7 +218,8 @@ class DemoHost {
     private fun command(client: Client, c: JsonObject) {
         val type = c["type"]!!.jsonPrimitive.content
         val thread = c["thread"]?.jsonPrimitive?.content
-        println("Command: $c")
+        println("$name: $c")
+        commands += c
         when (type) {
             "openThread", "openThreadEnd" -> {
                 client.open = thread
@@ -416,24 +425,37 @@ class DemoHost {
         return """{"kind":"image","url":"data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(bytes)}"}"""
     }
 
-    @Test
-    fun serve_for_a_while() {
-        assumeTrue("No -PkapelleDemo given", minutes != null)
-        val server = ServerSocket(0)
-        val link = "kapelle://pair?v=1&k=${static.public.toHex()}&s=$secret&n=Demo%20host&d=$address:${server.localPort}"
-        println("Pairing link: $link")
-        File("build/demo-link.txt").writeText(link)
+    val key get() = static.public.toHex()
+    private var server: ServerSocket? = null
+    private var port = 0
+    private val sockets = mutableListOf<Socket>()
+
+    /** What pairs a phone with it. */
+    val link get() = "kapelle://pair?v=1&k=$key&s=$secret&n=${name.replace(" ", "%20")}&d=$address:$port"
+
+    /** Is there: at the same port each time. */
+    fun start(): DemoComputer {
+        val server = ServerSocket(port).also { port = it.localPort }
+        this.server = server
         thread(isDaemon = true) {
             while (true) {
-                val socket = server.accept()
-                thread(isDaemon = true) { runCatching { serve(socket) }.onFailure { println("A connection failed: $it") } }
+                val socket = try { server.accept() } catch (_: Exception) { break }
+                synchronized(sockets) { sockets += socket }
+                thread(isDaemon = true) { runCatching { serve(socket) }.onFailure { println("$name: a connection failed: $it") } }
             }
         }
-        // A thread waiting for the user, now and then, to see notifications.
-        val end = System.currentTimeMillis() + minutes!! * 60_000L
-        while (System.currentTimeMillis() < end) Thread.sleep(1000)
-        server.close()
+        return this
     }
+
+    /** Goes away, as one asleep does, but at once. */
+    fun stop() {
+        server?.close()
+        server = null
+        synchronized(sockets) { sockets.toList().also { sockets.clear() } }.forEach { it.close() }
+    }
+
+    /** Says that `thread` waits for the user. */
+    fun waits(thread: String, title: String) = everyone("""{"type":"notify","thread":"$thread","kind":"waiting","title":${str(title)},"body":"Asks to run Bash"}""")
 
     companion object {
         const val TASK = "6f1c0f3e-0000-4000-8000-0000000000d1"
@@ -496,5 +518,38 @@ class DemoHost {
 
             See [the spec](https://example.org/spec) and `view.rs`.
         """.trimIndent()
+    }
+}
+
+/**
+ * `./gradlew :app:testDebugUnitTest --tests '*DemoHost*' -PkapelleDemo=<minutes>
+ * [-PkapelleDemoNames=laptop,PC] [-PkapelleDemoAddress=10.0.2.2]` serves a [DemoComputer] for each
+ * name and prints the pairing links (also in app/build/demo-link.txt, one a line); an emulator
+ * reaches this computer at 10.0.2.2. While app/build/demo-away.txt has a name in it, that one is away.
+ */
+class DemoHost {
+    @Test
+    fun serve_for_a_while() {
+        val minutes = System.getProperty("kapelle.demo")?.toIntOrNull()
+        assumeTrue("No -PkapelleDemo given", minutes != null)
+        val address = System.getProperty("kapelle.demoAddress")?.takeIf { it.isNotBlank() } ?: "10.0.2.2"
+        val names = System.getProperty("kapelle.demoNames")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.ifEmpty { null } ?: listOf("Demo host")
+        val allows = listOf("""{"steer":true,"files":false,"projects":true}""", """{"steer":true,"files":false,"projects":false}""", null)
+        val computers = names.mapIndexed { i, name -> DemoComputer(name, address, other = i % 2 == 1, allows = allows[i % allows.size]).start() }
+        val links = computers.joinToString("\n") { it.link }
+        println("Pairing links:\n$links")
+        File("build/demo-link.txt").writeText(links)
+        val away = File("build/demo-away.txt").also { it.delete() }
+        val stopped = mutableSetOf<DemoComputer>()
+        val end = System.currentTimeMillis() + minutes!! * 60_000L
+        while (System.currentTimeMillis() < end) {
+            val gone = if (away.exists()) away.readLines().map { it.trim() } else emptyList()
+            for (computer in computers) {
+                if (computer.name in gone && stopped.add(computer)) computer.stop()
+                if (computer.name !in gone && stopped.remove(computer)) computer.start()
+            }
+            Thread.sleep(500)
+        }
+        computers.forEach { it.stop() }
     }
 }

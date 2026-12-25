@@ -115,6 +115,7 @@ import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
 import org.kapelle.android.model.Notice
+import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.canReview
 import org.kapelle.android.model.dotOf
 import org.kapelle.android.model.label
@@ -139,18 +140,20 @@ import kotlin.math.roundToInt
 @Composable
 fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val state by session.state.collectAsState()
+    val at = ThreadRef(session.host.key, thread)
+    val sessions by app.computers.sessions.collectAsState()
     val palette = KapellePalette.colors
     val chat = state.chat?.takeIf { it.thread == thread }
     val view = state.thread(thread)
     val project = (view?.project ?: chat?.newIn)?.let { state.project(it) }
     val snackbar = remember { SnackbarHostState() }
     // Kept by the app as it is typed, so that it is there when the thread is opened again.
-    var draft by rememberSaveable(thread, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(app.drafts[thread].let { TextFieldValue(it, TextRange(it.length)) })
+    var draft by rememberSaveable(at, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(app.drafts[at].let { TextFieldValue(it, TextRange(it.length)) })
     }
     fun write(value: TextFieldValue) {
         draft = value
-        app.drafts[thread] = value.text
+        app.drafts[at] = value.text
     }
     val attachments by session.attachments.byThread.collectAsState()
     val attached = attachments[thread] ?: emptyList()
@@ -183,7 +186,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
         object : RowActions {
             override fun answerQuestion(item: String, answers: Map<String, List<String>>) = session.answerQuestion(thread, item, answers)
             override fun answerApproval(item: String, allow: Boolean) = session.answerApproval(thread, item, allow)
-            override fun openTask(thread: String) = app.openThread(thread)
+            override fun openTask(thread: String) = app.openThread(at.copy(thread = thread))
         }
     }
     val editActions = remember(session, thread) {
@@ -281,6 +284,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                                 val under = listOfNotNull(
                                     if (view?.task != null) "Task of ${parent?.title ?: "a deleted thread"}"
                                     else project?.let { if (it.scratch) "Chats" else it.title },
+                                    "on ${state.host.name}".takeIf { sessions.size > 1 },
                                     dot?.let(::dotLabel),
                                     if (state.link !is Link.Online) linkText(state).lowercase() else null,
                                 )
@@ -306,7 +310,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     actions = {
                         // A task tells its parent's agent when it ends, not the user.
                         if (view?.task == null) IconButton(onClick = {
-                            app.setFinishWatched(state.host.key, thread, !tellsFinish)
+                            app.setFinishWatched(at, !tellsFinish)
                             scope.launch {
                                 snackbar.currentSnackbarData?.dismiss()
                                 snackbar.showSnackbar(
@@ -383,7 +387,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     machine = project?.let { state.machineOf(it) },
                     onWatch = { job, watch -> session.watchJob(thread, job, watch) },
                     onStop = { session.stopJob(thread, it) },
-                    onOpenTask = { app.openThread(it) },
+                    onOpenTask = { app.openThread(at.copy(thread = it)) },
                     onStopTask = { session.stopThread(it) },
                 )
                 chat?.queue?.forEach { queued ->

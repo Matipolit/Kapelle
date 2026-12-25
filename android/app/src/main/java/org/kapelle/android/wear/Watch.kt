@@ -7,13 +7,10 @@ import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -22,6 +19,10 @@ import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.Reach
+import org.kapelle.android.model.ThreadRef
+import org.kapelle.android.model.knownThreads
+import org.kapelle.android.model.reach
 import org.kapelle.android.pendingAsk
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
@@ -48,35 +49,44 @@ const val WATCH_THREADS = 12
 const val WATCH_LINES = 12
 const val WATCH_LINE_CHARS = 600
 
-/** What the watch shows of `state`: its threads that matter now, with what the waiting ones ask. */
-fun watchState(state: HostState?, asks: Map<String, Ask>, now: Long, useSystemColors: Boolean = false): WatchState {
-    if (state == null) return WatchState(at = now, useSystemColors = useSystemColors)
-    val projects = state.projects.associateBy { it.id }
+/** What the watch knows the thread `at` by ([WatchThread.id]); it goes into a route there, so no `/`. */
+fun watchId(at: ThreadRef) = "${at.host}.${at.thread}"
+
+/** The thread the watch names `id`; null for one shown by a phone app that had one computer. */
+fun watched(id: String): ThreadRef? = id.indexOf('.').takeIf { it > 0 }?.let { ThreadRef(id.take(it), id.substring(it + 1)) }
+
+/** What the watch shows of `computers`: their threads that matter now, with what the waiting ones ask. */
+fun watchState(computers: List<HostState>, asks: Map<ThreadRef, Ask>, now: Long, useSystemColors: Boolean = false): WatchState {
+    val first = computers.firstOrNull() ?: return WatchState(at = now, useSystemColors = useSystemColors)
+    val several = computers.size > 1
     fun stateOf(view: org.kapelle.android.protocol.ThreadView) = when {
         view.needsUser -> ThreadState.Waiting
         view.state == "working" -> ThreadState.Working
         view.failed -> ThreadState.Failed
         else -> ThreadState.Idle
     }
-    val threads = state.threads
-        .filter { it.state != "settled" }
-        .map { it to stateOf(it) }
-        .sortedWith(compareBy<Pair<org.kapelle.android.protocol.ThreadView, ThreadState>> { it.second.ordinal }.thenByDescending { it.first.lastActivityAt })
+    val threads = knownThreads(computers)
+        .flatMap { state -> state.threads.filter { it.state != "settled" }.map { Triple(state, it, stateOf(it)) } }
+        .sortedWith(compareBy<Triple<HostState, org.kapelle.android.protocol.ThreadView, ThreadState>> { it.third.ordinal }.thenByDescending { it.second.lastActivityAt })
         .take(WATCH_THREADS)
-        .map { (view, threadState) ->
-            val project = projects[view.project]
+        .map { (state, view, threadState) ->
+            val project = state.project(view.project)
+            val at = ThreadRef(state.host.key, view.id)
             WatchThread(
-                id = view.id,
+                id = watchId(at),
                 title = view.title,
                 project = if (project?.scratch == true) "Chats" else project?.title ?: "",
                 state = threadState,
-                ask = if (threadState == ThreadState.Waiting) asks[view.id]?.let(::watchAsk) else null,
+                ask = if (threadState == ThreadState.Waiting) asks[at]?.let(::watchAsk) else null,
+                computer = state.host.name.takeIf { several },
             )
         }
     return WatchState(
-        host = state.host.name,
-        hostKey = state.host.key,
-        connected = state.link is Link.Online,
+        host = if (several) "Kapelle" else first.host.name,
+        hostKey = first.host.key,
+        connected = computers.any { it.link is Link.Online },
+        // One let go (the app is away and nothing works there) is connected when something is tapped.
+        away = computers.filter { it.reach == Reach.Away && it.link !is Link.Idle }.map { it.host.name },
         at = now,
         threads = threads,
         useSystemColors = useSystemColors,
@@ -109,32 +119,31 @@ fun watchLines(items: List<Item>): List<Line> {
 }
 
 /**
- * Keeps the watch's data item up to date with the open computer's threads. What a waiting thread
+ * Keeps the watch's data item up to date with every computer's threads. What a waiting thread
  * asks is learnt through [KapelleApp.asks], once each time it starts waiting, and only while a watch
  * is connected: without one the state is still written (a watch connecting later reads it there),
  * but no thread is looked at for it.
  */
 class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope) {
-    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+    @OptIn(FlowPreview::class)
     fun start() {
         scope.launch {
             combine(
-                app.session.flatMapLatest { s -> s?.state ?: flowOf(null) },
+                app.computers.listed,
                 app.asks.known,
                 app.settings.map { it.useSystemColors }.distinctUntilChanged(),
-            ) { state, known, useSystemColors -> Triple(state, known, useSystemColors) }
+            ) { computers, known, useSystemColors -> Triple(computers, known, useSystemColors) }
                 .debounce(PUBLISH_AFTER_MS)
-                .collect { (state, known, useSystemColors) ->
-                    learnAsks(state)
-                    publish(watchState(state, known, 0, useSystemColors))
+                .collect { (computers, known, useSystemColors) ->
+                    computers.forEach(::learnAsks)
+                    publish(watchState(computers, known, 0, useSystemColors))
                 }
         }
     }
 
     /** Looks at what waiting threads not looked at yet wait on, when a watch is there to show it. */
-    private fun learnAsks(state: HostState?) {
-        val session = app.session.value ?: return
-        if (state == null || state.host.key != session.host.key) return
+    private fun learnAsks(state: HostState) {
+        val session = app.computers.session(state.host.key) ?: return
         val waiting = state.threads.filter { it.needsUser }.mapTo(HashSet()) { it.id }
         app.asks.keep(session, waiting)
         if (state.link !is Link.Online) return

@@ -12,8 +12,8 @@ import org.kapelle.android.noise.KeyPair
 import org.kapelle.android.transport.Identity
 
 class AsksTest {
-    private fun session(scope: kotlinx.coroutines.CoroutineScope) =
-        HostSession(Host("laptop", "ab".repeat(32)), Identity(KeyPair.generate(), "phone", "test"), null, scope)
+    private fun session(scope: kotlinx.coroutines.CoroutineScope, key: String = "ab") =
+        HostSession(Host("laptop", key.repeat(32)), Identity(KeyPair.generate(), "phone", "test"), null, scope)
 
     @Test
     fun a_thread_is_looked_at_once_while_it_waits() = runBlocking {
@@ -48,5 +48,23 @@ class AsksTest {
         asks.keep(other, setOf(b))
         assertFalse(asks.looked(s, b))
         assertFalse(asks.looked(other, b))
+    }
+
+    @Test
+    fun two_computers_threads_of_one_id_are_looked_at_each_for_itself() = runBlocking {
+        val asks = Asks(this)
+        val laptop = session(this)
+        val pc = session(this, "cd")
+        val thread = laptop.newThread("p")
+        pc.newThread("p", thread)
+        asks.of(laptop, thread)
+        assertEquals(listOf(true, false), listOf(laptop, pc).map { asks.looked(it, thread) })
+        asks.of(pc, thread)
+        // Neither's waits, nor their ends, are the other's.
+        asks.keep(pc, emptySet())
+        assertEquals(listOf(true, false), listOf(laptop, pc).map { asks.looked(it, thread) })
+        asks.of(pc, thread)
+        asks.forget(laptop, thread)
+        assertEquals(listOf(false, true), listOf(laptop, pc).map { asks.looked(it, thread) })
     }
 }

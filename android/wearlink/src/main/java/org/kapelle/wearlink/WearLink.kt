@@ -14,7 +14,7 @@ object Paths {
     /** The data item the phone keeps up to date: [WatchState] under [KEY_STATE]. */
     const val STATE = "/kapelle/state"
     const val KEY_STATE = "state"
-    /** A request with a thread's id; the answer is [ThreadLines]. */
+    /** A request with a [WatchThread.id]; the answer is [ThreadLines]. */
     const val THREAD = "/kapelle/thread"
     /** A request with a [WatchAction]; the answer is [Done]. */
     const val ACT = "/kapelle/act"
@@ -22,25 +22,38 @@ object Paths {
     const val PHONE_CAPABILITY = "kapelle_phone"
 }
 
-/** What the watch shows: the computer open in the phone app, and its threads that matter now. */
+/** What the watch shows: the computers of the phone app, and their threads that matter now. */
 @Serializable
 data class WatchState(
-    /** The computer's name; null: none is open in the phone app. */
+    /** The computer's name, or "Kapelle" for several; null: the phone app has none. */
     val host: String? = null,
-    /** Its key, so that what is tapped goes to the computer it was shown for. */
+    /** The first one's key; null: nothing can be tapped. Whose a thread is, its own id says. */
     val hostKey: String? = null,
-    /** Whether the phone is connected to it now. */
+    /** Whether the phone is connected to any of them now. */
     val connected: Boolean = false,
+    /** The names of those that can't be reached. */
+    val away: List<String> = emptyList(),
     /** When the phone wrote this, in milliseconds. */
     val at: Long = 0,
     /** Waiting first, then working, then the latest. */
     val threads: List<WatchThread> = emptyList(),
     /** Whether the phone chose system colours instead of Kapelle's Swiss Signal palette. */
     val useSystemColors: Boolean = false,
-)
+) {
+    /** What is wrong with the connections, if anything. */
+    val trouble: String? get() = when {
+        away.isNotEmpty() -> "${away.joinToString()} not reachable"
+        host != null && !connected -> "Not connected"
+        else -> null
+    }
+}
 
 @Serializable
 data class WatchThread(
+    /**
+     * What the phone knows it by, sent back as it is with what is tapped: its computer's key is in
+     * it, so that even a watch app from before there were several asks the right one.
+     */
     val id: String,
     val title: String,
     /** Its project's name ("Chats" for a scratch chat). */
@@ -48,7 +61,12 @@ data class WatchThread(
     val state: ThreadState,
     /** What it waits on, when it waits and the phone has learnt what. */
     val ask: WatchAsk? = null,
-)
+    /** Its computer's name, when the phone has several. */
+    val computer: String? = null,
+) {
+    /** Where it is, for the line under its title. */
+    val place get() = listOfNotNull(computer, project).filter { it.isNotBlank() }.joinToString(" · ")
+}
 
 @Serializable
 enum class ThreadState {
@@ -91,7 +109,10 @@ enum class LineKind {
     @SerialName("notice") Notice,
 }
 
-/** What was tapped on the watch, for a thread of the computer with key `host`. */
+/**
+ * What was tapped on the watch, for a thread of the computer with key `host`: from a watch,
+ * [WatchState.hostKey] and the [WatchThread.id], which says better whose it is.
+ */
 @Serializable
 data class WatchAction(
     val host: String,

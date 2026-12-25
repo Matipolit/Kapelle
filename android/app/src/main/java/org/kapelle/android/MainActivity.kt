@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.ui.App
 import org.kapelle.android.ui.KapelleTheme
 
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
             Notifications.ACTION_OPEN_THREAD -> {
                 val host = intent.getStringExtra(Notifications.EXTRA_HOST)
                 val thread = intent.getStringExtra(Notifications.EXTRA_THREAD)
-                if (host != null && thread != null) app.openFromNotification(host, thread)
+                if (host != null && thread != null) app.openThread(ThreadRef(host, thread))
             }
         }
     }
