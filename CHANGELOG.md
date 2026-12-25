@@ -3,6 +3,24 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.0 — 2026-12-25
+
+Every stage of the computers design is here.
+
+- "Where it runs…" in a project's menu moves its folder to another one that
+  is already there, or its agent to the computer the folder is on and back,
+  with every thread, its tasks, waiting messages and attached files. Each
+  thread goes on with its history handed to its agent. A move that is cut
+  is finished by asking for it again. Both computers need this version.
+- The phone and the watch show every paired computer at once, each in a
+  section of its own on the phone; a computer's row there says what it lets
+  the phone do.
+- Settings → Computers says which Kapelle each computer runs, and how many
+  jobs it started are running here, with Stop them, also after its switch
+  was turned off or it was removed.
+- A project's files and commands on a paired computer travel compressed:
+  about a third of the bytes.
+
 ## 0.10.6 — 2026-12-25
 
 - The Android app reviews edits (the diff, an editor of the whole file,
