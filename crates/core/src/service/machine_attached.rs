@@ -77,6 +77,8 @@ impl Service {
                 (Ok(link), Ok(bytes)) => {
                     sent += bytes.len() as u64;
                     let wait = self.timings.ask_wait + Duration::from_secs(sent / SLOWEST_BYTES_PER_SECOND);
+                    // Before it goes: it may arrive, and nobody hear of it.
+                    self.mark_copied(thread, project.machine);
                     let (call, outcome) = link.call(Request::PutFile { thread, name: file.name.clone(), data: bytes.into() });
                     self.ask_until(call, Asked::PutFile { thread, placing: placing.id, machine: name.clone(), path: file.path.clone() }, outcome, wait);
                     placing.waiting.insert(file.path);

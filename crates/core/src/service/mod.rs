@@ -38,6 +38,7 @@ use crate::t3;
 use crate::protocol::UNKNOWN_MACHINE_PROBLEM;
 
 mod access;
+mod copies;
 mod dispatch;
 mod handover;
 mod import;
@@ -244,6 +245,8 @@ pub(crate) enum Internal {
     /// A Kapelle this one opens was asked who it is and what it lets this one do: its
     /// welcome, or what it said instead.
     ComputerChecked { key: crate::access::Key, result: Result<crate::access::Welcome, String> },
+    /// The machine service here started a job: whose, it doesn't say.
+    JobHereStarted,
     /// A job a paired computer started on this one ended.
     JobHereEnded { job: Id },
     /// From the window socket's tasks.

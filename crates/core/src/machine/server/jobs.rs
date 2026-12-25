@@ -133,6 +133,11 @@ impl Jobs {
         if let Err(err) = self.store.put_job(&info, process.as_ref()) {
             log::error!("remote: couldn't note job {id}'s process: {err}");
         }
+        // For the app on this computer, which may be showing whose jobs run here.
+        let started = self.logs.with_file_name(STARTED_FILE);
+        if let Err(err) = std::fs::write(&started, "") {
+            log::warn!("remote: couldn't write {}: {err}", started.display());
+        }
         let exit = async move { child.wait().await.ok() };
         self.keep(info.clone(), pid.unwrap_or(0), exit);
         Ok(info)
@@ -562,6 +567,26 @@ impl RunningJob {
     pub async fn ended(self) {
         let _ = self.process.readable().await;
     }
+}
+
+/// The file beside the logs' folder that is written each time a job has started and is known to be
+/// running (`Paths::jobs_started`).
+pub const STARTED_FILE: &str = "jobs-started";
+
+/// Calls `told` each time a service that keeps `file` (`Paths::jobs_started`) has started a job,
+/// until it says to stop, or the file can't be watched any more.
+pub async fn each_started(file: &Path, mut told: impl FnMut() -> bool) -> io::Result<()> {
+    // It is there from the first job on; one is made for the watch to hold on to until then.
+    OpenOptions::new().append(true).create(true).open(file)?;
+    let mut events = Inotify::init()?.into_event_stream([0; 1024])?;
+    events.watches().add(file, WatchMask::CLOSE_WRITE)?;
+    while let Some(event) = poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
+        // The file, and with it the watch, has gone.
+        if event?.mask.contains(EventMask::IGNORED) || !told() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The jobs running now that the database at `path` knows, without the service whose they are:

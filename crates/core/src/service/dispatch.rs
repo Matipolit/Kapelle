@@ -221,6 +221,7 @@ impl Service {
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
             Internal::Window(message) => self.window_message(message),
+            Internal::JobHereStarted => self.read_jobs_here(),
             Internal::JobHereEnded { job } => self.job_here_ended(job),
             Internal::Unit(done) => self.unit_done(done),
         }

@@ -197,6 +197,7 @@ impl Service {
         if !through_machine {
             self.remove_stand_in(id);
         }
+        self.drop_copies();
         // The commands of the folder before.
         if self.commands.remove(&id).is_some() {
             self.list_commands(id);

@@ -538,6 +538,15 @@ fn a_computers_jobs_here_are_counted_and_stopped() {
 }
 
 #[test]
+fn a_job_that_starts_is_counted_by_itself() {
+    let (pc, _own, laptop, _job, _folder) = a_job_from_the_laptop();
+    let _jobs = stop_jobs_of(&pc);
+    // Nobody opened the page, and the laptop is still connected.
+    pc.seen_or_wait(|e| matches!(e, Event::RemoteAccess { view } if view.paired.iter().any(|paired| paired.jobs_here == 1)));
+    drop(laptop);
+}
+
+#[test]
 fn a_computers_jobs_are_still_listed_after_it_is_removed() {
     let (mut pc, _own, laptop, _job, folder) = a_job_from_the_laptop();
     let _jobs = stop_jobs_of(&pc);

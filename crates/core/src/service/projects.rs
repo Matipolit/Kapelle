@@ -112,12 +112,14 @@ impl Service {
         let gone: Vec<Id> = self.threads.values().filter(|thread| thread.project == id).map(|thread| thread.id).collect();
         for thread in &gone {
             self.forget_thread(*thread);
+            self.remove_attached(*thread);
         }
         // One whose screen was turned off since may still have a stand-in.
         self.remove_stand_in(id);
         self.projects.retain(|project| project.id != id);
         self.commands.remove(&id);
         self.sink.check(self.store.delete_project(id));
+        self.drop_copies();
         self.sidebar_dirty = true;
     }
 

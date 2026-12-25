@@ -181,6 +181,14 @@ pub enum Request {
         #[n(2)]
         data: ByteVec,
     },
+    /// `thread` is gone from the computer whose user it was, or works elsewhere now: the files
+    /// attached to its messages (`PutFile`) are deleted, unless this PC has the thread itself.
+    #[n(13)]
+    DropFiles {
+        #[n(0)]
+        #[cbor(with = "id_cbor")]
+        thread: Id,
+    },
 }
 
 impl Request {
@@ -516,6 +524,7 @@ mod tests {
             Request::PutSecret { thread: id(2), value: Secret("hunter2".into()) },
             Request::DropSecrets { thread: id(2) },
             Request::PutFile { thread: id(2), name: "notes.txt".into(), data: ByteVec::from(b"hi".to_vec()) },
+            Request::DropFiles { thread: id(2) },
         ];
         for r in &requests {
             round(r.clone());

@@ -93,6 +93,8 @@ pub(super) enum Asked {
     Secret { thread: Id, machine: String, label: String, reply: oneshot::Sender<Result<String, String>> },
     /// Where the file attached to `thread`'s message, at `path` here, was written there.
     PutFile { thread: Id, placing: Id, machine: String, path: PathBuf },
+    /// Whether the copies `machine` has of the files attached to `thread`'s messages are deleted.
+    DropFiles { thread: Id, machine: Id },
 }
 
 /// A link started: its events come with its key, which stays when the machine is renamed.
@@ -117,7 +119,7 @@ impl Asked {
         match self {
             Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
             Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine),
-            Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } => None,
+            Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } | Asked::DropFiles { .. } => None,
         }
     }
 }
@@ -287,6 +289,8 @@ impl Service {
             Asked::Folder { machine: of, .. } | Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
             Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
+            // Told again when it next connects.
+            Asked::DropFiles { .. } => false,
         });
         session || asked || self.jobs_use(machine)
     }
@@ -381,6 +385,7 @@ impl Service {
                 Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
                 Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::PutFile { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
+                Asked::DropFiles { machine, .. } => Some(self.machine_name(*machine)),
             };
             // Its thread is gone, and with it the way to its machine.
             let Some(machine) = machine else {
@@ -413,7 +418,7 @@ impl Service {
                 }
                 Asked::PutFile { thread, placing, machine, path } => self.file_put(thread, placing, &machine, &path, Some(Outcome::Failed { message })),
                 // Nobody waits for these in the window: they go on as without an answer.
-                Asked::Status { .. } => {}
+                Asked::Status { .. } | Asked::DropFiles { .. } => {}
                 Asked::Context { thread } => self.context_answered(thread, call, None),
                 Asked::Jobs { machine } => self.jobs_listed(&machine, call, None),
                 Asked::Tail { thread, job } => self.tail_read(thread, job, None),
@@ -469,6 +474,7 @@ impl Service {
             (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
             (Asked::Secret { thread, machine, label, reply }, outcome) => self.secret_put(thread, &machine, &label, reply, outcome),
             (Asked::PutFile { thread, placing, machine, path }, outcome) => self.file_put(thread, placing, &machine, &path, outcome),
+            (Asked::DropFiles { thread, machine }, outcome) => self.copies_dropped(thread, machine, outcome),
             (Asked::Folder { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. }, Some(outcome)) => {
                 log::warn!("{machine} answered with something else than was asked: {outcome:?}");
             }
@@ -517,6 +523,7 @@ impl Service {
                 }
                 self.emit_machines();
                 self.list_jobs(&machine);
+                self.drop_copies_on(&machine);
             }
             // After a refusal, a try that failed says nothing of which computer answers there: the
             // link tries again by itself, and what waits for the machine waits again.
@@ -608,6 +615,7 @@ impl Service {
             Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
             Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
+            Asked::DropFiles { machine: of, .. } => self.machine_name(*of) == machine,
         });
         let mut calls: Vec<CallId> = asked.map(|waiting| waiting.call).collect();
         calls.extend(self.pc_tool_calls(machine));

@@ -69,6 +69,10 @@ impl Server {
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::DropFiles { thread } => {
+                let (dir, database) = (self.config.paths.attached_dir().join(thread.to_string()), self.config.paths.database());
+                return self.off_task(call, move || (drop_files(&dir, &database, thread), None));
+            }
             Request::DropSecrets { thread } => {
                 if let Some(paths) = self.secret_files.remove(&thread) {
                     secrets::remove(&paths);
@@ -250,5 +254,19 @@ impl Server {
             };
             (Outcome::Done(Reply::JobFinished { job, tail: tail.into() }), None)
         });
+    }
+}
+
+/// Deletes `dir`, the files attached to messages of `thread` elsewhere, unless the Kapelle here,
+/// whose database is `database`, has that thread: it was moved here, and they are its own.
+fn drop_files(dir: &Path, database: &Path, thread: Id) -> Outcome {
+    match crate::store::has_thread(database, thread) {
+        Ok(true) => return Outcome::Done(Reply::Done),
+        Ok(false) => {}
+        Err(err) => return Outcome::Failed { message: format!("Kapelle on this PC couldn't tell whether the thread is here, so its files stay: {err}") },
+    }
+    match std::fs::remove_dir_all(dir) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Outcome::Failed { message: format!("Couldn't delete {}: {err}", dir.display()) },
+        _ => Outcome::Done(Reply::Done),
     }
 }
