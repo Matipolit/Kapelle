@@ -3,6 +3,23 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.1 — 2026-12-25
+
+- Review edits works with Codex and Antigravity too, and in projects on
+  another computer or with an invisible screen. A Codex patch has a card
+  for each file.
+- An agent can click, type, scroll and press keys on its project's
+  invisible screen (ScreenInput). It asks first, except in Full access, and
+  nothing goes to a desktop.
+- Passwords given to an agent go along when its thread moves to another
+  computer, or its project's folder does. Moving threads needs this version
+  on both computers.
+- Copies of attached files on another computer are deleted with their
+  thread; those made before this version stay.
+- Settings → Computers counts a job another computer starts here at once.
+- In a window on another Kapelle (`--remote`), Show me and attached files
+  open where you sit.
+
 ## 0.11.0 — 2026-12-25
 
 Every stage of the computers design is here.

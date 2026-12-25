@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "env_logger",
  "image",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "dirs",
  "env_logger",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-relay"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "kapelle-core",
  "log",
