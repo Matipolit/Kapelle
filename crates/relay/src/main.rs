@@ -75,7 +75,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    kapelle_core::logging::start("info");
     let identity = match Identity::load_or_make(&args.key) {
         Ok(identity) => identity,
         Err(err) => {

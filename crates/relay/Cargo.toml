@@ -9,7 +9,6 @@ description = "The relay for Kapelle's remote access: joins clients to their hos
 kapelle-core = { path = "../core" }
 tokio = { version = "1", features = ["rt", "net", "macros", "signal"] }
 log = "0.4"
-env_logger = "0.11"
 
 [[bin]]
 name = "kapelle-relay"

@@ -20,6 +20,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 dirs = "6"
 libc = "0.2"
 log = "0.4"
+# Without its times and its regular expressions: see `src/logging.rs`.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 minicbor = { version = "2.3.1", features = ["derive", "std"] }
