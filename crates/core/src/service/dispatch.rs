@@ -75,6 +75,7 @@ impl Service {
             Command::RemoveDevice { key } => self.remove_device(&key),
             Command::PairWithHost { link } => self.pair_with_host(link),
             Command::RemoveRemoteHost { name } => self.remove_remote_host(&name),
+            Command::StopJobsOf { key } => self.stop_jobs_of(&key),
             Command::CheckComputers => self.check_computers(),
             Command::SetKeepRunning { on } => self.set_keep_running(on),
             Command::EnableLinger => self.enable_linger(),
@@ -217,6 +218,7 @@ impl Service {
             Internal::PairedWithHost(result) => self.paired_with_host(result),
             Internal::ComputerChecked { key, result } => self.computer_checked(key, result),
             Internal::Window(message) => self.window_message(message),
+            Internal::JobHereEnded { job } => self.job_here_ended(job),
             Internal::Unit(done) => self.unit_done(done),
         }
     }
@@ -271,6 +273,7 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveDevice { .. }
         | Command::PairWithHost { .. }
         | Command::RemoveRemoteHost { .. }
+        | Command::StopJobsOf { .. }
         | Command::CheckComputers
         | Command::SetAllows { .. }
         | Command::StopService { .. }

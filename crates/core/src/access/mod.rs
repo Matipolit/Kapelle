@@ -164,6 +164,10 @@ pub struct Hello {
     /// What a `stream` connection is to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<Show>,
+    /// The client's service id, on a `work` connection: its machine link's hello gives it too, and
+    /// by it the host tells whose the jobs are that it starts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::model::Id>,
 }
 
 /// What Show me runs on the host, its windows shown to the client (`stream`).
@@ -341,7 +345,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None, id: None });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);

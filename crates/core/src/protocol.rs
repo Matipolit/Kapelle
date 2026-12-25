@@ -244,6 +244,8 @@ pub enum Command {
     RemoveDevice { key: String },
     /// Pairs with the Kapelle whose pairing link is `link`, to open it from here.
     PairWithHost { link: String },
+    /// Stops the jobs that the paired computer with `key` started on this one.
+    StopJobsOf { key: String },
     /// Forgets the other Kapelle named `name`.
     RemoveRemoteHost { name: String },
     /// Asks each Kapelle this one opens what it lets this computer do now (and who it is),
@@ -658,6 +660,12 @@ pub struct PairedView {
     /// The version of its Kapelle, as it last said.
     #[serde(default)]
     pub kapelle: Option<String>,
+    /// How many jobs it started run on this computer now.
+    #[serde(default)]
+    pub jobs_here: u32,
+    /// It isn't paired any more: listed until those jobs end.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -912,6 +920,7 @@ impl Command {
             | Command::RemoveDevice { .. }
             | Command::PairWithHost { .. }
             | Command::RemoveRemoteHost { .. }
+            | Command::StopJobsOf { .. }
             | Command::CheckComputers
             | Command::StopService { .. }
             | Command::SetKeepRunning { .. }
@@ -988,6 +997,7 @@ impl Command {
             | Command::RemoveDevice { .. }
             | Command::PairWithHost { .. }
             | Command::RemoveRemoteHost { .. }
+            | Command::StopJobsOf { .. }
             | Command::CheckComputers
             | Command::StopService { .. }
             | Command::SetKeepRunning { .. }
@@ -1156,16 +1166,17 @@ mod tests {
             Command::RemoveDevice { key: "k1".into() },
             Command::PairWithHost { link: "kapelle://pair?name=Desk".into() },
             Command::RemoveRemoteHost { name: "Desk".into() },
+            Command::StopJobsOf { key: "k1".into() },
             Command::CheckComputers,
             Command::StopService { restart: true, when_idle: false },
             Command::SetKeepRunning { on: true },
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 69 variants (seven of them twice).
+        // One of each of the 70 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 69);
+        assert_eq!(names.len(), 70);
         commands.iter().for_each(round_trip);
     }
 
@@ -1418,6 +1429,8 @@ mod tests {
                         machine: Some("Box".into()),
                         said: Some("It doesn't let this computer see its threads.".into()),
                         kapelle: Some("0.10.6".into()),
+                        jobs_here: 3,
+                        gone: true,
                     }],
                     keep_running: KeepRunningView { on: true, offered: true, lingering: false, problem: Some("no systemd".into()), windowless: true },
                 },

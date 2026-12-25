@@ -69,13 +69,13 @@ impl Jobs {
 
     /// Starts `command` in `dir` for `call`. Foreground and background jobs run alike; only the
     /// caller waits differently.
-    pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        self.start_script(dir, Script { id: Id::new(), command, runs: command, cwd: None, env: &[], unset: &[] }, label, thread, foreground, call)
+    pub fn start(&mut self, dir: &str, command: &str, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>, by: Option<Id>) -> Result<JobInfo, String> {
+        self.start_script(dir, Script { id: Id::new(), command, runs: command, cwd: None, env: &[], unset: &[], by }, label, thread, foreground, call)
     }
 
     /// Starts the job `script.id`, which runs `script.runs` and is known as `script.command`.
     pub fn start_script(&mut self, dir: &str, script: Script, label: &str, thread: Option<Id>, foreground: bool, call: Option<CallId>) -> Result<JobInfo, String> {
-        let Script { id, command, runs, cwd, env, unset } = script;
+        let Script { id, command, runs, cwd, env, unset, by } = script;
         if !Path::new(dir).is_dir() {
             return Err(format!("No folder {dir} on this machine."));
         }
@@ -96,6 +96,7 @@ impl Jobs {
             output_bytes: 0,
             foreground,
             cwd: cwd.map(str::to_owned),
+            by,
         };
         // Before the job starts: a service that dies right after starting it still knows the call
         // ran, and what it started.
@@ -236,6 +237,8 @@ pub struct Script<'a> {
     pub cwd: Option<&'a str>,
     pub env: &'a [(String, String)],
     pub unset: &'a [&'static str],
+    /// The computer whose agent starts it.
+    pub by: Option<Id>,
 }
 
 /// A job's output as it is written; see [`Jobs::watch`].
@@ -513,6 +516,12 @@ pub(super) fn start_time(pid: i32) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// Whether the process has ended and only its entry is left.
+fn is_zombie(pid: i32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    stat.rsplit_once(')').is_none_or(|(_, rest)| rest.trim_start().starts_with(['Z', 'X']))
+}
+
 /// This boot's id: a process noted in another boot is gone, whatever has its pid now.
 fn boot_id() -> Option<String> {
     let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
@@ -539,6 +548,34 @@ fn watch_process(pid: i32, start: u64) -> Option<AsyncFd<OwnedFd>> {
     }
     // SAFETY: the AsyncFd owns the descriptor, which stays open and the same until it is dropped.
     unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.inspect_err(|err| log::warn!("remote: can't watch process {pid}: {err}")).ok()
+}
+
+/// A job of another process's service that runs, as its database says and its process shows.
+pub struct RunningJob {
+    pub id: JobId,
+    pub by: Option<Id>,
+    process: AsyncFd<OwnedFd>,
+}
+
+impl RunningJob {
+    /// Returns once its process is gone.
+    pub async fn ended(self) {
+        let _ = self.process.readable().await;
+    }
+}
+
+/// The jobs running now that the database at `path` knows, without the service whose they are:
+/// it is only read. Must be called on a tokio runtime.
+pub fn running_jobs(path: &Path) -> Vec<RunningJob> {
+    let Some(store) = JobStore::read(path) else { return Vec::new() };
+    let boot = boot_id();
+    let running = store.running().into_iter().filter_map(|(info, process)| {
+        let process = process.filter(|process| process.boot.is_none() || boot.is_none() || process.boot == boot)?;
+        // One that ended and that nobody has waited for yet is there still, as a zombie.
+        let process = watch_process(process.pid, process.start).filter(|_| !is_zombie(process.pid))?;
+        Some(RunningJob { id: info.id, by: info.by, process })
+    });
+    running.collect()
 }
 
 /// Whether any process is left in the group.
@@ -572,7 +609,7 @@ mod tests {
                 let (sender, mut ended) = mpsc::unbounded_channel();
                 let mut jobs = Jobs::new(store, dir.path().join("jobs"), Arc::new(SystemClock), sender);
                 // A group of one process: once it has ended, nothing is left for a SIGKILL.
-                let job = jobs.start(dir.path().to_str().unwrap(), "echo ready; exec sleep 1000", "test", None, false, None).unwrap();
+                let job = jobs.start(dir.path().to_str().unwrap(), "echo ready; exec sleep 1000", "test", None, false, None, None).unwrap();
                 let at = Instant::now();
                 while !jobs.read(job.id, 0, u32::MAX).unwrap().0.starts_with(b"ready") {
                     assert!(at.elapsed() < Duration::from_secs(5), "the job never started");

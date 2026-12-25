@@ -698,7 +698,7 @@ fn finished_row(n: usize, command: String, at: Ts) -> JobInfo {
         status: JobStatus::Exited { code: 0, ended_at: at + n as Ts },
         output_bytes: 0,
         foreground: false,
-        cwd: None,
+        cwd: None, by: None,
     }
 }
 

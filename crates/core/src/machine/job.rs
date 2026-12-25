@@ -37,6 +37,11 @@ pub struct JobInfo {
     /// `None`: `dir`, or a PC older than this, which doesn't say.
     #[n(9)]
     pub cwd: Option<String>,
+    /// The computer whose agent started it, by its machine id; `None`: a PC older than this, which
+    /// doesn't say.
+    #[n(10)]
+    #[cbor(with = "id_opt")]
+    pub by: Option<Id>,
 }
 
 #[derive(Encode, Decode, Clone, Debug, PartialEq)]

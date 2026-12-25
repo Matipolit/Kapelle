@@ -342,7 +342,7 @@ impl Service {
                     status: JobStatus::Running,
                     output_bytes: 0,
                     foreground: false,
-                    cwd: None,
+                    cwd: None, by: None,
                 };
                 restored.push(Running { thread: thread.id, machine: machine.clone(), info, ended: job.ended });
             }

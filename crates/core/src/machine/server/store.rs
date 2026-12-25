@@ -6,7 +6,7 @@ use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::model::{Id, Ts};
 use crate::machine::CALL_ID_DAYS;
@@ -138,6 +138,15 @@ impl JobStore {
             }
         }
         Ok(JobStore { db })
+    }
+
+    /// The database at `path` as it is, to be read only; `None`: there is none, or it can't be read.
+    pub fn read(path: &Path) -> Option<JobStore> {
+        if !path.exists() {
+            return None;
+        }
+        let opened = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+        opened.inspect_err(|err| log::warn!("remote: couldn't read {}: {err}", path.display())).ok().map(|db| JobStore { db })
     }
 
     /// Adds a job or replaces what is known of it, with its process if it has one. A job keeps its
@@ -346,7 +355,7 @@ mod tests {
     }
 
     fn job(n: u8, status: JobStatus) -> JobInfo {
-        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1000, status, output_bytes: 5, foreground: false, cwd: None }
+        JobInfo { id: id(n), dir: "/work".into(), command: "make".into(), label: "build".into(), thread: None, started_at: 1000, status, output_bytes: 5, foreground: false, cwd: None, by: None }
     }
 
     fn exited(at: Ts) -> JobStatus {

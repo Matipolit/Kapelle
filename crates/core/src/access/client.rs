@@ -114,7 +114,7 @@ impl std::fmt::Display for Refusal {
 }
 
 pub(super) fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer, show: None }
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer, show: None, id: None }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
@@ -152,13 +152,15 @@ pub struct PairedDial {
     pub name: String,
     pub reach: Option<Reach>,
     pub ssh: Option<std::sync::Arc<dyn crate::machine::link::Dial>>,
+    /// This Kapelle's service id.
+    pub id: crate::model::Id,
 }
 
 impl crate::machine::link::Dial for PairedDial {
     fn dial(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<crate::machine::link::Streams>> + Send>> {
-        let (host, me, name, reach, ssh) = (self.host.clone(), self.me.clone(), self.name.clone(), self.reach.clone(), self.ssh.clone());
+        let (host, me, name, reach, ssh, id) = (self.host.clone(), self.me.clone(), self.name.clone(), self.reach.clone(), self.ssh.clone(), self.id);
         Box::pin(async move {
-            let refusal = match work(&host, &me, &name, reach).await {
+            let refusal = match work(&host, &me, &name, reach, id).await {
                 Ok(streams) => return Ok(streams),
                 Err(refusal) => refusal,
             };
@@ -175,10 +177,10 @@ impl crate::machine::link::Dial for PairedDial {
 }
 
 /// A `work` connection to `host`, as a pipe each way.
-async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>) -> Result<crate::machine::link::Streams, Refusal> {
+async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>, id: crate::model::Id) -> Result<crate::machine::link::Streams, Refusal> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut receiver, mut sender) = dial(host.key, &host.direct, host.relay.as_deref(), me).await.map_err(Refusal::Failed)?;
-    greet(&mut receiver, &mut sender, Hello { purpose: Purpose::Work, ..hello(name, None, reach) }).await?;
+    greet(&mut receiver, &mut sender, Hello { purpose: Purpose::Work, id: Some(id), ..hello(name, None, reach) }).await?;
     let (near, mut far) = tokio::io::duplex(256 * 1024);
     crate::task::spawn(async move {
         let mut buffer = vec![0u8; 64 * 1024];

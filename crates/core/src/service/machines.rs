@@ -204,7 +204,7 @@ impl Service {
         };
         let me = self.paired_identity()?;
         let reach = self.config.remote_access.reach();
-        Ok(Arc::new(crate::access::client::PairedDial { host, me, name: crate::access::pairing::host_name(), reach, ssh }))
+        Ok(Arc::new(crate::access::client::PairedDial { host, me, name: crate::access::pairing::host_name(), reach, ssh, id: self.store.machine() }))
     }
 
     /// The link to the machine named `name`, if there is one: none is started.

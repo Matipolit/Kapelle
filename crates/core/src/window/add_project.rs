@@ -161,6 +161,8 @@ mod tests {
             machine: machine.map(String::from),
             said: None,
             kapelle: None,
+            jobs_here: 0,
+            gone: false,
         }
     }
 
