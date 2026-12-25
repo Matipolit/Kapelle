@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.10.5 — 2026-12-25
+
+- Kapelle builds faster from nothing: the packages' program in 234 s
+  instead of 279, a debug build in 126 s instead of 191 (`PERF_LEDGER.md`,
+  "Build time again"). The program is 1.4 MB smaller and as fast.
+- `RUST_LOG=level/text` finds the text as it is, no longer as a regular
+  expression.
+
 ## 0.10.4 — 2026-12-23
 
 - The packages are compiled for x86-64-v3 processors (AVX2: Intel Core
