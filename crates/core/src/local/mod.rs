@@ -112,7 +112,7 @@ pub async fn read<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Message>
 /// The channel ends after the last message, or with the error that ended reading.
 pub fn reader<R: AsyncRead + Unpin + Send + 'static>(mut r: R) -> tokio::sync::mpsc::UnboundedReceiver<io::Result<Message>> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         loop {
             match read(&mut r).await {
                 Ok(Some(message)) => {

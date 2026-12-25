@@ -321,7 +321,7 @@ mod tests {
             tap.send_bytes(big.as_bytes()).await.unwrap();
         }
         // The bytes trickle in, a few at a time, with time passing between.
-        let writer = tokio::spawn(async move {
+        let writer = crate::task::spawn(async move {
             for piece in sealed.chunks(997) {
                 sender.w.write_all(piece).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(3)).await;

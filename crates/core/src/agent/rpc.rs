@@ -127,7 +127,7 @@ impl Server {
         let (commands, receiver) = unbounded_channel();
         let alive = Arc::new(AtomicBool::new(true));
         let busy = Arc::new(AtomicBool::new(false));
-        tokio::spawn(run(child, receiver, client, dialect, Waits { idle, start: start_wait }, graces, alive.clone(), busy.clone()));
+        crate::task::spawn(run(child, receiver, client, dialect, Waits { idle, start: start_wait }, graces, alive.clone(), busy.clone()));
         Ok(Server { name: D::NAME, commands, alive, busy, tokens: Arc::new(AtomicU64::new(1)) })
     }
 
@@ -353,13 +353,13 @@ async fn run<D: Dialect>(mut child: Child, mut commands: UnboundedReceiver<ToSer
     let stdout = child.stdout.take().expect("stdout is piped");
     // Kept as they come: a child of the program's may hold stderr open long after it ended.
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
-    tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped"), stderr.clone()));
+    crate::task::spawn(last_lines(child.stderr.take().expect("stderr is piped"), stderr.clone()));
     let mut lines = BufReader::new(stdout).lines();
     let mut state = State { dialect, stdin: child.stdin.take(), next_id: 1, pending: HashMap::new(), subscribed: HashMap::new() };
     // Its end is waited for on the side: stdout may outlive it.
     let pid = child.id();
     let (ended_tx, mut ended) = oneshot::channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let _ = ended_tx.send(child.wait().await.ok());
     });
 

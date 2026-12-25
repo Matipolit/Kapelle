@@ -61,7 +61,7 @@ impl Service {
             let Some(mut limits) = adapter.limits() else { continue };
             let provider = adapter.provider();
             let internal = self.internal.clone();
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 while limits.changed().await.is_ok() {
                     let said = limits.borrow_and_update().clone();
                     if internal.send(Internal::AgentLimits { provider, limits: said }).is_err() {
@@ -87,7 +87,7 @@ impl Service {
             };
             let (wanted, mut wants) = watch::channel(false);
             self.usage.wanted.push((provider, wanted));
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 loop {
                     // The service is gone when nothing can say any more.
                     if wants.wait_for(|wanted| *wanted).await.is_err() {
@@ -121,7 +121,7 @@ impl Service {
         let Some(fetcher) = self.usage_fetcher.take() else { return };
         let internal = self.internal.clone();
         let clock = self.clock.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             loop {
                 let now = || clock.now().div_euclid(1000);
                 let file = refresh_shared(&fetcher, now, INTERVAL).await;

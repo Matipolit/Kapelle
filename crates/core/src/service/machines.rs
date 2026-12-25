@@ -231,7 +231,7 @@ impl Service {
         let key = self.machines.next_key;
         self.machines.next_key += 1;
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             while let Some(event) = receiver.recv().await {
                 if internal.send(Internal::Link { link: key, event }).is_err() {
                     return;
@@ -357,7 +357,7 @@ impl Service {
     fn wait_for(&mut self, call: CallId, asked: Asked, outcome: oneshot::Receiver<Outcome>, until: Option<Instant>) {
         self.machines.asked.push(Waiting { call, asked, until });
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let _ = internal.send(Internal::Answered { call, outcome: outcome.await.ok() });
         });
     }

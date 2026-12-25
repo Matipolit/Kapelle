@@ -25,6 +25,7 @@ pub mod service;
 pub mod shell;
 pub mod store;
 pub mod t3;
+pub mod task;
 pub mod usage;
 pub mod window;
 

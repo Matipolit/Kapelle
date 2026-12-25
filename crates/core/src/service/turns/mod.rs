@@ -413,7 +413,7 @@ impl Service {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             while let Some(event) = receiver.recv().await {
                 if internal.send(Internal::Agent { thread, epoch, event }).is_err() {
                     break;

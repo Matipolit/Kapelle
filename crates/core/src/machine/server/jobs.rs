@@ -186,7 +186,7 @@ impl Jobs {
         let done = self.live.get(&job).map(|live| live.done.clone());
         // Only a running job's log grows.
         let notifier = done.as_ref().and_then(|_| self.notifier());
-        tokio::spawn(follow(log_path(&self.logs, job), from, done, notifier, sender));
+        crate::task::spawn(follow(log_path(&self.logs, job), from, done, notifier, sender));
         JobOutput { pieces }
     }
 
@@ -221,7 +221,7 @@ impl Jobs {
         let (done_sender, done) = watch::channel(false);
         self.live.insert(info.id, Live { stop, done });
         let end = End { store: self.store.clone(), logs: self.logs.clone(), clock: self.clock.clone(), ended: self.ended.clone(), done: done_sender, info };
-        tokio::task::spawn_local(guard(exit, pgid, stops, end));
+        crate::task::spawn_local(guard(exit, pgid, stops, end));
     }
 }
 
@@ -410,7 +410,7 @@ impl Notifier {
         let watches = events.watches();
         let files = Arc::new(Mutex::new(Some(HashMap::<c_int, Followed>::new())));
         let reading = files.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::task::spawn(async move {
             loop {
                 match poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
                     Some(Ok(event)) => {

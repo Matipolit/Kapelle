@@ -31,7 +31,7 @@ impl Service {
             return;
         }
         let (listing, internal) = (adapter.commands(folder), self.internal.clone());
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let _ = internal.send(Internal::Commands { project, result: listing.await });
         });
     }
@@ -71,7 +71,7 @@ impl Service {
     pub(super) fn describe_providers(&self) {
         for adapter in &self.adapters {
             let (provider, describing, internal) = (adapter.provider(), adapter.describe(), self.internal.clone());
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 let _ = internal.send(Internal::Described { provider, result: describing.await });
             });
         }

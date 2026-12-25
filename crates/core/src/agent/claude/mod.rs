@@ -237,7 +237,7 @@ impl Adapter for ClaudeAdapter {
         command.args(session_args(&spec)).envs(session_env(&spec, users_timeout.as_deref())).current_dir(&spec.cwd);
         let child = command.spawn().map_err(|err| self.start_error(err))?;
         let (commands, receiver) = unbounded_channel();
-        tokio::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces, (spec.permission_mode, spec.review)));
+        crate::task::spawn(run(child, receiver, events, Translator::new(spec.resume.is_some()), self.graces, (spec.permission_mode, spec.review)));
         Ok(SessionHandle::new(commands))
     }
 
@@ -290,7 +290,7 @@ async fn run(
 ) {
     let mut stdin = child.stdin.take();
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let stderr = tokio::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
+    let stderr = crate::task::spawn(last_lines(child.stderr.take().expect("stderr is piped")));
     write(&mut stdin, &wire::initialize_line()).await;
     if review {
         tell_review(&mut stdin, mode, true).await;

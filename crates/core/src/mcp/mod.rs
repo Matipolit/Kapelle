@@ -167,7 +167,7 @@ pub(crate) fn remove_if_ours(socket: &Path, ours: SocketFile) -> io::Result<()> 
 pub(crate) async fn serve(listener: UnixListener, service: UnboundedSender<Internal>) {
     let listener = &listener;
     take_connections(move || listener.accept(), |(stream, _)| {
-        tokio::spawn(connection(stream, service.clone()));
+        crate::task::spawn(connection(stream, service.clone()));
     })
     .await
 }
@@ -300,7 +300,7 @@ mod tests {
         let hello = Hello { machine: Id::new(), kapelle: "0.1.0".into(), protocol: PROTOCOL_VERSION };
         write_frame(&mut pc, &encode(&hello)).await.unwrap();
         connected.recv().await.expect("connected");
-        tokio::spawn(async move { while connected.recv().await.is_some() {} });
+        crate::task::spawn(async move { while connected.recv().await.is_some() {} });
         (link, Pc(pc))
     }
 
@@ -316,7 +316,7 @@ mod tests {
     fn service_with(link: Option<LinkHandle>, away: Option<&'static str>) -> (UnboundedSender<Internal>, UnboundedReceiver<Internal>) {
         let (service, mut asked) = unbounded_channel();
         let (told, heard) = unbounded_channel();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             while let Some(question) = asked.recv().await {
                 match question {
                     Internal::McpHello { token, reply } => {
@@ -359,7 +359,7 @@ mod tests {
         /// Connected to a connection's task, having shown nothing yet.
         fn start(service: UnboundedSender<Internal>) -> Client {
             let (ours, theirs) = UnixStream::pair().unwrap();
-            tokio::spawn(connection(theirs, service));
+            crate::task::spawn(connection(theirs, service));
             let (read, writer) = ours.into_split();
             Client { lines: BufReader::new(read), writer }
         }

@@ -111,7 +111,7 @@ struct Printed(Arc<Mutex<VecDeque<String>>>);
 impl Printed {
     fn keep(&self, from: impl AsyncRead + Unpin + Send + 'static) {
         let lines = self.0.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let mut from = BufReader::new(from);
             let mut line = Vec::new();
             // Bounded: a program that prints without a line's end isn't kept whole.
@@ -317,7 +317,7 @@ pub async fn show(host: RemoteHost, me: Identity, name: String, what: Show, wayp
     let socket = socket_in(dir).map_err(couldnt)?;
     let args = ["--socket".as_ref(), socket.as_os_str(), "client".as_ref()];
     let (child, held, printed) = spawn(&waypipe, &args, socket.clone(), &[]).map_err(couldnt)?;
-    let carrying = tokio::spawn(async move {
+    let carrying = crate::task::spawn(async move {
         // Stopped with the task, whichever way it ends.
         let (mut child, _held) = (child, held);
         let (out, outgoing) = mpsc::channel(16);
@@ -341,7 +341,7 @@ pub async fn show(host: RemoteHost, me: Identity, name: String, what: Show, wayp
                             }
                             let (r, w) = listening(&socket).await.map_err(couldnt)?.into_split();
                             writers.lock().await.insert(id, w);
-                            tokio::spawn(read_all(id, r, out.clone()));
+                            crate::task::spawn(read_all(id, r, out.clone()));
                         }
                         write_to(&writers, id, &bytes).await;
                     }

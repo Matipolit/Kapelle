@@ -64,7 +64,7 @@ mod tests {
         let body: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
         let (mut a, mut b) = duplex(7);
         let sent = body.clone();
-        let writer = tokio::spawn(async move { write_frame(&mut a, &sent).await.unwrap() });
+        let writer = crate::task::spawn(async move { write_frame(&mut a, &sent).await.unwrap() });
         assert_eq!(read_frame(&mut b).await.unwrap().unwrap(), body);
         writer.await.unwrap();
     }
