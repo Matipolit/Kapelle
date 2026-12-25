@@ -378,6 +378,23 @@ fn the_reader_gives_up_on_a_pc_that_doesnt_answer() {
 }
 
 #[test]
+fn what_was_sent_with_a_message_is_read_here_whichever_computer_the_project_is_on() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let project = project_on(&h, &pc.folder("work"));
+    std::fs::create_dir_all(h.pasted_dir()).unwrap();
+    let pasted = h.pasted_dir().join("a.png");
+    std::fs::write(&pasted, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let body = image(&h, project, &pasted.display().to_string());
+    assert!(matches!(body, ImageBody::Image { .. }), "{body:?}");
+    let attached = h.paths().attached_dir().join("t/report.txt");
+    std::fs::create_dir_all(attached.parent().unwrap()).unwrap();
+    std::fs::write(&attached, "sent").unwrap();
+    assert_eq!(opened(&h, project, &attached.display().to_string()).4, FileBody::Text { text: "sent".into() });
+}
+
+#[test]
 fn reads_during_a_first_dial_wait_for_it() {
     let pc = Pc::start(MACHINE);
     let gate = Gate::new(&pc);

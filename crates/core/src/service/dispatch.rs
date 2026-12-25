@@ -116,7 +116,8 @@ impl Service {
     }
 
     /// Whether a steer-only key may read what `command` asks: a file or an image inside the
-    /// folder of the project (or thread) it is asked in. Anything else isn't a reading.
+    /// folder of the project (or thread) it is asked in, or what was sent with a message, which
+    /// is the threads' own. Anything else isn't a reading.
     fn may_read(&self, command: &Command) -> bool {
         let (project, thread, target, image) = match command {
             Command::ReadFile { project, thread, target, .. } => (*project, *thread, target, false),
@@ -127,7 +128,7 @@ impl Service {
         let here = self.remote_machine_of(project).is_none();
         let home = if here { dirs::home_dir().unwrap_or_default() } else { PathBuf::from("/~") };
         let path = if image { files::resolve_image(&folder, &home, target) } else { files::resolve_target(&folder, &home, target).path };
-        files::is_within(&folder, &path, here)
+        files::is_within(&folder, &path, here) || self.is_attachment(&path)
     }
 
     /// Answers a reading a key may not do with why, to it alone.
