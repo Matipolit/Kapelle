@@ -4,8 +4,12 @@
 use super::*;
 
 impl Service {
-    /// Reads a file for the reader: the one `target` means in a project.
-    /// Anew each time, as an agent may be changing it.
+    /// Whether `path` is a file or an image that went with a message: Kapelle keeps those on this
+    /// computer, whichever the project's folder is on.
+    pub(super) fn is_attachment(&self, path: &Path) -> bool {
+        [self.paths.pasted_dir(), self.paths.attached_dir()].iter().any(|kept| files::is_within(kept, path, true))
+    }
+
     /// Where a thread works: its own folder if it has one, else its
     /// project's. The scratch project's folder is known before it is made.
     pub(super) fn folder(&self, project: Id, thread: Option<Id>) -> Option<PathBuf> {
@@ -19,6 +23,8 @@ impl Service {
         }
     }
 
+    /// Reads a file for the reader: the one `target` means in a project.
+    /// Anew each time, as an agent may be changing it.
     pub(super) fn read_file(&mut self, request: Id, project: Id, thread: Option<Id>, target: &str) {
         let Some(folder) = self.folder(project, thread) else {
             return self.emit(Event::FileOpened {
@@ -30,14 +36,15 @@ impl Service {
                 body: FileBody::Missing,
             });
         };
-        if self.on_unknown_machine(project) {
+        let home = dirs::home_dir().unwrap_or_default();
+        let kept = self.is_attachment(&files::resolve_target(&folder, &home, target).path);
+        if !kept && self.on_unknown_machine(project) {
             let found = files::resolve_target(&folder, Path::new("~"), target);
             return self.file_opened(request, &folder, found.path, found.line, FileBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() });
         }
-        if let Some(machine) = self.remote_machine_of(project) {
+        if let Some(machine) = self.remote_machine_of(project).filter(|_| !kept) {
             return self.read_remote_file(request, machine, folder, target);
         }
-        let home = dirs::home_dir().unwrap_or_default();
         let found = files::resolve_target(&folder, &home, target);
         self.emit(Event::FileOpened {
             request,
@@ -51,13 +58,16 @@ impl Service {
 
     /// Reads an image an agent showed: `target` as its Markdown wrote it.
     pub(super) fn read_image(&mut self, project: Id, thread: Option<Id>, target: String) {
-        let body = match (self.remote_machine_of(project), self.folder(project, thread)) {
+        let home = dirs::home_dir().unwrap_or_default();
+        let folder = self.folder(project, thread);
+        let kept = folder.as_ref().map(|folder| files::resolve_image(folder, &home, &target)).filter(|path| self.is_attachment(path));
+        if let Some(path) = kept {
+            return self.emit(Event::ImageRead { project, thread, target, body: files::read_image(&path) });
+        }
+        let body = match (self.remote_machine_of(project), folder) {
             (Some(_), _) if self.on_unknown_machine(project) => ImageBody::Unreadable { message: UNKNOWN_MACHINE_PROBLEM.into() },
             (Some(machine), Some(folder)) => return self.read_remote_image(project, thread, target, machine, folder),
-            (None, Some(folder)) => {
-                let home = dirs::home_dir().unwrap_or_default();
-                files::read_image(&files::resolve_image(&folder, &home, &target))
-            }
+            (None, Some(folder)) => files::read_image(&files::resolve_image(&folder, &home, &target)),
             (_, None) => ImageBody::Missing,
         };
         self.emit(Event::ImageRead { project, thread, target, body });

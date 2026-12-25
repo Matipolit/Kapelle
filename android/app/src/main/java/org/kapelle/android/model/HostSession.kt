@@ -289,8 +289,7 @@ class HostSession(
     }
 
     /** An empty thread in `project`; it is made by its first message. */
-    fun newThread(project: String): String {
-        val thread = UUID.randomUUID().toString()
+    fun newThread(project: String, thread: String = UUID.randomUUID().toString()): String {
         _state.update { it.copy(chat = ChatState(thread, newIn = project, loaded = true)) }
         command(opening(thread))
         return thread
@@ -346,6 +345,36 @@ class HostSession(
     fun stopThread(thread: String) = act(Commands.stop(thread))
     fun answerQuestion(thread: String, item: String, answers: Map<String, List<String>>) = act(Commands.answerQuestion(thread, item, answers))
     fun answerApproval(thread: String, item: String, allow: Boolean) = act(Commands.answerApproval(thread, item, allow))
+
+    /** Changes what is done here with the edit `item`, which waits. */
+    fun changeEdit(item: String, change: (EditDraft) -> EditDraft) =
+        _state.update { it.copy(edits = it.edits + (item to change(it.edits[item] ?: EditDraft()))) }
+
+    /** Opens the editor of the edit `item` of `thread`, asking for its file the first time. */
+    fun editEdit(thread: String, item: String) {
+        changeEdit(item) { it.copy(editing = true) }
+        if (_state.value.edits[item]?.file == null) act(Commands.readProposal(thread, item))
+    }
+
+    /** Lets the edit land: the user's version of it, if there is one. Not while that is stuck. */
+    fun acceptEdit(thread: String, item: String) {
+        val draft = _state.value.edits[item]
+        val (typed, file) = draft?.typed to draft?.file
+        when {
+            draft?.stuck == true -> {}
+            typed != null && file != null -> act(Commands.landEdit(thread, item, typed, file.before))
+            else -> act(Commands.acceptEdit(thread, item))
+        }
+    }
+    fun acceptRest(thread: String, item: String) = act(Commands.acceptRest(thread, item))
+    fun rejectEdit(thread: String, item: String) = act(Commands.rejectEdit(thread, item, _state.value.edits[item]?.why?.trim() ?: ""))
+
+    /** Turns the review of `thread`'s edits on or off; a new one's before its first message. */
+    fun setReview(thread: String, on: Boolean) {
+        if (_state.value.thread(thread) == null) _state.update { it.copy(reviewNew = if (on) it.reviewNew + thread else it.reviewNew - thread) }
+        act(Commands.setReviewEdits(thread, on))
+    }
+
     fun giveSecret(thread: String, ask: String, value: String) = act(Commands.giveSecret(thread, ask, value))
     fun refuseSecret(thread: String, ask: String) = act(Commands.refuseSecret(thread, ask))
     fun settle(thread: String) = act(Commands.settle(thread))

@@ -479,7 +479,7 @@ bytes it can't read.
   steer threads** (a phone's; without it a device isn't let in), **Use
   files and run commands** (projects whose folder is here and whose agent
   is there; the reader opens files anywhere, not only in a project's
-  folders; Show me of any command) and **Add projects (this computer's usage)**
+  folders and what was sent with messages; Show me of any command) and **Add projects (this computer's usage)**
   (add, rename, colour and remove projects and profiles). A new device
   gets steer and add projects unless the pairing card said otherwise; a
   device paired before 0.8.15 keeps those two. Settings, pairing, the

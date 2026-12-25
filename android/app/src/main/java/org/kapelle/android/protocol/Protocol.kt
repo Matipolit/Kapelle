@@ -49,10 +49,24 @@ data class Project(
     val scratch: Boolean = false,
     /** The profile it is in; `null`: the first. */
     val profile: String? = null,
+    /** Its programs open on an invisible screen: its agent works through the machine service. */
+    val screen: Boolean = false,
 )
 
 @Serializable
-data class TaskLink(val parent: String, val title: String = "")
+data class TaskLink(
+    /** The thread whose agent gave it. */
+    val parent: String,
+    val title: String = "",
+    /** The parent's tool call that started it, once known. */
+    val item: String? = null,
+    /** How its last turn ended: `done`, `failed` or `stopped`; null while it runs. */
+    val ended: String? = null,
+)
+
+/** How much of the model's context a conversation fills, in tokens. */
+@Serializable
+data class ContextUse(val used: Long, val window: Long)
 
 /** A thread's job on the machine its project is on (`model::PcJob`). */
 @Serializable
@@ -79,6 +93,10 @@ data class ThreadView(
     /** A scratch chat's profile; other threads are in their project's. */
     val profile: String? = null,
     val pcJobs: List<PcJob> = emptyList(),
+    /** The context its conversation fills, as last said. */
+    val context: ContextUse? = null,
+    /** "Review edits": its agent's edits of the project's files wait for the user. */
+    val reviewEdits: Boolean = false,
     /** `working`, `active` or `settled`. */
     val state: String,
     val needsUser: Boolean = false,
@@ -148,6 +166,8 @@ data class ProviderInfo(
     val problem: String = "",
     val models: List<ModelInfo> = emptyList(),
     val permissionModes: List<PermissionMode> = emptyList(),
+    /** Its edits can wait for the user, who may change them. */
+    val reviewsEdits: Boolean = false,
 )
 
 /** An image that goes with a message: its bytes in standard base64. */
@@ -163,6 +183,27 @@ data class QuestionOption(val label: String, val description: String = "")
 
 @Serializable
 data class Question(val question: String, val header: String = "", val options: List<QuestionOption> = emptyList(), val multiSelect: Boolean = false)
+
+/** An edit that waits, or waited, for the user before it lands ("Review edits"). */
+@Serializable
+data class EditAsked(
+    /** The agent's call it is, an item before it. */
+    val call: String? = null,
+    /** The file, from the project's folder. */
+    val path: String,
+    /** What it changes, with some lines around; once the user's own version landed, what that changed. */
+    val diff: String = "",
+    val added: Int = 0,
+    val removed: Int = 0,
+    /** The file's text can be shown to be changed. */
+    val editable: Boolean = false,
+    /** What landed is the user's own version. */
+    val changed: Boolean = false,
+)
+
+/** An edit under review as a file (`text`: as it is and as the edit would make it), or why it can't be shown (`none`). */
+@Serializable
+data class ProposalBody(val kind: String, val before: String = "", val after: String = "", val firstLine: Int = 0, val why: String = "")
 
 @Serializable(with = ItemBodySerializer::class)
 sealed interface ItemBody {
@@ -191,11 +232,14 @@ sealed interface ItemBody {
         val summary: String = "",
         /** pending, allowed, denied, cancelled. */
         val state: String = "pending",
+        /** It is an edit under review, and not only a tool to be let run. */
+        val edit: EditAsked? = null,
     ) : ItemBody
     @Serializable data class Error(val message: String) : ItemBody
     @Serializable data class Notice(val text: String, val working: Boolean = false) : ItemBody
     @Serializable data object TurnStart : ItemBody
-    @Serializable data class JobNote(val title: String, val text: String = "") : ItemBody
+    /** `inTurn`: it came inside a turn, and began none. */
+    @Serializable data class JobNote(val title: String, val text: String = "", val inTurn: Boolean = false) : ItemBody
     /** A kind this app doesn't know, from a newer Kapelle. */
     @Serializable data class Unknown(val kind: String = "") : ItemBody
 }
@@ -223,6 +267,8 @@ data class Item(
     val thread: String,
     /** The tool call of the subagent this belongs to. */
     val parent: String? = null,
+    /** Milliseconds since the epoch. */
+    val createdAt: Long = 0,
     val body: ItemBody,
 )
 
@@ -285,6 +331,8 @@ sealed interface Event {
         val body: FileBody,
     ) : Event
     @Serializable data class ImageRead(val project: String, val thread: String? = null, val target: String, val body: FileBody) : Event
+    /** What the edit `item`, under review, makes of its file; `stale`: the file changed since the user was shown it. */
+    @Serializable data class Proposal(val thread: String, val item: String, val stale: Boolean = false, val body: ProposalBody) : Event
     @Serializable data class JobOutput(val thread: String, val job: String, val text: String) : Event
     /** Kapelle on the host stops, as a window onto it asked; `restart`: it starts again at once. */
     @Serializable data class Stopping(val restart: Boolean = false) : Event
@@ -315,6 +363,7 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
             "folders" -> Event.Folders.serializer()
             "fileOpened" -> Event.FileOpened.serializer()
             "imageRead" -> Event.ImageRead.serializer()
+            "proposal" -> Event.Proposal.serializer()
             "jobOutput" -> Event.JobOutput.serializer()
             "stopping" -> Event.Stopping.serializer()
             else -> Event.Other.serializer()
@@ -459,6 +508,27 @@ object Commands {
             put("item", item)
             put("allow", allow)
         }
+    /** "Review edits" on or off; before a thread's first message, for when that makes it. */
+    fun setReviewEdits(thread: String, on: Boolean) = command("setReviewEdits", thread) { put("on", on) }
+    /** What the edit `item`, under review, would make of its file as it is now: `Event.Proposal`. */
+    fun readProposal(thread: String, item: String) = command("readProposal", thread) { put("item", item) }
+    private fun answerEdit(thread: String, item: String, kind: String, body: JsonObjectBuilder.() -> Unit = {}) =
+        command("answerEdit", thread) {
+            put("item", item)
+            putJsonObject("answer") {
+                put("kind", kind)
+                body()
+            }
+        }
+    fun acceptEdit(thread: String, item: String) = answerEdit(thread, item, "accept")
+    /** It lands, and so do those after it, until the agent is done or the next message. */
+    fun acceptRest(thread: String, item: String) = answerEdit(thread, item, "acceptRest")
+    /** The whole file as the user made it, and as it was when they began. */
+    fun landEdit(thread: String, item: String, text: String, before: String) = answerEdit(thread, item, "text") {
+        put("text", text)
+        put("before", before)
+    }
+    fun rejectEdit(thread: String, item: String, why: String) = answerEdit(thread, item, "reject") { put("why", why) }
     fun giveSecret(thread: String, ask: String, value: String) =
         command("giveSecret", thread) {
             put("ask", ask)

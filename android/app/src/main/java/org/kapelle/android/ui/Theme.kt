@@ -351,6 +351,17 @@ fun SwissDropdownMenu(
     )
 }
 
+/** The colours of code, by what each stretch is: the desktop's (`zwin/chat.rs`'s `Palette`). */
+data class CodeColors(val keyword: Color, val type: Color, val string: Color, val comment: Color, val number: Color)
+
+@Composable
+@ReadOnlyComposable
+fun codeColors(): CodeColors {
+    val comment = MaterialTheme.colorScheme.onSurfaceVariant
+    return if (isSystemInDarkTheme()) CodeColors(Color(0xFFC2A7F4), Color(0xFF5FCBD0), Color(0xFF8ACA8B), comment, Color(0xFFEBA66D))
+    else CodeColors(Color(0xFF724AAB), Color(0xFF007881), Color(0xFF107823), comment, Color(0xFF9E4700))
+}
+
 object KapellePalette {
     val colors: KapelleColors
         @Composable

@@ -56,7 +56,27 @@ composer, questions, approvals and secret asks, Stop and settle.
   such while the app waits for it, not as a computer that can't be reached.
 - **Links to files** in a reply (`src/ui.rs:42`, a Markdown link to a
   path) open in a reader at that line, an image on its own line shows in
-  the reply, and a tap on it opens it whole.
+  the reply, and a tap on it opens it whole, to be zoomed with two fingers,
+  a double tap or the button at the top, and moved with one finger.
+- **While a reply is written** the list follows it, until you scroll up:
+  what you read then stays where it is, and the arrow over the list goes
+  back to the newest message.
+- **What was sent** with a message shows under it: images as pictures, files
+  by name, a tap opening either in the reader.
+- **Tasks** an agent handed to another open from their row, or from above the
+  composer, where one that waits for you always shows; Back returns to the
+  thread they came from. What an agent's own subagent asks is asked under its
+  row.
+- **Review edits** (the eye beside the permission mode, for Claude, in a
+  project on the host itself) holds each edit until you have seen it. Its
+  card has the diff: Accept, Reject (with why), Edit (the whole file, with
+  the change in it) or Accept the rest of this turn.
+- **Under the title**, how full the model's context is; beside each message
+  of yours, when it was sent. What is typed and not sent is kept with its
+  thread while the app runs, and Edit on a held message takes it back into
+  the composer.
+- **Code** is coloured as on the desktop (`model/Highlight.kt`, a port of the
+  core's `highlight.rs`: a change belongs in both).
 - **Above the composer**, too: the thread's jobs on its machine (their
   output followed, or stopped) and what its agent runs in the background,
   and the agent's commands while the message is `/` and a word.

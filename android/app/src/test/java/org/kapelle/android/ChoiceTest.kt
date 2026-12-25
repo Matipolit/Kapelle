@@ -38,7 +38,7 @@ class ChoiceTest {
         val text = "Look at these\n\n![Pasted image](</home/me/.local/share/kapelle/pasted/1f.png>)\n[report\\.pdf](</home/me/.local/share/kapelle/attached/t1/report.pdf> \"12.3 KB\")"
         val (shown, attached) = splitAttached(text)
         assertEquals("Look at these", shown)
-        assertEquals(listOf(Attached.Image, Attached.File("report.pdf", "12.3 KB")), attached)
+        assertEquals(listOf(Attached.Image("/home/me/.local/share/kapelle/pasted/1f.png"), Attached.File("report.pdf", "12.3 KB", "/home/me/.local/share/kapelle/attached/t1/report.pdf")), attached)
         // The user's own links and images stay text.
         val own = "See [docs](<https://example.org/a> \"x\") and ![x](<pics/a.png>)"
         assertEquals(own to emptyList<Attached>(), splitAttached(own))

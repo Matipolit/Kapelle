@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.kapelle.android.model.AppSettings
+import org.kapelle.android.model.Drafts
 import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.HostSession
@@ -81,6 +82,8 @@ class KapelleApp : Application() {
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
     private var idleJob: Job? = null
+    /** What was typed and not sent, by thread. */
+    val drafts = Drafts()
     /** What the waiting threads ask: for their notifications' buttons and the watch. */
     val asks = Asks(scope)
 
@@ -328,15 +331,25 @@ class KapelleApp : Application() {
 
     fun newThread(project: String) {
         val s = _session.value ?: return
-        val thread = s.newThread(project)
+        val state = s.state.value
+        // A scratch chat is begun in the profile shown.
+        val place = listOfNotNull(s.host.key, project, state.shownProfile?.takeIf { state.project(project)?.scratch == true }).joinToString(" ")
+        val thread = s.newThread(project, drafts.newThread(place) { state.thread(it) != null })
         _screen.value = Screen.Thread(s.host.key, thread)
     }
 
     /** One step back; false at the hosts list. */
     fun back(): Boolean = when (val at = _screen.value) {
         is Screen.Thread -> {
-            _session.value?.closeThread()
-            _screen.value = Screen.Host(at.key)
+            val state = _session.value?.state?.value
+            val parent = state?.thread(at.thread)?.task?.parent?.takeIf { state.thread(it) != null }
+            if (parent != null) {
+                // A task's thread is reached through the one whose agent gave it.
+                openThread(parent)
+            } else {
+                _session.value?.closeThread()
+                _screen.value = Screen.Host(at.key)
+            }
             true
         }
         is Screen.Host -> {

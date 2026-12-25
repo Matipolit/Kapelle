@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.kapelle.android.model.NEEDS_USER
+import org.kapelle.android.model.TaskState
 import org.kapelle.android.protocol.BackgroundTask
 import org.kapelle.android.protocol.PcJob
 import org.kapelle.android.protocol.SlashCommand
@@ -127,21 +129,27 @@ fun WorkPanel(
     machine: String?,
     onWatch: (String, Boolean) -> Unit,
     onStop: (String) -> Unit,
+    /** Opens the thread of a task handed to another agent, or stops it. */
+    onOpenTask: (String) -> Unit,
+    onStopTask: (String) -> Unit,
 ) {
     if (jobs.isEmpty() && tasks.isEmpty()) return
     val palette = KapellePalette.colors
     var open by rememberSaveable { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(if (open) 90f else 0f, label = "work-chevron")
     val where = machine ?: "the computer"
+    // What waits for the user shows even while the rest is folded.
+    val waiting = tasks.filter { it.state == NEEDS_USER }
     val summary = listOfNotNull(
+        waiting.size.takeIf { it > 0 }?.let { if (it == 1) "1 waits for you" else "$it wait for you" },
         jobs.size.takeIf { it > 0 }?.let { "$it job${if (it == 1) "" else "s"} on $where" },
-        tasks.size.takeIf { it > 0 }?.let { "$it in the background" },
+        (tasks.size - waiting.size).takeIf { it > 0 }?.let { "$it in the background" },
     ).joinToString(" · ")
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(SwissRadius.Card),
-        border = BorderStroke(1.dp, palette.working.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, if (waiting.isNotEmpty()) palette.waitingBorder else palette.working.copy(alpha = 0.4f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -172,9 +180,10 @@ fun WorkPanel(
                     modifier = Modifier.size(18.dp).rotate(chevronRotation),
                 )
             }
-            if (!open) return@Column
+            val shown = if (open) tasks else waiting
+            if (!open && shown.isEmpty()) return@Column
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                for (job in jobs) {
+                if (open) for (job in jobs) {
                     HorizontalDivider(color = palette.cardBorder)
                     val watched = job.id in outputs
                     Column(
@@ -216,10 +225,13 @@ fun WorkPanel(
                         }
                     }
                 }
-                for (task in tasks) {
+                for (task in shown) {
                     HorizontalDivider(color = palette.cardBorder)
+                    val handed = task.kind == "task"
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        Modifier
+                            .then(if (handed) Modifier.clickable { onOpenTask(task.id) } else Modifier)
+                            .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -245,12 +257,16 @@ fun WorkPanel(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val under = listOfNotNull(
-                                task.state.takeIf { it.isNotBlank() && it != "running" },
+                                if (task.state == NEEDS_USER) TaskState.Waiting.words else task.state.takeIf { it.isNotBlank() && it != "running" },
                                 task.lastTool.takeIf { it.isNotBlank() }?.let { "last: $it" },
                             )
                             if (under.isNotEmpty()) {
-                                Text(under.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(under.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = if (task.state == NEEDS_USER) palette.waiting else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
+                        }
+                        if (handed) {
+                            TextButton(onClick = { onOpenTask(task.id) }) { Text("Open") }
+                            TextButton(onClick = { onStopTask(task.id) }) { Text("Stop", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }

@@ -521,7 +521,7 @@ fn turning_steer_off_cuts_the_key_at_once() {
 
 #[test]
 fn a_steer_only_key_reads_only_inside_its_projects() {
-    use kapelle_core::protocol::FileBody;
+    use kapelle_core::protocol::{FileBody, ImageBody};
     let me = Identity::generate();
     let port = free_port();
     let h = host_allowing(port, &me, Allows::PHONE);
@@ -545,6 +545,20 @@ fn a_steer_only_key_reads_only_inside_its_projects() {
         let body = read(&mut c, target);
         assert!(matches!(&body, FileBody::Unreadable { message } if message.contains("Use files and run commands")), "{target}: {body:?}");
     }
+    // What was sent with the threads' messages is theirs, wherever Kapelle keeps it; a link out
+    // of there isn't.
+    let attached = h.paths().attached_dir().join(Id::new().to_string());
+    std::fs::create_dir_all(&attached).unwrap();
+    std::fs::write(attached.join("report.txt"), "sent").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), attached.join("link.txt")).unwrap();
+    assert_eq!(read(&mut c, &attached.join("report.txt").display().to_string()), FileBody::Text { text: "sent".into() });
+    assert!(matches!(read(&mut c, &attached.join("link.txt").display().to_string()), FileBody::Unreadable { .. }));
+    std::fs::create_dir_all(h.pasted_dir()).unwrap();
+    std::fs::write(h.pasted_dir().join("a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let pasted = h.pasted_dir().join("a.png").display().to_string();
+    c.send(Command::ReadImage { project: h.project(), thread: None, target: pasted.clone() });
+    let shown = c.wait(|e| matches!(e, Event::ImageRead { target, .. } if *target == pasted));
+    assert!(matches!(&shown, Event::ImageRead { body: ImageBody::Image { .. }, .. }), "{shown:?}");
 
     // With files and commands on, anywhere.
     let me = Identity::generate();

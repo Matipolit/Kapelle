@@ -3,11 +3,13 @@ package org.kapelle.android.model
 /**
  * What the desktop writes into a sent message for what went with it: a line
  * `![Pasted image](<…/pasted/<id>.png>)` per image, and `[name](<…/attached/<thread>/name> "12.3 KB")`
- * per file (the name with Markdown's punctuation escaped). Shown as chips, not as Markdown.
+ * per file (the name with Markdown's punctuation escaped). Shown apart, not as Markdown; `path` is where the host keeps it.
  */
 sealed interface Attached {
-    data object Image : Attached
-    data class File(val name: String, val size: String) : Attached
+    val path: String
+
+    data class Image(override val path: String) : Attached
+    data class File(val name: String, val size: String, override val path: String) : Attached
 }
 
 private val IMAGE = Regex("""^!\[[^\]]*]\(<([^>]*)>\)$""")
@@ -27,8 +29,8 @@ fun splitAttached(text: String): Pair<String, List<Attached>> {
         val image = IMAGE.matchEntire(trimmed)?.takeIf { parentName(it.groupValues[1], 1) == "pasted" }
         val file = FILE.matchEntire(trimmed)?.takeIf { parentName(it.groupValues[2], 2) == "attached" }
         when {
-            image != null -> found += Attached.Image
-            file != null -> found += Attached.File(file.groupValues[1].replace(Regex("""\\(.)"""), "$1"), file.groupValues[3])
+            image != null -> found += Attached.Image(image.groupValues[1])
+            file != null -> found += Attached.File(file.groupValues[1].replace(Regex("""\\(.)"""), "$1"), file.groupValues[3], file.groupValues[2])
             else -> return@filter true
         }
         false

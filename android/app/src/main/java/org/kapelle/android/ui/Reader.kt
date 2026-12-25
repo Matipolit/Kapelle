@@ -29,6 +29,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -53,11 +56,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.kapelle.android.model.Reading
+import org.kapelle.android.model.languageOf
 import org.kapelle.android.protocol.FileBody
 
 /** The picture in a `data:<type>;base64,…` address, or `null` when it isn't one that decodes. */
@@ -80,7 +85,7 @@ fun unreadable(body: FileBody, what: String): String = when (body.kind) {
 
 /** An image of a reply that is a file on the host: asked for, then shown; a tap opens it in the reader. */
 @Composable
-fun HostImage(alt: String, target: String, links: ChatLinks?) {
+fun HostImage(alt: String, target: String, links: ChatLinks?, tallest: Dp = 360.dp) = Box(Modifier.keepsPlace()) {
     val body = links?.image(target)
     val palette = KapellePalette.colors
     LaunchedEffect(target, body == null) { if (body == null) links?.loadImage(target) }
@@ -97,7 +102,7 @@ fun HostImage(alt: String, target: String, links: ChatLinks?) {
                 bitmap,
                 alt.ifEmpty { target },
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = tallest),
             )
         }
         body == null -> Surface(
@@ -128,7 +133,7 @@ fun HostImage(alt: String, target: String, links: ChatLinks?) {
     }
 }
 
-/** The reader: a file of the host's, its text with line numbers (the line it was opened at shown), Markdown as such, or an image. */
+/** The reader: a file of the host's, its text with line numbers (the line it was opened at shown), Markdown as such, or an image to zoom and move. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
@@ -136,6 +141,8 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val opened = reading.opened
         val body = opened?.body
+        val bitmap = remember(body) { body?.url?.takeIf { body.kind == "image" }?.let(::decodeDataUrl) }
+        val picture = remember(bitmap) { bitmap?.let { PictureState(Size(it.width.toFloat(), it.height.toFloat())) } }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
@@ -167,6 +174,11 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
                             if (!fileText.isNullOrEmpty()) {
                                 CopyPill(fileText, "Copy file", Modifier.padding(end = 8.dp))
                             }
+                            if (picture != null) {
+                                IconButton(onClick = { picture.toggle() }) {
+                                    if (picture.look.fitted) Icon(Icons.Default.ZoomIn, "Zoom in") else Icon(Icons.Default.FitScreen, "Fit to the screen")
+                                }
+                            }
                         },
                     )
                     HorizontalDivider(color = palette.cardBorder)
@@ -177,9 +189,8 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
                 when {
                     opened == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     body?.kind == "image" -> {
-                        val bitmap = remember(body) { body.url?.let(::decodeDataUrl) }
-                        if (bitmap != null) {
-                            Image(bitmap, opened.display, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(12.dp))
+                        if (bitmap != null && picture != null) {
+                            ZoomablePicture(bitmap, opened.display, picture)
                         } else {
                             Text("The image couldn't be decoded.", Modifier.align(Alignment.Center).padding(32.dp))
                         }
@@ -187,7 +198,7 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
                     body?.kind == "text" && opened.markdown && opened.line == null -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                         item { Markdown(body.text ?: "", Modifier.padding(vertical = 14.dp)) }
                     }
-                    body?.kind == "text" -> NumberedText(body.text ?: "", opened.line)
+                    body?.kind == "text" -> NumberedText(body.text ?: "", opened.line, languageOf(opened.path))
                     else -> Text(
                         unreadable(body ?: FileBody("missing"), "file"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -199,10 +210,17 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
     }
 }
 
-/** A file's text, a styled line-number gutter before each line, scrolled to `line` (from 1) and highlighted. */
+/** A file's text, coloured as `lang`, a styled line-number gutter before each line, scrolled to `line` (from 1) and highlighted. */
 @Composable
-private fun NumberedText(text: String, line: Int?) {
-    val lines = remember(text) { text.trimEnd('\n').split('\n') }
+private fun NumberedText(text: String, line: Int?, lang: String) {
+    val colors = codeColors()
+    // Coloured as a whole (a comment may span lines), then cut into them.
+    val lines = remember(text, lang, colors) {
+        val code = text.trimEnd('\n')
+        val whole = coloured(code, lang, colors)
+        var start = 0
+        code.split('\n').map { whole.subSequence(start, start + it.length).also { line -> start += line.length + 1 } }
+    }
     val palette = KapellePalette.colors
     val list = rememberLazyListState()
     LaunchedEffect(line) { if (line != null && line > 1) list.scrollToItem((line - 4).coerceAtLeast(0)) }
