@@ -169,10 +169,15 @@ fn all_accepted_the_patch_is_codexs_to_make() {
     assert_eq!(decided(&h, 1), ["accept"]);
     at_rest(&h, t);
     assert!(h.project_dir().join("old.txt").exists());
-    // The rest of the turn is what waits beside it too.
+    // The rest of the turn.
     let (h, t) = codex("three");
-    let [first, ..] = three(&h);
+    let [first, second, third] = three(&h);
     answer(&h, t, &first, EditAnswer::AcceptRest);
+    eventually("it is accepted", || now(&h, t, first.id).0 == ApprovalState::Allowed);
+    // Those beside it may be ones the user is changing: the window answers them.
+    assert_eq!((now(&h, t, second.id).0, now(&h, t, third.id).0), (ApprovalState::Pending, ApprovalState::Pending));
+    answer(&h, t, &second, EditAnswer::Accept);
+    answer(&h, t, &third, EditAnswer::Accept);
     assert_eq!(decided(&h, 1), ["accept"]);
     at_rest(&h, t);
     // And what comes after it.
@@ -212,7 +217,9 @@ fn stopped_while_a_patch_waits() {
     let cards = three(&h);
     answer(&h, t, &cards[0], EditAnswer::Accept);
     h.send(Command::Stop { thread: t });
-    eventually("they are cancelled", || now(&h, t, cards[1].id).0 == ApprovalState::Cancelled && now(&h, t, cards[2].id).0 == ApprovalState::Cancelled);
+    // The one accepted as well: nothing of it landed.
+    eventually("they are cancelled", || cards.iter().all(|card| now(&h, t, card.id).0 == ApprovalState::Cancelled));
+    assert!(notices(&h, t).iter().any(|text| text.starts_with("The patch ended before you had answered all its files")));
     at_rest(&h, t);
     answer(&h, t, &cards[1], EditAnswer::Accept);
     answer(&h, t, &cards[2], EditAnswer::Accept);
@@ -244,6 +251,68 @@ fn turned_on_in_a_turn_codex_asks_from_the_next() {
     eventually("three turns", || policies().len() == 3);
     assert_eq!(policies(), [Value::Null, json!("untrusted"), json!("never")]);
     assert_eq!(codex_requests(&h.codex_log()).iter().filter(|request| request["method"] == "thread/start" || request["method"] == "thread/resume").count(), 1, "never started again");
+}
+
+#[test]
+fn a_version_made_from_the_file_as_it_is_now_lands() {
+    let (h, t) = codex("one");
+    let item = asks(&h, &mut Vec::new());
+    // The user changed it themselves, then opened the card's editor on that.
+    let theirs = "zero\none\ntwo\nthree\n";
+    std::fs::write(h.project_dir().join("notes.txt"), theirs).unwrap();
+    h.send(Command::ReadProposal { thread: t, item: item.id });
+    assert_eq!(proposal(&h, t, &item, 1), (false, text(theirs, "zero\none\n2\nthree\n", 2)));
+    answer(&h, t, &item, typed(theirs, "zero\none\nmine\nthree\n"));
+    assert_eq!(decided(&h, 2)[1], "decline");
+    assert_eq!(notes(&h), "zero\none\nmine\nthree\n");
+    at_rest(&h, t);
+}
+
+#[test]
+fn a_link_that_a_patch_deletes_is_the_link() {
+    let h = Harness::with_codex("turn", "review");
+    let (real, link) = (h.project_dir().join("real.txt"), h.project_dir().join("old.txt"));
+    std::fs::write(h.project_dir().join("notes.txt"), NOTES).unwrap();
+    std::fs::write(&real, "old\n").unwrap();
+    std::os::unix::fs::symlink("real.txt", &link).unwrap();
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::SetReviewEdits { thread: t, on: true });
+    go(&h, t, h.project(), "three", model("codex"), PermissionMode::FullAccess);
+    let [made, notes_card, old] = three(&h);
+    answer(&h, t, &notes_card, EditAnswer::Reject { why: String::new() });
+    answer(&h, t, &made, EditAnswer::Accept);
+    answer(&h, t, &old, EditAnswer::Accept);
+    assert_eq!(decided(&h, 1), ["decline"]);
+    assert!(std::fs::symlink_metadata(&link).is_err(), "the link is gone");
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "old\n", "what it led to isn't");
+}
+
+#[test]
+fn a_file_that_goes_whole_is_looked_at_again_first() {
+    let (h, t) = codex("three");
+    let [made, notes_card, old] = three(&h);
+    let file = h.project_dir().join("old.txt");
+    std::fs::write(&file, "theirs\n").unwrap();
+    // It isn't what the user was shown: its card says what goes now, and waits.
+    answer(&h, t, &old, EditAnswer::Accept);
+    let said = h.seen_or_wait(|e| matches!(e, Event::Problem { message } if message.starts_with("old.txt changed on the disk after you were shown this edit")));
+    assert!(matches!(said, Event::Problem { .. }));
+    let (state, edit) = now(&h, t, old.id);
+    assert_eq!((state, edit.diff.as_str()), (ApprovalState::Pending, "-theirs"));
+    // From a client that shows no edits, too.
+    std::fs::write(&file, "again\n").unwrap();
+    h.send(Command::AnswerApproval { thread: t, item: old.id, allow: true });
+    eventually("its card says so", || now(&h, t, old.id).1.diff == "-again");
+    answer(&h, t, &old, EditAnswer::Accept);
+    eventually("now it is accepted", || now(&h, t, old.id).0 == ApprovalState::Allowed);
+    // Changed once more before the others are answered: Codex isn't let delete it either.
+    std::fs::write(&file, "last\n").unwrap();
+    answer(&h, t, &made, EditAnswer::Accept);
+    answer(&h, t, &notes_card, EditAnswer::Accept);
+    assert_eq!(decided(&h, 1), ["decline"]);
+    assert!(steered(&h).contains("- old.txt: accepted, but it couldn't be written: The file changed on the disk meanwhile."));
+    assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), notes(&h).as_str()), ("last\n", "one\n2\nthree\n"));
 }
 
 // ---- Kapelle's own tools
@@ -342,13 +411,14 @@ fn the_rest_of_a_turn_there_lands_and_what_isnt_an_edit_never_waits() {
     assert!(!result(&mut client, 2).1);
     call(&mut client, 3, "Write", json!({ "file_path": away, "content": "b" }));
     assert!(!result(&mut client, 3).1);
-    // Two at once: the rest of the turn is both.
+    // Two at once: one is answered for itself.
     call(&mut client, 4, "Edit", edit("one", "1"));
     call(&mut client, 5, "Write", json!({ "file_path": "b.txt", "content": "b" }));
     let mut seen = Vec::new();
     let first = asks(&h, &mut seen);
-    asks(&h, &mut seen);
+    let second = asks(&h, &mut seen);
     answer(&h, t, &first, EditAnswer::AcceptRest);
+    answer(&h, t, &second, EditAnswer::Accept);
     let mut answered: Vec<Value> = (0..2).map(|_| client.read()["id"].clone()).collect();
     answered.sort_by_key(Value::as_u64);
     assert_eq!(answered, [4, 5]);
@@ -367,6 +437,34 @@ fn the_rest_of_a_turn_there_lands_and_what_isnt_an_edit_never_waits() {
     h.send(Command::Stop { thread: t });
     eventually("it is cancelled", || now(&h, t, item.id).0 == ApprovalState::Cancelled);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\n2\n3\n");
+}
+
+#[test]
+fn an_edit_claude_was_let_make_because_it_would_wait_waits() {
+    let pc = Pc::start(MACHINE);
+    let h = Harness::with_config("pc_review", json!({ "machines": [{ "name": "PC", "ssh": "pc" }] }), pc.dialer());
+    let folder = pc.folder("work");
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, NOTES).unwrap();
+    h.send(Command::AddProject { path: folder, profile: None, machine: Some("PC".into()), screen: false });
+    let Event::Sidebar { projects, .. } = h.seen_or_wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.len() == 2)) else { unreachable!() };
+    let project = projects.iter().find(|p| p.id != h.project()).unwrap().id;
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::SetReviewEdits { thread: t, on: true });
+    go(&h, t, project, "Work.", default_model(), PermissionMode::Ask);
+    // Claude's own question is answered at once, its card being Kapelle's to show.
+    eventually("it is let", || stdin_lines(&h.log()).iter().any(|line| line["response"]["request_id"] == "r-edit"));
+    assert!(!items(&h, t).iter().any(|item| matches!(item.body, ItemBody::Approval { .. })));
+    // The toggle goes off before the call comes: nobody has said yes to it.
+    h.send(Command::SetReviewEdits { thread: t, on: false });
+    let mut client = connect(&h, t);
+    call(&mut client, 2, "Edit", edit("two", "2"));
+    let item = asks(&h, &mut Vec::new());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), NOTES);
+    answer(&h, t, &item, EditAnswer::Accept);
+    assert!(!result(&mut client, 2).1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n2\nthree\n");
 }
 
 // ---- Antigravity
@@ -507,6 +605,25 @@ fn antigravitys_edits_wait_for_its_hook_to_be_answered() {
     // Another session's, or none's, is refused.
     let refused = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(kapelle_core::mcp::review_hook("{\"toolCall\": {}}", &h.mcp_socket(), "nobody"));
     assert_eq!(serde_json::from_str::<Value>(&refused).unwrap()["decision"], "deny");
+}
+
+#[test]
+fn a_file_antigravity_writes_whole_is_looked_at_again_first() {
+    let (agy, h) = Agy::new();
+    let t = Id::new();
+    h.send(Command::OpenThread { thread: t });
+    h.send(Command::SetReviewEdits { thread: t, on: true });
+    go(&h, t, h.project(), "go", model("antigravity"), PermissionMode::FullAccess);
+    eventually("its turn began", || !agy.asked("session/prompt").is_empty());
+    let file = h.project_dir().join("notes.txt");
+    let asking = hook(&h, t, 1, "write_file", json!({ "Path": file, "Content": "new\n" }));
+    let item = asks(&h, &mut Vec::new());
+    std::fs::write(&file, "theirs\n").unwrap();
+    answer(&h, t, &item, EditAnswer::Accept);
+    eventually("its card says what it goes over now", || now(&h, t, item.id).1.diff == "-theirs\n+new");
+    assert!(!asking.is_finished());
+    answer(&h, t, &item, EditAnswer::Accept);
+    assert_eq!(asking.join().unwrap(), json!({ "decision": "allow" }));
 }
 
 #[test]

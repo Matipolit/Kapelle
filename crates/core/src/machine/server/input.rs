@@ -9,6 +9,7 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::machine::tools::screen_input::{Action, Button, Key, Point, SHIFT, us_key};
@@ -229,8 +230,9 @@ impl Input {
         strange.map(|c| format!("Nothing was done: the KWin on this PC is too old to type “{c}”, only what a US keyboard has. Put such text in a file, or on the clipboard with wl-copy, and paste it."))
     }
 
-    /// Does `actions`, one after the other. `Err` says what stopped them.
-    pub fn perform(&mut self, actions: &[Action]) -> Result<(), String> {
+    /// Does `actions`, one after the other, until `stop`: a key or button held is let go of first.
+    /// `Err` says what stopped them.
+    pub fn perform(&mut self, actions: &[Action], stop: &AtomicBool) -> Result<(), String> {
         if let Some(why) = self.unable(actions) {
             return Err(why);
         }
@@ -238,12 +240,20 @@ impl Input {
             if at > 0 {
                 std::thread::sleep(BEAT);
             }
-            self.act(action).map_err(|err| format!("The invisible screen stopped taking input at action {} of {}, with those before it done ({err}).", at + 1, actions.len()))?;
+            let stopped = || format!("The user stopped this at action {} of {}; those before it are done.", at + 1, actions.len());
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            self.act(action, stop).map_err(|err| format!("The invisible screen stopped taking input at action {} of {}, with those before it done ({err}).", at + 1, actions.len()))?;
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
         }
         Ok(())
     }
 
-    fn act(&mut self, action: &Action) -> io::Result<()> {
+    fn act(&mut self, action: &Action, stop: &AtomicBool) -> io::Result<()> {
+        let going = || !stop.load(Ordering::Relaxed);
         match action {
             Action::Move(to) => self.go_to(*to),
             Action::Click { button, times, at, keys } => {
@@ -280,20 +290,23 @@ impl Input {
                 if let Some(at) = at {
                     self.go_to(*at)?;
                 }
-                for _ in 0..notches.unsigned_abs() {
+                for _ in (0..notches.unsigned_abs()).take_while(|_| going()) {
                     std::thread::sleep(PACE);
                     self.event(request::AXIS, Args::default().uint((*sideways).into()).fixed(NOTCH * notches.signum() as f64))?;
                 }
                 Ok(())
             }
-            Action::Type(text) => text.chars().try_for_each(|c| self.character(c)),
+            Action::Type(text) => text.chars().take_while(|_| going()).try_for_each(|c| self.character(c)),
             Action::Keys(keys) => {
                 self.hold(keys)?;
                 std::thread::sleep(PACE);
                 self.let_go(keys)
             }
             Action::Wait(ms) => {
-                std::thread::sleep(Duration::from_millis(*ms));
+                let until = Instant::now() + Duration::from_millis(*ms);
+                while going() && Instant::now() < until {
+                    std::thread::sleep(until.saturating_duration_since(Instant::now()).min(BEAT));
+                }
                 Ok(())
             }
         }
@@ -355,7 +368,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (socket, taking) = compositor(dir.path(), Some(version));
         let mut input = Input::connect(&socket).unwrap();
-        input.perform(actions).unwrap();
+        input.perform(actions, &AtomicBool::new(false)).unwrap();
         drop(input);
         taking.join().unwrap()
     }
@@ -402,8 +415,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (socket, taking) = compositor(dir.path(), Some(4));
         let mut input = Input::connect(&socket).unwrap();
-        let why = input.perform(&[Action::Move((1.0, 1.0)), Action::Type("é".into())]).unwrap_err();
+        let why = input.perform(&[Action::Move((1.0, 1.0)), Action::Type("é".into())], &AtomicBool::new(false)).unwrap_err();
         assert!(why.contains("Nothing was done") && why.contains('é'), "{why}");
+        drop(input);
+        assert_eq!(taking.join().unwrap(), []);
+    }
+
+    #[test]
+    fn a_stop_ends_it_with_nothing_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, taking) = compositor(dir.path(), Some(6));
+        let mut input = Input::connect(&socket).unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let later = stop.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.store(true, Ordering::Relaxed);
+        });
+        let began = Instant::now();
+        let why = input.perform(&[Action::Wait(9000), Action::Type("never".into())], &stop).unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(3) && why.contains("The user stopped this at action 1 of 2"), "{why}");
+        assert!(input.perform(&[Action::Keys(vec![Key::Code(29)])], &stop).is_err(), "one that waited its turn doesn't begin");
+        stopper.join().unwrap();
         drop(input);
         assert_eq!(taking.join().unwrap(), []);
     }

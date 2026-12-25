@@ -17,6 +17,10 @@ impl Service {
 
     /// The user's yes or no to a tool the agent wants to run.
     pub(in crate::service) fn answer_approval(&mut self, thread: Id, item: Id, allow: bool) {
+        // From a client that shows no edits: it is accepted as one is.
+        if allow && self.waiting_edit(thread, item).is_some() {
+            return self.answer_edit(thread, item, crate::protocol::EditAnswer::Accept);
+        }
         self.answer(thread, item, |body| match body {
             ItemBody::Approval { request, state, .. } if *state == ApprovalState::Pending => {
                 *state = if allow { ApprovalState::Allowed } else { ApprovalState::Denied };

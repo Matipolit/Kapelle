@@ -97,6 +97,27 @@ pub fn place(folder: &Path, path: &str) -> PathBuf {
     at
 }
 
+/// Where the entry `path` names is: as `place`, but a link itself, not what it leads to. What a file
+/// is deleted or moved by.
+pub fn entry(folder: &Path, path: &str) -> PathBuf {
+    let whole = folder.join(path);
+    match (whole.parent(), whole.file_name()) {
+        (Some(parent), Some(name)) => place(parent, "").join(name),
+        _ => place(folder, path),
+    }
+}
+
+/// Whether `tool` with `input` puts its text, or nothing, in place of all its file holds, whatever
+/// that is by then: what is replaced in a file has to be there still.
+pub fn is_whole(tool: &str, input: &Value) -> bool {
+    match tool {
+        "Write" | KAPELLE_WRITE | AGY_WRITE => true,
+        PATCH => input["kind"]["type"] != "update",
+        // Nothing Kapelle knows of it says otherwise.
+        _ => change(tool, input).is_err(),
+    }
+}
+
 /// A file and what an edit would make of it, both with `\n` line endings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposal {
@@ -128,7 +149,7 @@ pub fn propose(tool: &str, input: &Value, file: Option<&[u8]>) -> Result<Proposa
     }
     let after = match change(tool, input)? {
         Change::Whole(text) => text.replace("\r\n", "\n"),
-        Change::Hunks(diff) => patched(&before, diff).ok_or("The change doesn't fit the file as it is now.")?,
+        Change::Hunks(diff) => patched(&before, &diff.replace("\r\n", "\n")).ok_or("The change doesn't fit the file as it is now.")?,
         Change::Replace { old, new, every, line } => {
             let new = &new.replace("\r\n", "\n");
             let whole = format!("{old}\n");
@@ -411,6 +432,11 @@ mod tests {
         }
         assert_eq!(place(&root.join("in"), "src/a.rs"), root.join("w/src/a.rs"));
         assert_eq!(place(&w, root.join("in/x").to_str().unwrap()), root.join("w/x"));
+        // A link that is deleted is the link.
+        std::fs::write(w.join("real.md"), "x").unwrap();
+        std::os::unix::fs::symlink("real.md", w.join("link.md")).unwrap();
+        assert_eq!((place(&w, "link.md"), entry(&w, "link.md")), (w.join("real.md"), w.join("link.md")));
+        assert_eq!(entry(&root.join("in"), "src/../link.md"), w.join("link.md"));
         assert!(!place(&w, root.join("wider/x").to_str().unwrap()).starts_with(place(&w, "")));
     }
 
@@ -435,6 +461,8 @@ mod tests {
         // Its lines keep their endings.
         let p = propose(PATCH, &patch("update", "@@ -1,1 +1,1 @@\n-a\n+b\n"), Some(b"a\r\nc\r\n")).unwrap();
         assert_eq!((p.after.as_str(), p.crlf, with_endings(&p.after, p.crlf).as_str()), ("b\nc\n", true, "b\r\nc\r\n"));
+        let p = propose(PATCH, &patch("update", "@@ -1,1 +1,1 @@\r\n-a\r\n+b\r\n"), Some(b"a\r\nc\r\n")).unwrap();
+        assert_eq!(p.after, "b\nc\n", "said with the file's own endings");
         let new = patch("add", "new\ntext\n");
         assert_eq!(propose(PATCH, &new, None).unwrap().after, "new\ntext\n");
         let p = propose(PATCH, &new, None).unwrap();
@@ -445,6 +473,12 @@ mod tests {
         let moved = json!({ "path": "/w/a.rs", "kind": { "type": "update", "move_path": "/w/b.rs" }, "diff": "" });
         assert_eq!((moved_to(&moved), is_text(PATCH, &moved)), (Some("/w/b.rs"), false));
         assert_eq!(propose(PATCH, &moved, Some(b"a\n")).unwrap().after, "a\n");
+    }
+
+    #[test]
+    fn what_goes_over_a_whole_file() {
+        assert!(is_whole("Write", &json!({})) && is_whole(PATCH, &patch("add", "")) && is_whole(PATCH, &patch("delete", "")) && is_whole("replace_file_content", &json!({})));
+        assert!(!is_whole("Edit", &edit("a", "b")) && !is_whole(PATCH, &patch("update", "")));
     }
 
     #[test]

@@ -2020,8 +2020,7 @@ with inotify from the first paired computer on.
 `given.json` says each one's label and path, never its value. A value on a
 machine is read back with `ReadSecret`, not `ReadFile`: the machine keeps the
 answers of its calls in its database until they are acknowledged, and this
-one it never writes down. In a move they are in the first `ThreadPart`; a
-0.11.0 ignores the field, and the secrets stay behind unsaid.
+one it never writes down. In a move they are in the first `ThreadPart`.
 
 **Input** (`machine/server/input.rs`): `org_kde_kwin_fake_input`, spoken by
 hand over the screen's own socket. KWin gives it only to programs a desktop
@@ -2057,5 +2056,12 @@ wait). Tried with the real ones (`live_review_agents`; Codex 0.179.0, agy
   own question about it is answered at once. The row of an edit the user
   changed keeps `landed`, as Claude's does.
 
-Left for later: the row of a Codex patch whose files were answered differently
-shows what landed, but not in the cards' order.
+- **What the review of this found**, each with a test in
+  `service_review_agents`: an edit that goes over a whole file (a write, a
+  deletion) is looked at again when it is accepted, and asked about anew if the
+  file isn't what the card showed; a patch deletes a link, not what it leads to;
+  "the rest of this turn" is answered card by card by the window, which knows
+  which one the user is changing; a patch dropped by Stop takes its accepted
+  cards back; calls that may wait for the user have 24 days, the longest Claude
+  Code's timer holds.
+- Moving to 0.11.0 is refused: it would leave the secrets behind unsaid.

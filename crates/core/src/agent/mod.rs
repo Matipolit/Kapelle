@@ -218,6 +218,11 @@ pub enum Answer {
     Deny { message: String },
 }
 
+/// How long a call of a `kapelle` tool may take where the user may be asked about it first, in
+/// seconds: they may be away for days. No longer: Claude Code counts it in milliseconds on a timer
+/// that holds 31 bits.
+pub const USER_WAIT_SECONDS: u64 = 24 * 24 * 60 * 60;
+
 /// A tool's output is kept up to here; the rest is cut.
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 

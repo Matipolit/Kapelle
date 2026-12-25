@@ -47,6 +47,13 @@ fun reviewsOf(items: List<Item>): Map<String, Item> = buildMap {
     for (item in items) (item.body as? ItemBody.Approval)?.edit?.call?.let { put(it, item) }
 }
 
+/** The edits that wait beside `item`, without those the user has begun to change or reject. */
+fun List<Item>.besides(item: String, drafts: Map<String, EditDraft>): List<String> = filter { other ->
+    val body = other.body as? ItemBody.Approval
+    val draft = drafts[other.id]
+    other.id != item && body?.edit != null && body.state == "pending" && (draft == null || draft.typed == null && !draft.editing && !draft.rejecting)
+}.map { it.id }
+
 /**
  * `items` without what an edit under review says twice: its call while it waits (the card shows
  * the change), the card once it is answered (the call's row does).

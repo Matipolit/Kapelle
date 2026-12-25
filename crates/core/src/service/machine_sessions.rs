@@ -243,6 +243,9 @@ impl Service {
         let attached = self.reads_attached(thread, tool, input);
         // Its card comes as the call does (`may_run`): the user isn't asked twice.
         let held = self.holds_edit(thread, tool, input, &dir);
+        if held && self.live.get(&thread).and_then(|live| live.session.as_ref()).is_some_and(|session| session.remote) {
+            self.promise_to_hold(thread, tool, input);
+        }
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
         let unasked = is_kapelle_task_tool(tool)
             || session.remote && held
@@ -277,7 +280,8 @@ impl Service {
             return;
         };
         // An edit under review waits whoever's it is, and once answered isn't asked about again.
-        if self.holds_edit(thread, &tool, &input, &dir) && session.is_some() {
+        let (has_session, promised) = (session.is_some(), self.was_promised(thread, &tool, &input));
+        if (self.holds_edit(thread, &tool, &input, &dir) || promised) && has_session {
             if self.resting(thread) {
                 let _ = reply.send(Verdict::Go(None));
                 return;
@@ -295,7 +299,7 @@ impl Service {
             return;
         }
         // Its approval is the session's to show.
-        if session.is_none() {
+        if !has_session {
             let _ = reply.send(Verdict::No("This session has ended in Kapelle.".into()));
             return;
         }

@@ -163,6 +163,8 @@ impl Server {
             log::error!("remote: couldn't note call {call}: {err}");
         }
         let turn = self.screens.get(dir).map(|slot| slot.input.clone()).unwrap_or_default();
+        let stop: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        self.inputs.insert(call, stop.clone());
         let (camera, steps) = (self.camera(), answer::steps(input, true).join("; "));
         self.off_task(call, move || {
             // KWin may have only just started.
@@ -170,7 +172,7 @@ impl Server {
                 return (done(ToolOutput::error("The invisible screen is still starting; try again in a moment.")), None);
             };
             let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Err(why) = input::Input::connect(&socket).and_then(|mut input| input.perform(&parsed.actions)) {
+            if let Err(why) = input::Input::connect(&socket).and_then(|mut input| input.perform(&parsed.actions, &stop)) {
                 return (done(ToolOutput::error(why)), None);
             }
             let said = format!("Done: {steps}.{}", answer::strange_text(&parsed.actions).unwrap_or_default());

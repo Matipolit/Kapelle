@@ -543,15 +543,26 @@ impl Service {
         if untouched { Ok(Has::Older(here.into_iter().collect())) } else { Err(refused()) }
     }
 
-    /// Whether all that `thread` and its tasks have here is in what `arriving` brings, but for the
-    /// note of its arrival: only then can it take their place.
+    /// Whether `thread` came from another computer and is as it came.
+    pub(super) fn as_it_arrived(&mut self, thread: Id) -> bool {
+        let Some(kept) = self.threads.get(&thread).and_then(|known| known.arrived.as_ref()).map(|arrived| arrived.kept.clone()) else { return false };
+        self.family(thread).is_ok_and(|family| family.digest() == kept)
+    }
+
+    /// What Kapelle itself added to `thread` since it came isn't taken for the user's.
+    pub(super) fn keep_as_arrived(&mut self, thread: Id) {
+        let Ok(kept) = self.family(thread).map(|family| family.digest()) else { return };
+        self.change_thread(thread, |known| known.arrived.iter_mut().for_each(|arrived| arrived.kept = kept.clone()));
+    }
+
+    /// Whether all that `thread` and its tasks have here is in what `arriving` brings, but for what
+    /// Kapelle notes in it, of its arrival and the like: only then can it take their place.
     fn holds_all_of(&mut self, arriving: &Arriving, thread: Id) -> Result<bool, String> {
         let here = self.family(thread)?;
-        let note = here.threads.first().and_then(|thread| thread.arrived.as_ref()).map(|arrived| arrived.note);
         let brought: HashMap<Id, &Item> = arriving.items.iter().map(|item| (item.id, item)).collect();
         let waiting: HashMap<Id, &str> = arriving.queue.iter().map(|message| (message.id, message.text.as_str())).collect();
         Ok(here.threads.iter().all(|thread| arriving.threads.iter().any(|brought| brought.id == thread.id))
-            && here.items.iter().all(|item| Some(item.id) == note || brought.get(&item.id) == Some(&item))
+            && here.items.iter().all(|item| matches!(item.body, ItemBody::Notice { .. }) || brought.get(&item.id) == Some(&item))
             && here.queue.iter().all(|message| waiting.get(&message.id) == Some(&message.text.as_str())))
     }
 

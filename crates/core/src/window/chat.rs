@@ -700,6 +700,11 @@ impl ChatView {
         self.items.iter().rev().any(|item| pending(&item.body))
     }
 
+    /// The edits under review that wait for the user, in order.
+    pub fn waiting_edits(&self) -> Vec<Id> {
+        self.items.iter().map(|item| item.id).filter(|item| self.edit_waits(*item)).collect()
+    }
+
     /// Whether `item` is an edit under review that waits for the user.
     pub fn edit_waits(&self, item: Id) -> bool {
         self.index.get(&item).is_some_and(|at| matches!(self.items[*at].body, ItemBody::Approval { state: ApprovalState::Pending, edit: Some(_), .. }))

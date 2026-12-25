@@ -159,8 +159,14 @@ impl Service {
     }
 
     fn secret_left_behind(&mut self, thread: Id, label: &str, why: &str) {
+        // A thread that arrived and wasn't touched since still is one after this.
+        let arrived = self.threads.get(&thread).and_then(|known| known.task.as_ref()).map_or(thread, |link| link.parent);
+        let untouched = self.as_it_arrived(arrived);
         if self.threads.contains_key(&thread) {
             self.append_note(thread, ItemBody::notice(format!("You gave this thread “{label}”, which didn't come along ({why}). Its agent has to ask for it again.")));
+        }
+        if untouched {
+            self.keep_as_arrived(arrived);
         }
     }
 

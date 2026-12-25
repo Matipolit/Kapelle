@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kapelle.android.model.besides
 import org.kapelle.android.model.ChatState
 import org.kapelle.android.model.EditDraft
 import org.kapelle.android.model.EditedFile
@@ -117,6 +118,14 @@ class ReviewTest {
         assertTrue(everywhere(here.copy(screen = true)).canReview(t))
         // A thread not made yet: as it was turned on here.
         assertTrue(state("claude", here).copy(reviewNew = setOf("new")).reviews("new"))
+    }
+
+    @Test
+    fun the_rest_leaves_what_the_user_is_changing() {
+        val items = listOf("a", "b", "c", "d").map { ask().copy(id = it) }
+        val drafts = mapOf("b" to EditDraft(typed = "mine"), "c" to EditDraft(why = ""))
+        assertEquals(listOf("c", "d"), items.besides("a", drafts))
+        assertEquals(emptyList<String>(), listOf(ask(state = "allowed")).besides("a", emptyMap()))
     }
 
     @Test

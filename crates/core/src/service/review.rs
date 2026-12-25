@@ -39,11 +39,21 @@ pub(super) struct EditWait {
     tool: String,
     input: Value,
     before: Option<String>,
+    /// What its file held as its card was shown.
+    seen: Option<Seen>,
     place: Place,
 }
 
 /// A file's bytes, `None` when there is no such file; or why it can't be shown.
 type Bytes = Result<Option<Vec<u8>>, String>;
+
+/// What a file held, to be told from what it holds later; `None`: there was none.
+type Seen = Option<[u8; 32]>;
+
+fn seen(bytes: &Bytes) -> Option<Seen> {
+    use sha2::Digest;
+    bytes.as_ref().ok().map(|bytes| bytes.as_ref().map(|bytes| sha2::Sha256::digest(bytes).into()))
+}
 
 impl EditWait {
     /// What it would make of its file, which holds `bytes` now.
@@ -68,6 +78,8 @@ pub(super) enum Look {
     Card,
     /// To tell the windows what the edit `item` would make of it.
     Proposal { item: Id },
+    /// To let the edit `item` land as it is, if it is still what the user was shown.
+    Accept { item: Id },
     /// To answer the edit `item` with the user's `text`, made from the file as `before`.
     Text { item: Id, text: String, before: String },
 }
@@ -123,6 +135,10 @@ pub(super) struct PatchWait {
 
 struct PatchFile {
     change: Value,
+    /// Its card.
+    item: Option<Id>,
+    /// What its file held as that was answered.
+    seen: Option<Seen>,
     place: PathBuf,
     /// From the project's folder.
     path: String,
@@ -270,14 +286,17 @@ impl Service {
                 let files = changes
                     .iter()
                     .map(|change| {
-                        let file = place(edits::path_of(change).unwrap_or_default());
+                        let named = edits::path_of(change).unwrap_or_default();
+                        // One that goes is the entry named, not what a link leads to.
+                        let goes = edits::deletes(change) || edits::moved_to(change).is_some();
+                        let file = if goes { edits::entry(&folder, named) } else { place(named) };
                         let mut path = files::display_path(&folder, &file);
                         if let Some(to) = edits::moved_to(change) {
                             path = format!("{path} → {}", files::display_path(&folder, &place(to)));
                         }
                         // One elsewhere wouldn't wait on its own.
                         let decision = (full && !ours(change)).then_some(Decision::AsWritten);
-                        PatchFile { change: change.clone(), place: file, path, decision }
+                        PatchFile { change: change.clone(), item: None, seen: None, place: file, path, decision }
                     })
                     .collect();
                 let request = request.clone();
@@ -291,9 +310,11 @@ impl Service {
             let waits = review && ours.is_some();
             if let Some(file) = ours.filter(|_| waits && !rest) {
                 let shown = files::display_path(&folder, &file);
-                let made = read(&file).and_then(|bytes| edits::propose(tool, asked.input, bytes.as_deref()));
+                let bytes = read(&file);
+                let seen = seen(&bytes);
+                let made = bytes.and_then(|bytes| edits::propose(tool, asked.input, bytes.as_deref()));
                 *edit = Some(card(tool, asked.input, asked.call.and_then(|call| session.keys.get(call).copied()), shown, made.as_ref().ok()));
-                session.edits.insert(request.clone(), EditWait { tool: tool.clone(), input: asked.input.clone(), before: made.ok().map(|made| made.before), place: Place::Here(file) });
+                session.edits.insert(request.clone(), EditWait { tool: tool.clone(), input: asked.input.clone(), before: made.ok().map(|made| made.before), seen, place: Place::Here(file) });
                 return false;
             }
             waits
@@ -322,6 +343,22 @@ impl Service {
             && !dir.is_empty()
             && self.threads.get(&thread).is_some_and(|known| known.review_edits)
             && agent_machine::allowed_unasked(PermissionMode::AcceptEdits, tool, input, dir)
+    }
+
+    /// `thread`'s agent, which asks itself, was told yes to the edit `tool` with `input` because its
+    /// call is to be held: it is, whatever the toggle says by then.
+    pub(super) fn promise_to_hold(&mut self, thread: Id, tool: &str, input: &Value) {
+        if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
+            session.promised.push((tool.to_owned(), edits::path_of(input).unwrap_or_default().to_owned()));
+        }
+    }
+
+    /// Whether the call `tool` with `input` was promised to be held.
+    pub(super) fn was_promised(&mut self, thread: Id, tool: &str, input: &Value) -> bool {
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return false };
+        let path = edits::path_of(input).unwrap_or_default();
+        let at = session.promised.iter().position(|(of, file)| of == tool && file == path);
+        at.map(|at| session.promised.remove(at)).is_some()
     }
 
     pub(super) fn resting(&self, thread: Id) -> bool {
@@ -389,13 +426,14 @@ impl Service {
         // Given up meanwhile.
         let Some((thread, edit)) = self.held.get_mut(request).and_then(|held| Some((held.thread, held.edit.take()?))) else { return };
         let HeldEdit { tool, input, place, path, call } = edit;
+        let seen = seen(&bytes);
         let made = bytes.and_then(|bytes| edits::propose(&tool, &input, bytes.as_deref()));
         let asked = card(&tool, &input, call, path.clone(), made.as_ref().ok());
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else {
             return self.held.remove(request).into_iter().for_each(|held| held.refuse("This session has ended in Kapelle."));
         };
         session.last_active = Instant::now();
-        session.edits.insert(request.to_owned(), EditWait { tool: tool.clone(), input, before: made.ok().map(|made| made.before), place });
+        session.edits.insert(request.to_owned(), EditWait { tool: tool.clone(), input, before: made.ok().map(|made| made.before), seen, place });
         let body = ItemBody::Approval { request: request.to_owned(), tool, summary: path, state: ApprovalState::Pending, edit: Some(asked) };
         self.add_item(thread, request.to_owned(), None, body);
     }
@@ -442,10 +480,14 @@ impl Service {
         if let Look::Card = look {
             return self.show_held(request, bytes);
         }
+        if let Look::Accept { item } = look {
+            return self.accept_if_same(thread, item, request, bytes);
+        }
         let Some(wait) = self.edit_wait(thread, request) else { return };
+        let now = seen(&bytes);
         let made = wait.made(bytes).and_then(|made| if edits::is_text(&wait.tool, &wait.input) { Ok(made) } else { Err("A file the agent moves or deletes isn't changed here.".into()) });
         match look {
-            Look::Card => {}
+            Look::Card | Look::Accept { .. } => {}
             Look::Proposal { item } => self.propose(thread, item, made, false),
             Look::Text { item, text, before } => match made {
                 // What someone else wrote to the file since the user was shown it isn't written over.
@@ -458,6 +500,10 @@ impl Service {
                             (ApprovalState::Allowed, Answer::Change(input), Some(version))
                         }
                     };
+                    // What the text was made from, whatever the file held as the card was shown.
+                    if let Some(wait) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()).and_then(|session| session.edits.get_mut(request)) {
+                        (wait.before, wait.seen) = (Some(before), now);
+                    }
                     self.settle_edit(thread, item, request, state, answer, version);
                 }
                 made => self.propose(thread, item, made, true),
@@ -476,7 +522,7 @@ impl Service {
     // ---- The user's answer
 
     /// The request of the edit `item`, if it waits.
-    fn waiting_edit(&self, thread: Id, item: Id) -> Option<String> {
+    pub(super) fn waiting_edit(&self, thread: Id, item: Id) -> Option<String> {
         let session = self.live.get(&thread)?.session.as_ref()?;
         let ItemBody::Approval { request, edit: Some(_), .. } = &session.active.get(&item)?.body else { return None };
         session.edits.contains_key(request).then(|| request.clone())
@@ -484,6 +530,47 @@ impl Service {
 
     fn edit_wait(&self, thread: Id, request: &str) -> Option<&EditWait> {
         self.live.get(&thread)?.session.as_ref()?.edits.get(request)
+    }
+
+    /// The user lets the edit `item` land as the agent wrote it. One that goes over all its file
+    /// holds is looked at again first: that may be another file than the user was shown.
+    fn accept_edit(&mut self, thread: Id, item: Id, request: String) {
+        match self.edit_wait(thread, &request) {
+            Some(wait) if edits::is_whole(&wait.tool, &wait.input) => self.look(thread, request, Look::Accept { item }),
+            _ => self.settle_edit(thread, item, &request, ApprovalState::Allowed, Answer::Allow, None),
+        }
+    }
+
+    /// The edit `item`, accepted, lands if its file, which holds `bytes`, is as it was shown; else its
+    /// card says what it does to the file now, and waits.
+    fn accept_if_same(&mut self, thread: Id, item: Id, request: &str, bytes: Bytes) {
+        let is_open = self.sink.is_open(thread);
+        let at = self.clock.now();
+        let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
+        let (Some(wait), Some(card_item)) = (session.edits.get_mut(request), session.active.get_mut(&item)) else { return };
+        let now = seen(&bytes);
+        if wait.seen.is_none() || wait.seen == now {
+            return self.settle_edit(thread, item, request, ApprovalState::Allowed, Answer::Allow, None);
+        }
+        let ItemBody::Approval { edit: Some(asked), .. } = &mut card_item.body else { return };
+        let path = asked.path.clone();
+        let problem = match (&bytes, now) {
+            (Err(why), _) => format!("{path} wasn't changed: {why} Accept the edit again, or reject it."),
+            (_, now) => {
+                let made = bytes.and_then(|bytes| edits::propose(&wait.tool, &wait.input, bytes.as_deref()));
+                *asked = card(&wait.tool, &wait.input, asked.call, path.clone(), made.as_ref().ok());
+                (wait.seen, wait.before) = (now, made.ok().map(|made| made.before));
+                format!("{path} changed on the disk after you were shown this edit, so it hasn't landed. Its card shows what it does to the file as it is now.")
+            }
+        };
+        card_item.updated_at = at;
+        let changed = card_item.clone();
+        let stored = self.store.update_item(&changed);
+        self.sink.check(stored);
+        if is_open {
+            self.emit(Event::ItemChanged { item: changed });
+        }
+        self.emit(Event::Problem { message: problem });
     }
 
     /// Tells what the edit `item` would make of its file as it is now.
@@ -496,21 +583,13 @@ impl Service {
     pub(super) fn answer_edit(&mut self, thread: Id, item: Id, answer: EditAnswer) {
         let Some(request) = self.waiting_edit(thread, item) else { return };
         match answer {
-            EditAnswer::Accept => self.settle_edit(thread, item, &request, ApprovalState::Allowed, Answer::Allow, None),
+            EditAnswer::Accept => self.accept_edit(thread, item, request),
             EditAnswer::AcceptRest => {
                 if let Some(live) = self.live.get_mut(&thread) {
                     live.rest = true;
                 }
-                self.settle_edit(thread, item, &request, ApprovalState::Allowed, Answer::Allow, None);
-                // Those that wait beside it are of the rest too.
-                let session = self.live.get(&thread).and_then(|live| live.session.as_ref());
-                let mut others: Vec<(crate::model::Ts, Id)> = session.into_iter().flat_map(|session| session.active.values()).map(|item| (item.created_at, item.id)).collect();
-                others.sort();
-                for (_, other) in others {
-                    if let Some(request) = self.waiting_edit(thread, other) {
-                        self.settle_edit(thread, other, &request, ApprovalState::Allowed, Answer::Allow, None);
-                    }
-                }
+                // Those that wait beside it are the window's to answer: the user may have changed one.
+                self.accept_edit(thread, item, request);
             }
             EditAnswer::Reject { why } => self.settle_edit(thread, item, &request, ApprovalState::Denied, Answer::Deny { message: rejected(&why) }, None),
             EditAnswer::Text { text, before } => self.look(thread, request, Look::Text { item, text, before }),
@@ -554,15 +633,48 @@ impl Service {
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         for (at, file) in patch.files.iter().enumerate().filter(|(_, file)| file.decision.is_none()) {
             let named = format!("{PATCHED}{at}:{request}");
-            let made = read(&file.place).and_then(|bytes| edits::propose(edits::PATCH, &file.change, bytes.as_deref()));
+            let bytes = read(&file.place);
+            let seen = seen(&bytes);
+            let made = bytes.and_then(|bytes| edits::propose(edits::PATCH, &file.change, bytes.as_deref()));
             let asked = card(edits::PATCH, &file.change, call, file.path.clone(), made.as_ref().ok());
-            let wait = EditWait { tool: edits::PATCH.into(), input: file.change.clone(), before: made.ok().map(|made| made.before), place: Place::Here(file.place.clone()) };
+            let wait = EditWait { tool: edits::PATCH.into(), input: file.change.clone(), before: made.ok().map(|made| made.before), seen, place: Place::Here(file.place.clone()) };
             session.edits.insert(named.clone(), wait);
-            cards.push((named.clone(), ItemBody::Approval { request: named, tool: "Edit".into(), summary: file.path.clone(), state: ApprovalState::Pending, edit: Some(asked) }));
+            cards.push((at, named.clone(), ItemBody::Approval { request: named, tool: "Edit".into(), summary: file.path.clone(), state: ApprovalState::Pending, edit: Some(asked) }));
         }
-        session.patches.insert(request, patch);
-        for (key, body) in cards {
-            self.add_item(thread, key, parent.map(String::from), body);
+        session.patches.insert(request.clone(), patch);
+        for (at, key, body) in cards {
+            self.add_item(thread, key.clone(), parent.map(String::from), body);
+            if let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) {
+                let item = session.keys.get(&key).copied();
+                if let Some(file) = session.patches.get_mut(&request).and_then(|patch| patch.files.get_mut(at)) {
+                    file.item = item;
+                }
+            }
+        }
+    }
+
+    /// The patch `patch` was dropped before all its files were answered: nothing of it landed, those
+    /// the user had accepted neither, which their cards said.
+    pub(super) fn patch_dropped(&mut self, thread: Id, patch: PatchWait) {
+        let answered: Vec<Id> = patch.files.iter().filter(|file| file.decision.is_some()).filter_map(|file| file.item).collect();
+        if answered.is_empty() {
+            return;
+        }
+        let (is_open, now) = (self.sink.is_open(thread), self.clock.now());
+        let mut dropped = false;
+        for mut item in self.sink.check(self.store.items(thread)).unwrap_or_default() {
+            let ItemBody::Approval { state, .. } = &mut item.body else { continue };
+            if !answered.contains(&item.id) || *state != ApprovalState::Allowed {
+                continue;
+            }
+            (*state, item.updated_at, dropped) = (ApprovalState::Cancelled, now, true);
+            self.sink.check(self.store.update_item(&item));
+            if is_open {
+                self.emit(Event::ItemChanged { item });
+            }
+        }
+        if dropped {
+            self.append_note(thread, ItemBody::notice("The patch ended before you had answered all its files: none of it landed, not what you had accepted either."));
         }
     }
 
@@ -580,9 +692,10 @@ impl Service {
     pub(super) fn patch_answered(&mut self, thread: Id, named: &str, answer: &Answer) {
         let Some((at, request)) = patch_of(named) else { return };
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
-        let before = session.edits.get(named).and_then(|wait| wait.before.clone()).unwrap_or_default();
+        let (before, seen) = session.edits.get(named).map(|wait| (wait.before.clone().unwrap_or_default(), wait.seen)).unwrap_or_default();
         let Some(patch) = session.patches.get_mut(request) else { return };
         if let Some(file) = patch.files.get_mut(at) {
+            file.seen = seen;
             file.decision = Some(match answer {
                 Answer::Change(input) => Decision::Text { text: input["content"].as_str().unwrap_or_default().to_owned(), before },
                 Answer::Deny { message } => Decision::Rejected(message.clone()),
@@ -601,7 +714,7 @@ impl Service {
     fn finish_patch(&mut self, thread: Id, request: &str, patch: PatchWait) {
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let answer = match patch.files.as_slice() {
-            files if files.iter().all(|file| matches!(file.decision, Some(Decision::AsWritten))) => Answer::Allow,
+            files if files.iter().all(|file| matches!(file.decision, Some(Decision::AsWritten)) && !file.changed_since()) => Answer::Allow,
             [PatchFile { decision: Some(Decision::Rejected(message)), .. }] => Answer::Deny { message: message.clone() },
             files => {
                 let mut said = vec!["The user reviewed this patch, so it wasn't applied as you wrote it. Kapelle wrote what the user accepted, and it is on the disk:".to_owned()];
@@ -633,6 +746,11 @@ pub(super) fn patch_of(named: &str) -> Option<(usize, &str)> {
 }
 
 impl PatchFile {
+    /// Whether it would go over a file that isn't what the user was shown any more.
+    fn changed_since(&self) -> bool {
+        edits::is_whole(edits::PATCH, &self.change) && self.seen.is_some() && seen(&read(&self.place)) != self.seen
+    }
+
     /// Does to its file what was decided: what the agent is told of it, and the diff of what landed.
     fn land(&self) -> (String, Option<(String, u32, u32)>) {
         let (decision, theirs) = match &self.decision {
@@ -644,6 +762,7 @@ impl PatchFile {
             Some(Decision::AsWritten) | None => (None, false),
         };
         let made = read(&self.place).and_then(|bytes| edits::propose(edits::PATCH, &self.change, bytes.as_deref())).and_then(|made| match decision {
+            None if self.changed_since() => Err("The file changed on the disk meanwhile.".into()),
             None => Ok(made),
             Some((text, before)) if *before == made.before => Ok(Proposal { after: text.clone(), ..made }),
             Some(_) => Err("The file changed on the disk meanwhile.".into()),

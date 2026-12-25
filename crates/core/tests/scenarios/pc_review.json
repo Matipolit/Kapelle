@@ -1,0 +1,7 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "control_request", "request_id": "r-edit", "request": {"subtype": "can_use_tool", "tool_name": "mcp__kapelle__Edit", "input": {"file_path": "notes.txt", "old_string": "two", "new_string": "2"}}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-edit"}}},
+  {"expect": {"type": "user"}}
+]}

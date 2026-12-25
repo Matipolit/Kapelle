@@ -423,6 +423,42 @@ async fn an_agent_clicks_and_types_on_the_screen() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_stop_stops_the_typing_and_what_waits_for_the_screen() {
+    local(async {
+        let tmp = pc_dir();
+        let mut config = config_in(tmp.path());
+        with_input(&mut config, tmp.path());
+        let paths = config.paths.clone();
+        let _service = spawn_service(config);
+        let (mut r, mut w) = raw_client(&paths, Id::new()).await;
+        let dir = project(tmp.path(), "p");
+        run(&mut r, &mut w, Id::new(), &dir, "Bash", json!({ "command": "true" })).await;
+        let _app = std::os::unix::net::UnixStream::connect(tmp.path().join("screen-run/kapelle-screen-1")).unwrap();
+        written(&tmp.path().join("kwin.pid")).await;
+        let started = Instant::now();
+        let calls = [call_id(), call_id()];
+        for call in calls {
+            let input = json!({ "actions": [{ "action": "wait", "ms": 9000 }, { "action": "type", "text": "no" }] });
+            w.send(&ToPc::Call { call, request: Request::Tool { session: Id::new(), dir: dir.to_str().unwrap().into(), name: "ScreenInput".into(), input: input.to_string() } }).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        for call in calls {
+            w.send(&ToPc::Cancel { call }).await;
+        }
+        let mut left = calls.to_vec();
+        while !left.is_empty() {
+            if let ToLaptop::Result { call, outcome: Outcome::Done(Reply::Tool(out)) } = r.next().await.unwrap() {
+                assert!(out.is_error && text(&out).contains("The user stopped this at action 1 of 2"), "{out:?}");
+                left.retain(|of| *of != call);
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!fs::read_to_string(tmp.path().join("input.log")).unwrap_or_default().contains("12 "));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn without_an_invisible_screen_nothing_is_clicked() {
     local(async {
         let tmp = pc_dir();

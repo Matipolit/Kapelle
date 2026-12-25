@@ -128,6 +128,8 @@ pub(super) struct Session {
     pub reviewed: bool,
     /// The patches under review that wait for the user, by the agent's request.
     pub patches: HashMap<String, super::review::PatchWait>,
+    /// The edits its agent was told yes to because their calls will be held: their tool and file.
+    pub promised: Vec<(String, String)>,
     /// What landed in place of what the agent wrote, by its call's row.
     pub landed: HashMap<Id, super::review::Landed>,
     /// Text that came since the window was last handed any, in order.
@@ -438,6 +440,7 @@ impl Service {
             reviewed: review,
             patches: HashMap::new(),
             landed: HashMap::new(),
+            promised: Vec::new(),
             pending: Vec::new(),
             dirty: HashSet::new(),
             tasks: Vec::new(),
@@ -710,6 +713,7 @@ impl Service {
         let now = self.clock.now();
         let Some(session) = self.live.get_mut(&thread).and_then(|live| live.session.as_mut()) else { return };
         let mut settled = Vec::new();
+        let mut patches = Vec::new();
         for item in session.active.values_mut() {
             if !which(item) {
                 continue;
@@ -726,7 +730,7 @@ impl Service {
             if let ItemBody::Approval { request, .. } = &item.body {
                 session.edits.remove(request);
                 if let Some((_, patch)) = super::review::patch_of(request) {
-                    session.patches.remove(patch);
+                    patches.extend(session.patches.remove(patch));
                 }
                 if let Some(held) = self.held.remove(request) {
                     held.refuse(why);
@@ -739,6 +743,9 @@ impl Service {
             if let Err(err) = stored {
                 log::error!("{err}");
             }
+        }
+        for patch in patches {
+            self.patch_dropped(thread, patch);
         }
     }
 

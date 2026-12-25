@@ -123,6 +123,11 @@ impl Server {
     /// Stops a foreground call's job; background jobs are stopped by StopJob alone. A call not seen
     /// yet is remembered, and answered `Cancelled.` when it comes, without running.
     pub(super) fn cancel(&mut self, call: CallId) {
+        // Its answer says how far it got.
+        if let Some(stop) = self.inputs.get(&call) {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         // A foreground call waiting here is stopped whatever the store says, or can't say.
         let waiting = self.foreground.iter().find(|(_, waiting)| **waiting == call).map(|(job, _)| *job);
         let waiting = waiting.or_else(|| self.bash.iter().find(|(_, waiting)| waiting.call == call).map(|(job, _)| *job));

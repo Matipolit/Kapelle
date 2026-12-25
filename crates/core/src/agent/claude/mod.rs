@@ -202,7 +202,7 @@ fn session_args(spec: &SessionSpec) -> Vec<String> {
 fn session_env(spec: &SessionSpec, users_timeout: Option<&str>) -> Vec<(&'static str, String)> {
     let mut env = Vec::new();
     if spec.bridge.is_some() {
-        env.push(("MCP_TOOL_TIMEOUT", tool_timeout(users_timeout)));
+        env.push(("MCP_TOOL_TIMEOUT", tool_timeout(users_timeout, spec.remote.is_some())));
     }
     if spec.remote.is_some() {
         env.push(("MAX_MCP_OUTPUT_TOKENS", "100000".to_string()));
@@ -211,8 +211,12 @@ fn session_env(spec: &SessionSpec, users_timeout: Option<&str>) -> Vec<(&'static
 }
 
 /// The `MCP_TOOL_TIMEOUT` of a session with the `kapelle` server: an hour, or
-/// the user's own if it is a longer number of milliseconds.
-fn tool_timeout(users: Option<&str>) -> String {
+/// the user's own if it is a longer number of milliseconds. `edits`: its edits go through
+/// that server, which holds each for the user while they are reviewed.
+fn tool_timeout(users: Option<&str>, edits: bool) -> String {
+    if edits {
+        return (crate::agent::USER_WAIT_SECONDS * 1000).to_string();
+    }
     const HOUR: u64 = 3_600_000;
     let users = users.and_then(|users| users.trim().parse::<u64>().ok());
     users.map_or(HOUR, |users| users.max(HOUR)).to_string()
@@ -502,7 +506,7 @@ ToolSearch,WebFetch,WebSearch,RemoteTrigger"
         assert_eq!(value_of(&args, "--append-system-prompt"), format!("{KAPELLE_PROMPT}\n\n{prompt}"));
         // The user's own MCP servers stay.
         assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"), "{args:?}");
-        assert_eq!(session_env(&pc, None), [("MCP_TOOL_TIMEOUT", "3600000".to_string()), ("MAX_MCP_OUTPUT_TOKENS", "100000".to_string())]);
+        assert_eq!(session_env(&pc, None), [("MCP_TOOL_TIMEOUT", "2073600000".to_string()), ("MAX_MCP_OUTPUT_TOKENS", "100000".to_string())]);
 
         // A session on this computer is started as before.
         let local = spec();
@@ -615,11 +619,11 @@ endpoint answered it; read it if the user asks about usage or limits. There is n
 
     #[test]
     fn the_users_tool_timeout_stays_if_it_is_longer() {
-        assert_eq!(tool_timeout(None), "3600000");
-        assert_eq!(tool_timeout(Some("7200000")), "7200000");
+        assert_eq!(tool_timeout(None, false), "3600000");
+        assert_eq!(tool_timeout(Some("7200000"), false), "7200000");
         // Shorter, or not a number of milliseconds: an hour.
         for users in ["60000", "", "an hour", "-1", "1.5"] {
-            assert_eq!(tool_timeout(Some(users)), "3600000", "{users}");
+            assert_eq!(tool_timeout(Some(users), false), "3600000", "{users}");
         }
         let with_bridge = SessionSpec { bridge: Some(bridge()), ..spec() };
         assert_eq!(session_env(&with_bridge, Some(" 7200000 ")), [("MCP_TOOL_TIMEOUT", "7200000".to_string())]);

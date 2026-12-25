@@ -107,6 +107,19 @@ impl Win {
         }
     }
 
+    /// Lets the edit land, and those after it; those that wait beside it too, but for one the user is
+    /// at work on: that goes on waiting for them.
+    fn accept_rest(&self, item: &str) {
+        let beside: Vec<String> = self.view.borrow().waiting_edits().into_iter().map(|id| id.to_string()).filter(|id| id != item).collect();
+        self.answer_edit(item, EditAnswer::AcceptRest);
+        for other in beside {
+            let touched = self.shown.drafts.with_untracked(|drafts| drafts.get(&other).is_some_and(|draft| draft.typed.is_some() || draft.editing || draft.rejecting));
+            if !touched {
+                self.answer_edit(&other, EditAnswer::Accept);
+            }
+        }
+    }
+
     /// What the service says an edit makes of its file.
     pub(super) fn take_proposal(&self, item: &str, stale: bool, body: ProposalBody) {
         // Only what was asked for here: another window's isn't what the user was shown.
@@ -368,7 +381,7 @@ pub fn card(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + us
                 } else if typed {
                     nothing()
                 } else {
-                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(|win, item| win.answer_edit(item, EditAnswer::AcceptRest))).tooltip(format!("This edit and those after it land by themselves until {agent} is done")))
+                    AnyView::new(button("Accept the rest of this turn").small().ghost().on_click(act(Win::accept_rest)).tooltip(format!("This edit and those after it land by themselves until {agent} is done")))
                 };
                 let edit = if editing || !editable { nothing() } else { AnyView::new(button("Edit").small().icon(Icon::Pencil).on_click(act(|win, item| win.edit_edit(item)))) };
                 AnyView::new(
@@ -703,6 +716,20 @@ mod tests {
         // A service that doesn't say so can't.
         w.says(Event::Providers { providers: vec![provider("claude", false)] });
         assert!(!w.shows("Review edits"));
+    }
+
+    #[test]
+    fn the_rest_leaves_what_the_user_is_changing() {
+        let mut w = Window::new();
+        let thread = w.ask.thread;
+        let beside: Vec<Item> = (0..2).map(|_| Item { id: Id::new(), ..w.ask.clone() }).collect();
+        for item in &beside {
+            w.says(Event::ItemAdded { item: item.clone() });
+        }
+        w.win.change_draft(&beside[1].id.to_string(), |draft| draft.typed = Some("mine".into()));
+        w.win.accept_rest(&w.ask.id.to_string());
+        let answered = |item: &Item, answer| Command::AnswerEdit { thread, item: item.id, answer };
+        assert_eq!(w.sent(), [answered(&w.ask, EditAnswer::AcceptRest), answered(&beside[0], EditAnswer::Accept)]);
     }
 
     #[test]

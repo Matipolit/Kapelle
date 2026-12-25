@@ -102,7 +102,7 @@ fn pc_session_starts_after_context() {
     assert_eq!((&bridge["type"], &bridge["command"]), (&json!("stdio"), &json!("/usr/bin/kapelle")));
     assert_eq!(bridge["args"], json!(["--mcp-bridge", h.mcp_socket(), h.mcp_token(thread)]));
     assert!(has_pair(&argvs[0], "--tools", "Task,AskUserQuestion,CronCreate,CronDelete,CronList,ListAgents,ReportFindings,ScheduleWakeup,SendMessage,Skill,TaskStop,ToolSearch,WebFetch,WebSearch,RemoteTrigger"));
-    assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "3600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
+    assert_eq!(session_envs(&h.log()), [json!({ "MCP_TOOL_TIMEOUT": "2073600000", "MAX_MCP_OUTPUT_TOKENS": "100000" })]);
     assert_eq!(user_texts(&h.log()), ["Build it."]);
 }
 

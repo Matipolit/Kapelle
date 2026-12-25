@@ -55,7 +55,7 @@ pub fn thread_params(spec: &SessionSpec) -> Value {
             "args": bridge.args,
             "required": true,
             "default_tools_approval_mode": "approve",
-            "tool_timeout_sec": 1900,
+            "tool_timeout_sec": if spec.remote.is_some() { crate::agent::USER_WAIT_SECONDS } else { 1900 },
             "omit_tools_from": ["deferred"],
         } });
     }

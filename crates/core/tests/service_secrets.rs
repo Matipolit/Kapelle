@@ -678,3 +678,22 @@ fn a_secret_that_cant_go_along_is_said_to_be_left() {
     eventually("it is said", || common::items(&h, t).iter().any(|item| matches!(&item.body, kapelle_core::model::ItemBody::Notice { text, .. } if text == said)));
     assert_eq!(files_in(&pc.secrets), Vec::<PathBuf>::new());
 }
+
+#[test]
+fn a_thread_told_that_a_secret_was_left_is_still_one_nobody_touched() {
+    let (laptop, pc) = (Harness::new("turn"), Harness::new("turn"));
+    let (t, _) = thread_given(&laptop, laptop.project(), "token", "t0ken", &laptop.secrets_dir());
+    let mut part = crate::service_moving::export(&laptop, t, 0).unwrap();
+    part.secrets[0].value = None;
+    assert!(crate::service_moving::import(&pc, pc.project(), t, part).unwrap());
+    let said = |h: &Harness| common::items(h, t).iter().any(|item| matches!(&item.body, kapelle_core::model::ItemBody::Notice { text, .. } if text.contains("“token”, which didn't come along")));
+    assert!(said(&pc));
+    // The move was cut there; the thread went on where it was, and is moved again.
+    laptop.send(Command::KeepThread { thread: t });
+    laptop.send(send(t, laptop.project(), "more"));
+    eventually("it went on", || user_texts(&laptop.log()).iter().any(|text| text.ends_with("more")));
+    laptop.wait_thread(t, |view| view.state == ThreadState::Active);
+    crate::service_moving::carry(&laptop, &pc, pc.project(), t);
+    let path = told_path(&pc, t, pc.project(), "token");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "t0ken");
+}
