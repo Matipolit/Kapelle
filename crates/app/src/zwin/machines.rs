@@ -1287,7 +1287,7 @@ fn job_row(win: Shared, job: PcJob) -> impl View + use<> {
         icon(Icon::Terminal).size(14.0).color(theme.text_dim),
         text(job.label.clone()).elide().max_width(220.0),
         // No width of its own: it gives way before how long it ran wraps.
-        rich(vec![span(job.command.clone()).mono()]).size(small).color(theme.text_dim).elide().grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),
+        rich(vec![span(job.command.trim_start().lines().next().unwrap_or("").trim_end()).mono()]).size(small).color(theme.text_dim).elide().grow(1.0).min_width(0.0).layout(|s| s.size.width = zax::taffy::Dimension::length(0.0)),
         ran,
         watch,
         again,

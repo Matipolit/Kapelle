@@ -1122,7 +1122,7 @@ impl Win {
                 }
                 .into();
                 shown.title = match self.view.borrow().focused().map(|call| &call.body) {
-                    Some(ItemBody::ToolCall { title, .. }) => title.clone(),
+                    Some(ItemBody::ToolCall { title, .. }) => title.trim_start().lines().next().unwrap_or("").trim_end().to_string(),
                     _ => view.thread.title.clone(),
                 };
                 shown.project = Some(view.thread.project);

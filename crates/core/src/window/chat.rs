@@ -484,7 +484,7 @@ impl ChatView {
         };
         let children = self.children.get(&item.id).map_or(&[][..], Vec::as_slice);
         let last_tool = children.iter().rev().find_map(|child| match &self.items[*child].body {
-            ItemBody::ToolCall { title, .. } => Some(title.clone()),
+            ItemBody::ToolCall { title, .. } => Some(one_line(title).to_string()),
             _ => None,
         });
         // The thread's agent, and the type it gave its subagent.
@@ -557,7 +557,7 @@ impl ChatView {
     /// agent then, or the focused subagent, by its call's title.
     fn speaker_at(&self, at: Ts) -> &str {
         match self.focused().map(|call| &call.body) {
-            Some(ItemBody::ToolCall { title, .. }) => title,
+            Some(ItemBody::ToolCall { title, .. }) => one_line(title),
             _ => self.speakers.at(at),
         }
     }
@@ -1198,7 +1198,7 @@ impl ChatView {
             ItemBody::ToolCall { tool, title, input, output, status, added, removed } => {
                 let subagent = self.subagent_at(at);
                 rows.push(ChatRow {
-                    title: title.clone(),
+                    title: one_line(title).into(),
                     status: match status {
                         ToolStatus::Running => "running",
                         ToolStatus::Done => "done",
@@ -1318,6 +1318,12 @@ impl ChatView {
             }
         }
     }
+}
+
+/// The first non-empty line, trimmed: a tool's title stays on one line even when a saved
+/// thread holds a multi-line command.
+fn one_line(text: &str) -> &str {
+    text.trim_start().lines().next().unwrap_or("").trim_end()
 }
 
 /// A subagent's prompt from its call's input: Claude's is the `prompt` of

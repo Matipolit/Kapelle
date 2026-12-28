@@ -799,16 +799,16 @@ fn body(item: &Value, done: bool) -> Option<ItemBody> {
             let command = raw_command(item);
             let output = text("aggregatedOutput");
             let status = status(item, done);
+            let first_line = || command.trim_start().lines().next().unwrap_or("").trim_end().to_string();
             match item["commandActions"].as_array().map(Vec::as_slice) {
                 Some([action]) if action["type"] == "read" => {
-                    let title = action["name"].as_str().map(String::from).or_else(|| action["path"].as_str().map(short_path)).unwrap_or_else(|| command.clone());
+                    let title = action["name"].as_str().map(String::from).or_else(|| action["path"].as_str().map(short_path)).unwrap_or_else(first_line);
                     call(ToolKind::FileRead, title, command, output, status)
                 }
-                Some([action]) if matches!(action["type"].as_str(), Some("search" | "listFiles")) => call(ToolKind::Search, command.clone(), command, output, status),
+                Some([action]) if matches!(action["type"].as_str(), Some("search" | "listFiles")) => call(ToolKind::Search, first_line(), command, output, status),
                 _ => {
                     // Titled by its first line, as Claude's commands are.
-                    let title = command.trim_start().lines().next().unwrap_or("").trim_end().to_string();
-                    call(ToolKind::Command, title, command, output, status)
+                    call(ToolKind::Command, first_line(), command, output, status)
                 }
             }
         }

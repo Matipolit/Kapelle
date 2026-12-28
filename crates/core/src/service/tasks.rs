@@ -544,8 +544,9 @@ impl Service {
             return;
         }
         let Some(live) = self.live.get_mut(&thread) else { return };
-        if live.last_tool.as_ref() != Some(title) {
-            live.last_tool = Some(title.clone());
+        let title = title.trim_start().lines().next().unwrap_or("").trim_end();
+        if live.last_tool.as_deref() != Some(title) {
+            live.last_tool = Some(title.to_string());
             self.tasks_dirty = true;
         }
     }

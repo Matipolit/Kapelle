@@ -583,7 +583,7 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
         Some("fetch") => ToolKind::Web,
         _ => kind_by_name(name),
     };
-    let title = update["title"].as_str().filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| tool_title(name, raw_input));
+    let title = update["title"].as_str().map(one_line).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| tool_title(name, raw_input));
     // A task handed to another agent shows as a subagent, by its title; the other task tools by
     // their bare names; a call on another machine as Claude's would, with its input as the
     // `kapelle` server takes it.
@@ -591,7 +591,7 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
     let output = extract_output(update);
     let (tool, title, change, input) = match ours {
         Some("delegate_task") => {
-            let named = raw_input["title"].as_str().map(str::trim).filter(|named| !named.is_empty());
+            let named = raw_input["title"].as_str().map(one_line).filter(|named| !named.is_empty());
             (ToolKind::Subagent, named.map_or(title, String::from), None, pretty(raw_input))
         }
         Some(pc) if is_pc_tool(pc) => {
@@ -601,7 +601,7 @@ fn tool_body(update: &Value, ours: Option<&str>) -> ItemBody {
         Some(task) => (ToolKind::Other, task.to_string(), None, pretty(raw_input)),
         // agy's own subagent, by its role or else its type, with its prompt as the input, as text.
         None if name == SUBAGENT_TOOL => {
-            let named = ["Role", "TypeName"].iter().find_map(|field| raw_input[*field].as_str().map(str::trim).filter(|named| !named.is_empty()));
+            let named = ["Role", "TypeName"].iter().find_map(|field| raw_input[*field].as_str().map(one_line).filter(|named| !named.is_empty()));
             let prompt = raw_input["Prompt"].as_str().map_or_else(|| pretty(&raw_input["Prompt"]), String::from);
             (ToolKind::Subagent, named.unwrap_or("Subagent").to_string(), None, prompt)
         }
@@ -665,11 +665,16 @@ fn kind_by_name(tool: &str) -> ToolKind {
 
 fn tool_title(tool: &str, parameters: &Value) -> String {
     for field in ["CommandLine", "Path", "AbsolutePath", "TargetFile", "DirectoryPath", "Query", "SearchPath", "Url", "query"] {
-        if let Some(value) = parameters[field].as_str() {
+        if let Some(value) = parameters[field].as_str().map(one_line).filter(|value| !value.is_empty()) {
             return value.to_string();
         }
     }
     tool.to_string()
+}
+
+/// The first non-empty line, trimmed: a tool's title stays on one line, as Claude's and Codex's do.
+fn one_line(text: &str) -> &str {
+    text.trim_start().lines().next().unwrap_or("").trim_end()
 }
 
 #[cfg(test)]
@@ -1089,5 +1094,18 @@ mod tests {
         let e5 = tr.finish_turn(TurnOutcome::Completed);
         assert!(matches!(&e5[0], AgentEvent::ItemUpdated { body: ItemBody::AssistantMessage { text, streaming: false }, .. } if text == "hi"));
         assert!(matches!(&e5[1], AgentEvent::TurnFinished { outcome: TurnOutcome::Completed }));
+    }
+
+    #[test]
+    fn multiline_command_is_titled_by_its_first_line() {
+        let script = "echo \"=== OS & DE ===\"\ncat /etc/os-release\n";
+        let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "name": "run_command", "kind": "execute", "title": script, "rawInput": { "CommandLine": script } });
+        let ItemBody::ToolCall { tool, title, input, .. } = shown(&update) else { panic!() };
+        assert_eq!((tool, title.as_str()), (ToolKind::Command, "echo \"=== OS & DE ===\""));
+        assert!(input.contains("cat /etc/os-release"));
+        // Without a title, the command line falls back to its first non-empty line too.
+        let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "run_command", "kind": "execute", "title": "\n", "rawInput": { "CommandLine": "\n  cargo test  \necho done\n" } });
+        let ItemBody::ToolCall { title, .. } = shown(&update) else { panic!() };
+        assert_eq!(title, "cargo test");
     }
 }

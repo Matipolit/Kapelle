@@ -1293,3 +1293,11 @@ fn a_tools_row_shows_what_landed() {
     assert_eq!(diff.text, " x\n-a\n+mine\n@@\n+more");
     assert_eq!(diff.data, json!([{ "first": 1, "count": 1, "added": false }, { "first": 2, "count": 1, "added": true }, { "first": 4, "count": 1, "added": true }]));
 }
+
+#[test]
+fn a_multiline_tool_title_shows_only_its_first_line() {
+    let call = item(tool(ToolKind::Command, "echo one\necho two\n", "{\"CommandLine\":\"echo one\\necho two\\n\"}", "one\ntwo\n"));
+    let view = ChatView::open("Antigravity", vec![user("go"), call], vec![]);
+    let row = view.rows().into_iter().find(|row| row.kind == RowKind::Tool).unwrap();
+    assert_eq!(row.title, "echo one");
+}
