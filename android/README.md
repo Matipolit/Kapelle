@@ -54,7 +54,15 @@ Stop and settle.
   remembers the one picked, by host.
 - **Long threads** come a part at a time: the last 150 rows, then the
   ones before as the list is scrolled up to them (from a host before
-  0.8.10, whole).
+  0.8.10, whole). What a tool was given and answered, and a subagent's
+  steps, come as their row is unfolded: that takes a moment, and a
+  connection.
+- **A bad network:** a connection that breaks goes on where it was, without
+  the threads and the list coming again, if it is back within 10 minutes
+  and Kapelle wasn't restarted there. What you do in the first minute of a
+  break goes once it is back. A message that may not have arrived comes back
+  to its thread's composer, saying so. (Both from the first Kapelle with
+  kwire2, `docs/kwire.md`.)
 - **Threads:** the thread's menu renames it, has the agent write a new
   title, moves a scratch chat to another profile, or deletes it.
 - **The usage meter**, as the desktop's: Claude's 5-hour and weekly
@@ -254,4 +262,10 @@ forgets it here; remove the phone on the host too to shut it out.
 - `LiveHostTest`: against a real host, only when given a fresh link:
   `./gradlew :app:testDebugUnitTest --tests '*LiveHostTest*' -PkapelleLink='kapelle://pair?…'`
   (add `-PkapelleSay='Reply with one word'` to also run an agent turn in
-  the first project).
+  the first project, and rename its thread 60 times). For one whose
+  connections keep breaking, with a fake agent:
+  `PHONE_LINK=<file> PHONE_CUT_MS=600 cargo test -p kapelle-core --test
+  integration a_host_for_a_phone -- --ignored --nocapture` writes a link to
+  the file and serves until it is deleted.
+- `SteadyTest`: the conversation that outlives its connection, by itself and
+  through a session whose host cuts it, loses what is sent, or forgets it.

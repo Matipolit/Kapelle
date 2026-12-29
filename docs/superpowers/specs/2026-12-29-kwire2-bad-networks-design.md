@@ -26,7 +26,9 @@ its JSON already; what costs is around it, measured on this computer's database 
    a break the client says what it has, the host what it has, and each goes on from there. A command
    is done once. The host keeps a client's place for 10 minutes *(my call)*; after that, or when it
    was restarted, the client starts anew as today, and a message it sent that was never confirmed
-   goes back to the composer with a word that it may have arrived.
+   goes back to the composer with a word that it may have arrived. For the first minute of a break
+   what the user does is taken all the same, and goes with the next connection *(my call, while
+   building it: refusing it for the second or two of a reconnect had no reason any more)*.
 3. **Lean threads,** for a client that asks (the app; not another Kapelle's window): a tool call comes
    without its input and output, a subagent's steps not at all but for what they ask the user, and
    unfolding the row asks for them.
