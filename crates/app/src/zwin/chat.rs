@@ -949,6 +949,25 @@ mod paging {
     }
 
     #[test]
+    fn a_chat_with_no_room_left_draws() {
+        // What stands under the chat (the composer, running work, jobs) keeps its height: in a
+        // short window none is left for the chat, down to nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, win, _commands) = driver_with_commands(dir.path());
+        let project: Project = serde_json::from_value(serde_json::json!({"id": Id::new(), "machine": Id::new(), "title": "p", "path": "/w", "createdAt": 0, "lastUsedAt": 0})).unwrap();
+        let view = thread_in(project.id, "Long");
+        let thread = view.thread.id;
+        win.handle(UiEvent::Service(Event::Sidebar { projects: vec![project], threads: vec![view], scratch: None, here: None }));
+        win.open_thread(thread);
+        win.handle(opened(&win.known_open, thread, messages(thread, 50, 0), Vec::new(), false));
+        for height in (20..400).rev().step_by(3) {
+            d.resize(1.25, (1375, height));
+            d.update();
+            d.paint();
+        }
+    }
+
+    #[test]
     fn a_thread_is_read_back_as_its_first_row_comes_near() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, win, mut commands) = driver_with_commands(dir.path());
