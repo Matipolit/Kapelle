@@ -345,7 +345,12 @@ async fn pipe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     }
 }
 
-async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+/// The answer to a command this build can't read, for `err`.
+fn cant(err: &str) -> Event {
+    Event::Problem { message: format!("This Kapelle can't do what was asked; update it. ({err})") }
+}
+
+pub(super) async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     receiver: &mut Receiver<R>,
     sender: &mut Sender<W>,
     events: &mut mpsc::UnboundedReceiver<Event>,
@@ -354,31 +359,30 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let mut keepalive = Keepalive::new();
     loop {
+        keepalive.note(receiver, sender);
         let Some(wait) = keepalive.wait() else {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "it went quiet"));
         };
+        // Written while it reads: what is sent may take minutes, and the client speaks meanwhile.
         tokio::select! {
-            event = events.recv() => match event {
-                Some(event) => sender.send(&Message::Event(Box::new(event))).await?,
+            event = events.recv(), if !sender.pending() => match event {
+                Some(event) => sender.enqueue(&Message::Event(Box::new(event)))?,
                 // The service let it go: shut out, or quitting.
                 None => return Ok(()),
             },
+            wrote = sender.write_some(), if sender.pending() => wrote?,
             read = receiver.recv() => {
                 let Some(read) = read? else { return Ok(()) };
-                keepalive.heard();
                 match read {
                     Incoming::Message(Message::Command(command)) => tell(ToService::Command { client, command: *command }),
-                    Incoming::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await?,
-                    Incoming::BadCommand(err) => {
-                        let message = format!("This Kapelle can't do what was asked; update it. ({err})");
-                        sender.send(&Message::Event(Box::new(Event::Problem { message }))).await?;
-                    }
+                    Incoming::Message(Message::Ping(n)) => sender.enqueue(&Message::Pong(n))?,
+                    Incoming::BadCommand(err) => sender.enqueue(&Message::Event(Box::new(cant(&err))))?,
                     _ => {}
                 }
             }
             _ = tokio::time::sleep(wait) => {
                 if let Some(n) = keepalive.ping() {
-                    sender.send(&Message::Ping(n)).await?;
+                    sender.enqueue(&Message::Ping(n))?;
                 }
             }
         }

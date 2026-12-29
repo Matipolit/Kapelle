@@ -5,6 +5,8 @@
 //! bytes; after the handshake each side sends JSON messages (`Message`), the client `Command`s and
 //! the host `Event`s, as the window and the service exchange them in one process.
 
+#[cfg(test)]
+mod bad_network;
 pub mod client;
 pub mod deflate;
 pub mod host;

@@ -226,7 +226,8 @@ pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> R
 }
 
 /// What the client keeps across connections.
-struct Kept {
+#[derive(Default)]
+pub(super) struct Kept {
     /// What opened the thread the window has open, sent again on a new connection.
     open: Option<Command>,
 }
@@ -300,7 +301,8 @@ fn not_known_there(command: &Command, kapelle: &str) -> Option<Event> {
     (!super::is_since(kapelle, ASKED_SINCE)).then_some(answer)
 }
 
-enum Ended {
+#[derive(Debug)]
+pub(super) enum Ended {
     /// The window is closing.
     Quit,
     /// The connection broke, and why.
@@ -308,7 +310,7 @@ enum Ended {
 }
 
 /// `kapelle`: the version of the host's.
-async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+pub(super) async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     receiver: &mut Receiver<R>,
     sender: &mut Sender<W>,
     commands: &mut UnboundedReceiver<Command>,
@@ -317,16 +319,19 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     sink: &EventSink,
 ) -> Ended {
     if let Some(opened) = kept.open.clone()
-        && let Err(err) = sender.send(&Message::Command(Box::new(opened))).await
+        && let Err(err) = sender.enqueue(&Message::Command(Box::new(opened)))
     {
         return Ended::Lost(err.to_string());
     }
     let mut keepalive = Keepalive::new();
     loop {
+        keepalive.note(receiver, sender);
         let Some(wait) = keepalive.wait() else {
             return Ended::Lost("the host went quiet".into());
         };
+        // Written while it reads, as the host does.
         let sent = tokio::select! {
+            wrote = sender.write_some(), if sender.pending() => wrote,
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => return Ended::Quit,
                 Some(command) => match not_known_there(&command, kapelle) {
@@ -336,28 +341,23 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     }
                     None => {
                         kept.follow(&command);
-                        sender.send(&Message::Command(Box::new(command))).await
+                        sender.enqueue(&Message::Command(Box::new(command)))
                     }
                 },
             },
             read = receiver.recv() => match read {
                 Ok(None) => return Ended::Lost("the host closed the connection".into()),
                 Err(err) => return Ended::Lost(err.to_string()),
-                Ok(Some(read)) => {
-                    keepalive.heard();
-                    match read {
-                        Incoming::Message(Message::Event(event)) => {
-                            sink(*event);
-                            Ok(())
-                        }
-                        Incoming::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await,
-                        _ => Ok(()),
-                    }
+                Ok(Some(Incoming::Message(Message::Event(event)))) => {
+                    sink(*event);
+                    Ok(())
                 }
+                Ok(Some(Incoming::Message(Message::Ping(n)))) => sender.enqueue(&Message::Pong(n)),
+                Ok(Some(_)) => Ok(()),
             },
             _ = tokio::time::sleep(wait) => {
                 match keepalive.ping() {
-                    Some(n) => sender.send(&Message::Ping(n)).await,
+                    Some(n) => sender.enqueue(&Message::Ping(n)),
                     None => Ok(()),
                 }
             }

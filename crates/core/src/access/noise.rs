@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use snow::StatelessTransportState;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::Instant;
 
 use super::{Identity, Incoming, Key, Message};
 
@@ -20,6 +21,8 @@ const TAG: usize = 16;
 pub const MAX_PLAIN: usize = MAX_NOISE - TAG;
 /// The most one message may be.
 pub const MAX_MESSAGE: usize = 64 << 20;
+/// How long what is enqueued has to be written when a side ends the connection.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn params() -> snow::params::NoiseParams {
     PATTERN.parse().expect("the pattern is one snow knows")
@@ -98,6 +101,11 @@ pub struct Sender<W> {
     /// length: kept from message to message, so sending allocates nothing.
     first: Vec<u8>,
     sealed: Vec<u8>,
+    /// Sealed and not yet written, from `written` on (`enqueue`).
+    waiting: Vec<u8>,
+    written: usize,
+    /// When the connection last took more of what it had no room for before.
+    moved: Option<Instant>,
 }
 
 /// The receiving half.
@@ -113,22 +121,77 @@ pub struct Receiver<R> {
     buffer: Vec<u8>,
     /// After the welcome, when both speak it.
     codec: Option<super::kwire::Decoder>,
+    /// When bytes last came, whole message or not.
+    heard: Instant,
 }
 
 /// The two halves of the connection made by `handshake`.
 pub fn split<R, W>(state: Arc<StatelessTransportState>, r: R, w: W) -> (Receiver<R>, Sender<W>) {
-    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None }, Sender::new(state, w))
+    (Receiver { state: state.clone(), nonce: 0, r, raw: Vec::new(), buffer: Vec::new(), codec: None, heard: Instant::now() }, Sender::new(state, w))
 }
 
 impl<W> Sender<W> {
     fn new(state: Arc<StatelessTransportState>, w: W) -> Sender<W> {
-        Sender { state, nonce: 0, w, codec: None, sent: 0, first: Vec::new(), sealed: Vec::new() }
+        Sender { state, nonce: 0, w, codec: None, sent: 0, first: Vec::new(), sealed: Vec::new(), waiting: Vec::new(), written: 0, moved: None }
     }
 
     /// From the next message on, messages go as kwire frames.
     pub fn speak_kwire(&mut self) {
         self.codec = Some(super::kwire::Encoder::default());
     }
+
+    /// Whether something enqueued is still to be written.
+    pub fn pending(&self) -> bool {
+        self.written < self.waiting.len()
+    }
+
+    /// When the connection last took more of something it hadn't had room for: the other side, or
+    /// what is on the way to it, takes what it is sent. (That it takes the first bytes says
+    /// nothing: there is room for some on a dead connection too.)
+    pub fn moved_at(&self) -> Option<Instant> {
+        self.moved
+    }
+
+    /// Seals `bytes` as one message for `write_some` to write.
+    pub fn enqueue_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > MAX_MESSAGE {
+            return Err(too_long(bytes.len()));
+        }
+        let start = bytes.len().min(MAX_PLAIN - 4);
+        let mut first = std::mem::take(&mut self.first);
+        first.clear();
+        first.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        first.extend_from_slice(&bytes[..start]);
+        let sealed = self.enqueue_piece(&first).and_then(|()| bytes[start..].chunks(MAX_PLAIN).try_for_each(|piece| self.enqueue_piece(piece)));
+        self.first = first;
+        sealed
+    }
+
+    /// Seals `piece`, at most `MAX_PLAIN` bytes, as one Noise message with no length of its own.
+    pub fn enqueue_piece(&mut self, piece: &[u8]) -> io::Result<()> {
+        let at = self.waiting.len();
+        self.waiting.resize(at + 2 + piece.len() + TAG, 0);
+        seal(&self.state, &mut self.nonce, piece, &mut self.waiting[at..]).inspect_err(|_| self.waiting.truncate(at)).map(|_| ())
+    }
+
+    /// Encodes and seals `message` for `write_some` to write.
+    pub fn enqueue(&mut self, message: &Message) -> io::Result<()> {
+        let bytes = self.encoded(message);
+        self.enqueue_bytes(&bytes)
+    }
+
+    fn encoded(&mut self, message: &Message) -> Vec<u8> {
+        let bytes = match &mut self.codec {
+            Some(codec) => codec.encode(&serde_json::to_value(message).expect("messages are always JSON")),
+            None => message.to_json(),
+        };
+        self.sent += bytes.len() as u64;
+        bytes
+    }
+}
+
+fn too_long(len: usize) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("a message of {len} bytes is over the limit of {MAX_MESSAGE}"))
 }
 
 impl<R> Receiver<R> {
@@ -142,7 +205,10 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
     /// Sends `bytes` as one message.
     pub async fn send_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.len() > MAX_MESSAGE {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a message of {} bytes is over the limit of {MAX_MESSAGE}", bytes.len())));
+            return Err(too_long(bytes.len()));
+        }
+        while self.pending() {
+            self.write_some().await?;
         }
         // The pieces are those of the length and the message together, cut every MAX_PLAIN bytes:
         // only the first, which holds the length, is copied; each is written as it is sealed.
@@ -161,20 +227,50 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
     }
 
     pub async fn send(&mut self, message: &Message) -> io::Result<()> {
-        let bytes = match &mut self.codec {
-            Some(codec) => codec.encode(&serde_json::to_value(message).expect("messages are always JSON")),
-            None => message.to_json(),
-        };
-        self.sent += bytes.len() as u64;
+        let bytes = self.encoded(message);
         self.send_bytes(&bytes).await
     }
 
+    /// Writes some of what is enqueued. Cancel-safe: given up, it wrote nothing.
+    pub async fn write_some(&mut self) -> io::Result<()> {
+        let n = self.w.write(&self.waiting[self.written..]).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        if self.written > 0 {
+            self.moved = Some(Instant::now());
+        }
+        self.written += n;
+        if !self.pending() {
+            self.written = 0;
+            self.waiting.clear();
+            // Room for what is usual stays; what one long message took goes.
+            self.waiting.shrink_to(2 * MAX_NOISE);
+            self.w.flush().await?;
+        }
+        Ok(())
+    }
+
+    /// Ends the connection, once what is enqueued is written, or a moment later.
     pub async fn shutdown(&mut self) {
+        let _ = tokio::time::timeout(LAST_WORDS, async {
+            while self.pending() && self.write_some().await.is_ok() {}
+        })
+        .await;
         let _ = self.w.shutdown().await;
     }
 }
 
+fn cut_short() -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message")
+}
+
 impl<R: AsyncRead + Unpin> Receiver<R> {
+    /// When bytes last came: a message that takes long to arrive is no silence.
+    pub fn heard_at(&self) -> Instant {
+        self.heard
+    }
+
     /// The next message's bytes, or `None` when the other side ended cleanly between messages.
     /// Cancel-safe: each await is one `read`, and what it brought is kept in `self`.
     pub async fn recv_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
@@ -190,6 +286,21 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
                     return Ok(Some(message));
                 }
             }
+            if !self.read_piece().await? {
+                return if self.buffer.is_empty() { Ok(None) } else { Err(cut_short()) };
+            }
+        }
+    }
+
+    /// The next Noise message's plaintext, or `None` when the other side ended cleanly before one.
+    /// Cancel-safe, as `recv_bytes` is; the two aren't mixed inside a message.
+    pub async fn recv_piece(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.read_piece().await?.then(|| std::mem::take(&mut self.buffer)))
+    }
+
+    /// Reads one Noise message onto the end of `buffer`; false when there is none any more.
+    async fn read_piece(&mut self) -> io::Result<bool> {
+        loop {
             if self.raw.len() >= 2 {
                 let len = u16::from_be_bytes([self.raw[0], self.raw[1]]) as usize;
                 if self.raw.len() >= 2 + len {
@@ -200,16 +311,16 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
                     self.buffer.truncate(at + n);
                     self.nonce += 1;
                     self.raw.drain(..2 + len);
-                    continue;
+                    return Ok(true);
                 }
             }
             // Room for a whole Noise message: allocated once, as `raw` keeps its capacity.
             self.raw.reserve(2 + MAX_NOISE);
             // Cancel-safe: given up, it has read nothing.
             match self.r.read_buf(&mut self.raw).await? {
-                0 if self.raw.is_empty() && self.buffer.is_empty() => return Ok(None),
-                0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the other side left inside a message")),
-                _ => {}
+                0 if self.raw.is_empty() => return Ok(false),
+                0 => return Err(cut_short()),
+                _ => self.heard = Instant::now(),
             }
         }
     }

@@ -58,6 +58,12 @@ impl Keepalive {
         self.last = tokio::time::Instant::now();
     }
 
+    /// Counts what `receiver` got of a message still arriving, and what `sender` got through of one
+    /// still going, as word of the peer.
+    pub(crate) fn note<R: AsyncRead + Unpin, W>(&mut self, receiver: &Receiver<R>, sender: &Sender<W>) {
+        self.last = self.last.max(receiver.heard_at()).max(sender.moved_at().unwrap_or(self.last));
+    }
+
     /// The number of the ping to send now, if the peer has been quiet long enough.
     pub(crate) fn ping(&mut self) -> Option<u64> {
         (self.last.elapsed() >= PING_AFTER).then(|| {
