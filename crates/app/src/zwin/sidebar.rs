@@ -28,8 +28,8 @@ const RAIL_X: f32 = space::S + 6.0 - 0.5;
 /// Where the rows under a project begin: their text is under its tile.
 const CHILD_X: f32 = 20.0;
 
-/// How long after the last key the messages are searched, and how long an answer is waited for (an
-/// older Kapelle on a paired computer gives none).
+/// How long after the last key the messages are searched, and how long the list says that they are
+/// while an answer is still to come.
 const SEARCH_REST: Duration = Duration::from_millis(200);
 const SEARCH_WAIT: Duration = Duration::from_secs(3);
 
@@ -82,7 +82,7 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
                 let _ = zax::reactive::timeout(SEARCH_REST, move || {
                     searcher.search_messages();
                     let ender = searcher.clone();
-                    let _ = zax::reactive::timeout(SEARCH_WAIT, move || ender.search_is_over());
+                    let _ = zax::reactive::timeout(SEARCH_WAIT, move || ender.search_waited());
                 });
             });
         });

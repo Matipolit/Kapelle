@@ -83,11 +83,11 @@ impl Win {
         }
     }
 
-    /// Who hasn't answered by now won't: an older Kapelle doesn't know the question.
-    pub fn search_is_over(&self) {
+    /// Long enough was waited for the answers: nothing more says that it searches, nor is what an
+    /// older search found shown any longer. An answer that comes yet is taken all the same.
+    pub fn search_waited(&self) {
         {
             let mut search = self.search.borrow_mut();
-            search.asked.clear();
             if std::mem::take(&mut search.stale) {
                 search.said.clear();
             }

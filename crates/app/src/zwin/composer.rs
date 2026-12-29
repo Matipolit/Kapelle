@@ -518,7 +518,14 @@ fn mention(win: &Shared, text: &str, caret: usize) -> Option<Suggestions> {
     let query = &text[range.start + 1..range.end];
     let paths = win.files(query.is_empty())?;
     let space = if text[range.end..].starts_with(char::is_whitespace) { "" } else { " " };
-    let items = mention::matching(&paths, query, MOST_FILES).into_iter().map(|path| suggestion(path).insert(format!("{}{space}", mention::written(path)))).collect();
+    let offered = |path: &str| {
+        // A folder typed whole, what is in it offered after it: Enter sends the message.
+        if path == query {
+            return suggestion(path).insert(mention::written(path)).acts();
+        }
+        suggestion(path).insert(format!("{}{space}", mention::written(path)))
+    };
+    let items = mention::matching(&paths, query, MOST_FILES).into_iter().map(offered).collect();
     Some(Suggestions { range, items })
 }
 
@@ -1127,14 +1134,63 @@ mod tests {
             w.types("new");
             w.rests();
             assert_eq!(drafts_in(dir.path()), 2);
+            let gone = |projects: &[&Project]| Event::Sidebar { projects: projects.iter().map(|project| (*project).clone()).collect(), threads: Vec::new(), scratch: None, here: Some(project.machine) };
             if remove_project {
                 w.win.remove_project(w.project);
+                w.says(gone(&[]));
                 assert_eq!(drafts_in(dir.path()), 0);
+                assert_eq!(w.win.open(), None, "nor is its new thread shown");
             } else {
                 w.win.delete_thread(&kapelle_core::window::computers::Origin::Here, w.thread);
+                w.says(gone(&[&project]));
                 assert_eq!(drafts_in(dir.path()), 1, "the new thread's is its own");
+                w.says(Event::Sidebar { projects: vec![project.clone()], threads: vec![thread.clone()], scratch: None, here: Some(project.machine) });
             }
         }
+    }
+
+    #[test]
+    fn a_removal_that_is_refused_keeps_the_drafts() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types("old");
+        w.win.new_thread(w.project);
+        w.update();
+        w.types("new");
+        w.rests();
+        let still = Event::Sidebar { projects: vec![project.clone()], threads: vec![thread.clone()], scratch: None, here: Some(project.machine) };
+        w.win.remove_project(w.project);
+        w.win.delete_thread(&kapelle_core::window::computers::Origin::Here, w.thread);
+        w.says(Event::Problem { message: "It can't be removed.".into() });
+        w.says(still.clone());
+        assert_eq!(drafts_in(dir.path()), 2);
+        // Refused, it isn't waited for: the thread may go another way, its draft with it.
+        w.says(Event::Sidebar { projects: vec![project.clone()], threads: Vec::new(), scratch: None, here: Some(project.machine) });
+        assert_eq!(drafts_in(dir.path()), 2);
+        w.says(still);
+        w.shows(w.thread);
+        assert_eq!(w.text(), "old");
+    }
+
+    #[test]
+    fn a_message_refused_while_another_thread_is_shown_is_its_threads_draft() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types("hi");
+        w.enter();
+        w.types("more");
+        w.win.new_thread(w.project);
+        w.update();
+        let image = PastedImage { media_type: "image/png".into(), data: "iVBO".into() };
+        w.says(Event::SendFailed { thread: w.thread, text: "hi".into(), message: "Not connected to PC.".into(), images: vec![image.clone()], files: Vec::new() });
+        assert_eq!(w.win.shown.problem.get_untracked(), "Not connected to PC.");
+        assert_eq!(w.text(), "", "not in the thread shown");
+        // Before what was typed since, and on the disk.
+        drop(w);
+        let w = Window::open(dir.path(), &project, &thread);
+        assert_eq!(w.win.draft(w.thread), crate::shared::drafts::Draft { text: "hi\nmore".into(), images: vec![image], files: Vec::new() });
     }
 
     impl Window {
@@ -1192,6 +1248,15 @@ mod tests {
         w.types("@Override");
         w.enter();
         assert_eq!(w.sent(), Some(("@Override".into(), 0, 0)));
+        // So does a folder, with its slash: what is in it is offered after it.
+        w.types("look in @src/");
+        assert!(w.offers("src/main.rs"));
+        w.key(Key::Enter);
+        assert_eq!(w.sent(), Some(("look in @src/".into(), 0, 0)));
+        w.types("@src/");
+        w.key(Key::Down);
+        w.key(Key::Enter);
+        assert_eq!(w.text(), "@src/main.rs ");
     }
 
     #[test]

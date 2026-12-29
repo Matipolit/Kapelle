@@ -2091,5 +2091,13 @@ The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model
   agent's for every thread, unseen while the default was always Claude. A T3
   chat with no model took the default's, whichever agent it was of.
 - **Searching** reads every message: SQLite's `LIKE` and `lower` know ASCII
-  only, so the words are looked for in Rust. A paired Kapelle before 0.11.3
-  doesn't answer, and is waited for 3 s.
+  only, so the words are looked for in Rust.
+- **A host answers a command it doesn't know** with `Event::Problem`, which
+  names every command it does know. What the window asks by itself, as one
+  types (`SearchMessages`, `ListFiles`), isn't sent to a Kapelle before 0.11.3:
+  the client's connection knows the version from the welcome and answers itself
+  (`access/client.rs`, `not_known_there`). A new command of that sort goes there.
+- **What the review of this found**, each with a test: that, for one; a search
+  that takes over 3 s still shows what it finds; a message refused while another
+  thread is shown is its thread's draft again (it was lost); drafts go once a
+  removal is done, not when it is asked for; Enter after `@src/` sends.

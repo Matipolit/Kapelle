@@ -321,6 +321,13 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
 /// How long a listing of the project's files serves the words begun with `@`: an agent makes files.
 const FILES_KEPT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A thread, or a project with its threads, that `origin` was asked to remove.
+struct Removed {
+    origin: Origin,
+    project: Option<Id>,
+    threads: Vec<Id>,
+}
+
 /// The `/` commands by project and agent; `None`: an older computer's, which doesn't say whose.
 type Slash = HashMap<(Id, Option<String>), Vec<SlashCommand>>;
 
@@ -430,6 +437,8 @@ pub struct Win {
     pub open_file: RefCell<Option<String>>,
     /// What was typed and attached for each thread and not sent.
     drafts: RefCell<Drafts>,
+    /// The threads and projects asked to be removed, until they are gone.
+    removed: RefCell<Vec<Removed>>,
     /// A new thread's toggle, "Review edits", until its first message makes it.
     pub(super) review_new: RefCell<HashMap<Id, bool>>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
@@ -514,6 +523,7 @@ impl Win {
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
             drafts: RefCell::new(drafts),
+            removed: RefCell::default(),
             review_new: RefCell::default(),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
@@ -645,6 +655,7 @@ impl Win {
                 self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
+                self.forget_removed(&Origin::Here);
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 if self.threads_changed(parent) {
@@ -753,10 +764,14 @@ impl Win {
                 if Some(thread) == open {
                     self.fill_composer(ToComposer::Refused { text, message, images, files });
                 } else {
+                    self.return_draft(thread, text, images, files);
                     self.set_problem(message);
                 }
             }
-            Event::Problem { message } => self.set_problem(message),
+            Event::Problem { message } => {
+                self.keep_removed(&Origin::Here);
+                self.set_problem(message);
+            }
             Event::ImageRead { project, thread, target, body } => {
                 let picture = match body {
                     ImageBody::Image { url } => decode_url(&url).map_or_else(|| Picture::Problem("isn't an image Kapelle can show".into()), Picture::Ready),
@@ -1500,7 +1515,7 @@ impl Win {
             self.close_thread();
         }
         self.send_as(origin.clone(), Command::DeleteThread { thread });
-        self.forget_draft(thread);
+        self.removed.borrow_mut().push(Removed { origin: origin.clone(), project: None, threads: vec![thread] });
     }
 
     /// Removes `project` and its threads, and what was typed for them.
@@ -1510,13 +1525,48 @@ impl Win {
         if !away.is_empty() {
             return self.set_problem(away);
         }
-        let mut threads: Vec<Id> = self.with(&origin, |_, threads| threads.iter().filter(|view| view.thread.project == project).map(|view| view.thread.id).collect());
-        threads.extend(self.new_threads.borrow_mut().by_project.remove(&project));
-        if self.open.get().is_some_and(|open| threads.contains(&open)) {
-            self.close_thread();
+        let threads = self.with(&origin, |_, threads| threads.iter().filter(|view| view.thread.project == project).map(|view| view.thread.id).collect());
+        self.send_as(origin.clone(), Command::RemoveProject { project });
+        self.removed.borrow_mut().push(Removed { origin, project: Some(project), threads });
+    }
+
+    /// `origin` said what it has: the drafts of what was removed there go, once it is gone. Until
+    /// then it may be refused, and they stay.
+    pub(super) fn forget_removed(&self, origin: &Origin) {
+        let gone: Vec<Removed> = {
+            let mut removed = self.removed.borrow_mut();
+            let is_gone = |removed: &mut Removed| {
+                removed.origin == *origin
+                    && self.with(origin, |projects, threads| match removed.project {
+                        Some(project) => !projects.iter().any(|known| known.id == project),
+                        None => !threads.iter().any(|view| removed.threads.contains(&view.thread.id)),
+                    })
+            };
+            removed.extract_if(.., is_gone).collect()
+        };
+        for Removed { project, mut threads, .. } in gone {
+            // Its new thread, which nobody else knows of.
+            threads.extend(project.and_then(|project| self.new_threads.borrow_mut().by_project.remove(&project)));
+            if self.open.get().is_some_and(|open| threads.contains(&open)) {
+                self.close_thread();
+            }
+            threads.into_iter().for_each(|thread| self.forget_draft(thread));
         }
-        self.send_as(origin, Command::RemoveProject { project });
-        threads.into_iter().for_each(|thread| self.forget_draft(thread));
+    }
+
+    /// `origin` refused something: what was to be removed there may stay for good.
+    pub(super) fn keep_removed(&self, origin: &Origin) {
+        self.removed.borrow_mut().retain(|removed| removed.origin != *origin);
+    }
+
+    /// A message to `thread` came back while another is shown: it is `thread`'s draft again, before
+    /// what was typed for it since.
+    fn return_draft(&self, thread: Id, text: String, images: Vec<PastedImage>, files: Vec<AttachedFile>) {
+        let Draft { text: since, images: more_images, files: more_files } = self.draft(thread);
+        let text = [text, since].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+        self.keep_draft_text(thread, &text);
+        self.keep_draft_held(thread, images.into_iter().chain(more_images).collect(), files.into_iter().chain(more_files).collect());
+        self.save_drafts();
     }
 
     fn shown_place(&self) -> Option<Back> {

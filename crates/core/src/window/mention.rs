@@ -19,7 +19,7 @@ pub fn word(text: &str, caret: usize) -> Option<Range<usize>> {
 /// Up to `most` of `paths` (a folder's ends in `/`) that `query` may mean, likeliest first: those
 /// whose name begins with it, whose name holds it, then whose path does, the shorter before the
 /// longer, in any letter case. Nothing typed: what is at the top. A path typed whole: none, there
-/// is nothing left to complete.
+/// is nothing left to complete; but a folder with its `/`: itself, then what is in it.
 pub fn matching<'a>(paths: &'a [String], query: &str, most: usize) -> Vec<&'a str> {
     if query.is_empty() {
         return paths.iter().map(String::as_str).filter(|path| !path.trim_end_matches('/').contains('/')).take(most).collect();
@@ -31,14 +31,16 @@ pub fn matching<'a>(paths: &'a [String], query: &str, most: usize) -> Vec<&'a st
     let likely = |path: &str| {
         let path = path.to_lowercase();
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-        if name.starts_with(&wanted) {
+        if path == wanted {
             Some(0)
-        } else if name.contains(&wanted) {
+        } else if name.starts_with(&wanted) {
             Some(1)
-        } else if path.starts_with(&wanted) && path != wanted {
+        } else if name.contains(&wanted) {
             Some(2)
+        } else if path.starts_with(&wanted) {
+            Some(3)
         } else {
-            (path.contains(&wanted) && path != wanted).then_some(3)
+            path.contains(&wanted).then_some(4)
         }
     };
     let mut found: Vec<(u8, usize, &str)> = paths.iter().filter_map(|path| Some((likely(path)?, path.len(), path.as_str()))).collect();
@@ -89,7 +91,8 @@ mod tests {
         assert_eq!(matching(&known, "main", 2).len(), 2);
         // Folders in it name the way.
         assert_eq!(matching(&known, "app/ma", 50), ["src/app/main.rs"]);
-        assert_eq!(matching(&known, "src/", 50), ["src/app/", "src/main.rs", "src/app/main.rs"]);
+        // A folder typed whole is itself first, then what is in it.
+        assert_eq!(matching(&known, "src/", 50), ["src/", "src/app/", "src/main.rs", "src/app/main.rs"]);
         assert!(matching(&known, "Override", 50).is_empty());
     }
 

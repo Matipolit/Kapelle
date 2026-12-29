@@ -283,6 +283,59 @@ fn a_message_sent_while_away_is_handed_back() {
 }
 
 /// A relay on this computer, on its own thread.
+/// A host that runs Kapelle `kapelle`, as far as a client sees: the commands it gets are handed on.
+fn host_of_version(kapelle: &str) -> (RemoteHost, Receiver<Command>) {
+    use kapelle_core::access::{Incoming, Message, Welcome, noise};
+    // Bound once and kept: a port looked for and let go may be another test's by the time it is used.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (me, port) = (Identity::generate(), listener.local_addr().unwrap().port());
+    let (key, kapelle) = (me.key(), kapelle.to_string());
+    let (tx, commands) = channel();
+    std::thread::spawn(move || {
+        runtime().block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (_, transport) = noise::handshake(&mut stream, &me, false).await.unwrap();
+            let (r, w) = tokio::io::split(stream);
+            let (mut receiver, mut sender) = noise::split(transport, r, w);
+            let Some(Incoming::Message(Message::Hello(_))) = receiver.recv().await.unwrap() else { panic!("no hello") };
+            sender.send(&Message::Welcome(Welcome { protocol: 1, name: "old".into(), kapelle, key, codec: None, id: None, allows: None })).await.unwrap();
+            while let Ok(Some(read)) = receiver.recv().await {
+                if let Incoming::Message(Message::Command(command)) = read
+                    && tx.send(*command).is_err()
+                {
+                    return;
+                }
+            }
+        });
+    });
+    (host_of(key, port), commands)
+}
+
+#[test]
+fn an_older_host_isnt_asked_what_it_doesnt_know() {
+    // It would say that it can't, with the names of all it can, each time one types.
+    for (kapelle, asked) in [("0.11.1", false), ("0.11.2+20261229.gabc", false), ("0.11.3", true), ("0.12.0", true)] {
+        let (host, commands) = host_of_version(kapelle);
+        let mut c = Client::connect(host, Identity::generate());
+        c.wait(|e| matches!(e, Event::RemoteHost { connected: true, .. }));
+        let (search, files, thread) = (Id::new(), Id::new(), Id::new());
+        c.send(Command::SearchMessages { request: search, text: "plum".into() });
+        c.send(Command::ListFiles { request: files, project: Id::new(), thread: None });
+        c.send(Command::Stop { thread });
+        let got = |n: usize| (0..n).map(|_| commands.recv_timeout(WAIT).unwrap()).collect::<Vec<_>>();
+        if asked {
+            assert!(matches!(got(3)[..], [Command::SearchMessages { .. }, Command::ListFiles { .. }, Command::Stop { .. }]), "{kapelle}");
+            continue;
+        }
+        assert_eq!(got(1), [Command::Stop { thread }], "{kapelle}");
+        // The window is answered at once: nothing found, and no files.
+        c.wait(|e| matches!(e, Event::MessagesFound { request, found } if *request == search && found.is_empty()));
+        c.wait(|e| matches!(e, Event::FilesListed { request, paths, problem: Some(_), .. } if *request == files && paths.is_empty()));
+    }
+}
+
 fn start_relay() -> u16 {
     start_relay_with(None)
 }

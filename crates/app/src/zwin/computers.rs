@@ -280,6 +280,7 @@ impl Win {
         match event {
             Event::Sidebar { .. } => {
                 self.router.borrow_mut().take(&origin, &event);
+                self.forget_removed(&origin);
                 self.show_awaited(&key);
                 self.keep_titles(&key);
                 if changed {
@@ -300,6 +301,7 @@ impl Win {
                 }
             }
             Event::Problem { message } => {
+                self.keep_removed(&origin);
                 // Why a project wasn't added, most likely: said once.
                 self.awaited.borrow_mut().iter_mut().filter(|awaited| awaited.key == key).for_each(|awaited| awaited.answered = true);
                 let name = self.of_computer(&origin, |state| state.name.clone()).unwrap_or_default();
@@ -725,10 +727,27 @@ mod tests {
         assert_eq!(lines(&s).len(), 2);
         s.win.handle(says(request, Vec::new()));
         assert_eq!(lines(&s), []);
-        // An older PC doesn't answer: it isn't waited for for ever.
+        // The PC takes its time: nothing more says that it is searched, and what it finds in the
+        // end is shown all the same.
         assert!(s.win.shown.searching.get_untracked());
-        s.win.search_is_over();
+        let pcs = s.win.search_asked(&s.pc()).unwrap();
+        s.win.search_waited();
         assert!(!s.win.shown.searching.get_untracked());
+        s.win.computer_said(s.pc.clone(), says(pcs, vec![found(&there, "plums")]));
+        assert_eq!(lines(&s), [("Vulkan".to_string(), "plums".to_string())]);
+    }
+
+    #[test]
+    fn a_search_nobody_answered_in_time_shows_nothing_of_the_one_before() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        let here = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
+        let request = search(&mut s, "plum");
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![found(&here, "plum")] }));
+        let request = search(&mut s, "quince");
+        s.win.search_waited();
+        assert_eq!(lines(&s), []);
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![found(&here, "quince")] }));
+        assert_eq!(lines(&s), [("Fix".to_string(), "quince".to_string())]);
     }
 
     #[test]
