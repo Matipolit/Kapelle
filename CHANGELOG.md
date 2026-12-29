@@ -3,6 +3,24 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.3 — 2026-12-29
+
+- Settings → Chats has the default model: the agent, model and effort a new
+  thread starts with. The `/` list is the thread's own agent's, on the phone
+  too; it was the default agent's for every thread.
+- What was typed and attached and not sent outlasts the window, a crash too,
+  also in a project's new thread. A message refused while another thread is
+  shown is its thread's draft again; it was lost.
+- `@` in the composer names a file or folder of the project, on another
+  computer too.
+- "Include message text" under the sidebar's filter finds threads by what you
+  and the agents wrote, on every computer shown. Each has a line of what was
+  found, and a click opens it there.
+- An agent's typing on the invisible screen no longer fails when another
+  program of Kapelle's ends meanwhile.
+- `@` and searching on a paired computer need this version there; an older
+  one lists no files and is searched by title alone.
+
 ## 0.11.2 — 2026-12-29
 
 - Kapelle no longer crashes when the chat, or another scrolling area, has
