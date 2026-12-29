@@ -120,8 +120,8 @@ class ProtocolTest {
         assertTrue(Message.parse("""{"later":{}}""") is Message.Unknown)
         assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"Kapelle Android 0.1","pair":null,"codecs":["kwire2","kwire1"],"lean":true}}""", Message.hello("Pixel", "Kapelle Android 0.1", null).toString())
         assertEquals(
-            """{"hello":{"protocol":1,"name":"Pixel","client":"c","pair":null,"codecs":["kwire2","kwire1"],"lean":true,"resume":{"session":"ab","have":12}}}""",
-            Message.hello("Pixel", "c", null, resume = "ab" to 12L).toString(),
+            """{"hello":{"protocol":1,"name":"Pixel","client":"c","pair":null,"codecs":["kwire2","kwire1"],"lean":true,"resume":{"session":"ab","have":12,"turn":2}}}""",
+            Message.hello("Pixel", "c", null, resume = org.kapelle.android.protocol.Resume("ab", 12, 2)).toString(),
         )
         assertEquals(
             Message.Welcome("PC", "0.11.4", "ab", "kwire2", session = "cd", resumed = 7),

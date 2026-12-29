@@ -21,10 +21,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.Backoff
 import org.kapelle.android.model.ChatState
+import org.kapelle.android.model.Drafts
 import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.apply
 import org.kapelle.android.noise.HandshakeState
 import org.kapelle.android.noise.KeyPair
@@ -34,12 +36,14 @@ import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.KwireException
 import org.kapelle.android.protocol.wireJson
+import org.kapelle.android.transport.Dialer
 import org.kapelle.android.transport.IDLE_MS
 import org.kapelle.android.transport.Identity
 import org.kapelle.android.transport.Line
 import org.kapelle.android.transport.PATIENCE_MS
 import org.kapelle.android.transport.SecureStream
 import org.kapelle.android.transport.Steady
+import org.kapelle.android.transport.TcpDialer
 import org.kapelle.android.transport.readFrame
 import org.kapelle.android.transport.writeFrame
 import java.net.ServerSocket
@@ -59,6 +63,7 @@ private class SteadyHost {
     val hellos = LinkedBlockingQueue<JsonObject>()
     @Volatile var kept: Steady? = null
     @Volatile var swallow = false
+    @Volatile var refuse: String? = null
     @Volatile private var stream: SecureStream? = null
     @Volatile private var socket: Socket? = null
     private var tokens = 0
@@ -80,6 +85,7 @@ private class SteadyHost {
         hs.readMessage(input.readFrame())
         val stream = SecureStream(input, output, hs.finish())
         val hello = json(String(stream.receive()))["hello"]!!.jsonObject
+        refuse?.let { return stream.send("""{"refused":{"reason":"$it"}}""".toByteArray()) }
         val resume = hello["resume"]?.jsonObject
         val steady = kept?.takeIf { resume?.get("session")?.jsonPrimitive?.content == it.session && it.resume(resume["have"]!!.jsonPrimitive.long) }
         val now = steady ?: Steady("s${tokens++}")
@@ -277,6 +283,70 @@ class SteadyTest {
         session.reconnectNow()
         again(session, host)
         assertEquals(json("""{"type":"closeThread"}"""), host.next())
+        session.stop()
+    }
+
+    @Test
+    fun a_thread_left_and_opened_again_while_away_is_asked_for() {
+        val host = SteadyHost()
+        val session = session(host)
+        host.hello()
+        session.openThread("t1")
+        host.next()
+        host.say("""{"type":"threadOpened","thread":"t1","items":[]}""")
+        waitFor(session, "the thread") { it.chat?.takeIf { chat -> chat.loaded } }
+        // Paused, nothing is taken: the host has it open still, and the app shows it empty.
+        session.pause()
+        session.closeThread()
+        session.openThread("t1")
+        session.reconnectNow()
+        again(session, host)
+        assertEquals("openThreadEnd", host.next()["type"]!!.jsonPrimitive.content)
+        session.stop()
+    }
+
+    @Test
+    fun what_was_said_in_a_break_comes_back_when_the_host_then_refuses() {
+        val host = SteadyHost()
+        val session = session(host)
+        host.hello()
+        host.swallow = true
+        assertTrue(session.sendTo("t1", "one"))
+        assertTrue(session.sendTo("t1", "two"))
+        host.refuse = "Not any more."
+        host.cut()
+        assertEquals(listOf("one", "two"), List(2) { back.poll(8, TimeUnit.SECONDS) })
+        waitFor(session, "the refusal") { it.link as? Link.Refused }
+        // Both are in the composer, before what was typed since.
+        val drafts = Drafts()
+        val at = ThreadRef("k", "t1")
+        drafts[at] = "typed since"
+        drafts.handBack(at, "one")
+        assertEquals("one\ntyped since", drafts[at])
+        session.stop()
+    }
+
+    /** A dial that was overtaken by another says no hello: the host would give it the conversation. */
+    @Test
+    fun a_dial_overtaken_leaves_the_conversation_alone() {
+        val host = SteadyHost()
+        val held = LinkedBlockingQueue<Unit>()
+        val dials = java.util.concurrent.atomic.AtomicInteger()
+        // The second dial hangs until the third has come through.
+        val dialer = Dialer { to -> if (dials.incrementAndGet() == 2) held.poll(10, TimeUnit.SECONDS); TcpDialer.dial(to) }
+        val session = HostSession(host.host, Identity(KeyPair.generate(), "Pixel", "test"), null, scope, dialer = dialer, backoff = Backoff(50, 200))
+        session.start()
+        waitFor(session, "the sidebar") { it.takeIf { s -> s.synced } }
+        host.hello()
+        session.networkChanged()
+        while (dials.get() < 2) Thread.sleep(10)
+        session.networkChanged()
+        assertEquals("1", host.hello()["resume"]!!.jsonObject["turn"]!!.jsonPrimitive.content)
+        held.put(Unit)
+        assertNull("it says hello", host.hellos.poll(1, TimeUnit.SECONDS))
+        assertTrue(session.online)
+        session.stopThread("t1")
+        assertEquals("stop", host.next()["type"]!!.jsonPrimitive.content)
         session.stop()
     }
 

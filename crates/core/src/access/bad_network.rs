@@ -129,7 +129,7 @@ mod measured {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::sleep;
 
-    use crate::access::conversation::Conversations;
+    use crate::access::conversation::{Conversations, Resumed};
     use crate::access::steady::{self, More, Speaker, Steady, talk};
     use crate::access::{Hello, Incoming, Key, Message, Resume, Welcome, client, host, kwire};
     use crate::model::{Id, Item};
@@ -308,7 +308,7 @@ mod measured {
             connections += 1;
             assert!(connections < 2_000, "it never ends");
             let ((mut c_recv, mut c_send), (mut h_recv, mut h_send), line) = secured(network, &meter).await;
-            let resume = going.as_ref().map(|(token, steady)| Resume { session: token.clone(), have: steady.have() });
+            let resume = going.as_mut().map(|(token, steady)| steady.ask(token));
             let host = {
                 let (service, tell, conversations) = (service.clone(), tell.clone(), conversations.clone());
                 crate::task::spawn(async move {
@@ -322,7 +322,10 @@ mod measured {
                         return;
                     }
                     let kept = match &hello.resume {
-                        Some(resume) => conversations.resume(resume, Key([1; 32]), &tell).await,
+                        Some(resume) => match conversations.resume(resume, Key([1; 32]), &tell).await {
+                            Resumed::Here(kept) => Some(*kept),
+                            _ => None,
+                        },
                         None => None,
                     };
                     let resumed = kept.as_ref().map(|kept| kept.steady.have());

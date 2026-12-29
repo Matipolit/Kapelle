@@ -3,6 +3,7 @@
 //! a window can show another Kapelle's threads as it shows its own.
 
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -218,15 +219,40 @@ async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>
 /// would run: the window's commands go to the host, the host's events to `sink`. Whether it is
 /// connected comes in `Event::RemoteHost`.
 pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> Result<Handle, String> {
+    spawn_in(&Place::default(), host, me, name, sink)
+}
+
+/// As `spawn`, in the place of the client before it in `place`, if there was one: it goes on with
+/// that one's conversation, and what that one said isn't lost with it.
+pub fn spawn_in(place: &Place, host: RemoteHost, me: Identity, name: String, sink: EventSink) -> Result<Handle, String> {
+    let kept = Kept { open: None, tenant: place.0.lock().unwrap().next(), place: place.clone() };
     let (commands, receiver) = unbounded_channel();
     let thread = std::thread::Builder::new()
         .name("kapelle-remote".into())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-            runtime.block_on(stay_connected(host, me, name, sink, receiver));
+            runtime.block_on(stay_connected(host, me, name, sink, receiver, kept));
         })
         .map_err(|err| format!("couldn't start the connection's thread: {err}"))?;
     Ok(Handle::detached(commands, thread))
+}
+
+/// Where a computer's clients, one after another, keep the kwire2 conversation with it while it
+/// has no connection. The last begun has it: one let go may still be dialling.
+#[derive(Clone, Default)]
+pub struct Place(Arc<Mutex<Held>>);
+
+#[derive(Default)]
+struct Held {
+    going: Option<Going>,
+    tenant: u64,
+}
+
+impl Held {
+    fn next(&mut self) -> u64 {
+        self.tenant += 1;
+        self.tenant
+    }
 }
 
 /// What the client keeps across connections.
@@ -234,41 +260,75 @@ pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> R
 pub(super) struct Kept {
     /// What opened the thread the window has open, sent again on a new connection.
     open: Option<Command>,
-    /// The kwire2 conversation its connection broke, if the host may still have it.
-    going: Option<Going>,
+    place: Place,
+    /// Which of the place's clients it is.
+    tenant: u64,
 }
 
 impl Kept {
     #[cfg(test)]
     pub(super) fn opened(by: Command) -> Kept {
-        Kept { open: Some(by), going: None }
+        Kept { open: Some(by), ..Kept::default() }
     }
 
     fn follow(&mut self, command: &Command) {
         command.follow_open(&mut self.open);
     }
 
+    /// Whether another client has taken its place.
+    fn replaced(&self) -> bool {
+        self.place.0.lock().unwrap().tenant != self.tenant
+    }
+
+    /// The conversation there is, if it is this client's to go on with.
+    fn going(&self) -> Option<Going> {
+        let mut held = self.place.0.lock().unwrap();
+        if held.tenant == self.tenant { held.going.take() } else { None }
+    }
+
+    /// Puts `going` in the place, for the next connection, whoever's it is.
+    fn keep(&self, going: Going) {
+        self.place.0.lock().unwrap().going = Some(going);
+    }
+
     fn resume(&self) -> Option<Resume> {
-        self.going.as_ref().map(|going| Resume { session: going.token.clone(), have: going.steady.have() })
+        let mut held = self.place.0.lock().unwrap();
+        if held.tenant != self.tenant {
+            return None;
+        }
+        held.going.as_mut().map(|going| going.steady.ask(&going.token))
+    }
+
+    /// The conversation has had no connection for longer than the host keeps it.
+    fn expired(&self) -> bool {
+        self.place.0.lock().unwrap().going.as_ref().is_some_and(|going| going.broke.elapsed() > KEPT_FOR)
     }
 
     /// Says `command` in the conversation whose connection just broke: it goes with the next one,
     /// or is told as not known to have arrived. Back, if there is none, or the break is a long one.
     fn say_later(&mut self, command: Command) -> Option<Command> {
-        match &mut self.going {
+        let mut held = self.place.0.lock().unwrap();
+        match &mut held.going {
             Some(going) if going.broke.elapsed() < SHORT_BREAK => {
                 going.steady.put(vec![as_message(command)]);
-                going.open = self.open.clone();
+                going.open = Some(self.open.clone());
                 None
             }
-            _ => Some(command),
+            Some(going) => {
+                // The window waits for the thread it opened, be it the one the host has open.
+                if matches!(command, Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::CloseThread) {
+                    going.open = None;
+                }
+                Some(command)
+            }
+            None => Some(command),
         }
     }
 
     /// Lets go of the conversation that was, if the host can't have it any more: what isn't known
     /// to have arrived is told.
     fn give_up(&mut self, host: &str, sink: &EventSink) {
-        let Some(going) = self.going.take() else { return };
+        let Some(going) = self.going() else { return };
         let mut others = false;
         for message in going.steady.unconfirmed() {
             match Message::from_value(message) {
@@ -320,8 +380,8 @@ fn only_looks(command: &Command) -> bool {
 struct Going {
     token: String,
     steady: Steady,
-    /// What was last said there of the thread that is open.
-    open: Option<Command>,
+    /// What was last said there of the thread that is open; `None`: not all the window did.
+    open: Option<Option<Command>>,
     /// Since when it has had no connection.
     broke: Instant,
 }
@@ -377,24 +437,26 @@ impl Speaker for Window<'_> {
 /// Talks kwire2 with the host that said `welcome`, going on with the conversation that was if it
 /// has it.
 async fn converse(connection: &mut Connection, welcome: &Welcome, commands: &mut UnboundedReceiver<Command>, kept: &mut Kept, host: &str, sink: &EventSink) -> Ended {
-    let mut going = match (welcome.resumed, kept.going.take()) {
+    let mut going = match (welcome.resumed, kept.going()) {
         (Some(theirs), Some(mut going)) => match going.steady.resume(theirs) {
             Ok(()) => going,
             Err(err) => {
-                kept.going = Some(going);
+                kept.keep(going);
                 kept.give_up(host, sink);
                 return Ended::Lost(err.to_string());
             }
         },
         (_, before) => {
-            kept.going = before;
-            kept.give_up(host, sink);
-            Going { token: welcome.session.clone().unwrap_or_default(), steady: Steady::new(true), open: None, broke: Instant::now() }
+            if let Some(before) = before {
+                kept.keep(before);
+                kept.give_up(host, sink);
+            }
+            Going { token: welcome.session.clone().unwrap_or_default(), steady: Steady::new(true), open: Some(None), broke: Instant::now() }
         }
     };
     let mut waiting = Vec::new();
     // Another thread may have been opened while there was no connection.
-    if going.open != kept.open {
+    if going.open.as_ref() != Some(&kept.open) {
         waiting.push(kept.open.clone().unwrap_or(Command::CloseThread));
     }
     let (receiver, sender) = connection;
@@ -405,9 +467,9 @@ async fn converse(connection: &mut Connection, welcome: &Welcome, commands: &mut
         let left = window.take();
         going.steady.put(left);
     }
-    going.open = kept.open.clone();
+    going.open = Some(kept.open.clone());
     going.broke = Instant::now();
-    kept.going = Some(going);
+    kept.keep(going);
     match ended {
         steady::Ended::Done => Ended::Quit,
         steady::Ended::Over | steady::Ended::Broken(_) => {
@@ -419,15 +481,16 @@ async fn converse(connection: &mut Connection, welcome: &Welcome, commands: &mut
     }
 }
 
-async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>) {
-    let mut kept = Kept::default();
+async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>, mut kept: Kept) {
     let mut backoff = Duration::from_secs(1);
     let say = |connected: bool, reason: Option<String>| sink(Event::RemoteHost { name: host.name.clone(), connected, reason });
     loop {
-        if kept.going.as_ref().is_some_and(|going| going.broke.elapsed() > KEPT_FOR) {
+        if kept.expired() {
             kept.give_up(&host.name, &sink);
         }
         let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
+            // Let go of while it dialled: the client in its place has the conversation.
+            Ok(_) if kept.replaced() => return,
             Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, Hello { codecs: vec![kwire::NAME2.into(), kwire::NAME.into()], resume: kept.resume(), ..hello(&name, None, None) }).await {
                 Ok(welcome) => {
                     say(true, None);
@@ -561,5 +624,30 @@ pub(super) async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         if let Err(err) = sent {
             return Ended::Lost(err.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Id;
+
+    /// Seen in review: a thread opened again in a long break, the one the host had open, stayed
+    /// empty: the window had let go of its rows, and nobody asked for them.
+    #[tokio::test(start_paused = true)]
+    async fn a_thread_opened_in_a_long_break_is_asked_for_after_it() {
+        let open = Command::OpenThreadEnd { thread: Id::new(), rows: 150 };
+        let mut kept = Kept::opened(open.clone());
+        let there = |kept: &Kept| kept.place.0.lock().unwrap().going.as_ref().unwrap().open.clone();
+        kept.keep(Going { token: "t".into(), steady: Steady::new(true), open: Some(Some(open.clone())), broke: Instant::now() });
+        // In a short one it goes with the next connection.
+        assert_eq!(kept.say_later(open.clone()), None);
+        assert_eq!(there(&kept), Some(Some(open.clone())));
+        tokio::time::advance(SHORT_BREAK).await;
+        let stop = Command::Stop { thread: Id::new() };
+        assert_eq!(kept.say_later(stop.clone()), Some(stop));
+        assert_eq!(there(&kept), Some(Some(open.clone())));
+        assert_eq!(kept.say_later(open.clone()), Some(open));
+        assert_eq!(there(&kept), None, "what the host has open isn't what the window shows");
     }
 }

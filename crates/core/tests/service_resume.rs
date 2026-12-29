@@ -198,6 +198,32 @@ fn a_thread_opened_while_there_was_no_connection_is_the_one_open_after() {
     assert!(!c.seen().iter().any(|e| matches!(e, Event::SendFailed { .. })));
 }
 
+/// Retry, in a window: another client takes the place of the one that waits for its next try.
+#[test]
+fn a_message_outlives_the_client_it_was_given_to() {
+    let me = Identity::generate();
+    let port = free_port();
+    let h = host(port, &[&me]);
+    let (proxy, place) = (Proxy::to(port), Default::default());
+    let there = host_of(host_key(&h), proxy.port);
+    let mut c = Client::connect_in(&place, there.clone(), me.clone());
+    let t = Id::new();
+    c.send(Command::OpenThread { thread: t });
+    c.wait(|e| matches!(e, Event::ThreadOpened { .. }));
+    proxy.down.store(true, Ordering::SeqCst);
+    proxy.cut();
+    c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    c.send(send(t, h.project(), "before Retry"));
+    std::thread::sleep(Duration::from_millis(100));
+    let mut next = Client::connect_in(&place, there, me);
+    next.send(Command::OpenThread { thread: t });
+    proxy.down.store(false, Ordering::SeqCst);
+    drop(c);
+    next.wait(|e| said(e, "before Retry") || matches!(e, Event::ThreadOpened { items, .. } if !items.is_empty()));
+    h.wait_thread(t, |v| v.state == ThreadState::Active);
+    assert_eq!(times(&mut next, t, "before Retry"), 1);
+}
+
 #[test]
 fn a_device_removed_while_away_cant_come_back() {
     let (h, proxy, mut c, _, key) = talking();
@@ -373,15 +399,25 @@ async fn hello(port: u16, me: &Identity, resume: Option<Resume>) -> (Raw, Welcom
     hello_as(port, me, resume, false).await
 }
 
+/// Whether the host hangs up on that hello without an answer.
+async fn hello_refused(port: u16, me: &Identity, resume: Option<Resume>) -> bool {
+    matches!(said_hello(port, me, resume, false).await.0.recv().await, Ok(None) | Err(_))
+}
+
 async fn hello_as(port: u16, me: &Identity, resume: Option<Resume>, lean: bool) -> (Raw, Welcome) {
+    let mut raw = said_hello(port, me, resume, lean).await;
+    let Some(Incoming::Message(Message::Welcome(welcome))) = raw.0.recv().await.unwrap() else { panic!("no welcome") };
+    (raw, welcome)
+}
+
+async fn said_hello(port: u16, me: &Identity, resume: Option<Resume>, lean: bool) -> Raw {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
     let (r, w) = tokio::io::split(stream);
-    let (mut receiver, mut sender) = noise::split(transport, r, w);
+    let (receiver, mut sender) = noise::split(transport, r, w);
     let hello = Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs: vec!["kwire2".into(), "kwire1".into()], reach: None, asking: false, purpose: Default::default(), show: None, id: None, lean, resume };
     sender.send(&Message::Hello(hello)).await.unwrap();
-    let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
-    ((receiver, sender), welcome)
+    (receiver, sender)
 }
 
 /// A phone that changed networks is back before its host knows that its old connection is dead.
@@ -396,18 +432,22 @@ fn a_new_connection_takes_over_from_one_still_there() {
         assert_eq!((welcome.codec.as_deref(), welcome.resumed), (Some("kwire2"), None));
         let session = welcome.session.expect("a token");
         // Another key has no use for it, nor has a place that never was.
-        let resume = |have: u64| Some(Resume { session: session.clone(), have });
-        let (_, theirs) = hello(port, &other, resume(0)).await;
+        let resume = |turn: u64, have: u64| Some(Resume { session: session.clone(), have, turn });
+        let (_, theirs) = hello(port, &other, resume(1, 0)).await;
         assert!(theirs.resumed.is_none() && theirs.session.is_some_and(|theirs| theirs != session));
-        let (_second, again) = hello(port, &me, resume(0)).await;
+        let (mut second, again) = hello(port, &me, resume(2, 0)).await;
         assert_eq!((again.resumed, again.session.as_ref(), again.allows), (Some(0), Some(&session), welcome.allows));
         // The first is let go.
         let ended = tokio::time::timeout(Duration::from_secs(5), async { while let Ok(Some(_)) = first.0.recv_piece().await {} }).await;
         assert!(ended.is_ok());
+        // A hello said before, and held up on its way, takes nothing from the one there is.
+        assert!(tokio::time::timeout(Duration::from_secs(5), hello_refused(port, &me, resume(1, 0))).await.unwrap(), "it is let go with no word");
+        let still = tokio::time::timeout(Duration::from_millis(300), async { while let Ok(Some(_)) = second.0.recv_piece().await {} }).await;
+        assert!(still.is_err(), "the later one goes on");
         // More had than was ever said: a new one, and that one is gone.
-        let (_, anew) = hello(port, &me, resume(1 << 40)).await;
+        let (_, anew) = hello(port, &me, resume(3, 1 << 40)).await;
         assert!(anew.resumed.is_none() && anew.session.as_ref() != Some(&session));
-        let (_, gone) = hello(port, &me, resume(0)).await;
+        let (_, gone) = hello(port, &me, resume(4, 0)).await;
         assert_eq!(gone.resumed, None);
     });
 }

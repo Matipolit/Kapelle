@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import org.kapelle.android.protocol.KwireDecoder
 import org.kapelle.android.protocol.KwireEncoder
 import org.kapelle.android.protocol.KwireException
+import org.kapelle.android.protocol.Resume
 
 private const val HAVE = 1
 private const val PING = 2
@@ -119,6 +120,17 @@ class Steady(
         had = upTo
         while (said.isNotEmpty() && said.first().first <= upTo) said.removeFirst()
     }
+
+    private var turns = 0L
+    /**
+     * Held while what came is taken and handed on: the reader of a connection let go finishes
+     * before the next one's begins, or the older could undo the newer.
+     */
+    val hearing = Any()
+
+    /** What a new connection's hello says to go on with it. The host takes none from before the last it took. */
+    @Synchronized
+    fun ask() = Resume(session, have, ++turns)
 
     /** Goes on over a new connection with a host that has `theirs` bytes of what was said; false when it can't have. */
     @Synchronized

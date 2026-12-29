@@ -41,11 +41,16 @@ impl Client {
     }
 
     pub(crate) fn connect(host: RemoteHost, me: Identity) -> Client {
+        Client::connect_in(&client::Place::default(), host, me)
+    }
+
+    /// One that goes on for the client before it in `place`.
+    pub(crate) fn connect_in(place: &client::Place, host: RemoteHost, me: Identity) -> Client {
         let (tx, events) = channel();
         let sink: service::EventSink = Arc::new(move |event| {
             let _ = tx.send(event);
         });
-        Client { handle: client::spawn(host, me, "test client".into(), sink).unwrap(), events, seen: Vec::new() }
+        Client { handle: client::spawn_in(place, host, me, "test client".into(), sink).unwrap(), events, seen: Vec::new() }
     }
 
     pub(crate) fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {

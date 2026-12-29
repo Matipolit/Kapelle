@@ -18,6 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::kwire::{Broken, Decoder, Encoder};
+use super::Resume;
 use super::noise::{MAX_MESSAGE, Receiver, Sender};
 
 /// The marks of a record: a varint follows, of how many more bytes of the other's stream are had.
@@ -78,6 +79,8 @@ pub struct Steady {
     remember: Option<VecDeque<(u64, Value)>>,
     /// The round trip, as last measured.
     trip: Duration,
+    /// How many times a connection was asked to go on with it.
+    turns: u64,
 }
 
 /// What a record said.
@@ -92,7 +95,7 @@ pub struct Taken {
 impl Steady {
     /// `remember`: keep what is said until it is known to have arrived, for `unconfirmed`.
     pub fn new(remember: bool) -> Steady {
-        Steady { encoder: Encoder::second(), decoder: Decoder::second(), kept: VecDeque::new(), had: 0, sent: 0, partial: Vec::new(), have: 0, told: 0, remember: remember.then(VecDeque::new), trip: Duration::ZERO }
+        Steady { encoder: Encoder::second(), decoder: Decoder::second(), kept: VecDeque::new(), had: 0, sent: 0, partial: Vec::new(), have: 0, told: 0, remember: remember.then(VecDeque::new), trip: Duration::ZERO, turns: 0 }
     }
 
     fn end(&self) -> u64 {
@@ -204,6 +207,12 @@ impl Steady {
                 said.pop_front();
             }
         }
+    }
+
+    /// What a new connection's hello says to go on with it, by its token `session`.
+    pub fn ask(&mut self, session: &str) -> Resume {
+        self.turns += 1;
+        Resume { session: session.to_string(), have: self.have, turn: self.turns }
     }
 
     /// Goes on over a new connection with a side that has `theirs` bytes of what this one said,

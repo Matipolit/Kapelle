@@ -558,6 +558,9 @@ object Commands {
     fun removeQueued(thread: String, queued: String) = command("removeQueued", thread) { put("queued", queued) }
 }
 
+/** A kwire2 conversation to go on with: its token, how much of the host's stream came, and which try at it this is. */
+data class Resume(val session: String, val have: Long, val turn: Long)
+
 /** The connection's own messages: a JSON object with exactly one key. */
 sealed interface Message {
     /**
@@ -612,14 +615,14 @@ sealed interface Message {
         /**
          * The hello, asking for `codecs` after the welcome: kwire, where the host speaks it, and in
          * kwire2 only what the app shows of a thread (`lean`). `resume`: the conversation to go on
-         * with, and how much of it came; `asking`: only for the welcome.
+         * with; `asking`: only for the welcome.
          */
         fun hello(
             name: String,
             client: String,
             pair: String?,
             codecs: List<String> = listOf(Kwire.NAME2, Kwire.NAME),
-            resume: Pair<String, Long>? = null,
+            resume: Resume? = null,
             asking: Boolean = false,
         ): JsonObject =
             buildJsonObject {
@@ -631,10 +634,11 @@ sealed interface Message {
                     if (codecs.isNotEmpty()) put("codecs", JsonArray(codecs.map(::JsonPrimitive)))
                     if (Kwire.NAME2 in codecs) put("lean", true)
                     if (asking) put("asking", true)
-                    resume?.let { (session, have) ->
+                    resume?.let {
                         putJsonObject("resume") {
-                            put("session", session)
-                            put("have", have)
+                            put("session", it.session)
+                            put("have", it.have)
+                            put("turn", it.turn)
                         }
                     }
                 }

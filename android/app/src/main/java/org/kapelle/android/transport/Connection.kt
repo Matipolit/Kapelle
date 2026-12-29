@@ -12,6 +12,7 @@ import org.kapelle.android.protocol.KwireDecoder
 import org.kapelle.android.protocol.KwireEncoder
 import org.kapelle.android.protocol.KwireException
 import org.kapelle.android.protocol.Message
+import org.kapelle.android.protocol.Resume
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -262,14 +263,13 @@ class Connection private constructor(
             var why: Throwable? = null
             try {
                 while (steady != null && !closed.get() && !over) {
-                    for (element in heard(stream.receivePiece())) {
-                        val message = try {
-                            Message.from(element)
-                        } catch (e: Exception) {
-                            android.util.Log.w("Kapelle", "A message that couldn't be read: ${e.message}")
-                            continue
+                    val record = stream.receivePiece()
+                    synchronized(steady.hearing) {
+                        for (element in heard(record)) {
+                            runCatching { Message.from(element) }
+                                .onFailure { android.util.Log.w("Kapelle", "A message that couldn't be read: ${it.message}") }
+                                .onSuccess(onMessage)
                         }
-                        onMessage(message)
                     }
                 }
                 while (steady == null && !closed.get()) {
@@ -346,7 +346,8 @@ class Connection private constructor(
          * Dials `host`, runs the handshake, checks the host's key is the
          * pinned one, says hello (with `pairSecret` when pairing) and waits
          * for the welcome. Blocks. `going`: the conversation to go on with, if the host still has
-         * it, and `resume` does it (or doesn't, for a dial that was overtaken by another).
+         * it: `ask` says from where just before the hello, or null when another dial has
+         * overtaken this one, which then ends; `resume` goes on, unless it was meanwhile.
          * `asking`: only for the welcome; the host sends nothing after it.
          */
         fun open(
@@ -356,6 +357,7 @@ class Connection private constructor(
             dialer: Dialer = TcpDialer,
             going: Steady? = null,
             asking: Boolean = false,
+            ask: (Steady) -> Resume? = { it.ask() },
             resume: (Steady, Long) -> Boolean = { steady, theirs -> steady.resume(theirs) },
         ): Connection {
             val socket = dialer.dial(host)
@@ -372,12 +374,15 @@ class Connection private constructor(
                 }
                 output.writeFrame(handshake.writeMessage(ByteArray(0)))
                 val stream = SecureStream(input, output, handshake.finish())
-                val hello = Message.hello(identity.deviceName, identity.client, pairSecret, resume = going?.let { it.session to it.have }, asking = asking)
+                val hello = Message.hello(identity.deviceName, identity.client, pairSecret, resume = going?.let { ask(it) ?: throw IOException("Another connection took over.") }, asking = asking)
                 stream.send(hello.toString().toByteArray(Charsets.UTF_8))
                 while (true) {
                     when (val answer = Message.parse(String(stream.receive(), Charsets.UTF_8))) {
                         is Message.Welcome -> {
                             socket.soTimeout = 0
+                            // The writer may be stuck in a send when the network dies; so the reader too gives up.
+                            // An idle connection is pinged, and answered, well before.
+                            if (answer.codec == Kwire.NAME2) socket.soTimeout = (IDLE_MS + PATIENCE_MS + 5_000).toInt()
                             if (answer.codec != Kwire.NAME2) return Connection(socket, stream, answer, input.last, null, false)
                             val resumed = going != null && answer.resumed != null && resume(going, answer.resumed)
                             // The host goes on with what this app can't: not over this connection.

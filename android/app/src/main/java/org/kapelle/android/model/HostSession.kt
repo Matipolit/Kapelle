@@ -244,7 +244,7 @@ class HostSession(
                 // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
                 // right after.
                 val steady = synchronized(goingLock) { going }
-                Connection.open(host, identity, pairSecret, dialer, going = steady, resume = { it, theirs -> synchronized(goingLock) { current() && going === it && it.resume(theirs) } }).also {
+                Connection.open(host, identity, pairSecret, dialer, going = steady, ask = { synchronized(goingLock) { if (current() && going === it) it.ask() else null } }, resume = { it, theirs -> synchronized(goingLock) { current() && going === it && it.resume(theirs) } }).also {
                     if (!currentCoroutineContext().isActive || !current()) {
                         it.close()
                         return
@@ -255,9 +255,14 @@ class HostSession(
                 giveUp()
                 continue
             } catch (e: RefusedException) {
-                if (current()) _state.update { it.copy(link = Link.Refused(e.reason)) }
+                if (current()) {
+                    // Nobody goes on with what was said: it isn't tried again by itself.
+                    giveUp()
+                    _state.update { it.copy(link = Link.Refused(e.reason)) }
+                }
                 return
             } catch (e: WrongKeyException) {
+                if (current()) giveUp()
                 if (current()) _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
                 return
             } catch (e: Exception) {
@@ -292,10 +297,11 @@ class HostSession(
             // The thread shown is opened again: its rows come anew and
             // replace the ones shown meanwhile.
             // As many rows as were shown, so that what was scrolled back to stays.
-            // One that goes on where it was has the thread open, unless another was opened since.
+            // One that goes on where it was has the thread open, unless another was opened since, or
+            // it anew, in a break too long for that to be said.
             val chat = _state.value.chat
             val open = synchronized(goingLock) { openThere }
-            if (chat != null && (!conn.resumed || open != chat.thread)) queue(opening(chat.thread, maxOf(PAGE_ROWS, rowsOf(chat.items).size)))
+            if (chat != null && (!conn.resumed || !chat.loaded || open != chat.thread)) queue(opening(chat.thread, maxOf(PAGE_ROWS, rowsOf(chat.items).size)))
             else if (chat == null && conn.resumed && open != null) queue(Commands.closeThread())
             val why = try {
                 closed.await()

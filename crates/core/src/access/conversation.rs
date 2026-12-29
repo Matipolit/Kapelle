@@ -26,7 +26,20 @@ const PLACES_A_KEY: usize = 4;
 /// How long a task has to hand a conversation over.
 const HAND_OVER: Duration = Duration::from_secs(5);
 
-type Ask = oneshot::Sender<Conversation>;
+/// A new connection's wish for a conversation: the hello's `turn`, and where it is given.
+struct Ask {
+    turn: u64,
+    give: oneshot::Sender<Resumed>,
+}
+
+/// What comes of a hello that would go on with a conversation.
+pub enum Resumed {
+    Here(Box<Conversation>),
+    /// Its client has asked again since: this connection is one it let go of.
+    Stale,
+    /// There is none such, of that key.
+    Gone,
+}
 
 struct Entry {
     key: Key,
@@ -42,20 +55,26 @@ pub struct Conversations(Mutex<HashMap<String, Entry>>);
 
 impl Conversations {
     /// The conversation `resume` names, of the client with `key`, going on from where it says.
-    pub async fn resume(&self, resume: &Resume, key: Key, tell: &Tell) -> Option<Conversation> {
-        let asks = self.0.lock().unwrap().get(&resume.session).filter(|entry| entry.key == key)?.asks.clone();
-        let (ask, answer) = oneshot::channel();
-        asks.send(ask).ok()?;
-        let mut conversation = timeout(HAND_OVER, answer).await.ok()?.ok()?;
+    pub async fn resume(&self, resume: &Resume, key: Key, tell: &Tell) -> Resumed {
+        let Some(asks) = self.0.lock().unwrap().get(&resume.session).filter(|entry| entry.key == key).map(|entry| entry.asks.clone()) else { return Resumed::Gone };
+        let (give, answer) = oneshot::channel();
+        if asks.send(Ask { turn: resume.turn, give }).is_err() {
+            return Resumed::Gone;
+        }
+        let mut conversation = match timeout(HAND_OVER, answer).await {
+            Ok(Ok(Resumed::Here(conversation))) => conversation,
+            Ok(Ok(other)) => return other,
+            _ => return Resumed::Gone,
+        };
         if let Err(err) = conversation.steady.resume(resume.have) {
             log::warn!("remote access: client {} can't go on: {err}", conversation.client);
             self.over(&conversation, tell);
-            return None;
+            return Resumed::Gone;
         }
         if let Some(entry) = self.0.lock().unwrap().get_mut(&resume.session) {
             entry.away = None;
         }
-        Some(conversation)
+        Resumed::Here(conversation)
     }
 
     /// A new one, with `client`, whose events come from `events`.
@@ -63,7 +82,7 @@ impl Conversations {
         let (asks, asked) = mpsc::unbounded_channel();
         let token = hex(&random_bytes(16));
         self.0.lock().unwrap().insert(token.clone(), Entry { key, asks, away: None });
-        Conversation { token, client, steady: Steady::new(false), events, outbox: Outbox::new(lean), lean: lean.then(Lean::default), asked, asker: None, tell }
+        Conversation { token, client, steady: Steady::new(false), events, outbox: Outbox::new(lean), lean: lean.then(Lean::default), asked, asker: None, turn: 0, tell }
     }
 
     /// Notes that `token` has no connection now, and lets go of the oldest such of its key's when
@@ -146,6 +165,8 @@ pub struct Conversation {
     /// Who wants it for another connection.
     asked: mpsc::UnboundedReceiver<Ask>,
     asker: Option<Ask>,
+    /// The last hello it was given to.
+    turn: u64,
     tell: Tell,
 }
 
@@ -153,7 +174,13 @@ impl Conversation {
     /// Gives it to who asked for it; back, if they are gone.
     fn hand_over(mut self) -> Option<Conversation> {
         match self.asker.take() {
-            Some(asker) => asker.send(self).err(),
+            Some(ask) => {
+                self.turn = ask.turn;
+                match ask.give.send(Resumed::Here(Box::new(self))) {
+                    Err(Resumed::Here(back)) => Some(*back),
+                    _ => None,
+                }
+            }
             None => Some(self),
         }
     }
@@ -164,8 +191,13 @@ impl Speaker for Conversation {
         tokio::select! {
             biased;
             asker = self.asked.recv() => match asker {
-                Some(asker) => {
-                    self.asker = Some(asker);
+                // Its client has gone on since that hello was said.
+                Some(ask) if ask.turn <= self.turn => {
+                    let _ = ask.give.send(Resumed::Stale);
+                    More::Yes
+                }
+                Some(ask) => {
+                    self.asker = Some(ask);
                     More::Elsewhere
                 }
                 None => More::Done,

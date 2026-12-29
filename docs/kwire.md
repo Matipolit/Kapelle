@@ -139,7 +139,10 @@ patches and tables are kwire1's; what follows is what differs. The reference is
 
 The hello lists `"codecs": ["kwire2", "kwire1"]`; the host names the first it speaks. The hello may
 have `"lean": true` (below) and, to go on with a conversation, `"resume": {"session": <token>,
-"have": <n>}`: the token its first welcome gave, and how many bytes of the host's stream came. The
+"have": <n>, "turn": <t>}`: the token its first welcome gave, how many bytes of the host's stream
+came, and which hello with this token it is, from 1. A hello whose turn isn't after the last one the
+host took was held up on its way: the host hangs up on it without a word, and the connection there is
+goes on. The
 welcome has `"session"`, the conversation's token, and if it goes on, `"resumed": <n>`: how many
 bytes of the client's stream the host has. Without `resumed` it is a new conversation: the client
 forgets the old one, and what of it isn't known to have arrived.

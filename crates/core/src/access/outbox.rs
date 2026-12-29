@@ -11,8 +11,6 @@ use crate::protocol::Event;
 #[derive(Default)]
 pub struct Outbox {
     events: VecDeque<Event>,
-    /// About how many bytes they are.
-    weight: usize,
     /// The client shows one thread, and has no use for the opening of one it left.
     one_thread: bool,
 }
@@ -93,8 +91,9 @@ impl Outbox {
         self.events.is_empty()
     }
 
+    /// About how many bytes what waits is.
     pub fn weight(&self) -> usize {
-        self.weight
+        self.events.iter().map(weigh).sum()
     }
 
     /// Whether someone waits for some of it, and not only watches it change.
@@ -108,12 +107,10 @@ impl Outbox {
     }
 
     pub fn take(&mut self) -> Vec<Event> {
-        self.weight = 0;
         std::mem::take(&mut self.events).into()
     }
 
     pub fn push(&mut self, event: Event) {
-        self.weight += weigh(&event);
         if let Some(event) = self.merged(event) {
             self.events.push_back(event);
         }
@@ -128,7 +125,6 @@ impl Outbox {
                     Event::ThreadOpened { thread: before, .. } => !one && *before != thread,
                     old => news_of(old).is_none_or(|of| !one && of != thread),
                 });
-                self.weight = self.events.iter().chain([&event]).map(weigh).sum();
                 Some(event)
             }
             Event::TextAppended { thread, item, delta } => {
@@ -258,6 +254,24 @@ mod tests {
         let mut outbox = Outbox { one_thread: true, ..Outbox::default() };
         events.into_iter().for_each(|event| outbox.push(event));
         assert_eq!(outbox.take(), [open, text(t, i, "c"), queue("new")]);
+    }
+
+    /// Seen in review: what was merged away still counted, and a client away from a busy host lost
+    /// its place within minutes.
+    #[test]
+    fn what_is_replaced_weighs_nothing() {
+        let (t, i) = (Id::new(), Id::new());
+        let mut outbox = Outbox::default();
+        outbox.push(sidebar(t));
+        outbox.push(Event::ItemAdded { item: tool(t, i, &"x".repeat(10_000)) });
+        let once = outbox.weight();
+        for _ in 0..100 {
+            outbox.push(sidebar(t));
+            outbox.push(Event::ItemChanged { item: tool(t, i, &"x".repeat(10_000)) });
+        }
+        assert_eq!(outbox.weight(), once);
+        outbox.push(text(t, Id::new(), "more"));
+        assert!(outbox.weight() > once);
     }
 
     #[test]

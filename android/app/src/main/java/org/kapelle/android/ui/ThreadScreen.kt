@@ -176,7 +176,8 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             when (notice) {
                 is Notice.Problem -> snackbar.showSnackbar(notice.message)
                 is Notice.SendFailed -> if (notice.thread == thread) {
-                    if (draft.text.isBlank()) write(TextFieldValue(notice.text, TextRange(notice.text.length)))
+                    // The app has put it before what was typed since (`Drafts.handBack`).
+                    write(TextFieldValue(app.drafts[at], TextRange(app.drafts[at].length)))
                     snackbar.showSnackbar(notice.message)
                 }
             }

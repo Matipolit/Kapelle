@@ -2125,6 +2125,12 @@ The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model
   `Steady` alone** (it takes their lock), and a dial that was overtaken doesn't
   resume it (`HostSession.goingLock`): two connections on one conversation would
   put it out of step.
+- **What the review of this found**, each fixed: a dial overtaken by a later one
+  could take the conversation from it (`resume` has a `turn` now); a thread
+  opened again in a break of over a minute stayed empty; what was merged away
+  still counted towards the 8 MiB; Retry in a window dropped a message on its
+  way (`client::Place` outlives the client); of two messages handed back to a
+  thread the second was lost on the phone.
 - **Wall-clock time in `Line`:** a phone that slept finds its patience over at
   once and dials again, which is what is wanted: its connection is most likely
   dead, and another costs little.

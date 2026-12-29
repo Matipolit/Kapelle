@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
-use super::conversation::Shared;
+use super::conversation::{Resumed, Shared};
 use super::noise::{self, Receiver, Sender};
 use super::relay::{self, Control, Keepalive};
 use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Welcome};
@@ -277,10 +277,18 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, door: 
     }
     let codec = hello.codec();
     let lean = hello.lean;
+    let mut kept = None;
     if codec == Some(super::kwire::NAME2)
         && let Some(resume) = &hello.resume
-        && let Some(conversation) = conversations.resume(resume, peer, &tell).await
     {
+        let conversation = match conversations.resume(resume, peer, &tell).await {
+            Resumed::Here(conversation) => Some(*conversation),
+            Resumed::Gone => None,
+            Resumed::Stale => return log::info!("remote access: {} has another connection since", peer.short()),
+        };
+        kept = conversation;
+    }
+    if let Some(conversation) = kept {
         let (reply, answer) = oneshot::channel();
         tell(ToService::Back { client: conversation.client, reply });
         // Let go of meanwhile, it is asked anew whether it is let in, as any client is.

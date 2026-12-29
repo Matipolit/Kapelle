@@ -202,6 +202,9 @@ pub struct Resume {
     pub session: String,
     /// How many bytes of what the host said the client has.
     pub have: u64,
+    /// Which try at going on with it this is, from 1: a hello held up on its way isn't taken once
+    /// a later one was.
+    pub turn: u64,
 }
 
 /// What Show me runs on the host, its windows shown to the client (`stream`).
