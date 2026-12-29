@@ -1,6 +1,6 @@
 //! The sidebar's rows: the projects and threads of the profile shown, in their order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,8 @@ pub struct SideRow {
     /// Working: what it does, when it isn't the agent: `running on {name}`
     /// for a thread whose only work is its jobs on that machine.
     pub detail: String,
+    /// A thread the filter found by what was said in it: a line of that.
+    pub found: String,
     /// The paired computer whose section it is in, by key; `None`: this one.
     pub computer: Option<String>,
     /// That computer's name; empty for this one.
@@ -154,13 +156,14 @@ pub fn stop_question(threads: &[ThreadView], paired: &[crate::protocol::PairedVi
 /// (`place`).
 ///
 /// With words in `filter`, only the threads whose title or project's title
-/// holds every one of them (in any case) are listed, every group with one
+/// holds every one of them (in any case) are listed, and those found by
+/// what was said in them (`Section::said`), every group with one
 /// open whatever is folded, and projects without one left out.
 ///
 /// Tasks have no rows: each is shown in its parent, which works and waits
 /// for the user while it does.
 pub fn sidebar(projects: &[Project], threads: &[ThreadView], here: Option<Id>, machines: &[MachineView], folds: &Folds, filter: &str) -> Vec<SideRow> {
-    let (working, projects) = section_rows(Section { projects, threads, here, machines }, folds, filter);
+    let (working, projects) = section_rows(Section { projects, threads, here, machines, said: &HashMap::new() }, folds, filter);
     let mut rows = working_rows(working);
     rows.extend(projects);
     divide(rows)
@@ -173,6 +176,9 @@ pub struct Section<'a> {
     pub threads: &'a [ThreadView],
     pub here: Option<Id>,
     pub machines: &'a [MachineView],
+    /// The threads a filter finds by what was said in them, on whichever computer, and a line of
+    /// that.
+    pub said: &'a HashMap<Id, String>,
 }
 
 /// The sidebar's rows over several computers: what works on any of them first, then this
@@ -210,7 +216,7 @@ pub fn sections(here: Section, others: &[&ComputerState], shown: &[ShownProject]
             }
         }
         // Not known yet, its machines aren't said to be gone.
-        let section = Section { projects: &projects, threads: &threads, here: computer.here, machines: &computer.machines };
+        let section = Section { projects: &projects, threads: &threads, here: computer.here, machines: &computer.machines, said: here.said };
         let (theirs, mut rows) = section_rows(section, folds, filter);
         let mark = |row: &mut SideRow| {
             row.computer = Some(computer.key.clone());
@@ -284,6 +290,7 @@ fn header(id: String, kind: SideKind, project: &str, title: &str, count: usize, 
         reason: String::new(),
         unknown_machine: false,
         detail: String::new(),
+        found: String::new(),
         computer: None,
         computer_name: String::new(),
         reach: None,
@@ -308,7 +315,7 @@ fn divide(mut rows: Vec<SideRow>) -> Vec<SideRow> {
 
 /// One computer's rows: its working threads, and its projects with their threads under them.
 fn section_rows(section: Section, folds: &Folds, filter: &str) -> (Vec<WorkingRow>, Vec<SideRow>) {
-    let Section { projects, threads, here, machines } = section;
+    let Section { projects, threads, here, machines, said } = section;
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let filtering = !words.is_empty();
     // Tasks are shown in their parents, not here.
@@ -316,7 +323,7 @@ fn section_rows(section: Section, folds: &Folds, filter: &str) -> (Vec<WorkingRo
         .iter()
         .filter(|view| !view.is_task())
         .filter(|view| {
-            if !filtering {
+            if !filtering || said.contains_key(&view.thread.id) {
                 return true;
             }
             let project = projects.iter().find(|project| project.id == view.thread.project);
@@ -349,6 +356,7 @@ fn section_rows(section: Section, folds: &Folds, filter: &str) -> (Vec<WorkingRo
             away: !reason.is_empty(),
             reason,
             unknown_machine,
+            found: said.get(&view.thread.id).filter(|_| filtering).cloned().unwrap_or_default(),
             ..header(format!("{prefix}:{}", view.thread.id), kind, &view.thread.project.to_string(), &view.thread.title, 0, false)
         }
     };
@@ -766,7 +774,8 @@ mod tests {
     }
 
     fn here<'a>(projects: &'a [Project], threads: &'a [ThreadView], machines: &'a [MachineView]) -> Section<'a> {
-        Section { projects, threads, here: None, machines }
+        static NOTHING_SAID: std::sync::LazyLock<HashMap<Id, String>> = std::sync::LazyLock::new(HashMap::new);
+        Section { projects, threads, here: None, machines, said: &NOTHING_SAID }
     }
 
     fn computer(name: &str, projects: &[Project], threads: &[ThreadView]) -> ComputerState {
@@ -872,6 +881,42 @@ mod tests {
         assert_eq!(shape(&list("vulkan")), [(Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
         assert_eq!(shape(&list("t")), [(Computer, "THIS COMPUTER"), (Project, "A"), (Thread, "t"), (Computer, "PC"), (Project, "gta 6"), (Thread, "Vulkan")]);
         assert!(list("nothing like it").is_empty());
+    }
+
+    #[test]
+    fn what_was_said_in_a_thread_finds_it_too() {
+        let (a, b) = (project("A", 2), project("B", 1));
+        let (settled, titled, neither) = (thread(&a, "Beds", 1, ThreadState::Settled, false), thread(&b, "Plum jam", 2, ThreadState::Working, false), thread(&b, "Hedge", 3, ThreadState::Active, false));
+        let gta = project("gta 6", 3);
+        let there = thread(&gta, "Vulkan", 4, ThreadState::Active, false);
+        let pc = computer("PC", std::slice::from_ref(&gta), std::slice::from_ref(&there));
+        let shown = [shown_of(&pc, &gta, None)];
+        let said: HashMap<Id, String> = [(&settled, "…the plum tree"), (&titled, "plum, sugar"), (&there, "a plum in 3D")].map(|(view, line)| (view.thread.id, line.to_string())).into();
+        let (projects, threads) = ([a.clone(), b.clone()], [settled, titled, neither]);
+        // Folds that would hide them are ignored, as for a title.
+        let folds = Folds { closed_projects: [a.id].into(), open_settled: Default::default() };
+        let list = |filter: &str| sections(Section { said: &said, ..here(&projects, &threads, &[]) }, &[&pc], &shown, &[], None, &folds, filter);
+        use SideKind::*;
+        let rows = list("plum");
+        let listed: Vec<(SideKind, &str, &str)> = rows.iter().map(|row| (row.kind, row.title.as_str(), row.found.as_str())).collect();
+        assert_eq!(
+            listed,
+            [
+                (WorkingHeader, "Working", ""),
+                (Working, "Plum jam", "plum, sugar"),
+                (Computer, "THIS COMPUTER", ""),
+                (Project, "A", ""),
+                (SettledHeader, "Settled", ""),
+                (Settled, "Beds", "…the plum tree"),
+                (Project, "B", ""),
+                (Computer, "PC", ""),
+                (Project, "gta 6", ""),
+                (Thread, "Vulkan", "a plum in 3D"),
+            ]
+        );
+        // With no filter it counts for nothing.
+        assert!(list("").iter().all(|row| row.found.is_empty()));
+        assert_eq!(list(" "), sections(here(&projects, &threads, &[]), &[&pc], &shown, &[], None, &folds, ""));
     }
 
     #[test]

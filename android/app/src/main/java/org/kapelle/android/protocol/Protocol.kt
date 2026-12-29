@@ -323,7 +323,8 @@ sealed interface Event {
     @Serializable data class Secrets(val thread: String, val asks: List<SecretAsk>) : Event
     @Serializable data class Background(val thread: String, val tasks: List<BackgroundTask>) : Event
     @Serializable data class Usage(val usage: UsageView) : Event
-    @Serializable data class Commands(val project: String, val commands: List<SlashCommand>) : Event
+    /** `provider`: whose agent takes them; `null`: a Kapelle before 0.11.3, which doesn't say. */
+    @Serializable data class Commands(val project: String, val provider: String? = null, val commands: List<SlashCommand>) : Event
     @Serializable data class Machines(val machines: List<MachineView>) : Event
     /** `path`: as the machine answered it, `""` when it couldn't be listed (`problem` says why). */
     @Serializable data class Folders(val request: String, val machine: String, val path: String, val folders: List<String> = emptyList(), val problem: String? = null) : Event
@@ -474,7 +475,11 @@ object Commands {
             put("thread", thread.json())
             put("target", target)
         }
-    fun listCommands(project: String) = command("listCommands") { put("project", project) }
+    fun listCommands(project: String, provider: String) =
+        command("listCommands") {
+            put("project", project)
+            put("provider", provider)
+        }
     /** The folders in `path` (`""`: home) on the machine named `machine` (`""`: the host itself). */
     fun listFolders(request: String, machine: String, path: String) =
         command("listFolders") {

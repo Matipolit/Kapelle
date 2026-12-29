@@ -289,7 +289,7 @@ impl Router {
             | Event::Proposal { thread, .. } => self.thread(*thread) == *origin,
             Event::ImageRead { project, .. } | Event::Commands { project, .. } => self.project(*project) == *origin,
             // Taken by who asked, by the request's id.
-            Event::FileOpened { .. } | Event::Folders { .. } | Event::ProjectPlaced { .. } | Event::ThreadExported { .. } | Event::ThreadImported { .. } => true,
+            Event::FileOpened { .. } | Event::Folders { .. } | Event::FilesListed { .. } | Event::MessagesFound { .. } | Event::ProjectPlaced { .. } | Event::ThreadExported { .. } | Event::ThreadImported { .. } => true,
             Event::Sidebar { .. }
             | Event::Providers { .. }
             | Event::Settings { .. }
@@ -576,7 +576,7 @@ mod tests {
         let new = Id::new();
         router.expect(new, theirs.id);
         let queue = |thread: Id| Event::QueueChanged { thread, queue: Vec::new() };
-        let commands = |project: Id| Event::Commands { project, commands: Vec::new() };
+        let commands = |project: Id| Event::Commands { project, provider: None, commands: Vec::new() };
         assert!(router.may_say(&pc, &queue(t.id)) && router.may_say(&pc, &queue(new)) && router.may_say(&pc, &commands(theirs.id)));
         assert!(!router.may_say(&pc, &queue(u.id)) && !router.may_say(&pc, &commands(ours.id)));
         assert!(router.may_say(&Origin::Here, &queue(u.id)) && router.may_say(&Origin::Here, &queue(Id::new())));

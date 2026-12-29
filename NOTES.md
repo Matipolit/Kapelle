@@ -2065,3 +2065,39 @@ wait). Tried with the real ones (`live_review_agents`; Codex 0.179.0, agy
   cards back; calls that may wait for the user have 24 days, the longest Claude
   Code's timer holds.
 - Moving to 0.11.0 is refused: it would leave the secrets behind unsaid.
+
+## A default model, drafts, `@` files, searching messages (0.11.3, 2026-12-29)
+
+The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model-drafts-files-search*`.
+
+- **`@path` in a message**, tried with Claude Code 2.1.358, Codex 0.180.0 and
+  agy 1.6.5: Claude Code puts the file's text into the message by itself, in
+  stream-json too and with no tool allowed, also for `@"a path"` with a space.
+  A path that isn't in its working folder it leaves as it is written, so in a
+  project run through the machine service the agent reads it with the `kapelle`
+  tools (`machine_live::a_file_named_with_an_at_sign_is_read_on_the_pc`). Codex
+  and agy get the words, and read the file. `KAPELLE_PROMPT` says what they mean.
+- **Drafts** (`crates/app/src/shared/drafts.rs`): `<thread>.json` says which
+  project's new thread it is (`newIn`), as "+" must find that thread again.
+  There is no list of them all: a second window may write its own beside them.
+  A thread deleted from another device leaves its draft's file behind.
+- **The caret and the scroll of a thread just opened** are set once more by a
+  timer of no time: an effect on the thread runs before those of the field's
+  text and the list's rows, which are made later. `to_row` on a list that
+  hasn't the row yet does nothing and says nothing.
+- **A zax timer belongs to the effect that made it** and goes when that runs
+  again: "a second after the last key" needs nothing more.
+- **The default agent isn't the thread's**: the `/` list was the default
+  agent's for every thread, unseen while the default was always Claude. A T3
+  chat with no model took the default's, whichever agent it was of.
+- **Searching** reads every message: SQLite's `LIKE` and `lower` know ASCII
+  only, so the words are looked for in Rust.
+- **A host answers a command it doesn't know** with `Event::Problem`, which
+  names every command it does know. What the window asks by itself, as one
+  types (`SearchMessages`, `ListFiles`), isn't sent to a Kapelle before 0.11.3:
+  the client's connection knows the version from the welcome and answers itself
+  (`access/client.rs`, `not_known_there`). A new command of that sort goes there.
+- **What the review of this found**, each with a test: that, for one; a search
+  that takes over 3 s still shows what it finds; a message refused while another
+  thread is shown is its thread's draft again (it was lost); drafts go once a
+  removal is done, not when it is asked for; Enter after `@src/` sends.

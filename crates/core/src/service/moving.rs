@@ -205,8 +205,8 @@ impl Service {
         }
         self.drop_copies();
         // The commands of the folder before.
-        if self.commands.remove(&id).is_some() {
-            self.list_commands(id);
+        for provider in self.commands.remove(&id).unwrap_or_default().into_keys() {
+            self.list_commands(id, Some(provider));
         }
         self.sidebar_dirty = true;
         self.emit_machines();

@@ -7,7 +7,8 @@ use crate::agent::SessionSpec;
 /// Added to every session's system prompt: what Kapelle can do that the
 /// agent wouldn't know of.
 pub const KAPELLE_PROMPT: &str = "You are running inside Kapelle, a desktop app. Kapelle shows images from this computer's disk \
-when you put them in your reply as Markdown images with their file path, e.g. `![what it shows](/path/to/file.png)`.\n\n\
+when you put them in your reply as Markdown images with their file path, e.g. `![what it shows](/path/to/file.png)`. \
+`@path` in the user's message names a file or folder of the project, from its folder (`@\"path\"` when it has a space).\n\n\
 To read, search, write or edit files, use your dedicated tools for that, not shell commands such as cat, grep, sed, awk, \
 heredocs or Python one-liners, even where your other instructions allow them: Kapelle shows the user what a dedicated tool \
 did (an edit as its diff), while a shell command shows only as its text. Keep the shell for what has no dedicated tool: \

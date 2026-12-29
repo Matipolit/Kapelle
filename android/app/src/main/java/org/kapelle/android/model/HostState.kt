@@ -104,8 +104,8 @@ data class HostState(
     val here: String? = null,
     val machines: List<MachineView> = emptyList(),
     val usage: UsageView? = null,
-    /** By project: the commands its agent takes, once asked for. */
-    val commands: Map<String, List<SlashCommand>> = emptyMap(),
+    /** By project and agent (`null`: not said whose): the commands it takes there, once asked for. */
+    val commands: Map<Pair<String, String?>, List<SlashCommand>> = emptyMap(),
     /** The profile the user picked to see; [shownProfile] is the one shown. */
     val profile: String? = null,
     val reading: Reading? = null,
@@ -133,6 +133,10 @@ data class HostState(
     val working get() = threads.count { it.state == "working" }
 
     val anyWorking get() = working > 0
+
+    /** The commands the agent `provider` takes in `project`, as far as they are known. */
+    fun commandsOf(project: String, provider: String): List<SlashCommand> =
+        commands[project to provider] ?: commands[project to null] ?: emptyList()
 
     /** What the next message in `thread` goes with: what was picked, else the thread's, else the defaults. */
     fun choice(thread: String): Choice? {
@@ -191,7 +195,7 @@ fun HostState.apply(event: Event): HostState = when (event) {
     is Event.Background -> withChat(event.thread) { it.copy(background = event.tasks) }
     is Event.Secrets -> copy(secrets = if (event.asks.isEmpty()) secrets - event.thread else secrets + (event.thread to event.asks))
     is Event.Usage -> copy(usage = event.usage)
-    is Event.Commands -> copy(commands = commands + (event.project to event.commands))
+    is Event.Commands -> copy(commands = commands + ((event.project to event.provider) to event.commands))
     is Event.Machines -> copy(machines = event.machines)
     is Event.Folders -> if (browsing?.request == event.request) copy(browsing = browsing.copy(answer = event)) else this
     is Event.FileOpened -> if (reading?.request == event.request) copy(reading = reading.copy(opened = event)) else this

@@ -12,7 +12,6 @@ use globset::{GlobBuilder, GlobMatcher};
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkFinish, SinkMatch};
-use ignore::WalkBuilder;
 use ignore::types::{Types, TypesBuilder};
 use serde_json::Value;
 
@@ -103,8 +102,7 @@ fn search_root(args: &Args, ctx: &ToolContext) -> Result<PathBuf, ToolOutput> {
 /// the path from `root`. Hidden and ignored files are left out.
 /// Entries that can't be read are logged and counted in `unreadable`.
 fn walk<'a>(root: &'a Path, keep: &'a mut dyn FnMut(&Path) -> bool, unreadable: &'a Cell<usize>) -> impl Iterator<Item = PathBuf> + 'a {
-    let mut builder = WalkBuilder::new(root);
-    builder.hidden(true).require_git(false).sort_by_file_path(|a, b| a.cmp(b));
+    let builder = crate::listing::walker(root);
     let single = root.is_file();
     let bad = move |what: &dyn std::fmt::Display| {
         log::debug!("search: {what}");

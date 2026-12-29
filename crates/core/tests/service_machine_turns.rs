@@ -163,7 +163,7 @@ fn pc_project_commands_come_from_its_stand_in() {
     let project = project_on_pc(&h, &folder);
     let stand_in = h.stand_in(project);
     assert!(!stand_in.exists());
-    h.send(Command::ListCommands { project });
+    h.send(Command::ListCommands { project, provider: None });
     let Event::Commands { commands, .. } = h.wait(|e| matches!(e, Event::Commands { project: p, .. } if *p == project)) else { unreachable!() };
     assert!(!commands.is_empty());
     // Asked in the stand-in, made for it: the project's own `.claude` on the PC isn't loaded.

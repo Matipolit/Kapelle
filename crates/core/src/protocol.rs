@@ -136,6 +136,8 @@ pub enum Command {
     RemoveQueued { thread: Id, queued: Id },
     /// `None`: titles are the first line of the first message.
     SetTitleModel { model: Option<ModelChoice> },
+    /// What a new thread starts with.
+    SetDefaultModel { model: ModelChoice },
     /// `target` as written in the chat: `src/ui.rs:42`. In `thread`'s own
     /// folder if it has one, else in the project's.
     ReadFile {
@@ -153,8 +155,25 @@ pub enum Command {
         thread: Option<Id>,
         target: String,
     },
-    /// The commands the agent takes in a project's folder.
-    ListCommands { project: Id },
+    /// The files and folders in the folder `ReadFile` reads from, to name one in a message:
+    /// `Event::FilesListed`.
+    ListFiles {
+        request: Id,
+        project: Id,
+        #[serde(default)]
+        thread: Option<Id>,
+    },
+    /// The threads in which one message, the user's or the agent's, holds every word of `text`, in
+    /// any letter case: `Event::MessagesFound`. A newer search of the same client's takes its
+    /// place, and it isn't answered.
+    SearchMessages { request: Id, text: String },
+    /// The commands `provider`'s agent takes in a project's folder; `None`: the default agent's (an
+    /// older client's asking).
+    ListCommands {
+        project: Id,
+        #[serde(default)]
+        provider: Option<String>,
+    },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
     /// Shows or hides a provider's limits in the usage meter (`claude`, `codex`, or `antigravity`).
@@ -407,6 +426,16 @@ pub struct SettingsView {
     pub profiles: Vec<Profile>,
 }
 
+/// A thread found by what was said in it: by the newest message that matches.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub thread: Id,
+    pub item: Id,
+    /// What it says there, on one line.
+    pub line: String,
+}
+
 /// What the user makes of an edit under review.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -488,8 +517,26 @@ pub enum Event {
         target: String,
         body: ImageBody,
     },
-    /// The commands the agent takes in a project's folder.
-    Commands { project: Id, commands: Vec<SlashCommand> },
+    /// What `ListFiles` asked for: paths from the folder, a folder's ending in `/`; `more`: not
+    /// all there are. `problem`: why there are none.
+    FilesListed {
+        request: Id,
+        paths: Vec<String>,
+        #[serde(default)]
+        more: bool,
+        #[serde(default)]
+        problem: Option<String>,
+    },
+    /// What `SearchMessages` found.
+    MessagesFound { request: Id, found: Vec<Found> },
+    /// The commands `provider`'s agent takes in a project's folder; `None`: an older Kapelle, which
+    /// doesn't say whose.
+    Commands {
+        project: Id,
+        #[serde(default)]
+        provider: Option<String>,
+        commands: Vec<SlashCommand>,
+    },
     /// What a thread's agent runs in the background now.
     Background { thread: Id, tasks: Vec<BackgroundTask> },
     /// T3 Code's chats, newest first, those already imported marked.
@@ -899,7 +946,7 @@ impl Command {
             | Command::ThreadMoved { thread, .. }
             | Command::KeepThread { thread }
             | Command::WatchJob { thread, .. } => Some(*thread),
-            Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } => *thread,
+            Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } | Command::ListFiles { thread, .. } => *thread,
             Command::AddProject { .. }
             | Command::RenameProject { .. }
             | Command::SetProjectColor { .. }
@@ -916,6 +963,8 @@ impl Command {
             | Command::SetProfileActivity { .. }
             | Command::CloseThread
             | Command::SetTitleModel { .. }
+            | Command::SetDefaultModel { .. }
+            | Command::SearchMessages { .. }
             | Command::ListCommands { .. }
             | Command::SetTextSize { .. }
             | Command::SetUsageShown { .. }
@@ -960,7 +1009,8 @@ impl Command {
             | Command::Send { project, .. }
             | Command::ReadFile { project, .. }
             | Command::ReadImage { project, .. }
-            | Command::ListCommands { project } => Some(*project),
+            | Command::ListFiles { project, .. }
+            | Command::ListCommands { project, .. } => Some(*project),
             Command::AddProject { .. }
             | Command::ExportThread { .. }
             | Command::ThreadMoved { .. }
@@ -991,6 +1041,8 @@ impl Command {
             | Command::SendQueuedNow { .. }
             | Command::RemoveQueued { .. }
             | Command::SetTitleModel { .. }
+            | Command::SetDefaultModel { .. }
+            | Command::SearchMessages { .. }
             | Command::SetTextSize { .. }
             | Command::SetUsageShown { .. }
             | Command::ReconnectMachine { .. }
@@ -1155,9 +1207,12 @@ mod tests {
             Command::RemoveQueued { thread: id(), queued: id() },
             Command::SetTitleModel { model: Some(model.clone()) },
             Command::SetTitleModel { model: None },
+            Command::SetDefaultModel { model: model.clone() },
             Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
             Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
-            Command::ListCommands { project: id() },
+            Command::ListFiles { request: id(), project: id(), thread: Some(id()) },
+            Command::SearchMessages { request: id(), text: "łódź 100%".into() },
+            Command::ListCommands { project: id(), provider: Some("codex".into()) },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
             Command::SetUsageShown { provider: "codex".into(), shown: false },
@@ -1191,10 +1246,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 70 variants (seven of them twice).
+        // One of each of the 73 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 70);
+        assert_eq!(names.len(), 73);
         commands.iter().for_each(round_trip);
     }
 
@@ -1309,8 +1364,11 @@ mod tests {
                 body: FileBody::Text { text: "# A\n".into() },
             },
             Event::ImageRead { project: id(), thread: Some(id()), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
+            Event::MessagesFound { request: id(), found: vec![Found { thread: id(), item: id(), line: "…by the fence".into() }] },
+            Event::FilesListed { request: id(), paths: vec!["src/".into(), "src/a.rs".into()], more: true, problem: Some("p".into()) },
             Event::Commands {
                 project: id(),
+                provider: Some("claude".into()),
                 commands: vec![SlashCommand { name: "compact".into(), description: "d".into(), argument_hint: "<x>".into() }],
             },
             Event::Background {
@@ -1461,10 +1519,10 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 36 variants.
+        // One of each of the 38 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 36);
+        assert_eq!(names.len(), 38);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

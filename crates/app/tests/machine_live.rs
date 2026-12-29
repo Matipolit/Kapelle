@@ -616,6 +616,26 @@ Don't change notes.txt yourself.",
     assert!(!view.failed, "{:#?}", live.items());
 }
 
+#[test]
+#[ignore = "runs the real claude; set KAPELLE_LIVE=1"]
+fn a_file_named_with_an_at_sign_is_read_on_the_pc() {
+    if !live() {
+        return;
+    }
+    let live = Live::start(|scratch| vec![claude(scratch)]);
+    let thread = Id::new();
+    live.send(Command::OpenThread { thread });
+    // Its own folder, the stand-in, has no such file: Claude Code leaves the words as they are.
+    live.message(thread, "What is the second line of @notes.txt? Answer with that line only.");
+    live.wait_thread(thread, |view| !view.turn_running);
+    let items = live.items();
+    let said = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::AssistantMessage { text, .. } => Some(text.trim()),
+        _ => None,
+    });
+    assert_eq!(said, Some("two"), "{items:#?}");
+}
+
 /// The median and the 95th percentile.
 fn spread(mut times: Vec<Duration>) -> (f64, f64) {
     times.sort();

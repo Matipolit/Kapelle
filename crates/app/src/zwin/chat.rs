@@ -68,6 +68,12 @@ pub fn chat(win: Shared) -> impl View + use<> {
             let (n, at, align) = asked.get();
             if n > 0 {
                 untrack(|| control.to_row(at, align));
+                // A thread just opened: its rows are in the list, and the view at its end, only
+                // after this.
+                let control = control.clone();
+                let _ = zax::reactive::timeout(std::time::Duration::ZERO, move || {
+                    control.to_row(at, align);
+                });
             }
         });
     }
@@ -965,6 +971,62 @@ mod paging {
             d.update();
             d.paint();
         }
+    }
+
+    #[test]
+    fn a_message_gone_to_is_on_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, win, mut commands) = driver_with_commands(dir.path());
+        let project: Project = serde_json::from_value(serde_json::json!({"id": Id::new(), "machine": Id::new(), "title": "p", "path": "/w", "createdAt": 0, "lastUsedAt": 0})).unwrap();
+        let view = thread_in(project.id, "Long");
+        let thread = view.thread.id;
+        let frames = |d: &mut zax::Driver| {
+            for _ in 0..4 {
+                d.update();
+                d.run_timers(std::time::Instant::now());
+                d.update();
+                d.paint();
+            }
+        };
+        // Where `text` begins, down the window (720 high), if it is on it.
+        let shows = |d: &zax::Driver, text: &str| {
+            let ui = d.ui.borrow();
+            ui.find_text(text).map(|id| ui.bounds(id)).filter(|b| b.h > 0.0 && b.y >= 0.0 && b.y < 600.0).map(|b| b.y)
+        };
+        let words = |n: usize| format!("Message {n}, some words long, so that its row is a line or two.");
+        let mut items = messages(thread, 200, 0);
+        // One much higher than the window.
+        items[190].body = ItemBody::AssistantMessage { text: format!("The long one\n\n{}", "Another line of it.\n\n".repeat(80)), streaming: false };
+        win.handle(UiEvent::Service(Event::Sidebar { projects: vec![project], threads: vec![view], scratch: None, here: None }));
+        frames(&mut d);
+        let found = |at: usize| {
+            win.shown.search_messages.set(true);
+            win.shown.filter.set("message".into());
+            win.search_messages();
+            let request = std::iter::from_fn(|| commands.try_recv().ok()).filter_map(|c| if let Command::SearchMessages { request, .. } = c { Some(request) } else { None }).last().unwrap();
+            win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![kapelle_core::protocol::Found { thread, item: items[at].id, line: "…".into() }] }));
+            win.pick_row(kapelle_core::window::computers::Origin::Here, thread);
+        };
+        let mut found = found;
+        // Opened there.
+        found(120);
+        frames(&mut d);
+        win.handle(opened(&win.known_open, thread, items[50..].to_vec(), Vec::new(), true));
+        frames(&mut d);
+        assert!(shows(&d, &words(120)).is_some());
+        // Open already, and further back than what was read.
+        found(170);
+        frames(&mut d);
+        assert!(shows(&d, &words(170)).is_some());
+        found(10);
+        frames(&mut d);
+        win.handle(UiEvent::Service(Event::ItemsRead { thread, items: items[..50].to_vec(), earlier: false }));
+        frames(&mut d);
+        assert!(shows(&d, &words(10)).is_some());
+        // A long one from its beginning.
+        found(190);
+        frames(&mut d);
+        assert!(shows(&d, "The long one").is_some_and(|y| y < 300.0), "{:?}", shows(&d, "The long one"));
     }
 
     #[test]

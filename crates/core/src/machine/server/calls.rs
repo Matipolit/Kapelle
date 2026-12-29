@@ -54,6 +54,12 @@ impl Server {
                     Err(message) => (Outcome::Failed { message }, None),
                 });
             }
+            Request::ListFiles { dir } => {
+                return self.off_task(call, move || match crate::listing::list(Path::new(&dir)) {
+                    Ok(listed) => (Outcome::Done(Reply::Files { paths: listed.paths, more: listed.more }), None),
+                    Err(err) => (Outcome::Failed { message: format!("{dir} can't be read: {err}") }, None),
+                });
+            }
             Request::ReadFile { path, max } => {
                 let home = self.config.home.clone();
                 return self.off_task(call, move || match context::read_file(&path, max, home.as_deref()) {

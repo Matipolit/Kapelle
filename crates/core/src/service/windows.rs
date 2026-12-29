@@ -109,6 +109,7 @@ impl Service {
         log::info!("window {client} closed");
         self.sink.remove_window(client);
         self.mover_gone(client);
+        self.forget_search(client);
         self.close_thread_for(client);
     }
 

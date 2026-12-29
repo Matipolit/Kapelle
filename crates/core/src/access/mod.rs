@@ -23,6 +23,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::{Command, Event};
 
+/// Whether the Kapelle of the version `kapelle` (`0.11.2+20261226.gabc`) can what came with `since`:
+/// one of this very version can what this one does.
+pub fn is_since(kapelle: &str, since: (u32, u32, u32)) -> bool {
+    let mut parts = kapelle.split(['.', '+', '-']).map(|part| part.parse::<u32>().ok());
+    let mut part = || parts.next().flatten();
+    let version = part().zip(part()).zip(part()).map(|((major, minor), patch)| (major, minor, patch));
+    kapelle == env!("CARGO_PKG_VERSION") || version.is_some_and(|version| version >= since)
+}
+
 /// The version of the protocol this build speaks.
 pub const PROTOCOL: u32 = 1;
 /// The port a host listens on unless told otherwise.

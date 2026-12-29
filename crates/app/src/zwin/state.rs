@@ -28,6 +28,8 @@ use zax::{Rows, Signal, WindowControl};
 use super::add_project::{Adding, Awaited};
 use super::computers::{ComputerShown, Connecting};
 use super::moving::{MoveShown, WhereShown};
+use super::search::Search;
+use crate::shared::drafts::{Draft, Drafts};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
@@ -222,6 +224,8 @@ pub struct Shown {
     pub service: Signal<String>,
     /// The agent's `/` commands in the open thread's project.
     pub commands: Signal<Vec<SlashCommand>>,
+    /// The files and folders last listed, to be named with `@`, and where they are.
+    pub files: Signal<Option<(FilesPlace, Rc<Vec<String>>)>>,
     /// What the open thread's agent runs in the background.
     pub background: Signal<Vec<BackgroundTask>>,
     /// The secrets the open thread's agent waits on.
@@ -239,6 +243,9 @@ pub struct Shown {
     /// Asks the sidebar's filter to take the keyboard (Ctrl+K): the number tells one ask from
     /// the next.
     pub filter_asked: Signal<u64>,
+    /// "Include message text": the filter looks in what was said, too; and it is looking.
+    pub search_messages: Signal<bool>,
+    pub searching: Signal<bool>,
     pub usage: Signal<Option<UsageView>>,
     /// The chat's text size in points; 0 for the theme's.
     pub text_size: Signal<u32>,
@@ -310,6 +317,22 @@ pub const NEAR_FIRST: usize = 40;
 
 /// How long rows put in above the first have to get their places: a few frames.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How long a listing of the project's files serves the words begun with `@`: an agent makes files.
+const FILES_KEPT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A thread, or a project with its threads, that `origin` was asked to remove.
+struct Removed {
+    origin: Origin,
+    project: Option<Id>,
+    threads: Vec<Id>,
+}
+
+/// The `/` commands by project and agent; `None`: an older computer's, which doesn't say whose.
+type Slash = HashMap<(Id, Option<String>), Vec<SlashCommand>>;
+
+/// Where files are: a project, and the thread if it has a folder of its own.
+pub type FilesPlace = (Id, Option<Id>);
 
 /// A place in the window going back from a subagent's view returns to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -383,8 +406,13 @@ pub struct Win {
     picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
     open_newest: Cell<bool>,
     send_first: RefCell<Option<String>>,
-    slash: RefCell<HashMap<Id, Vec<SlashCommand>>>,
-    pub(super) slash_asked: RefCell<std::collections::HashSet<Id>>,
+    /// The commands each agent takes in a project, and which were asked for.
+    slash: RefCell<Slash>,
+    pub(super) slash_asked: RefCell<std::collections::HashSet<(Id, String)>>,
+    /// What the filter found in the messages.
+    pub(super) search: RefCell<Search>,
+    /// The listing of files asked for last: its request, of where, and when.
+    files_asked: Cell<Option<(Id, FilesPlace, std::time::Instant)>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     task_tools: RefCell<HashMap<Id, String>>,
@@ -407,8 +435,10 @@ pub struct Win {
     activity_applied: Cell<bool>,
     /// Open this file in the reader once a thread is open (`--open-file`).
     pub open_file: RefCell<Option<String>>,
-    /// What was typed for each thread and not sent, kept while Kapelle runs.
-    drafts: RefCell<HashMap<Id, String>>,
+    /// What was typed and attached for each thread and not sent.
+    drafts: RefCell<Drafts>,
+    /// The threads and projects asked to be removed, until they are gone.
+    removed: RefCell<Vec<Removed>>,
     /// A new thread's toggle, "Review edits", until its first message makes it.
     pub(super) review_new: RefCell<HashMap<Id, bool>>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
@@ -431,6 +461,8 @@ impl Win {
         shown.folded_usage.set(state.folded_usage.clone());
         shown.shown_projects.set(state.shown.clone());
         shown.use_plasma_colors.set(state.use_plasma_colors);
+        shown.search_messages.set(state.search_messages);
+        let drafts = Drafts::open(ui_file.with_file_name("drafts"));
         Win {
             shown,
             window,
@@ -460,7 +492,8 @@ impl Win {
             new_in: Cell::new(None),
             scratch: Cell::new(None),
             here: Cell::new(None),
-            new_threads: RefCell::default(),
+            // The new threads with a draft are the ones "+" opens again.
+            new_threads: RefCell::new(NewThreads { by_project: drafts.begun() }),
             projects: RefCell::default(),
             threads: RefCell::default(),
             state: RefCell::new(state),
@@ -474,6 +507,8 @@ impl Win {
             send_first: RefCell::new(send_first),
             slash: RefCell::default(),
             slash_asked: RefCell::default(),
+            search: RefCell::default(),
+            files_asked: Cell::new(None),
             background: RefCell::default(),
             secrets: RefCell::default(),
             task_tools: RefCell::default(),
@@ -487,7 +522,8 @@ impl Win {
             open_file: RefCell::default(),
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
-            drafts: RefCell::default(),
+            drafts: RefCell::new(drafts),
+            removed: RefCell::default(),
             review_new: RefCell::default(),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
@@ -619,6 +655,7 @@ impl Win {
                 self.here.set(here);
                 *self.projects.borrow_mut() = projects;
                 *self.threads.borrow_mut() = threads;
+                self.forget_removed(&Origin::Here);
                 self.apply_start_activity();
                 self.refresh_sidebar();
                 if self.threads_changed(parent) {
@@ -727,10 +764,14 @@ impl Win {
                 if Some(thread) == open {
                     self.fill_composer(ToComposer::Refused { text, message, images, files });
                 } else {
+                    self.return_draft(thread, text, images, files);
                     self.set_problem(message);
                 }
             }
-            Event::Problem { message } => self.set_problem(message),
+            Event::Problem { message } => {
+                self.keep_removed(&Origin::Here);
+                self.set_problem(message);
+            }
             Event::ImageRead { project, thread, target, body } => {
                 let picture = match body {
                     ImageBody::Image { url } => decode_url(&url).map_or_else(|| Picture::Problem("isn't an image Kapelle can show".into()), Picture::Ready),
@@ -745,8 +786,18 @@ impl Win {
                 }
                 self.shown.pictures.update(|n| *n += 1);
             }
-            Event::Commands { project, commands } => {
-                self.slash.borrow_mut().insert(project, commands);
+            Event::MessagesFound { request, found } => self.messages_found(request, found),
+            Event::FilesListed { request, paths, problem, .. } => {
+                let Some((_, place, _)) = self.files_asked.get().filter(|(asked, _, _)| *asked == request) else { return };
+                match problem {
+                    // Nothing is offered; the next word asks again.
+                    Some(problem) => log::warn!("the files to name with @ couldn't be listed: {problem}"),
+                    None if self.shown.files.with_untracked(|listed| listed.as_ref().is_some_and(|(of, known)| *of == place && **known == paths)) => {}
+                    None => self.shown.files.set(Some((place, Rc::new(paths)))),
+                }
+            }
+            Event::Commands { project, provider, commands } => {
+                self.slash.borrow_mut().insert((project, provider), commands);
                 self.refresh_commands();
             }
             Event::Background { thread, tasks } => {
@@ -1037,15 +1088,21 @@ impl Win {
         self.apply(ops);
     }
 
+    /// The commands of the open thread's agent, asked for once in each project.
     fn refresh_commands(&self) {
-        let project = self.open_project();
-        if let Some(project) = project
-            && self.slash_asked.borrow_mut().insert(project)
+        let provider = self.picked.borrow().as_ref().map(|(model, _)| model.provider.clone());
+        let place = self.open_project().zip(provider);
+        if let Some((project, provider)) = &place
+            && self.slash_asked.borrow_mut().insert((*project, provider.clone()))
         {
-            self.send(Command::ListCommands { project });
+            self.send(Command::ListCommands { project: *project, provider: Some(provider.clone()) });
         }
-        let commands = project.and_then(|project| self.slash.borrow().get(&project).cloned()).unwrap_or_default();
-        self.shown.commands.set(commands);
+        let commands = place.and_then(|(project, provider)| {
+            let known = self.slash.borrow();
+            // An older computer doesn't say whose they are.
+            known.get(&(project, Some(provider))).or_else(|| known.get(&(project, None))).cloned()
+        });
+        self.shown.commands.set(commands.unwrap_or_default());
     }
 
     fn refresh_background(&self) {
@@ -1075,7 +1132,7 @@ impl Win {
         let kept = self.state.borrow();
         let rows = {
             let (projects, threads) = profiles::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            let here = sidebar::Section { projects: &projects, threads: &threads, here: self.here(), machines: &self.other_machines() };
+            let here = sidebar::Section { projects: &projects, threads: &threads, here: self.here(), machines: &self.other_machines(), said: &self.said() };
             let others: Vec<&ComputerState> = states.iter().collect();
             self.shown.filter.with_untracked(|filter| sidebar::sections(here, &others, &kept.shown, &profiles, shown, &kept.folds, filter))
         };
@@ -1323,6 +1380,15 @@ impl Win {
         self.read_what_is_wanted();
     }
 
+    /// Goes to `item` of the open thread: at once if its rows are there (`was_open`), else when
+    /// they come.
+    pub(super) fn go_to(&self, item: Id, was_open: bool) {
+        self.wanted_item.set(Some(item));
+        if was_open && self.view.borrow().first().is_some() {
+            self.read_what_is_wanted();
+        }
+    }
+
     /// Reads back while something isn't there that must be: the item looked for, or what the
     /// thread waits for the user with.
     fn read_what_is_wanted(&self) {
@@ -1449,6 +1515,58 @@ impl Win {
             self.close_thread();
         }
         self.send_as(origin.clone(), Command::DeleteThread { thread });
+        self.removed.borrow_mut().push(Removed { origin: origin.clone(), project: None, threads: vec![thread] });
+    }
+
+    /// Removes `project` and its threads, and what was typed for them.
+    pub fn remove_project(&self, project: Id) {
+        let origin = self.router.borrow().project(project);
+        let away = self.not_connected(&origin);
+        if !away.is_empty() {
+            return self.set_problem(away);
+        }
+        let threads = self.with(&origin, |_, threads| threads.iter().filter(|view| view.thread.project == project).map(|view| view.thread.id).collect());
+        self.send_as(origin.clone(), Command::RemoveProject { project });
+        self.removed.borrow_mut().push(Removed { origin, project: Some(project), threads });
+    }
+
+    /// `origin` said what it has: the drafts of what was removed there go, once it is gone. Until
+    /// then it may be refused, and they stay.
+    pub(super) fn forget_removed(&self, origin: &Origin) {
+        let gone: Vec<Removed> = {
+            let mut removed = self.removed.borrow_mut();
+            let is_gone = |removed: &mut Removed| {
+                removed.origin == *origin
+                    && self.with(origin, |projects, threads| match removed.project {
+                        Some(project) => !projects.iter().any(|known| known.id == project),
+                        None => !threads.iter().any(|view| removed.threads.contains(&view.thread.id)),
+                    })
+            };
+            removed.extract_if(.., is_gone).collect()
+        };
+        for Removed { project, mut threads, .. } in gone {
+            // Its new thread, which nobody else knows of.
+            threads.extend(project.and_then(|project| self.new_threads.borrow_mut().by_project.remove(&project)));
+            if self.open.get().is_some_and(|open| threads.contains(&open)) {
+                self.close_thread();
+            }
+            threads.into_iter().for_each(|thread| self.forget_draft(thread));
+        }
+    }
+
+    /// `origin` refused something: what was to be removed there may stay for good.
+    pub(super) fn keep_removed(&self, origin: &Origin) {
+        self.removed.borrow_mut().retain(|removed| removed.origin != *origin);
+    }
+
+    /// A message to `thread` came back while another is shown: it is `thread`'s draft again, before
+    /// what was typed for it since.
+    fn return_draft(&self, thread: Id, text: String, images: Vec<PastedImage>, files: Vec<AttachedFile>) {
+        let Draft { text: since, images: more_images, files: more_files } = self.draft(thread);
+        let text = [text, since].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+        self.keep_draft_text(thread, &text);
+        self.keep_draft_held(thread, images.into_iter().chain(more_images).collect(), files.into_iter().chain(more_files).collect());
+        self.save_drafts();
     }
 
     fn shown_place(&self) -> Option<Back> {
@@ -1714,7 +1832,9 @@ impl Win {
         }
         let ops = self.view.borrow_mut().expand(item);
         self.apply(ops);
-        self.scroll_chat_to(item, 0.5);
+        // A message is read from its beginning, and may be higher than the window.
+        let message = self.view.borrow().markdown_of(item).is_some();
+        self.scroll_chat_to(item, if message { 0.0 } else { 0.5 });
     }
 
     /// Stops a Kapelle task of the open thread's (its thread `task`).
@@ -1781,17 +1901,33 @@ impl Win {
         }
     }
 
-    /// What was typed for `thread` and not sent.
-    pub fn draft(&self, thread: Id) -> String {
-        self.drafts.borrow().get(&thread).cloned().unwrap_or_default()
+    /// What was typed and attached for `thread` and not sent.
+    pub fn draft(&self, thread: Id) -> Draft {
+        self.drafts.borrow_mut().get(thread)
     }
 
-    pub fn keep_draft(&self, thread: Id, text: String) {
-        if text.is_empty() {
-            self.drafts.borrow_mut().remove(&thread);
-        } else {
-            self.drafts.borrow_mut().insert(thread, text);
-        }
+    pub fn keep_draft_text(&self, thread: Id, text: &str) {
+        self.drafts.borrow_mut().keep_text(thread, self.new_under(thread), text);
+    }
+
+    pub fn keep_draft_held(&self, thread: Id, images: Vec<PastedImage>, files: Vec<AttachedFile>) {
+        self.drafts.borrow_mut().keep_held(thread, self.new_under(thread), images, files);
+    }
+
+    /// `thread` was sent to, or is gone.
+    pub fn forget_draft(&self, thread: Id) {
+        self.drafts.borrow_mut().forget(thread);
+    }
+
+    /// Writes the drafts changed to the disk.
+    pub fn save_drafts(&self) {
+        self.drafts.borrow_mut().save();
+    }
+
+    /// What `thread` is kept under among the new threads, if it is one.
+    fn new_under(&self, thread: Id) -> Option<Id> {
+        let new = self.new_threads.borrow();
+        new.by_project.iter().find(|(_, new)| **new == thread).map(|(under, _)| *under).filter(|_| !self.exists(thread))
     }
 
     // ---- Files, machines, jobs
@@ -1807,9 +1943,26 @@ impl Win {
         self.send(Command::ReadFile { request, project, thread: open.filter(|_| own), target });
     }
 
+    /// The files of the open thread's folder, to be named in a message, as last listed; asked for
+    /// when they aren't known, and as a word is `begun` once they are `FILES_KEPT` old.
+    pub fn files(&self, begun: bool) -> Option<Rc<Vec<String>>> {
+        let place = self.picture_place()?;
+        // A scratch chat not sent to yet has no folder; the one it will be in holds the others'.
+        if self.shown.thread.with_untracked(|shown| shown.is_new) && self.project(place.0).is_some_and(|project| project.scratch) {
+            return None;
+        }
+        let asked = self.files_asked.get().filter(|(_, of, _)| *of == place).map(|(_, _, at)| at.elapsed());
+        if asked.is_none_or(|ago| begun && ago > FILES_KEPT) {
+            let request = Id::new();
+            self.files_asked.set(Some((request, place, std::time::Instant::now())));
+            self.send(Command::ListFiles { request, project: place.0, thread: place.1 });
+        }
+        self.shown.files.with(|listed| listed.as_ref().filter(|(of, _)| *of == place).map(|(_, paths)| paths.clone()))
+    }
+
     /// Where the open thread's pictures are read: its project, and the thread if it has a folder
     /// of its own.
-    fn picture_place(&self) -> Option<(Id, Option<Id>)> {
+    fn picture_place(&self) -> Option<FilesPlace> {
         let project = self.open_project()?;
         let open = self.open.get();
         let own = open.is_some_and(|open| self.thread(open).is_some_and(|view| view.thread.folder.is_some()));

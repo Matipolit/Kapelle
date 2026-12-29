@@ -200,6 +200,12 @@ pub enum Request {
         #[n(1)]
         path: String,
     },
+    /// The files and folders in the project's folder `dir`, at any depth (`crate::listing`).
+    #[n(15)]
+    ListFiles {
+        #[n(0)]
+        dir: String,
+    },
 }
 
 impl Request {
@@ -333,6 +339,15 @@ pub enum Reply {
     /// A secret's value (`ReadSecret`).
     #[n(14)]
     Secret(#[n(0)] Secret),
+    /// `ListFiles`: paths from the folder, a folder's ending in `/`.
+    #[n(15)]
+    Files {
+        #[n(0)]
+        paths: Vec<String>,
+        /// There are more.
+        #[n(1)]
+        more: bool,
+    },
 }
 
 /// What a path read for the reader is.
@@ -550,6 +565,7 @@ mod tests {
             Request::PutFile { thread: id(2), name: "notes.txt".into(), data: ByteVec::from(b"hi".to_vec()) },
             Request::DropFiles { thread: id(2) },
             Request::ReadSecret { thread: id(2), path: "/run/user/1000/kapelle/secrets/0190".into() },
+            Request::ListFiles { dir: "/w".into() },
         ];
         for r in &requests {
             round(r.clone());
@@ -594,6 +610,7 @@ mod tests {
             Reply::Done,
             Reply::FilePath("/home/u/.local/share/kapelle/attached/0190/notes.txt".into()),
             Reply::Secret(Secret("hunter2".into())),
+            Reply::Files { paths: vec!["src/".into(), "src/a.rs".into()], more: true },
         ];
         for r in &replies {
             round(r.clone());

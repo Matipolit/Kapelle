@@ -244,10 +244,10 @@ async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: Even
     loop {
         let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
             Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None, None)).await {
-                Ok(_) => {
+                Ok(welcome) => {
                     say(true, None);
                     let since = Instant::now();
-                    let ended = connected(&mut receiver, &mut sender, &mut commands, &mut kept, &sink).await;
+                    let ended = connected(&mut receiver, &mut sender, &mut commands, &mut kept, &welcome.kapelle, &sink).await;
                     if since.elapsed() >= Duration::from_secs(60) {
                         backoff = Duration::from_secs(1);
                     }
@@ -286,6 +286,20 @@ fn offline(command: &Command, host: &str, sink: &EventSink) {
     }
 }
 
+/// The first Kapelle that lists a project's files and searches its messages.
+const ASKED_SINCE: (u32, u32, u32) = (0, 11, 3);
+
+/// What the window asks for by itself, as one types, of a host whose Kapelle `kapelle` doesn't know
+/// it: answered here, as if there were nothing. Asked, the host would say each time that it can't.
+fn not_known_there(command: &Command, kapelle: &str) -> Option<Event> {
+    let answer = match command {
+        Command::SearchMessages { request, .. } => Event::MessagesFound { request: *request, found: Vec::new() },
+        Command::ListFiles { request, .. } => Event::FilesListed { request: *request, paths: Vec::new(), more: false, problem: Some(format!("it runs Kapelle {kapelle}, which can't list them")) },
+        _ => return None,
+    };
+    (!super::is_since(kapelle, ASKED_SINCE)).then_some(answer)
+}
+
 enum Ended {
     /// The window is closing.
     Quit,
@@ -293,11 +307,13 @@ enum Ended {
     Lost(String),
 }
 
+/// `kapelle`: the version of the host's.
 async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     receiver: &mut Receiver<R>,
     sender: &mut Sender<W>,
     commands: &mut UnboundedReceiver<Command>,
     kept: &mut Kept,
+    kapelle: &str,
     sink: &EventSink,
 ) -> Ended {
     if let Some(opened) = kept.open.clone()
@@ -313,10 +329,16 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         let sent = tokio::select! {
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => return Ended::Quit,
-                Some(command) => {
-                    kept.follow(&command);
-                    sender.send(&Message::Command(Box::new(command))).await
-                }
+                Some(command) => match not_known_there(&command, kapelle) {
+                    Some(answer) => {
+                        sink(answer);
+                        Ok(())
+                    }
+                    None => {
+                        kept.follow(&command);
+                        sender.send(&Message::Command(Box::new(command))).await
+                    }
+                },
             },
             read = receiver.recv() => match read {
                 Ok(None) => return Ended::Lost("the host closed the connection".into()),

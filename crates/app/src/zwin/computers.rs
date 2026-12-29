@@ -53,7 +53,7 @@ impl Win {
         // and a thread opened is opened there once it is back.
         let by_itself = matches!(
             command,
-            Command::OpenThreadEnd { .. } | Command::CloseThread | Command::Send { .. } | Command::ReadItems { .. } | Command::ListCommands { .. } | Command::ReadImage { .. }
+            Command::OpenThreadEnd { .. } | Command::CloseThread | Command::Send { .. } | Command::ReadItems { .. } | Command::ListCommands { .. } | Command::ReadImage { .. } | Command::ListFiles { .. }
         );
         let away = self.not_connected(&origin);
         if !by_itself && !away.is_empty() {
@@ -280,6 +280,7 @@ impl Win {
         match event {
             Event::Sidebar { .. } => {
                 self.router.borrow_mut().take(&origin, &event);
+                self.forget_removed(&origin);
                 self.show_awaited(&key);
                 self.keep_titles(&key);
                 if changed {
@@ -300,6 +301,7 @@ impl Win {
                 }
             }
             Event::Problem { message } => {
+                self.keep_removed(&origin);
                 // Why a project wasn't added, most likely: said once.
                 self.awaited.borrow_mut().iter_mut().filter(|awaited| awaited.key == key).for_each(|awaited| awaited.answered = true);
                 let name = self.of_computer(&origin, |state| state.name.clone()).unwrap_or_default();
@@ -328,7 +330,7 @@ impl Win {
     fn forget_unanswered(&self, origin: &Origin) {
         let router = self.router.borrow();
         let theirs = |project: &Id| router.project(*project) == *origin;
-        self.slash_asked.borrow_mut().retain(|project| !theirs(project));
+        self.slash_asked.borrow_mut().retain(|(project, _)| !theirs(project));
         self.images.borrow_mut().retain(|((project, _), _), picture| !(theirs(project) && *picture == Picture::Asked));
         self.shown.pictures.update(|n| *n += 1);
     }
@@ -399,8 +401,8 @@ fn host_of(paired: &PairedView) -> Option<RemoteHost> {
 mod tests {
     use std::sync::Arc;
 
-    use kapelle_core::model::{ModelChoice, PermissionMode};
-    use kapelle_core::protocol::RemoteAccessView;
+    use kapelle_core::model::{ModelChoice, PermissionMode, SlashCommand};
+    use kapelle_core::protocol::{Found, RemoteAccessView};
     use kapelle_core::window::add_project::FolderPlace;
     use kapelle_core::window::computers::ShownProject;
     use kapelle_core::window::sidebar::SideKind;
@@ -630,7 +632,7 @@ mod tests {
         assert_eq!(s.win.open(), Some(there), "it isn't deleted");
         // What the window asks for by itself says nothing.
         s.win.set_problem(String::new());
-        s.win.send(Command::ListCommands { project: s.theirs.id });
+        s.win.send(Command::ListCommands { project: s.theirs.id, provider: None });
         s.win.close_thread();
         assert_eq!(s.win.shown.problem.get_untracked(), "");
     }
@@ -641,12 +643,161 @@ mod tests {
         s.reached(false);
         s.win.open_thread(s.win.with(&s.pc(), |_, threads| threads[0].thread.id));
         assert_eq!(s.win.picture("a.png"), Picture::Asked);
-        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id));
+        let asked = || s.win.slash_asked.borrow().iter().any(|(project, _)| *project == s.theirs.id);
+        assert!(asked());
         let before = s.win.shown.pictures.get_untracked();
         s.reached(true);
         assert!(s.win.shown.pictures.get_untracked() > before, "the picture's view asks again");
         assert!(s.win.images.borrow().is_empty());
-        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id), "its commands have been asked for anew");
+        assert!(asked(), "its commands have been asked for anew");
+    }
+
+    #[test]
+    fn the_commands_offered_are_the_threads_own_agents() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.win.open_thread(s.win.with(&Origin::Here, |_, threads| threads[0].thread.id));
+        let listed = |project: Id, provider: Option<&str>, name: &str| {
+            let commands = vec![SlashCommand { name: name.into(), description: String::new(), argument_hint: String::new() }];
+            UiEvent::Service(Event::Commands { project, provider: provider.map(String::from), commands })
+        };
+        let offered = |s: &Sections| s.win.shown.commands.with_untracked(|commands| commands.iter().map(|command| command.name.clone()).collect::<Vec<_>>());
+        s.win.handle(listed(s.ours.id, Some("claude"), "compact"));
+        s.win.handle(listed(s.ours.id, Some("codex"), "imagegen"));
+        assert_eq!(offered(&s), ["compact"]);
+        // A new thread, its agent changed before the first message: that one's are asked for.
+        s.win.new_thread(s.ours.id);
+        s.win.pick(ModelChoice { provider: "codex".into(), model: "gpt".into(), options: Default::default() }, PermissionMode::Ask);
+        assert_eq!(offered(&s), ["imagegen"]);
+        let asked: Vec<Command> = std::iter::from_fn(|| s.commands.try_recv().ok()).filter(|command| matches!(command, Command::ListCommands { .. })).collect();
+        let ask = |provider: &str| Command::ListCommands { project: s.ours.id, provider: Some(provider.into()) };
+        assert_eq!(asked, [ask("claude"), ask("codex")]);
+        // An older computer doesn't say whose they are: they are offered to whichever agent.
+        s.win.new_thread(s.theirs.id);
+        s.win.pick(ModelChoice { provider: "codex".into(), model: "gpt".into(), options: Default::default() }, PermissionMode::Ask);
+        s.win.computer_said(s.pc.clone(), listed(s.theirs.id, None, "old"));
+        assert_eq!(offered(&s), ["old"]);
+    }
+
+    /// The filter's search, as the sidebar begins it a moment after the last key.
+    fn search(s: &mut Sections, words: &str) -> Id {
+        s.win.set_search_messages(true);
+        s.win.shown.filter.set(words.into());
+        s.win.refresh_sidebar();
+        s.win.search_messages();
+        let asked = std::iter::from_fn(|| s.commands.try_recv().ok()).filter_map(|command| match command {
+            Command::SearchMessages { request, text } => {
+                assert_eq!(text, words);
+                Some(request)
+            }
+            _ => None,
+        });
+        asked.last().expect("this service is asked")
+    }
+
+    fn found(view: &ThreadView, line: &str) -> Found {
+        Found { thread: view.thread.id, item: Id::new(), line: line.into() }
+    }
+
+    fn lines(s: &Sections) -> Vec<(String, String)> {
+        let rows = s.win.shown.sidebar;
+        (0..rows.len_untracked()).map(|at| rows.get_untracked(at)).filter(|row| !row.thread.is_empty()).map(|row| (row.title, row.found)).collect()
+    }
+
+    #[test]
+    fn the_filter_finds_what_was_said_here_and_on_the_pc() {
+        let mut s = sections(|ours, theirs| (vec![thread(ours, "Fix")], vec![thread(theirs, "Vulkan")]));
+        let (here, there) = (s.win.with(&Origin::Here, |_, threads| threads[0].clone()), s.win.with(&s.pc(), |_, threads| threads[0].clone()));
+        let old = search(&mut s, "plu");
+        let request = search(&mut s, "plum");
+        assert!(s.win.shown.searching.get_untracked());
+        assert_eq!(lines(&s), []);
+        let pcs = s.win.search_asked(&s.pc()).expect("the PC is asked, by a request of its own");
+        let says = |request: Id, found: Vec<Found>| UiEvent::Service(Event::MessagesFound { request, found });
+        s.win.handle(says(old, vec![found(&here, "plu")]));
+        assert_eq!(lines(&s), [], "an answer to an older search");
+        // The PC can't speak for a thread that is here.
+        s.win.computer_said(s.pc.clone(), says(pcs, vec![found(&there, "a plum"), found(&here, "not its own")]));
+        assert_eq!(lines(&s), [("Vulkan".to_string(), "a plum".to_string())]);
+        assert!(s.win.shown.searching.get_untracked(), "this service hasn't answered");
+        s.win.handle(says(request, vec![found(&here, "plum jam")]));
+        assert_eq!(lines(&s), [("Fix".to_string(), "plum jam".to_string()), ("Vulkan".into(), "a plum".into())]);
+        assert!(!s.win.shown.searching.get_untracked());
+        // The next search: what was found stays until its answer, and then goes.
+        let request = search(&mut s, "plums");
+        assert_eq!(lines(&s).len(), 2);
+        s.win.handle(says(request, Vec::new()));
+        assert_eq!(lines(&s), []);
+        // The PC takes its time: nothing more says that it is searched, and what it finds in the
+        // end is shown all the same.
+        assert!(s.win.shown.searching.get_untracked());
+        let pcs = s.win.search_asked(&s.pc()).unwrap();
+        s.win.search_waited();
+        assert!(!s.win.shown.searching.get_untracked());
+        s.win.computer_said(s.pc.clone(), says(pcs, vec![found(&there, "plums")]));
+        assert_eq!(lines(&s), [("Vulkan".to_string(), "plums".to_string())]);
+    }
+
+    #[test]
+    fn a_search_nobody_answered_in_time_shows_nothing_of_the_one_before() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        let here = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
+        let request = search(&mut s, "plum");
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![found(&here, "plum")] }));
+        let request = search(&mut s, "quince");
+        s.win.search_waited();
+        assert_eq!(lines(&s), []);
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![found(&here, "quince")] }));
+        assert_eq!(lines(&s), [("Fix".to_string(), "quince".to_string())]);
+    }
+
+    #[test]
+    fn without_message_text_only_titles_count() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        let here = s.win.with(&Origin::Here, |_, threads| threads[0].clone());
+        let request = search(&mut s, "plum");
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![found(&here, "plum")] }));
+        assert_eq!(lines(&s).len(), 1);
+        s.win.set_search_messages(false);
+        s.win.search_messages();
+        assert_eq!(lines(&s), []);
+        assert!(!std::iter::from_fn(|| s.commands.try_recv().ok()).any(|command| matches!(command, Command::SearchMessages { .. })));
+        // Kept for the next window.
+        s.win.set_search_messages(true);
+        assert!(crate::shared::start::load_state(&s._dir.path().join("ui.json")).search_messages);
+    }
+
+    #[test]
+    fn a_thread_found_opens_at_what_was_said() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix"), thread(ours, "Other")], Vec::new()));
+        let (fix, other) = s.win.with(&Origin::Here, |_, threads| (threads[0].clone(), threads[1].clone()));
+        let item = |thread: Id, text: String| kapelle_core::model::Item { id: Id::new(), thread, parent: None, created_at: 1, updated_at: 1, body: kapelle_core::model::ItemBody::UserMessage { text } };
+        let items: Vec<_> = (0..30).map(|n| item(fix.thread.id, format!("plum {n}"))).collect();
+        let request = search(&mut s, "plum");
+        let hit = Found { thread: fix.thread.id, item: items[3].id, line: "plum 3".into() };
+        s.win.handle(UiEvent::Service(Event::MessagesFound { request, found: vec![hit.clone()] }));
+        // Its rows come later; only its end, so what was said before is asked for.
+        s.win.pick_row(Origin::Here, fix.thread.id);
+        s.win.handle(crate::shared::threads::opened(&s.win.known_open, fix.thread.id, items[20..].to_vec(), Vec::new(), true));
+        let before = std::iter::from_fn(|| s.commands.try_recv().ok()).find_map(|command| match command {
+            Command::ReadItems { before, .. } => before,
+            _ => None,
+        });
+        assert_eq!(before, Some(items[20].id));
+        let gone_to = |s: &Sections| s.win.shown.scroll_to.get_untracked().0;
+        let was = gone_to(&s);
+        s.win.handle(UiEvent::Service(Event::ItemsRead { thread: fix.thread.id, items: items[..20].to_vec(), earlier: false }));
+        assert_eq!(gone_to(&s), was + 1);
+        // Picked again while it is open: there again. One not found that way opens as ever.
+        s.win.pick_row(Origin::Here, fix.thread.id);
+        assert_eq!(gone_to(&s), was + 2);
+        s.win.pick_row(Origin::Here, other.thread.id);
+        assert_eq!(gone_to(&s), was + 2);
+        // Without a filter a thread opens at its end.
+        s.win.shown.filter.set(String::new());
+        s.win.search_messages();
+        s.win.pick_row(Origin::Here, fix.thread.id);
+        s.win.handle(crate::shared::threads::opened(&s.win.known_open, fix.thread.id, items.clone(), Vec::new(), false));
+        assert_eq!(gone_to(&s), was + 2);
     }
 
     #[test]

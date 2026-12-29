@@ -465,10 +465,10 @@ class HostSession(
 
     private val imagesAsked = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    /** Asks for the commands `project`'s agent takes, unless they came already. */
-    fun listCommands(project: String) {
-        if (project in _state.value.commands) return
-        command(Commands.listCommands(project))
+    /** Asks for the commands the agent `provider` takes in `project`, unless they came already. */
+    fun listCommands(project: String, provider: String) {
+        if ((project to provider) in _state.value.commands) return
+        command(Commands.listCommands(project, provider))
     }
 
     /** Streams the output of the open thread's job `job` into [ChatState.jobOutputs], or stops. */

@@ -417,11 +417,7 @@ const MOVES_SINCE: (u32, u32, u32) = (0, 11, 1);
 /// take part in a move; `None`: it can.
 pub fn too_old(name: &str, kapelle: Option<&str>) -> Option<String> {
     let Some(kapelle) = kapelle else { return Some(format!("{name} hasn't said yet which Kapelle it runs.")) };
-    let mut parts = kapelle.split(['.', '+', '-']).map(|part| part.parse::<u32>().ok());
-    let mut part = || parts.next().flatten();
-    let version = part().zip(part()).zip(part()).map(|((major, minor), patch)| (major, minor, patch));
-    let able = kapelle == env!("CARGO_PKG_VERSION") || version.is_some_and(|version| version >= MOVES_SINCE);
-    (!able).then(|| format!("{name} runs Kapelle {kapelle}; update it to move projects there."))
+    (!crate::access::is_since(kapelle, MOVES_SINCE)).then(|| format!("{name} runs Kapelle {kapelle}; update it to move projects there."))
 }
 
 #[cfg(test)]

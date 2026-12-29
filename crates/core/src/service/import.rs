@@ -158,7 +158,9 @@ impl Service {
                 },
                 options: chat.options.into_iter().filter(|(key, _)| OPTIONS.contains(&key.as_str())).collect(),
             },
-            None => ModelChoice { provider: provider.clone(), ..self.config.default_model.clone() },
+            // The default is of one agent; another's chat isn't given its model.
+            None if self.config.default_model.provider == provider => self.config.default_model.clone(),
+            None => ModelChoice { provider: provider.clone(), ..crate::config::Config::default().default_model },
         };
         let thread = Thread {
             id: thread,

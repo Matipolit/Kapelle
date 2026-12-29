@@ -12,6 +12,7 @@ pub mod add_project;
 pub mod change;
 pub mod chat;
 pub mod computers;
+pub mod mention;
 pub mod moving;
 pub mod reader;
 pub mod sidebar;
@@ -41,6 +42,8 @@ pub struct UiState {
     pub service_note_seen: bool,
     /// Use KDE Plasma's colour palette instead of Kapelle's Swiss Signal theme.
     pub use_plasma_colors: bool,
+    /// "Include message text": the sidebar's filter looks in what was said, too.
+    pub search_messages: bool,
     /// The projects of paired computers shown here, each in a section of its computer's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shown: Vec<ShownProject>,

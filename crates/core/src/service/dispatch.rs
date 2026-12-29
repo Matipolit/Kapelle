@@ -26,7 +26,7 @@ impl Service {
             Command::RemoveProfile { profile } => self.remove_profile(profile),
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             // `command_from` handles them, knowing who sent them.
-            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread => {}
+            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread | Command::SearchMessages { .. } => {}
             Command::SetProjectPlace { .. } | Command::ExportThread { .. } | Command::ImportThread { .. } => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
@@ -45,6 +45,7 @@ impl Service {
             Command::RenameThread { thread, title } => self.rename_thread(thread, title),
             Command::RegenerateTitle { thread } => self.regenerate_title(thread),
             Command::SetTitleModel { model } => self.set_title_model(model),
+            Command::SetDefaultModel { model } => self.set_default_model(model),
             Command::Settle { thread } => self.settle(thread),
             Command::Unsettle { thread } => self.unsettle(thread),
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
@@ -52,7 +53,8 @@ impl Service {
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
-            Command::ListCommands { project } => self.list_commands(project),
+            Command::ListFiles { request, project, thread } => self.list_files(request, project, thread),
+            Command::ListCommands { project, provider } => self.list_commands(project, provider),
             Command::SetTextSize { size } => self.set_text_size(size),
             Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
             Command::ListT3Chats => self.list_t3_chats(),
@@ -123,6 +125,7 @@ impl Service {
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
             Command::CloseThread => self.close_thread_for(client),
+            Command::SearchMessages { request, text } => self.search_messages(client, request, &text),
             Command::StopService { restart, when_idle } if self.sink.is_window(client) => self.stop_service(restart, when_idle),
             // A client can't quit the host.
             Command::Shutdown => {}
@@ -168,13 +171,15 @@ impl Service {
                 }
             }
             Internal::Described { provider, result } => self.described(provider, result),
-            Internal::Commands { project, result } => {
-                self.listing.remove(&project);
+            Internal::Commands { project, provider, result } => {
+                self.listing.remove(&(project, provider));
                 match result {
-                    Ok(commands) => self.commands_listed(project, commands),
+                    Ok(commands) => self.commands_listed(project, provider, commands),
                     Err(err) => log::warn!("couldn't list the commands: {err}"),
                 }
             }
+            Internal::FilesListed { request, listed } => self.files_listed(request, listed),
+            Internal::Searched { client, search, request, found } => self.searched(client, search, request, found),
             Internal::Titled { thread, replace, result } => {
                 match result {
                     Ok(raw) => self.titled(thread, replace, raw),
@@ -262,6 +267,7 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveProfile { .. }
         | Command::SetProfileActivity { .. } => Needs::Projects,
         Command::SetTitleModel { .. }
+        | Command::SetDefaultModel { .. }
         | Command::SetTextSize { .. }
         | Command::SetUsageShown { .. }
         | Command::ListT3Chats
@@ -298,5 +304,10 @@ mod tests {
         assert_eq!(needs(&Command::StopService { restart: false, when_idle: false }), Needs::Here);
         assert_eq!(needs(&Command::SetKeepRunning { on: true }), Needs::Here);
         assert_eq!(needs(&Command::EnableLinger), Needs::Here);
+    }
+
+    #[test]
+    fn the_default_model_is_set_here_only() {
+        assert_eq!(needs(&Command::SetDefaultModel { model: crate::config::Config::default().default_model }), Needs::Here);
     }
 }

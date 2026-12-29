@@ -442,3 +442,24 @@ machine: the laptop of the baseline (i7-1365U), the desktop in use.
   gigabit network takes them.
 - Not measured: pictures, which are compressed already and gain nothing
   either way; the relay.
+
+## Searching the messages, 2026-12-29
+
+target: one search of the sidebar's filter with "Include message text", by
+  reading every message (`kapelle_core::search`), under 0.5 s.
+command: `KAPELLE_SEARCH_DB=~/.local/share/kapelle/kapelle.sqlite cargo test
+  -p kapelle-core --lib how_long_a_search -- --ignored --nocapture` (it only
+  reads).
+input: 226 threads, 108,745 items, 386 MB; 13,925 of them messages, 12 MB.
+machine: the laptop of the baseline, the desktop in use, the file cached.
+
+| words | threads found | time |
+|---|---|---|
+| `the` | 203 | 329–349 ms |
+| `worktree` | 88 | 360 ms |
+| nothing says it | 0 | 359 ms |
+
+- **There is no full-text index**: it would change the database's format and
+  have to be kept in step, for a third of a second off the service's thread.
+- Most of it is SQLite reading each item's JSON for its kind; a column for the
+  kind is what to add first, if it gets slow.

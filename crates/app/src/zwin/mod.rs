@@ -38,6 +38,7 @@ pub(crate) mod notify;
 mod parts;
 mod reader;
 mod review;
+mod search;
 mod settings;
 mod show_projects;
 mod sidebar;
@@ -152,6 +153,8 @@ pub fn run() -> ! {
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
+        // However it was closed: what was typed in the last second too.
+        win.save_drafts();
         drop(win.computers.borrow_mut().take());
         drop(win.commands.borrow_mut().take());
     }
@@ -182,6 +185,7 @@ fn shown(cx: &mut Cx) -> Shown {
         problem: cx.signal(String::new()),
         service: cx.signal(String::new()),
         commands: cx.signal(Vec::new()),
+        files: cx.signal(None),
         background: cx.signal(Vec::new()),
         secrets: cx.signal(Vec::new()),
         counts: cx.signal((0, 0)),
@@ -191,6 +195,8 @@ fn shown(cx: &mut Cx) -> Shown {
         sidebar_hidden: cx.signal(false),
         filter: cx.signal(String::new()),
         filter_asked: cx.signal(0),
+        search_messages: cx.signal(false),
+        searching: cx.signal(false),
         usage: cx.signal(None),
         text_size: cx.signal(0),
         picker_asked: cx.signal(0),
