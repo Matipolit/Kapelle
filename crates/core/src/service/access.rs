@@ -34,8 +34,8 @@ pub(crate) struct Hub {
     windows: HashSet<ClientId>,
     /// While set, events go to this client alone.
     only: Option<ClientId>,
-    /// Who asked for each file and each list of folders (by request) and each image being
-    /// read: told it alone.
+    /// Who asked for each file and each list of folders or files (by request) and each image
+    /// being read: told it alone.
     asked_files: RefCell<HashMap<Id, ClientId>>,
     asked_images: RefCell<Vec<(ImageAsk, ClientId)>>,
     /// Who last asked for an edit's proposal, or answered one: told of it alone, within that
@@ -80,7 +80,7 @@ impl Hub {
     /// Notes who asked for a file or an image, to be the one told it.
     pub(crate) fn asked(&self, client: ClientId, command: &Command) {
         match command {
-            Command::ReadFile { request, .. } | Command::ListFolders { request, .. } => {
+            Command::ReadFile { request, .. } | Command::ListFolders { request, .. } | Command::ListFiles { request, .. } => {
                 self.asked_files.borrow_mut().insert(*request, client);
             }
             Command::ReadProposal { .. } | Command::AnswerEdit { .. } => self.asked_proposal.set(client),
@@ -92,7 +92,7 @@ impl Hub {
     pub(crate) fn emit(&self, event: Event) {
         // A file or an image read goes to whoever asked; to the window if nobody is known to.
         match &event {
-            Event::FileOpened { request, .. } | Event::Folders { request, .. } => {
+            Event::FileOpened { request, .. } | Event::Folders { request, .. } | Event::FilesListed { request, .. } => {
                 let client = self.asked_files.borrow_mut().remove(request).unwrap_or(WINDOW);
                 return self.emit_to(client, event);
             }

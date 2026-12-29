@@ -275,6 +275,28 @@ fn the_reader_reads_files_on_the_pc() {
 }
 
 #[test]
+fn the_files_on_the_pc_are_listed() {
+    let pc = Pc::start(MACHINE);
+    let ways = Ways::new(&[("pc", &pc)]);
+    let h = Harness::with_config("turn", config_with(json!([{ "name": "PC", "ssh": "pc" }])), ways.dialer());
+    let folder = pc.folder("work");
+    std::fs::create_dir(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src/a.rs"), "").unwrap();
+    std::fs::write(folder.join(".env"), "").unwrap();
+    let project = project_on(&h, &folder);
+    let listed = || {
+        let request = Id::new();
+        h.send(Command::ListFiles { request, project, thread: None });
+        let Event::FilesListed { paths, problem, .. } = h.wait(|e| matches!(e, Event::FilesListed { request: r, .. } if *r == request)) else { unreachable!() };
+        (paths, problem)
+    };
+    assert_eq!(listed(), (vec!["src/".to_string(), "src/a.rs".into()], None));
+    std::fs::remove_dir_all(&folder).unwrap();
+    let (paths, problem) = listed();
+    assert!(paths.is_empty() && problem.unwrap().starts_with(&format!("{} can't be read", folder.display())));
+}
+
+#[test]
 fn images_on_the_pc_are_shown() {
     let pc = Pc::start(MACHINE);
     let ways = Ways::new(&[("pc", &pc)]);

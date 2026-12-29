@@ -86,6 +86,8 @@ pub(super) enum Asked {
     OutputSize { thread: Id, job: JobId },
     /// The file at `path` there, for the reader's `request`: shown relative to `folder`, at `line`.
     File { request: Id, machine: String, folder: PathBuf, path: PathBuf, line: Option<u32> },
+    /// The files in a project's folder there, for the window's `ListFiles` `request`.
+    Files { request: Id, machine: String },
     /// An image there, which an agent showed in `project`'s `thread` as `target`.
     Image { project: Id, thread: Option<Id>, target: String, machine: String },
     /// Where the secret `label` the user gave `thread`'s agent was written there: its call waits
@@ -124,7 +126,7 @@ impl Asked {
     fn machine_mut(&mut self) -> Option<&mut String> {
         match self {
             Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine),
-            Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::SecretBack { machine, .. } | Asked::SecretMoved { machine, .. } | Asked::EditFile { machine, .. } | Asked::PutFile { machine, .. } => Some(machine),
+            Asked::File { machine, .. } | Asked::Files { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::SecretBack { machine, .. } | Asked::SecretMoved { machine, .. } | Asked::EditFile { machine, .. } | Asked::PutFile { machine, .. } => Some(machine),
             Asked::Context { .. } | Asked::Tail { .. } | Asked::OutputSize { .. } | Asked::DropFiles { .. } => None,
         }
     }
@@ -293,7 +295,7 @@ impl Service {
         let session = self.live.iter().any(|(thread, live)| (live.session.is_some() || live.starting.is_some()) && there(thread));
         let asked = self.machines.asked.iter().any(|waiting| match &waiting.asked {
             Asked::Folder { machine: of, .. } | Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::SecretBack { machine: of, .. } | Asked::SecretMoved { machine: of, .. } | Asked::EditFile { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Files { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::SecretBack { machine: of, .. } | Asked::SecretMoved { machine: of, .. } | Asked::EditFile { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => there(thread),
             // Told again when it next connects.
             Asked::DropFiles { .. } => false,
@@ -389,7 +391,7 @@ impl Service {
         for Waiting { call, asked, .. } in late {
             let machine = match &asked {
                 Asked::Folder { machine, .. } | Asked::Place { machine, .. } | Asked::Status { machine } | Asked::Test { machine } | Asked::Folders { machine, .. } | Asked::Jobs { machine } => Some(machine.clone()),
-                Asked::File { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::SecretBack { machine, .. } | Asked::SecretMoved { machine, .. } | Asked::EditFile { machine, .. } | Asked::PutFile { machine, .. } => Some(machine.clone()),
+                Asked::File { machine, .. } | Asked::Files { machine, .. } | Asked::Image { machine, .. } | Asked::Secret { machine, .. } | Asked::SecretBack { machine, .. } | Asked::SecretMoved { machine, .. } | Asked::EditFile { machine, .. } | Asked::PutFile { machine, .. } => Some(machine.clone()),
                 Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread),
                 Asked::DropFiles { machine, .. } => Some(self.machine_name(*machine)),
             };
@@ -418,6 +420,7 @@ impl Service {
                 Asked::Test { machine } => self.emit(Event::MachineTested { name: machine, check: None, problem: Some(message) }),
                 Asked::Folders { request, machine } => self.no_folders(request, machine, message),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
+                Asked::Files { request, .. } => self.files_listed(request, Err(message)),
                 Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));
@@ -480,6 +483,7 @@ impl Service {
             (Asked::Tail { thread, job }, outcome) => self.tail_read(thread, job, outcome),
             (Asked::OutputSize { job, .. }, outcome) => self.output_sized(job, call, outcome),
             (Asked::File { request, machine, folder, path, line }, outcome) => self.file_read(request, &machine, &folder, path, line, outcome),
+            (Asked::Files { request, machine }, outcome) => self.remote_files_listed(request, &machine, outcome),
             (Asked::Image { project, thread, target, machine }, outcome) => self.image_read(project, thread, target, &machine, outcome),
             (Asked::Secret { thread, machine, label, reply }, outcome) => self.secret_put(thread, &machine, &label, reply, outcome),
             (Asked::PutFile { thread, placing, machine, path }, outcome) => self.file_put(thread, placing, &machine, &path, outcome),
@@ -625,7 +629,7 @@ impl Service {
             // `give_up_folders`.
             Asked::Folder { .. } => false,
             Asked::Place { machine: of, .. } | Asked::Status { machine: of } | Asked::Test { machine: of } | Asked::Folders { machine: of, .. } | Asked::Jobs { machine: of } => of == machine,
-            Asked::File { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::SecretBack { machine: of, .. } | Asked::SecretMoved { machine: of, .. } | Asked::EditFile { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
+            Asked::File { machine: of, .. } | Asked::Files { machine: of, .. } | Asked::Image { machine: of, .. } | Asked::Secret { machine: of, .. } | Asked::SecretBack { machine: of, .. } | Asked::SecretMoved { machine: of, .. } | Asked::EditFile { machine: of, .. } | Asked::PutFile { machine: of, .. } => of == machine,
             Asked::Context { thread } | Asked::Tail { thread, .. } | Asked::OutputSize { thread, .. } => self.machine_of(*thread).as_deref() == Some(machine),
             Asked::DropFiles { machine: of, .. } => self.machine_name(*of) == machine,
         });
@@ -808,6 +812,7 @@ impl Service {
                 Asked::Folders { request, .. } => self.no_folders(request, name.to_owned(), message),
                 Asked::Place { project, client, .. } => self.placed(client, project, Err(message)),
                 Asked::File { request, folder, path, line, .. } => self.file_opened(request, &folder, path, line, FileBody::Unreadable { message }),
+                Asked::Files { request, .. } => self.files_listed(request, Err(message)),
                 Asked::Image { project, thread, target, .. } => self.emit(Event::ImageRead { project, thread, target, body: ImageBody::Unreadable { message } }),
                 Asked::Secret { reply, .. } => {
                     let _ = reply.send(Err(message));

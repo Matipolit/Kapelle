@@ -53,6 +53,7 @@ impl Service {
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
+            Command::ListFiles { request, project, thread } => self.list_files(request, project, thread),
             Command::ListCommands { project, provider } => self.list_commands(project, provider),
             Command::SetTextSize { size } => self.set_text_size(size),
             Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
@@ -176,6 +177,7 @@ impl Service {
                     Err(err) => log::warn!("couldn't list the commands: {err}"),
                 }
             }
+            Internal::FilesListed { request, listed } => self.files_listed(request, listed),
             Internal::Titled { thread, replace, result } => {
                 match result {
                     Ok(raw) => self.titled(thread, replace, raw),

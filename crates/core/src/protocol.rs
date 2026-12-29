@@ -155,6 +155,14 @@ pub enum Command {
         thread: Option<Id>,
         target: String,
     },
+    /// The files and folders in the folder `ReadFile` reads from, to name one in a message:
+    /// `Event::FilesListed`.
+    ListFiles {
+        request: Id,
+        project: Id,
+        #[serde(default)]
+        thread: Option<Id>,
+    },
     /// The commands `provider`'s agent takes in a project's folder; `None`: the default agent's (an
     /// older client's asking).
     ListCommands {
@@ -494,6 +502,16 @@ pub enum Event {
         thread: Option<Id>,
         target: String,
         body: ImageBody,
+    },
+    /// What `ListFiles` asked for: paths from the folder, a folder's ending in `/`; `more`: not
+    /// all there are. `problem`: why there are none.
+    FilesListed {
+        request: Id,
+        paths: Vec<String>,
+        #[serde(default)]
+        more: bool,
+        #[serde(default)]
+        problem: Option<String>,
     },
     /// The commands `provider`'s agent takes in a project's folder; `None`: an older Kapelle, which
     /// doesn't say whose.
@@ -912,7 +930,7 @@ impl Command {
             | Command::ThreadMoved { thread, .. }
             | Command::KeepThread { thread }
             | Command::WatchJob { thread, .. } => Some(*thread),
-            Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } => *thread,
+            Command::ReadFile { thread, .. } | Command::ReadImage { thread, .. } | Command::ListFiles { thread, .. } => *thread,
             Command::AddProject { .. }
             | Command::RenameProject { .. }
             | Command::SetProjectColor { .. }
@@ -974,6 +992,7 @@ impl Command {
             | Command::Send { project, .. }
             | Command::ReadFile { project, .. }
             | Command::ReadImage { project, .. }
+            | Command::ListFiles { project, .. }
             | Command::ListCommands { project, .. } => Some(*project),
             Command::AddProject { .. }
             | Command::ExportThread { .. }
@@ -1173,6 +1192,7 @@ mod tests {
             Command::SetDefaultModel { model: model.clone() },
             Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
             Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
+            Command::ListFiles { request: id(), project: id(), thread: Some(id()) },
             Command::ListCommands { project: id(), provider: Some("codex".into()) },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
@@ -1207,10 +1227,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 71 variants (seven of them twice).
+        // One of each of the 72 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 71);
+        assert_eq!(names.len(), 72);
         commands.iter().for_each(round_trip);
     }
 
@@ -1325,6 +1345,7 @@ mod tests {
                 body: FileBody::Text { text: "# A\n".into() },
             },
             Event::ImageRead { project: id(), thread: Some(id()), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
+            Event::FilesListed { request: id(), paths: vec!["src/".into(), "src/a.rs".into()], more: true, problem: Some("p".into()) },
             Event::Commands {
                 project: id(),
                 provider: Some("claude".into()),
@@ -1478,10 +1499,10 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 36 variants.
+        // One of each of the 37 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 36);
+        assert_eq!(names.len(), 37);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

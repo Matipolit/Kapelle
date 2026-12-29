@@ -56,7 +56,7 @@ impl Service {
     /// The link to read through, or what the reader says instead: a refused machine's refusal, or
     /// that the machine is disconnected, where the window shows it so. A link on its first dial is
     /// waited for; with no link yet, one is started.
-    fn reader_link(&mut self, machine: &str) -> Result<LinkHandle, String> {
+    pub(super) fn reader_link(&mut self, machine: &str) -> Result<LinkHandle, String> {
         if let Some(reason) = self.machine_refused(machine) {
             return Err(reason.to_owned());
         }

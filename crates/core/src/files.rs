@@ -16,6 +16,8 @@ pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// What the reader says of a folder, and of a pipe, a device or the like.
 pub const IS_A_FOLDER: &str = "It is a folder.";
 pub const NOT_A_FILE: &str = "It isn't a regular file.";
+/// What is said of a file where a folder was asked for.
+pub const NOT_A_FOLDER: &str = "It isn't a folder.";
 
 /// Whether `path` is in `folder`, `..` and `.` taken as they go. `on_disk`: both are on this
 /// computer, and where links lead counts (a link in the folder to a file elsewhere is

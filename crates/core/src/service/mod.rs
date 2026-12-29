@@ -44,6 +44,7 @@ mod handover;
 mod import;
 mod jobs_here;
 mod lifetime;
+mod listing;
 mod machine_attached;
 mod machine_files;
 mod machine_jobs;
@@ -260,6 +261,8 @@ pub(crate) enum Internal {
     Titled { thread: Id, replace: bool, result: Result<String, AgentError> },
     /// An adapter said what it offers, or why it can't.
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
+    /// The files in a project's folder here, for the window's `request`, or why not.
+    FilesListed { request: Id, listed: Result<crate::listing::Listing, String> },
     /// The commands an agent takes in a project's folder, or why not.
     Commands { project: Id, provider: &'static str, result: Result<Vec<SlashCommand>, AgentError> },
     /// T3 Code's chats, or why they can't be read.

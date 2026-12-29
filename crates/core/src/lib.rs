@@ -12,6 +12,7 @@ pub mod demo;
 pub mod edits;
 pub mod files;
 pub mod highlight;
+pub mod listing;
 pub mod local;
 pub mod logging;
 pub mod machine;
