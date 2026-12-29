@@ -107,24 +107,24 @@ pub async fn secured(network: Network, meter: &Meter) -> (End, End, Cut) {
     (end(c.unwrap().1, client), end(h.unwrap().1, host), cut)
 }
 
+/// Text that doesn't compress to nothing.
+pub fn noise_text(bytes: usize) -> String {
+    let mut n = 7u64;
+    std::iter::repeat_with(|| {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        char::from(b'!' + (n >> 33) as u8 % 90)
+    })
+    .take(bytes)
+    .collect()
+}
+
 mod tests {
     use super::*;
-    use crate::access::{Message, client, host};
+    use crate::access::{client, host};
     use crate::model::{Id, Item, ItemBody};
     use crate::protocol::{Command, Event};
     use std::sync::Mutex;
     use tokio::sync::mpsc;
-
-    /// Words that don't compress to nothing.
-    pub fn noise_text(bytes: usize) -> String {
-        let mut n = 7u64;
-        std::iter::repeat_with(|| {
-            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            char::from(b'!' + (n >> 33) as u8 % 90)
-        })
-        .take(bytes)
-        .collect()
-    }
 
     /// Seen on a phone's connection: an opening that takes over a minute was cut off by the side
     /// that waited for it, and asked for again, for ever.

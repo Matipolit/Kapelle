@@ -12,6 +12,9 @@
 //!
 //! Both sides keep the same state, changed the same way by each message, so a frame can only be
 //! read in order, after every frame before it: one that can't be read ends the connection.
+//!
+//! kwire2 adds two frames, for streamed text and for a list of items, and puts several messages in
+//! one batch; `access::steady` carries its batches from one connection to the next.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -21,6 +24,8 @@ use super::deflate::{Deflater, Inflater};
 
 /// The codec's name, in the hello's `codecs` and the welcome's `codec`.
 pub const NAME: &str = "kwire1";
+/// The second one's.
+pub const NAME2: &str = "kwire2";
 
 /// A string of at most this many bytes of UTF-8 is numbered when it first goes.
 const INTERN_BYTES: usize = 40;
@@ -36,6 +41,10 @@ const TIMES: std::ops::Range<u64> = 1_000_000_000_000..100_000_000_000_000;
 // What comes first in a frame.
 const WHOLE: u8 = 0;
 const PATCHED: u8 = 1;
+/// kwire2: text added to a kept item's end.
+const TEXT: u8 = 2;
+/// kwire2: an event that lists items, each against the version kept of it.
+const ITEMS: u8 = 3;
 
 // Values.
 const NULL: u8 = 0;
@@ -79,6 +88,7 @@ pub struct Encoder {
     writer: Writer,
     states: States,
     deflate: Deflater,
+    second: bool,
 }
 
 /// Reads the messages of one direction of a connection.
@@ -90,7 +100,7 @@ pub struct Decoder {
 
 impl Default for Encoder {
     fn default() -> Self {
-        Encoder { writer: Writer::default(), states: States::default(), deflate: Deflater::new(6) }
+        Encoder { writer: Writer::default(), states: States::default(), deflate: Deflater::new(6), second: false }
     }
 }
 
@@ -101,14 +111,64 @@ impl Default for Decoder {
 }
 
 impl Encoder {
+    /// kwire2's.
+    pub fn second() -> Encoder {
+        Encoder { second: true, states: States { second: true, ..States::default() }, ..Encoder::default() }
+    }
+
     /// `message` as the next frame on the wire.
     pub fn encode(&mut self, message: &Value) -> Vec<u8> {
         let frame = self.frame(message);
         self.deflate.deflate(&frame)
     }
 
+    /// kwire2: `messages` as the next batch on the wire, their frames back to back.
+    pub fn batch(&mut self, messages: &[Value]) -> Vec<u8> {
+        let frames: Vec<u8> = messages.iter().flat_map(|message| self.frame(message)).collect();
+        self.deflate.deflate(&frames)
+    }
+
+    /// `message` as a frame only kwire2 has, if it is for one.
+    fn second_frame(&mut self, message: &Value) -> Option<Vec<u8>> {
+        let event = message.get("event").filter(|_| self.second)?.as_object()?;
+        let text = |key: &str| event.get(key).and_then(Value::as_str);
+        if text("type") == Some("textAppended") {
+            let (item, delta) = (text("item")?, text("delta")?);
+            // What it leaves out must be what the other side puts back.
+            if event.len() != 4 || text("thread")? != self.states.text_of(item)? {
+                return None;
+            }
+            let mut out = vec![TEXT];
+            self.writer.string(item, &mut out);
+            varint(delta.len() as u64, &mut out);
+            out.extend_from_slice(delta.as_bytes());
+            return Some(out);
+        }
+        let items = listed(event)?;
+        let ids = ids(items)?;
+        let mut out = vec![ITEMS];
+        let head: Map<String, Value> = event.iter().filter(|(key, _)| *key != "items").map(|(key, value)| (key.clone(), value.clone())).collect();
+        self.writer.value(&Value::Object(head), &mut out);
+        varint(items.len() as u64, &mut out);
+        for (id, item) in ids.into_iter().zip(items) {
+            self.writer.string(id, &mut out);
+            match self.states.item(id) {
+                Some(was) => self.writer.patch(was, item, &mut out),
+                None => {
+                    out.push(SET);
+                    self.writer.value(item, &mut out);
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// `message` as the next frame, before compression.
     pub fn frame(&mut self, message: &Value) -> Vec<u8> {
+        if let Some(out) = self.second_frame(message) {
+            self.states.after(&message["event"]);
+            return out;
+        }
         let mut out = Vec::new();
         let event = message.get("event");
         let kept = event.and_then(|event| key_of(event).map(|key| (event, key))).and_then(|(event, key)| self.states.get(&key.name()).map(|old| (event, key, old)));
@@ -135,6 +195,22 @@ impl Encoder {
 }
 
 impl Decoder {
+    /// kwire2's.
+    pub fn second() -> Decoder {
+        Decoder { states: States { second: true, ..States::default() }, ..Decoder::default() }
+    }
+
+    /// kwire2: the next batch off the wire, as the messages in it.
+    pub fn read_batch(&mut self, bytes: &[u8]) -> Result<Vec<Value>, Broken> {
+        let frames = self.inflate.inflate(bytes).map_err(Broken)?;
+        let mut at = Cursor { bytes: &frames, at: 0 };
+        let mut messages = Vec::new();
+        while at.at < frames.len() {
+            messages.push(self.next_frame(&mut at)?);
+        }
+        Ok(messages)
+    }
+
     /// The next frame off the wire, as the message it is.
     pub fn decode(&mut self, bytes: &[u8]) -> Result<Value, Broken> {
         let frame = self.inflate.inflate(bytes).map_err(Broken)?;
@@ -144,24 +220,47 @@ impl Decoder {
     /// The next frame, before compression, as the message it is.
     pub fn read_frame(&mut self, frame: &[u8]) -> Result<Value, Broken> {
         let mut at = Cursor { bytes: frame, at: 0 };
+        let message = self.next_frame(&mut at)?;
+        if at.at != frame.len() {
+            return Err(broken("bytes after the message"));
+        }
+        Ok(message)
+    }
+
+    fn next_frame(&mut self, at: &mut Cursor) -> Result<Value, Broken> {
+        let event_of = |event: Value| Value::Object(Map::from_iter([("event".to_string(), event)]));
         let message = match at.byte()? {
-            WHOLE => self.reader.value(&mut at)?,
+            WHOLE => self.reader.value(at)?,
+            TEXT if self.states.second => {
+                let item = self.reader.string(at)?;
+                let thread = self.states.text_of(&item).ok_or_else(|| broken(format!("text for {item}, which isn't kept")))?.to_string();
+                let delta = at.text()?;
+                let of = |key: &str, value: String| (key.to_string(), Value::String(value));
+                event_of(Value::Object(Map::from_iter([of("type", "textAppended".into()), of("thread", thread), of("item", item), of("delta", delta)])))
+            }
+            ITEMS if self.states.second => {
+                let Value::Object(mut event) = self.reader.value(at)? else { return Err(broken("a list of items that isn't an event")) };
+                let count = at.count()?;
+                let mut items = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = self.reader.string(at)?;
+                    items.push(self.reader.patch(self.states.item(&id), at)?);
+                }
+                event.insert("items".to_string(), Value::Array(items));
+                event_of(Value::Object(event))
+            }
             PATCHED => {
-                let kind = self.reader.string(&mut at)?;
-                let key = match self.reader.value(&mut at)? {
+                let kind = self.reader.string(at)?;
+                let key = match self.reader.value(at)? {
                     Value::Null => kind,
                     Value::String(subject) => format!("{kind}:{subject}"),
                     _ => return Err(broken("a key's subject that isn't a string")),
                 };
                 let old = self.states.get(&key).ok_or_else(|| broken(format!("nothing kept as {key}")))?;
-                let event = self.reader.patch(Some(old), &mut at)?;
-                Value::Object(Map::from_iter([("event".to_string(), event)]))
+                event_of(self.reader.patch(Some(old), at)?)
             }
             other => return Err(broken(format!("a frame of kind {other}"))),
         };
-        if at.at != frame.len() {
-            return Err(broken("bytes after the message"));
-        }
         if let Some(event) = message.get("event") {
             self.states.after(event);
         }
@@ -207,11 +306,31 @@ struct States {
     kept: HashMap<String, Value>,
     /// The keys, oldest first.
     order: VecDeque<String>,
+    /// kwire2's: a list of items is kept as its items alone.
+    second: bool,
+}
+
+/// The items of an event that lists some, as kwire2 sends it item by item.
+fn listed(event: &Map<String, Value>) -> Option<&Vec<Value>> {
+    let kind = event.get("type")?.as_str()?;
+    matches!(kind, "threadOpened" | "itemsRead" | "itemRead").then(|| event.get("items")?.as_array())?
 }
 
 impl States {
     fn get(&self, key: &str) -> Option<&Value> {
         self.kept.get(key)
+    }
+
+    /// The item `id` as last kept.
+    fn item(&self, id: &str) -> Option<&Value> {
+        self.get(&format!("item:{id}"))?.get("item")
+    }
+
+    /// The thread of the kept item `id`, if it is one with text.
+    fn text_of(&self, id: &str) -> Option<&str> {
+        let item = self.item(id)?;
+        item.pointer("/body/text")?.as_str()?;
+        item.get("thread")?.as_str()
     }
 
     fn put(&mut self, key: String, value: Value) {
@@ -238,13 +357,16 @@ impl States {
             text.push_str(delta);
         }
         let items = match kind {
+            _ if self.second => event.as_object().and_then(listed),
             Some("threadOpened" | "itemsRead") => event.get("items").and_then(Value::as_array),
             _ => None,
         };
         if items.is_some_and(|items| items.len() > KEPT_ITEMS_MAX) {
             return;
         }
-        if let Some(key) = key_of(event) {
+        if let Some(key) = key_of(event)
+            && !(self.second && items.is_some())
+        {
             self.put(key.name(), event.clone());
         }
         for item in items.into_iter().flatten() {
@@ -832,13 +954,77 @@ mod tests {
         ]
     }
 
-    /// The fixture's files: the messages, then each one's frame before and after compression.
-    fn fixture() -> [String; 3] {
-        let messages = fixture_messages();
-        let lines = |each: &mut dyn FnMut(&Value) -> String| messages.iter().map(|message| each(message) + "\n").collect::<String>();
-        let mut frames = Encoder::default();
-        let mut stream = Encoder::default();
-        [lines(&mut |message| message.to_string()), lines(&mut |message| super::super::hex(&frames.frame(message))), lines(&mut |message| super::super::hex(&stream.encode(message)))]
+    /// As those, and what only kwire2 sends otherwise: a thread opened again after more was said in
+    /// it, an item read whole, text for an item that isn't kept.
+    fn second_messages() -> Vec<Value> {
+        let mut messages = fixture_messages();
+        let i3 = "6f1c0f3e-0000-4000-8000-0000000000a3";
+        let read = messages.iter().find(|message| message["event"]["type"] == "itemsRead").unwrap().clone();
+        let mut opened = messages.iter().find(|message| message["event"]["type"] == "threadOpened").unwrap().clone();
+        opened["event"]["items"] = read["event"]["items"].clone();
+        opened["event"]["items"][1]["body"]["output"] = json!("test result: ok. 41 passed; finished");
+        messages.push(json!({"event": {"type": "textAppended", "thread": T, "item": i3, "delta": "short"}}));
+        messages.push(json!({"event": {"type": "textAppended", "thread": T, "item": i3, "delta": "short"}}));
+        messages.push(opened);
+        messages.push(json!({"event": {"type": "itemRead", "thread": T, "items": [read["event"]["items"][1].clone()]}}));
+        messages.push(json!({"event": {"type": "textAppended", "thread": T, "item": "6f1c0f3e-0000-4000-8000-0000000000ff", "delta": "of what isn't kept"}}));
+        messages.push(json!({"event": {"type": "itemsRead", "thread": T, "items": [], "earlier": false}}));
+        messages
+    }
+
+    /// The fixture's files: the messages, then each one's frame before and after compression; and
+    /// kwire2's, compressed three messages to a batch.
+    fn fixture() -> [String; 6] {
+        let hex = |bytes: &[u8]| super::super::hex(bytes) + "\n";
+        let lines = |messages: &[Value], each: &mut dyn FnMut(&Value) -> String| messages.iter().map(each).collect::<String>();
+        let (messages, second) = (fixture_messages(), second_messages());
+        let (mut frames, mut stream, mut frames2, mut stream2) = (Encoder::default(), Encoder::default(), Encoder::second(), Encoder::second());
+        [
+            lines(&messages, &mut |message| message.to_string() + "\n"),
+            lines(&messages, &mut |message| hex(&frames.frame(message))),
+            lines(&messages, &mut |message| hex(&stream.encode(message))),
+            lines(&second, &mut |message| message.to_string() + "\n"),
+            lines(&second, &mut |message| hex(&frames2.frame(message))),
+            second.chunks(3).map(|batch| hex(&stream2.batch(batch))).collect(),
+        ]
+    }
+
+    #[test]
+    fn kwire2_reads_back_what_it_sends() {
+        let (mut encoder, mut decoder) = (Encoder::second(), Decoder::second());
+        for batch in second_messages().chunks(4) {
+            assert_eq!(decoder.read_batch(&encoder.batch(batch)).unwrap(), batch);
+        }
+        assert_eq!(decoder.read_batch(&encoder.batch(&[])).unwrap(), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn text_goes_as_its_own_frame_and_isnt_numbered() {
+        let mut encoder = Encoder::second();
+        encoder.frame(&json!({"event": {"type": "itemAdded", "item": {"id": I, "thread": T, "body": {"kind": "assistantMessage", "text": "", "streaming": true}}}}));
+        let known = encoder.writer.strings.len();
+        let text = |thread: &str| json!({"event": {"type": "textAppended", "thread": thread, "item": I, "delta": "a few words"}});
+        // Its kind, the item's number, a length and the text.
+        assert_eq!(encoder.frame(&text(T)).len(), 1 + 2 + 1 + 11);
+        assert_eq!(encoder.writer.strings.len(), known);
+        // Text said to be of another thread than its item isn't cut down to what would be read back as this one's.
+        assert_eq!(encoder.frame(&text("elsewhere"))[0], WHOLE);
+    }
+
+    #[test]
+    fn a_thread_opened_again_is_small_whatever_was_said_in_it_since() {
+        let item = |n: usize, text: &str| json!({"id": format!("6f1c0f3e-0000-4000-8000-{n:012x}"), "thread": T, "body": {"kind": "assistantMessage", "text": text, "streaming": false}});
+        let mut items: Vec<Value> = (0..50).map(|n| item(n, "words that were there")).collect();
+        let opened = |items: &[Value]| json!({"event": {"type": "threadOpened", "thread": T, "items": items, "queue": [], "earlier": true}});
+        let mut encoder = Encoder::second();
+        encoder.frame(&opened(&items));
+        for n in 50..100 {
+            items.push(item(n, &"a reply that came while it was open ".repeat(20)));
+            encoder.frame(&json!({"event": {"type": "itemAdded", "item": items[n]}}));
+        }
+        let again = encoder.frame(&opened(&items)).len();
+        // An id's number and "the same" for each.
+        assert!(again < 100 * 5 + 40, "{again}");
     }
 
     /// The fixture the Android app's codec is held to: its own frames must be these, byte for
@@ -847,7 +1033,7 @@ mod tests {
     fn the_fixture_is_what_this_codec_makes() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kwire");
         let made = fixture();
-        let names = ["messages.jsonl", "frames.hex", "stream.hex"];
+        let names = ["messages.jsonl", "frames.hex", "stream.hex", "messages2.jsonl", "frames2.hex", "batches2.hex"];
         if std::env::var_os("KWIRE_BLESS").is_some() {
             std::fs::create_dir_all(&dir).unwrap();
             for (name, text) in names.iter().zip(&made) {

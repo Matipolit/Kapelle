@@ -14,6 +14,7 @@ pub mod kwire;
 pub mod noise;
 pub mod pairing;
 pub mod relay;
+pub mod steady;
 pub mod stream;
 
 use std::fmt;
