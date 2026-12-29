@@ -321,6 +321,9 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
 /// How long a listing of the project's files serves the words begun with `@`: an agent makes files.
 const FILES_KEPT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The `/` commands by project and agent; `None`: an older computer's, which doesn't say whose.
+type Slash = HashMap<(Id, Option<String>), Vec<SlashCommand>>;
+
 /// Where files are: a project, and the thread if it has a folder of its own.
 pub type FilesPlace = (Id, Option<Id>);
 
@@ -397,7 +400,7 @@ pub struct Win {
     open_newest: Cell<bool>,
     send_first: RefCell<Option<String>>,
     /// The commands each agent takes in a project, and which were asked for.
-    slash: RefCell<HashMap<(Id, Option<String>), Vec<SlashCommand>>>,
+    slash: RefCell<Slash>,
     pub(super) slash_asked: RefCell<std::collections::HashSet<(Id, String)>>,
     /// What the filter found in the messages.
     pub(super) search: RefCell<Search>,

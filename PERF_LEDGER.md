@@ -450,7 +450,7 @@ target: one search of the sidebar's filter with "Include message text", by
 command: `KAPELLE_SEARCH_DB=~/.local/share/kapelle/kapelle.sqlite cargo test
   -p kapelle-core --lib how_long_a_search -- --ignored --nocapture` (it only
   reads).
-input: 226 threads, 108,739 items, 386 MB; 13,925 of them messages, 12 MB.
+input: 226 threads, 108,745 items, 386 MB; 13,925 of them messages, 12 MB.
 machine: the laptop of the baseline, the desktop in use, the file cached.
 
 | words | threads found | time |
