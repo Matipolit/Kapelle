@@ -615,8 +615,8 @@ impl Service {
             }
             AgentEvent::ReviewRefused { message } => self.review_refused(thread, &message),
             AgentEvent::Commands { commands } => {
-                if let Some(project) = self.threads.get(&thread).map(|known| known.project) {
-                    self.commands_listed(project, commands);
+                if let Some((project, provider)) = self.threads.get(&thread).map(|known| (known.project, known.provider.clone())) {
+                    self.commands_listed(project, &provider, commands);
                 }
             }
             AgentEvent::TurnFinished { outcome } => self.finish_turn(thread, outcome),

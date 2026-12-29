@@ -576,7 +576,7 @@ mod tests {
         let new = Id::new();
         router.expect(new, theirs.id);
         let queue = |thread: Id| Event::QueueChanged { thread, queue: Vec::new() };
-        let commands = |project: Id| Event::Commands { project, commands: Vec::new() };
+        let commands = |project: Id| Event::Commands { project, provider: None, commands: Vec::new() };
         assert!(router.may_say(&pc, &queue(t.id)) && router.may_say(&pc, &queue(new)) && router.may_say(&pc, &commands(theirs.id)));
         assert!(!router.may_say(&pc, &queue(u.id)) && !router.may_say(&pc, &commands(ours.id)));
         assert!(router.may_say(&Origin::Here, &queue(u.id)) && router.may_say(&Origin::Here, &queue(Id::new())));

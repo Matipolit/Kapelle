@@ -328,7 +328,7 @@ impl Win {
     fn forget_unanswered(&self, origin: &Origin) {
         let router = self.router.borrow();
         let theirs = |project: &Id| router.project(*project) == *origin;
-        self.slash_asked.borrow_mut().retain(|project| !theirs(project));
+        self.slash_asked.borrow_mut().retain(|(project, _)| !theirs(project));
         self.images.borrow_mut().retain(|((project, _), _), picture| !(theirs(project) && *picture == Picture::Asked));
         self.shown.pictures.update(|n| *n += 1);
     }
@@ -399,7 +399,7 @@ fn host_of(paired: &PairedView) -> Option<RemoteHost> {
 mod tests {
     use std::sync::Arc;
 
-    use kapelle_core::model::{ModelChoice, PermissionMode};
+    use kapelle_core::model::{ModelChoice, PermissionMode, SlashCommand};
     use kapelle_core::protocol::RemoteAccessView;
     use kapelle_core::window::add_project::FolderPlace;
     use kapelle_core::window::computers::ShownProject;
@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(s.win.open(), Some(there), "it isn't deleted");
         // What the window asks for by itself says nothing.
         s.win.set_problem(String::new());
-        s.win.send(Command::ListCommands { project: s.theirs.id });
+        s.win.send(Command::ListCommands { project: s.theirs.id, provider: None });
         s.win.close_thread();
         assert_eq!(s.win.shown.problem.get_untracked(), "");
     }
@@ -641,12 +641,39 @@ mod tests {
         s.reached(false);
         s.win.open_thread(s.win.with(&s.pc(), |_, threads| threads[0].thread.id));
         assert_eq!(s.win.picture("a.png"), Picture::Asked);
-        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id));
+        let asked = || s.win.slash_asked.borrow().iter().any(|(project, _)| *project == s.theirs.id);
+        assert!(asked());
         let before = s.win.shown.pictures.get_untracked();
         s.reached(true);
         assert!(s.win.shown.pictures.get_untracked() > before, "the picture's view asks again");
         assert!(s.win.images.borrow().is_empty());
-        assert!(s.win.slash_asked.borrow().contains(&s.theirs.id), "its commands have been asked for anew");
+        assert!(asked(), "its commands have been asked for anew");
+    }
+
+    #[test]
+    fn the_commands_offered_are_the_threads_own_agents() {
+        let mut s = sections(|ours, _| (vec![thread(ours, "Fix")], Vec::new()));
+        s.win.open_thread(s.win.with(&Origin::Here, |_, threads| threads[0].thread.id));
+        let listed = |project: Id, provider: Option<&str>, name: &str| {
+            let commands = vec![SlashCommand { name: name.into(), description: String::new(), argument_hint: String::new() }];
+            UiEvent::Service(Event::Commands { project, provider: provider.map(String::from), commands })
+        };
+        let offered = |s: &Sections| s.win.shown.commands.with_untracked(|commands| commands.iter().map(|command| command.name.clone()).collect::<Vec<_>>());
+        s.win.handle(listed(s.ours.id, Some("claude"), "compact"));
+        s.win.handle(listed(s.ours.id, Some("codex"), "imagegen"));
+        assert_eq!(offered(&s), ["compact"]);
+        // A new thread, its agent changed before the first message: that one's are asked for.
+        s.win.new_thread(s.ours.id);
+        s.win.pick(ModelChoice { provider: "codex".into(), model: "gpt".into(), options: Default::default() }, PermissionMode::Ask);
+        assert_eq!(offered(&s), ["imagegen"]);
+        let asked: Vec<Command> = std::iter::from_fn(|| s.commands.try_recv().ok()).filter(|command| matches!(command, Command::ListCommands { .. })).collect();
+        let ask = |provider: &str| Command::ListCommands { project: s.ours.id, provider: Some(provider.into()) };
+        assert_eq!(asked, [ask("claude"), ask("codex")]);
+        // An older computer doesn't say whose they are: they are offered to whichever agent.
+        s.win.new_thread(s.theirs.id);
+        s.win.pick(ModelChoice { provider: "codex".into(), model: "gpt".into(), options: Default::default() }, PermissionMode::Ask);
+        s.win.computer_said(s.pc.clone(), listed(s.theirs.id, None, "old"));
+        assert_eq!(offered(&s), ["old"]);
     }
 
     #[test]

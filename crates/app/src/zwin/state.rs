@@ -383,8 +383,9 @@ pub struct Win {
     picked: RefCell<Option<(ModelChoice, PermissionMode)>>,
     open_newest: Cell<bool>,
     send_first: RefCell<Option<String>>,
-    slash: RefCell<HashMap<Id, Vec<SlashCommand>>>,
-    pub(super) slash_asked: RefCell<std::collections::HashSet<Id>>,
+    /// The commands each agent takes in a project, and which were asked for.
+    slash: RefCell<HashMap<(Id, Option<String>), Vec<SlashCommand>>>,
+    pub(super) slash_asked: RefCell<std::collections::HashSet<(Id, String)>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     task_tools: RefCell<HashMap<Id, String>>,
@@ -745,8 +746,8 @@ impl Win {
                 }
                 self.shown.pictures.update(|n| *n += 1);
             }
-            Event::Commands { project, commands } => {
-                self.slash.borrow_mut().insert(project, commands);
+            Event::Commands { project, provider, commands } => {
+                self.slash.borrow_mut().insert((project, provider), commands);
                 self.refresh_commands();
             }
             Event::Background { thread, tasks } => {
@@ -1037,15 +1038,21 @@ impl Win {
         self.apply(ops);
     }
 
+    /// The commands of the open thread's agent, asked for once in each project.
     fn refresh_commands(&self) {
-        let project = self.open_project();
-        if let Some(project) = project
-            && self.slash_asked.borrow_mut().insert(project)
+        let provider = self.picked.borrow().as_ref().map(|(model, _)| model.provider.clone());
+        let place = self.open_project().zip(provider);
+        if let Some((project, provider)) = &place
+            && self.slash_asked.borrow_mut().insert((*project, provider.clone()))
         {
-            self.send(Command::ListCommands { project });
+            self.send(Command::ListCommands { project: *project, provider: Some(provider.clone()) });
         }
-        let commands = project.and_then(|project| self.slash.borrow().get(&project).cloned()).unwrap_or_default();
-        self.shown.commands.set(commands);
+        let commands = place.and_then(|(project, provider)| {
+            let known = self.slash.borrow();
+            // An older computer doesn't say whose they are.
+            known.get(&(project, Some(provider))).or_else(|| known.get(&(project, None))).cloned()
+        });
+        self.shown.commands.set(commands.unwrap_or_default());
     }
 
     fn refresh_background(&self) {

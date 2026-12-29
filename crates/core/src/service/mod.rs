@@ -260,8 +260,8 @@ pub(crate) enum Internal {
     Titled { thread: Id, replace: bool, result: Result<String, AgentError> },
     /// An adapter said what it offers, or why it can't.
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
-    /// The commands the agent takes in a project's folder, or why not.
-    Commands { project: Id, result: Result<Vec<SlashCommand>, AgentError> },
+    /// The commands an agent takes in a project's folder, or why not.
+    Commands { project: Id, provider: &'static str, result: Result<Vec<SlashCommand>, AgentError> },
     /// T3 Code's chats, or why they can't be read.
     T3Listed { result: Result<Vec<t3::ChatInfo>, String> },
     /// T3 Code's chat `id`, read and made into items for the thread chosen
@@ -326,10 +326,10 @@ pub(crate) struct Service {
     providers: Vec<ProviderInfo>,
     /// What each thread that had something going on is doing (`Live`).
     live: HashMap<Id, Live>,
-    /// The commands the agent takes in each project, once asked for.
-    commands: HashMap<Id, Vec<SlashCommand>>,
-    /// Projects whose commands are being listed.
-    listing: std::collections::HashSet<Id>,
+    /// The commands each agent takes in each project, once asked for.
+    commands: HashMap<Id, HashMap<String, Vec<SlashCommand>>>,
+    /// Projects, and the agents whose commands there are being listed.
+    listing: HashSet<(Id, &'static str)>,
     internal: UnboundedSender<Internal>,
     internal_events: Option<UnboundedReceiver<Internal>>,
     /// When text gathered for the window is handed over.

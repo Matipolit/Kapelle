@@ -3,11 +3,16 @@
 use super::*;
 
 impl Service {
-    /// The commands the agent takes in a project: known ones at once, else
-    /// asked for in the background.
-    pub(super) fn list_commands(&mut self, project: Id) {
-        if let Some(commands) = self.commands.get(&project) {
-            return self.emit(Event::Commands { project, commands: commands.clone() });
+    /// The commands `provider`'s agent (`None`: the default one) takes in a project: known ones at
+    /// once, else asked for in the background.
+    pub(super) fn list_commands(&mut self, project: Id, provider: Option<String>) {
+        let wanted = provider.as_deref().unwrap_or(&self.config.default_model.provider);
+        let Some(adapter) = self.adapter(wanted).or_else(|| self.adapters.first().filter(|_| provider.is_none()).cloned()) else {
+            return;
+        };
+        let provider = adapter.provider();
+        if let Some(commands) = self.commands.get(&project).and_then(|known| known.get(provider)) {
+            return self.emit(Event::Commands { project, provider: Some(provider.into()), commands: commands.clone() });
         }
         // A project run through a machine has those its sessions take, in its
         // stand-in folder here: its own `.claude` isn't loaded.
@@ -24,24 +29,22 @@ impl Service {
         if made && let Err(err) = std::fs::create_dir_all(&folder) {
             return self.emit(Event::Problem { message: format!("Kapelle couldn't make {}: {err}", folder.display()) });
         }
-        let Some(adapter) = self.adapter(&self.config.default_model.provider).or_else(|| self.adapters.first().cloned()) else {
-            return;
-        };
-        if !self.listing.insert(project) {
+        if !self.listing.insert((project, provider)) {
             return;
         }
         let (listing, internal) = (adapter.commands(folder), self.internal.clone());
         crate::task::spawn(async move {
-            let _ = internal.send(Internal::Commands { project, result: listing.await });
+            let _ = internal.send(Internal::Commands { project, provider, result: listing.await });
         });
     }
 
-    pub(crate) fn commands_listed(&mut self, project: Id, commands: Vec<SlashCommand>) {
-        if self.commands.get(&project) == Some(&commands) {
+    pub(crate) fn commands_listed(&mut self, project: Id, provider: &str, commands: Vec<SlashCommand>) {
+        let known = self.commands.entry(project).or_default();
+        if known.get(provider) == Some(&commands) {
             return;
         }
-        self.commands.insert(project, commands.clone());
-        self.emit(Event::Commands { project, commands });
+        known.insert(provider.into(), commands.clone());
+        self.emit(Event::Commands { project, provider: Some(provider.into()), commands });
     }
 
     pub(super) fn set_text_size(&mut self, size: Option<u32>) {

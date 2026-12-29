@@ -53,7 +53,7 @@ impl Service {
             Command::DeleteThread { thread } => self.delete_thread(thread),
             Command::ReadFile { request, project, thread, target } => self.read_file(request, project, thread, &target),
             Command::ReadImage { project, thread, target } => self.read_image(project, thread, target),
-            Command::ListCommands { project } => self.list_commands(project),
+            Command::ListCommands { project, provider } => self.list_commands(project, provider),
             Command::SetTextSize { size } => self.set_text_size(size),
             Command::SetUsageShown { provider, shown } => self.set_usage_shown(&provider, shown),
             Command::ListT3Chats => self.list_t3_chats(),
@@ -169,10 +169,10 @@ impl Service {
                 }
             }
             Internal::Described { provider, result } => self.described(provider, result),
-            Internal::Commands { project, result } => {
-                self.listing.remove(&project);
+            Internal::Commands { project, provider, result } => {
+                self.listing.remove(&(project, provider));
                 match result {
-                    Ok(commands) => self.commands_listed(project, commands),
+                    Ok(commands) => self.commands_listed(project, provider, commands),
                     Err(err) => log::warn!("couldn't list the commands: {err}"),
                 }
             }

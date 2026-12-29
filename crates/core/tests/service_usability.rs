@@ -5,7 +5,7 @@
 use crate::common::{self, items};
 
 use common::*;
-use kapelle_core::model::{Id, ItemBody, PROJECT_COLORS, ThreadState, ToolKind};
+use kapelle_core::model::{Id, ItemBody, ModelChoice, PROJECT_COLORS,ThreadState, ToolKind};
 use kapelle_core::protocol::{Command, Event, ImageBody};
 
 #[test]
@@ -58,9 +58,9 @@ fn how_full_the_context_is_stays_with_the_thread() {
 #[test]
 fn commands_are_listed_per_project() {
     let h = Harness::new("turn");
-    h.send(Command::ListCommands { project: h.project() });
-    let Event::Commands { project, commands } = h.wait(|e| matches!(e, Event::Commands { .. })) else { unreachable!() };
-    assert_eq!(project, h.project());
+    h.send(Command::ListCommands { project: h.project(), provider: Some("claude".into()) });
+    let Event::Commands { project, provider, commands } = h.wait(|e| matches!(e, Event::Commands { .. })) else { unreachable!() };
+    assert_eq!((project, provider.as_deref()), (h.project(), Some("claude")));
     assert!(!commands.is_empty());
     // It was asked in the project's folder, without a conversation.
     let entries = read_log(&h.log());
@@ -68,9 +68,38 @@ fn commands_are_listed_per_project() {
     assert!(session_argvs(&h.log()).is_empty());
     // Asked again: known already, no second run.
     let runs = argvs(&h.log()).len();
-    h.send(Command::ListCommands { project: h.project() });
+    h.send(Command::ListCommands { project: h.project(), provider: Some("claude".into()) });
     h.wait(|e| matches!(e, Event::Commands { .. }));
     assert_eq!(argvs(&h.log()).len(), runs);
+}
+
+/// The names of the commands `provider`'s agent takes in the harness's project (`None`: asked
+/// without saying whose), and whose they are said to be.
+fn commands_of(h: &Harness, provider: Option<&str>) -> (Option<String>, Vec<String>) {
+    h.send(Command::ListCommands { project: h.project(), provider: provider.map(String::from) });
+    let Event::Commands { provider, commands, .. } = h.wait(|e| matches!(e, Event::Commands { .. })) else { unreachable!() };
+    (provider, commands.into_iter().map(|command| command.name).collect())
+}
+
+#[test]
+fn commands_are_listed_per_agent() {
+    let h = Harness::with_codex("turn", "service");
+    let (of, claudes) = commands_of(&h, Some("claude"));
+    assert_eq!(of.as_deref(), Some("claude"));
+    assert!(claudes.contains(&"deep-research".to_string()), "{claudes:?}");
+    let (of, codexs) = commands_of(&h, Some("codex"));
+    assert_eq!(of.as_deref(), Some("codex"));
+    assert!(codexs.contains(&"imagegen".to_string()) && !codexs.contains(&"deep-research".to_string()), "{codexs:?}");
+    // Neither took the other's place.
+    assert_eq!(commands_of(&h, Some("claude")), (Some("claude".into()), claudes));
+}
+
+#[test]
+fn commands_asked_for_without_an_agent_are_the_default_ones() {
+    let h = Harness::with_codex("turn", "service");
+    assert_eq!(commands_of(&h, None).0.as_deref(), Some("claude"));
+    h.send(Command::SetDefaultModel { model: ModelChoice { provider: "codex".into(), model: "gpt-6-luna".into(), options: Default::default() } });
+    assert_eq!(commands_of(&h, None).0.as_deref(), Some("codex"));
 }
 
 #[test]

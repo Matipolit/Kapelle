@@ -40,6 +40,12 @@ class FeaturesProtocolTest {
         assertNull(usage.usage.codex.single().resetsAt)
         val commands = event("""{"type":"commands","project":"$p","commands":[{"name":"compact","description":"d","argumentHint":"<x>"}]}""") as Event.Commands
         assertEquals("<x>", commands.commands.single().argumentHint)
+        // An older Kapelle doesn't say whose they are: they are offered to any agent, until it has its own.
+        assertNull(commands.provider)
+        val codexs = event("""{"type":"commands","project":"$p","provider":"codex","commands":[{"name":"imagegen","description":"","argumentHint":""}]}""") as Event.Commands
+        val state = HostState(Host("h", "k")).apply(commands).apply(codexs)
+        assertEquals(listOf("imagegen"), state.commandsOf(p, "codex").map { it.name })
+        assertEquals(listOf("compact"), state.commandsOf(p, "claude").map { it.name })
         val folders = event("""{"type":"folders","request":"$r","machine":"","path":"/home/u","folders":["a b",".dot"],"problem":null}""") as Event.Folders
         assertEquals(listOf("a b", ".dot"), folders.folders)
         val failed = event("""{"type":"folders","request":"$r","machine":"PC","path":"","folders":[],"problem":"PC didn't answer in time."}""") as Event.Folders
@@ -92,7 +98,7 @@ class FeaturesProtocolTest {
         assertEquals("""{"type":"setProjectColor","project":"$p","color":3}""", Commands.setProjectColor(p, 3).toString())
         assertEquals("""{"type":"removeProject","project":"$p"}""", Commands.removeProject(p).toString())
         assertEquals("""{"type":"moveProject","project":"$p","profile":"pr"}""", Commands.moveProject(p, "pr").toString())
-        assertEquals("""{"type":"listCommands","project":"$p"}""", Commands.listCommands(p).toString())
+        assertEquals("""{"type":"listCommands","project":"$p","provider":"codex"}""", Commands.listCommands(p, "codex").toString())
         assertEquals("""{"type":"stopJob","thread":"$t","job":"$j"}""", Commands.stopJob(t, j).toString())
         assertEquals("""{"type":"watchJob","thread":"$t","job":"$j","watch":true}""", Commands.watchJob(t, j, true).toString())
         assertTrue(Commands.send(t, p, "hi", org.kapelle.android.protocol.ModelChoice("c", "m"), "ask", profile = "pr").toString().endsWith(""""profile":"pr"}"""))

@@ -251,10 +251,11 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             override fun loadImage(target: String) = session.readImage(target)
         }
     }
-    LaunchedEffect(projectId, state.link is Link.Online) {
-        if (projectId != null && state.link is Link.Online) session.listCommands(projectId)
+    val provider = state.choice(thread)?.model?.provider
+    LaunchedEffect(projectId, provider, state.link is Link.Online) {
+        if (projectId != null && provider != null && state.link is Link.Online) session.listCommands(projectId, provider)
     }
-    val commands = projectId?.let { state.commands[it] } ?: emptyList()
+    val commands = if (projectId != null && provider != null) state.commandsOf(projectId, provider) else emptyList()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

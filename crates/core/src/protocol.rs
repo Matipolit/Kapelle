@@ -155,8 +155,13 @@ pub enum Command {
         thread: Option<Id>,
         target: String,
     },
-    /// The commands the agent takes in a project's folder.
-    ListCommands { project: Id },
+    /// The commands `provider`'s agent takes in a project's folder; `None`: the default agent's (an
+    /// older client's asking).
+    ListCommands {
+        project: Id,
+        #[serde(default)]
+        provider: Option<String>,
+    },
     /// The chat's text size in points; `None`: the system's.
     SetTextSize { size: Option<u32> },
     /// Shows or hides a provider's limits in the usage meter (`claude`, `codex`, or `antigravity`).
@@ -490,8 +495,14 @@ pub enum Event {
         target: String,
         body: ImageBody,
     },
-    /// The commands the agent takes in a project's folder.
-    Commands { project: Id, commands: Vec<SlashCommand> },
+    /// The commands `provider`'s agent takes in a project's folder; `None`: an older Kapelle, which
+    /// doesn't say whose.
+    Commands {
+        project: Id,
+        #[serde(default)]
+        provider: Option<String>,
+        commands: Vec<SlashCommand>,
+    },
     /// What a thread's agent runs in the background now.
     Background { thread: Id, tasks: Vec<BackgroundTask> },
     /// T3 Code's chats, newest first, those already imported marked.
@@ -963,7 +974,7 @@ impl Command {
             | Command::Send { project, .. }
             | Command::ReadFile { project, .. }
             | Command::ReadImage { project, .. }
-            | Command::ListCommands { project } => Some(*project),
+            | Command::ListCommands { project, .. } => Some(*project),
             Command::AddProject { .. }
             | Command::ExportThread { .. }
             | Command::ThreadMoved { .. }
@@ -1162,7 +1173,7 @@ mod tests {
             Command::SetDefaultModel { model: model.clone() },
             Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
             Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
-            Command::ListCommands { project: id() },
+            Command::ListCommands { project: id(), provider: Some("codex".into()) },
             Command::SetTextSize { size: Some(12) },
             Command::SetTextSize { size: None },
             Command::SetUsageShown { provider: "codex".into(), shown: false },
@@ -1316,6 +1327,7 @@ mod tests {
             Event::ImageRead { project: id(), thread: Some(id()), target: "a.png".into(), body: ImageBody::Image { url: "data:image/png;base64,AA==".into() } },
             Event::Commands {
                 project: id(),
+                provider: Some("claude".into()),
                 commands: vec![SlashCommand { name: "compact".into(), description: "d".into(), argument_hint: "<x>".into() }],
             },
             Event::Background {
