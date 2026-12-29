@@ -252,6 +252,19 @@ impl Kept {
         self.going.as_ref().map(|going| Resume { session: going.token.clone(), have: going.steady.have() })
     }
 
+    /// Says `command` in the conversation whose connection just broke: it goes with the next one,
+    /// or is told as not known to have arrived. Back, if there is none, or the break is a long one.
+    fn say_later(&mut self, command: Command) -> Option<Command> {
+        match &mut self.going {
+            Some(going) if going.broke.elapsed() < SHORT_BREAK => {
+                going.steady.put(vec![as_message(command)]);
+                going.open = self.open.clone();
+                None
+            }
+            _ => Some(command),
+        }
+    }
+
     /// Lets go of the conversation that was, if the host can't have it any more: what isn't known
     /// to have arrived is told.
     fn give_up(&mut self, host: &str, sink: &EventSink) {
@@ -273,6 +286,14 @@ impl Kept {
             sink(Event::Problem { message: format!("The connection to {host} broke, and the last thing you did there may not have arrived.") });
         }
     }
+}
+
+/// How long after a connection broke what is done meanwhile is kept for the next one: done much
+/// later, it might not be what is wanted any more.
+const SHORT_BREAK: Duration = Duration::from_secs(60);
+
+fn as_message(command: Command) -> Value {
+    serde_json::to_value(Message::Command(Box::new(command))).expect("messages are always JSON")
 }
 
 /// Whether `command` only asks to be shown something.
@@ -341,7 +362,7 @@ impl Speaker for Window<'_> {
     }
 
     fn take(&mut self) -> Vec<Value> {
-        self.waiting.drain(..).map(|command| serde_json::to_value(Message::Command(Box::new(command))).expect("messages are always JSON")).collect()
+        self.waiting.drain(..).map(as_message).collect()
     }
 
     fn heard(&mut self, message: Value) {
@@ -444,7 +465,9 @@ async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: Even
                     None | Some(Command::Shutdown) => return,
                     Some(command) => {
                         kept.follow(&command);
-                        offline(&command, &host.name, &sink);
+                        if let Some(command) = kept.say_later(command) {
+                            offline(&command, &host.name, &sink);
+                        }
                     }
                 },
                 _ = tokio::time::sleep_until(retry) => break,

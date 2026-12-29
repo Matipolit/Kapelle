@@ -25,6 +25,8 @@ import java.util.zip.Inflater
  */
 object Kwire {
     const val NAME = "kwire1"
+    /** The second one: two frames more, and batches of several messages (`transport/Steady.kt` carries them). */
+    const val NAME2 = "kwire2"
 
     internal const val INTERN_BYTES = 40
     internal const val TABLE_MAX = 1 shl 16
@@ -38,6 +40,10 @@ object Kwire {
 
     internal const val WHOLE = 0
     internal const val PATCHED = 1
+    /** kwire2: text added to a kept item's end. */
+    internal const val TEXT = 2
+    /** kwire2: an event that lists items, each against the version kept of it. */
+    internal const val ITEMS = 3
 
     internal const val NULL = 0
     internal const val FALSE = 1
@@ -66,17 +72,61 @@ class KwireException(message: String) : IOException("A kwire frame that can't be
 
 private fun broken(what: String): Nothing = throw KwireException(what)
 
-/** Sends the messages of one direction of a connection. */
-class KwireEncoder {
+/** Sends the messages of one direction of a connection; `second`: in kwire2. */
+class KwireEncoder(private val second: Boolean = false) {
     private val writer = KwireWriter()
-    private val states = KwireStates()
+    private val states = KwireStates(second)
     private val deflater = Deflater(6, true)
 
     /** `message` as the next frame on the wire. */
     fun encode(message: JsonObject): ByteArray = compress(frame(message))
 
+    /** kwire2: `messages` as the next batch on the wire, their frames back to back. */
+    fun batch(messages: List<JsonObject>): ByteArray {
+        val frames = ByteArrayOutputStream()
+        messages.forEach { frames.write(frame(it)) }
+        return compress(frames.toByteArray())
+    }
+
+    /** `event` as a frame only kwire2 has, if it is for one. */
+    private fun secondFrame(event: JsonObject): Bytes? {
+        val out = Bytes()
+        if (event["type"].str() == "textAppended") {
+            val item = event["item"].str() ?: return null
+            val delta = event["delta"].str() ?: return null
+            // What it leaves out must be what the other side puts back.
+            if (event.size != 4 || event["thread"].str() != (states.textOf(item) ?: return null)) return null
+            out.byte(Kwire.TEXT)
+            writer.string(item, out)
+            val bytes = delta.toByteArray(Charsets.UTF_8)
+            out.varint(bytes.size.toLong())
+            out.bytes(bytes)
+            return out
+        }
+        val items = listed(event) ?: return null
+        val ids = ids(items) ?: return null
+        out.byte(Kwire.ITEMS)
+        writer.value(JsonObject(event.filterKeys { it != "items" }), out)
+        out.varint(items.size.toLong())
+        for ((id, item) in ids.zip(items)) {
+            writer.string(id, out)
+            val was = states.item(id)
+            if (was != null) writer.patch(was, item, out) else {
+                out.byte(Kwire.SET)
+                writer.value(item, out)
+            }
+        }
+        return out
+    }
+
     /** `message` as the next frame, before compression. */
     fun frame(message: JsonObject): ByteArray {
+        if (second) (message["event"] as? JsonObject)?.let { event ->
+            secondFrame(event)?.let {
+                states.after(event)
+                return it.toByteArray()
+            }
+        }
         val out = Bytes()
         val event = message["event"]
         val key = (event as? JsonObject)?.let(::keyOf)
@@ -109,21 +159,45 @@ class KwireEncoder {
     }
 }
 
-/** Reads the messages of one direction of a connection. */
-class KwireDecoder {
+/** Reads the messages of one direction of a connection; `second`: in kwire2. */
+class KwireDecoder(private val second: Boolean = false) {
     private val reader = KwireReader()
-    private val states = KwireStates()
+    private val states = KwireStates(second)
     private val inflater = Inflater(true)
 
     /** The next frame off the wire, as the message it is. */
     fun decode(bytes: ByteArray): JsonObject = readFrame(decompress(bytes))
 
+    /** kwire2: the next batch off the wire, as the messages in it. */
+    fun readBatch(bytes: ByteArray): List<JsonObject> {
+        val frames = decompress(bytes)
+        val at = Cursor(frames)
+        return buildList { while (at.at < frames.size) add(nextFrame(at)) }
+    }
+
     /** The next frame, before compression, as the message it is. */
     fun readFrame(frame: ByteArray): JsonObject {
         val at = Cursor(frame)
-        val message = when (val kind = at.byte()) {
-            Kwire.WHOLE -> reader.value(at) as? JsonObject ?: broken("a message that isn't an object")
-            Kwire.PATCHED -> {
+        val message = nextFrame(at)
+        if (at.at != frame.size) broken("bytes after the message")
+        return message
+    }
+
+    private fun nextFrame(at: Cursor): JsonObject {
+        val kind = at.byte()
+        val message = when {
+            kind == Kwire.WHOLE -> reader.value(at) as? JsonObject ?: broken("a message that isn't an object")
+            kind == Kwire.TEXT && second -> {
+                val item = reader.string(at)
+                val thread = states.textOf(item) ?: broken("text for $item, which isn't kept")
+                eventOf(linkedMapOf("type" to JsonPrimitive("textAppended"), "thread" to JsonPrimitive(thread), "item" to JsonPrimitive(item), "delta" to JsonPrimitive(at.text())))
+            }
+            kind == Kwire.ITEMS && second -> {
+                val event = LinkedHashMap(reader.value(at) as? JsonObject ?: broken("a list of items that isn't an event"))
+                event["items"] = JsonArray(List(at.count()) { reader.patch(states.item(reader.string(at)), at) })
+                eventOf(event)
+            }
+            kind == Kwire.PATCHED -> {
                 val name = reader.string(at)
                 val key = when (val subject = reader.value(at)) {
                     JsonNull -> name
@@ -135,10 +209,11 @@ class KwireDecoder {
             }
             else -> broken("a frame of kind $kind")
         }
-        if (at.at != frame.size) broken("bytes after the message")
         (message["event"] as? JsonObject)?.let(states::after)
         return message
     }
+
+    private fun eventOf(event: Map<String, JsonElement>) = JsonObject(mapOf("event" to JsonObject(event)))
 
     private fun decompress(bytes: ByteArray): ByteArray {
         inflater.setInput(bytes + Kwire.FLUSH_END)
@@ -180,14 +255,28 @@ internal fun keyOf(event: JsonObject): KwireKey? {
     }
 }
 
-/** The values one side keeps to patch against, the same on both sides. */
-internal class KwireStates {
+/** The items of an event that lists some, as kwire2 sends it item by item. */
+private fun listed(event: JsonObject): JsonArray? =
+    if (event["type"].str() in setOf("threadOpened", "itemsRead", "itemRead")) event["items"] as? JsonArray else null
+
+/** The values one side keeps to patch against, the same on both sides; `second`: kwire2's, which keep a list's items alone. */
+internal class KwireStates(private val second: Boolean = false) {
     /** In the order first kept: updates keep their place, the oldest goes first. */
     private val kept = LinkedHashMap<String, JsonElement>()
 
     fun get(key: String): JsonElement? = kept[key]
 
     val size get() = kept.size
+
+    /** The item `id` as last kept. */
+    fun item(id: String): JsonElement? = (kept["item:$id"] as? JsonObject)?.get("item")
+
+    /** The thread of the kept item `id`, if it is one with text. */
+    fun textOf(id: String): String? {
+        val item = item(id) as? JsonObject ?: return null
+        (item["body"] as? JsonObject)?.get("text").str() ?: return null
+        return item["thread"].str()
+    }
 
     fun put(key: String, value: JsonElement) {
         if (key !in kept && kept.size == Kwire.STATES_MAX) {
@@ -210,9 +299,9 @@ internal class KwireStates {
                 kept[key] = state.with("item", itemObj.with("body", body.with("text", JsonPrimitive(text + delta))))
             }
         }
-        val items = if (kind == "threadOpened" || kind == "itemsRead") event["items"] as? JsonArray else null
+        val items = if (second) listed(event) else if (kind == "threadOpened" || kind == "itemsRead") event["items"] as? JsonArray else null
         if (items != null && items.size > Kwire.KEPT_ITEMS_MAX) return
-        keyOf(event)?.let { put(it.name, event) }
+        if (!second || items == null) keyOf(event)?.let { put(it.name, event) }
         items?.forEach { item ->
             val id = (item as? JsonObject)?.get("id").str() ?: return@forEach
             put("item:$id", JsonObject(linkedMapOf("type" to JsonPrimitive("itemAdded"), "item" to item)))

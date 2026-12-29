@@ -187,6 +187,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
             override fun answerQuestion(item: String, answers: Map<String, List<String>>) = session.answerQuestion(thread, item, answers)
             override fun answerApproval(item: String, allow: Boolean) = session.answerApproval(thread, item, allow)
             override fun openTask(thread: String) = app.openThread(at.copy(thread = thread))
+            override fun readItem(item: String) = session.readItem(thread, item)
         }
     }
     val editActions = remember(session, thread) {
@@ -202,7 +203,8 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
     val all = chat?.items ?: emptyList()
     val items = remember(all) { withoutTwice(all) }
     val tasks = remember(state.threads, thread) { state.tasksOf(thread) }
-    val info = remember(tasks, all) { RowInfo(tasks, reviewsOf(all)) }
+    val online = state.link is Link.Online
+    val info = remember(tasks, all, online) { RowInfo(tasks, reviewsOf(all), online) }
     val (top, children) = remember(items) {
         val ids = items.mapTo(HashSet()) { it.id }
         val byParent = items.filter { it.parent != null && it.parent in ids }.groupBy { it.parent!! }
@@ -416,7 +418,7 @@ fun ThreadScreen(app: KapelleApp, session: HostSession, thread: String) {
                     text = draft,
                     onText = ::write,
                     onFocusChanged = { composerFocused = it },
-                    canSend = state.link is Link.Online && (draft.text.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
+                    canSend = state.takes() && (draft.text.isNotBlank() || attached.isNotEmpty()) && (view != null || state.settings != null),
                     running = running,
                     onAttach = { pick.launch(arrayOf("*/*")) },
                     onSend = {

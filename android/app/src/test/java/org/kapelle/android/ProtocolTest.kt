@@ -118,7 +118,15 @@ class ProtocolTest {
         assertEquals(Message.Ping(5), Message.parse("""{"ping":5}"""))
         assertEquals(Message.Pong(5), Message.parse("""{"pong":5}"""))
         assertTrue(Message.parse("""{"later":{}}""") is Message.Unknown)
-        assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"Kapelle Android 0.1","pair":null,"codecs":["kwire1"]}}""", Message.hello("Pixel", "Kapelle Android 0.1", null).toString())
+        assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"Kapelle Android 0.1","pair":null,"codecs":["kwire2","kwire1"],"lean":true}}""", Message.hello("Pixel", "Kapelle Android 0.1", null).toString())
+        assertEquals(
+            """{"hello":{"protocol":1,"name":"Pixel","client":"c","pair":null,"codecs":["kwire2","kwire1"],"lean":true,"resume":{"session":"ab","have":12}}}""",
+            Message.hello("Pixel", "c", null, resume = "ab" to 12L).toString(),
+        )
+        assertEquals(
+            Message.Welcome("PC", "0.11.4", "ab", "kwire2", session = "cd", resumed = 7),
+            Message.parse("""{"welcome":{"protocol":1,"name":"PC","kapelle":"0.11.4","key":"ab","codec":"kwire2","session":"cd","resumed":7}}"""),
+        )
         assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"c","pair":"00ff"}}""", Message.hello("Pixel", "c", "00ff", codecs = emptyList()).toString())
         assertEquals("""{"ping":3}""", Message.ping(3).toString())
         assertEquals(Message.Welcome("laptop", "0.8.14", "ab", "kwire1"), Message.parse("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.14","key":"ab","codec":"kwire1"}}"""))

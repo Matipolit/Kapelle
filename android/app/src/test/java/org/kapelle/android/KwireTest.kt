@@ -52,6 +52,32 @@ class KwireTest {
         }
     }
 
+    private val second by lazy { File(dir, "messages2.jsonl").readLines().map { wireJson.parseToJsonElement(it).jsonObject } }
+
+    @Test
+    fun kwire2s_frames_are_the_hosts_byte_for_byte() {
+        val encoder = KwireEncoder(second = true)
+        val decoder = KwireDecoder(second = true)
+        for ((n, pair) in second.zip(hex("frames2.hex")).withIndex()) {
+            assertArrayEquals("frame $n: ${second[n]}", pair.second, encoder.frame(pair.first))
+            assertSame("frame $n", pair.first, decoder.readFrame(pair.second))
+        }
+    }
+
+    @Test
+    fun kwire2s_batches_are_read() {
+        val decoder = KwireDecoder(second = true)
+        val read = hex("batches2.hex").flatMap { decoder.readBatch(it) }
+        assertEquals(second.size, read.size)
+        second.zip(read).forEachIndexed { n, (sent, read) -> assertSame("message $n", sent, read) }
+        // And its own, however they are put together.
+        val encoder = KwireEncoder(second = true)
+        val own = KwireDecoder(second = true)
+        for (batch in second.chunked(4) + listOf(emptyList())) {
+            batch.zip(own.readBatch(encoder.batch(batch)).also { assertEquals(batch.size, it.size) }).forEach { (sent, read) -> assertSame("again", sent, read) }
+        }
+    }
+
     @Test
     fun its_own_stream_is_read_and_smaller() {
         val encoder = KwireEncoder()

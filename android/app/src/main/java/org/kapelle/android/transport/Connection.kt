@@ -10,19 +10,24 @@ import org.kapelle.android.noise.toHex
 import org.kapelle.android.protocol.Kwire
 import org.kapelle.android.protocol.KwireDecoder
 import org.kapelle.android.protocol.KwireEncoder
+import org.kapelle.android.protocol.KwireException
 import org.kapelle.android.protocol.Message
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 const val PROLOGUE = "kapelle-remote-1"
 const val PING_AFTER_MS = 30_000L
 const val CLOSE_AFTER_MS = 75_000L
-private const val CONNECT_TIMEOUT_MS = 5_000
+/** Long enough for a connect whose first packets are lost: they go again after 1, 3 and 7 s. */
+private const val CONNECT_TIMEOUT_MS = 10_000
 /** The relay waits up to 10 s for the host to accept; give it a little more. */
 private const val RELAY_ANSWER_MS = 15_000
 private const val HANDSHAKE_TIMEOUT_MS = 15_000
@@ -32,6 +37,9 @@ class RefusedException(val reason: String) : IOException(reason)
 
 /** The host answered with another key than the one pinned. */
 class WrongKeyException(message: String) : IOException(message)
+
+/** The host went on with a conversation from where this app can't: it is let go, and a new one begun. */
+class OutOfStepException : IOException("The connection couldn't go on where it was.")
 
 /** Who this app says it is in its hello. */
 data class Identity(val keyPair: KeyPair, val deviceName: String, val client: String)
@@ -141,6 +149,14 @@ object TcpDialer : Dialer {
     }
 }
 
+/** `input`, noting when bytes last came: a message that takes long to arrive is no silence. */
+private class HeardStream(private val input: InputStream) : InputStream() {
+    val last = AtomicLong(System.currentTimeMillis())
+
+    override fun read(): Int = input.read().also { if (it >= 0) last.set(System.currentTimeMillis()) }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = input.read(b, off, len).also { if (it > 0) last.set(System.currentTimeMillis()) }
+}
+
 /**
  * One connection to a host, after the handshake and the welcome. Messages
  * arrive on a thread of its own, through `onMessage`; `onClosed` is called
@@ -150,9 +166,20 @@ class Connection private constructor(
     private val socket: Socket,
     private val stream: SecureStream,
     val welcome: Message.Welcome,
+    private val lastReceived: AtomicLong,
+    /** In kwire2: the conversation held over it, which may go on over another. */
+    val steady: Steady?,
+    /** It goes on with the conversation that was: the host has the thread open, and nothing is sent anew. */
+    val resumed: Boolean,
 ) {
     private val closed = AtomicBoolean(false)
-    private val lastReceived = AtomicLong(System.currentTimeMillis())
+    /** The conversation can't go on over another connection: the host ended it, or the two are out of step. */
+    @Volatile var over = false
+        private set
+    private val line = steady?.let { Line(it, System.currentTimeMillis()) }
+    /** [line]'s, and `turn` its waking: there is something to send, or to wait for. */
+    private val lock = ReentrantLock()
+    private val turn = lock.newCondition()
     private val lastPing = AtomicLong(0)
     private var pings = 0L
     /** Sends the pings, and closes a connection the host has gone quiet on. */
@@ -163,7 +190,64 @@ class Connection private constructor(
     /** A frame is encoded and sent in one go: the other side reads them in the order encoded. */
     private val sendLock = Any()
 
-    fun send(command: JsonObject) = sendMessage(Message.command(command))
+    /** Sends `command`. In kwire2 it is said whatever becomes of this connection: the next one brings it. */
+    fun send(command: JsonObject) {
+        if (steady == null) return sendMessage(Message.command(command))
+        steady.put(Message.command(command))
+        wake()
+    }
+
+    private fun wake() = lock.withLock { turn.signalAll() }
+
+    /** Waits, at most `timeout`, until the host has all that was sent, as far as that can be known. */
+    fun arrived(timeout: Long) {
+        val until = System.currentTimeMillis() + timeout
+        lock.withLock {
+            while (steady != null && !closed.get() && steady.unconfirmed().isNotEmpty()) {
+                val left = until - System.currentTimeMillis()
+                if (left <= 0) return
+                turn.await(left, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
+    /** Takes a record of the host's; its messages. */
+    private fun heard(record: ByteArray): List<JsonObject> {
+        val taken = try {
+            lock.withLock {
+                // Let go of, it leaves the conversation alone: another connection may have it.
+                if (closed.get()) throw IOException("The connection is closed.")
+                line!!.take(record, System.currentTimeMillis()).also { turn.signalAll() }
+            }
+        } catch (e: KwireException) {
+            over = true
+            throw e
+        }
+        if (taken.over) over = true
+        return taken.messages
+    }
+
+    /** Sends what [line] says is to go, until the connection ends. */
+    private fun sendRecords() {
+        try {
+            while (true) {
+                val record = lock.withLock {
+                    if (closed.get()) return
+                    val now = System.currentTimeMillis()
+                    line!!.heard = lastReceived.get()
+                    if (line.dead(now)) throw IOException("Nothing from the host for ${PATIENCE_MS / 1000} s.")
+                    line.next(now).also { if (it == null) turn.await((line.lookAt() - now).coerceAtLeast(1), TimeUnit.MILLISECONDS) }
+                }
+                if (record != null) stream.sendPiece(record)
+            }
+        } catch (_: InterruptedException) {
+        } catch (e: IOException) {
+            if (!closed.get()) android.util.Log.w("Kapelle", "connection: ${e.message}; closing")
+        } finally {
+            // The reader sees it, and says that it ended.
+            runCatching { socket.close() }
+        }
+    }
 
     private fun sendMessage(message: JsonObject) {
         if (closed.get()) throw IOException("The connection is closed.")
@@ -177,9 +261,19 @@ class Connection private constructor(
         thread(name = "kapelle-reader", isDaemon = true) {
             var why: Throwable? = null
             try {
-                while (!closed.get()) {
+                while (steady != null && !closed.get() && !over) {
+                    for (element in heard(stream.receivePiece())) {
+                        val message = try {
+                            Message.from(element)
+                        } catch (e: Exception) {
+                            android.util.Log.w("Kapelle", "A message that couldn't be read: ${e.message}")
+                            continue
+                        }
+                        onMessage(message)
+                    }
+                }
+                while (steady == null && !closed.get()) {
                     val bytes = stream.receive()
-                    lastReceived.set(System.currentTimeMillis())
                     // A kwire frame that can't be read ends the connection: what follows can't be read either.
                     val element = decoder?.decode(bytes)
                     val message = try {
@@ -201,12 +295,14 @@ class Connection private constructor(
                 val first = closed.compareAndSet(false, true)
                 runCatching { socket.close() }
                 pinger?.interrupt()
+                wake()
                 if (first) android.util.Log.i("Kapelle", "connection: ended: ${why?.toString() ?: "the host closed it"}")
                 if (first) onClosed(why) else onClosed(null)
             }
         }
-        pinger = thread(name = "kapelle-pinger", isDaemon = true) {
-            while (!closed.get()) {
+        pinger = thread(name = if (steady != null) "kapelle-writer" else "kapelle-pinger", isDaemon = true) {
+            if (steady != null) sendRecords()
+            else while (!closed.get()) {
                 val now = System.currentTimeMillis()
                 val heard = lastReceived.get()
                 val quiet = now - heard
@@ -234,7 +330,11 @@ class Connection private constructor(
     fun close() {
         // Who let it go, with the stack: a connection dropped in the background is otherwise a mystery.
         if (!closed.get()) android.util.Log.i("Kapelle", "connection: closed by the app", Throwable("closed here"))
-        closed.set(true)
+        // Under the lock: once this returns, the conversation is as this connection leaves it.
+        lock.withLock {
+            closed.set(true)
+            turn.signalAll()
+        }
         runCatching { socket.close() }
         pinger?.interrupt()
     }
@@ -245,13 +345,23 @@ class Connection private constructor(
         /**
          * Dials `host`, runs the handshake, checks the host's key is the
          * pinned one, says hello (with `pairSecret` when pairing) and waits
-         * for the welcome. Blocks.
+         * for the welcome. Blocks. `going`: the conversation to go on with, if the host still has
+         * it, and `resume` does it (or doesn't, for a dial that was overtaken by another).
+         * `asking`: only for the welcome; the host sends nothing after it.
          */
-        fun open(host: Host, identity: Identity, pairSecret: String?, dialer: Dialer = TcpDialer): Connection {
+        fun open(
+            host: Host,
+            identity: Identity,
+            pairSecret: String?,
+            dialer: Dialer = TcpDialer,
+            going: Steady? = null,
+            asking: Boolean = false,
+            resume: (Steady, Long) -> Boolean = { steady, theirs -> steady.resume(theirs) },
+        ): Connection {
             val socket = dialer.dial(host)
             try {
                 socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-                val input = socket.getInputStream()
+                val input = HeardStream(socket.getInputStream())
                 val output = socket.getOutputStream()
                 val handshake = HandshakeState(true, identity.keyPair, PROLOGUE.toByteArray(Charsets.US_ASCII))
                 output.writeFrame(handshake.writeMessage(ByteArray(0)))
@@ -262,12 +372,18 @@ class Connection private constructor(
                 }
                 output.writeFrame(handshake.writeMessage(ByteArray(0)))
                 val stream = SecureStream(input, output, handshake.finish())
-                stream.send(Message.hello(identity.deviceName, identity.client, pairSecret).toString().toByteArray(Charsets.UTF_8))
+                val hello = Message.hello(identity.deviceName, identity.client, pairSecret, resume = going?.let { it.session to it.have }, asking = asking)
+                stream.send(hello.toString().toByteArray(Charsets.UTF_8))
                 while (true) {
                     when (val answer = Message.parse(String(stream.receive(), Charsets.UTF_8))) {
                         is Message.Welcome -> {
                             socket.soTimeout = 0
-                            return Connection(socket, stream, answer)
+                            if (answer.codec != Kwire.NAME2) return Connection(socket, stream, answer, input.last, null, false)
+                            val resumed = going != null && answer.resumed != null && resume(going, answer.resumed)
+                            // The host goes on with what this app can't: not over this connection.
+                            if (answer.resumed != null && !resumed) throw OutOfStepException()
+                            val steady = going?.takeIf { resumed } ?: Steady(answer.session ?: throw IOException("The host named no conversation."))
+                            return Connection(socket, stream, answer, input.last, steady, resumed)
                         }
                         is Message.Refused -> throw RefusedException(answer.reason)
                         is Message.Ping -> stream.send(Message.pong(answer.n).toString().toByteArray(Charsets.UTF_8))

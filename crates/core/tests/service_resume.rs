@@ -179,16 +179,21 @@ fn a_message_the_host_may_not_have_is_handed_back_when_it_starts_anew() {
 
 #[test]
 fn a_thread_opened_while_there_was_no_connection_is_the_one_open_after() {
-    let (_h, proxy, mut c, _, _) = talking();
+    let (h, proxy, mut c, _, _) = talking();
     proxy.down.store(true, Ordering::SeqCst);
     c.forget();
     proxy.cut();
     c.wait(|e| matches!(e, Event::RemoteHost { connected: false, .. }));
+    // And what is said meanwhile is said once there is a connection.
     let other = Id::new();
     c.send(Command::OpenThread { thread: other });
+    c.send(send(other, h.project(), "in the tunnel"));
     std::thread::sleep(Duration::from_millis(100));
     proxy.down.store(false, Ordering::SeqCst);
     c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == other));
+    c.wait(|e| said(e, "in the tunnel"));
+    assert_eq!(times(&mut c, other, "in the tunnel"), 1);
+    assert!(!c.seen().iter().any(|e| matches!(e, Event::SendFailed { .. })));
 }
 
 #[test]
@@ -201,6 +206,43 @@ fn a_device_removed_while_away_cant_come_back() {
     view(&h, |view| view.paired.is_empty());
     proxy.down.store(false, Ordering::SeqCst);
     c.wait(|e| matches!(e, Event::RemoteHost { connected: false, reason: Some(reason), .. } if reason.contains("isn't paired")));
+}
+
+/// A host for the app's `LiveHostTest`, with the fake `claude`, whose connections are all cut every
+/// `PHONE_CUT_MS` (2000): `PHONE_LINK=<file> cargo test … a_host_for_a_phone -- --ignored` writes
+/// the pairing link there and serves until the file is deleted, three minutes at most. The titles
+/// that test gives its thread, "step 1" and on, must have come once each and in order.
+#[test]
+#[ignore = "PHONE_LINK=<file>"]
+fn a_host_for_a_phone() {
+    let file = std::path::PathBuf::from(std::env::var("PHONE_LINK").expect("PHONE_LINK"));
+    let port = free_port();
+    let h = host(port, &[]);
+    let proxy = Proxy::to(port);
+    h.send(Command::PairDevice { may: None });
+    let mut link = kapelle_core::access::pairing::PairingLink::parse(&view(&h, |view| view.pairing.is_some()).pairing.unwrap().link).unwrap();
+    link.direct = vec![format!("127.0.0.1:{}", proxy.port)];
+    std::fs::write(&file, link.to_url()).unwrap();
+    let every = Duration::from_millis(std::env::var("PHONE_CUT_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(2000));
+    let (mut cuts, started) = (0, std::time::Instant::now());
+    while file.exists() && started.elapsed() < Duration::from_secs(180) {
+        std::thread::sleep(every);
+        proxy.cut();
+        cuts += 1;
+    }
+    h.send(Command::RenameProject { project: h.project(), title: "the end".into() });
+    h.wait(|e| matches!(e, Event::Sidebar { projects, .. } if projects.iter().any(|p| p.title == "the end")));
+    let mut titles: Vec<String> = Vec::new();
+    for event in h.history() {
+        let Event::Sidebar { threads, .. } = event else { continue };
+        for title in threads.into_iter().map(|view| view.thread.title).filter(|title| title.starts_with("step ")) {
+            if titles.last() != Some(&title) {
+                titles.push(title);
+            }
+        }
+    }
+    println!("cut {cuts} times; {} bytes to the phone; {} steps", proxy.sent(), titles.len());
+    assert_eq!(titles, (1..=titles.len()).map(|n| format!("step {n}")).collect::<Vec<_>>());
 }
 
 #[test]

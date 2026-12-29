@@ -225,6 +225,8 @@ sealed interface ItemBody {
         val status: String = "done",
         val added: Int? = null,
         val removed: Int? = null,
+        /** The host left out its input, its output or its steps: `readItem` brings them. */
+        val more: Boolean = false,
     ) : ItemBody
     @Serializable data class QuestionBody(
         val questions: List<Question> = emptyList(),
@@ -303,6 +305,8 @@ sealed interface Event {
     @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList(), val earlier: Boolean = false) : Event
     /** What `readItems` asked for, in order; `earlier`: there are rows before these. */
     @Serializable data class ItemsRead(val thread: String, val items: List<Item>, val earlier: Boolean = false) : Event
+    /** What `readItem` asked for: the item whole, then those right under it; none when it is gone. */
+    @Serializable data class ItemRead(val thread: String, val items: List<Item>) : Event
     @Serializable data class ItemAdded(val item: Item) : Event
     @Serializable data class ItemChanged(val item: Item) : Event
     @Serializable data class TextAppended(val thread: String, val item: String, val delta: String) : Event
@@ -352,6 +356,7 @@ object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
             "sidebar" -> Event.Sidebar.serializer()
             "threadOpened" -> Event.ThreadOpened.serializer()
             "itemsRead" -> Event.ItemsRead.serializer()
+            "itemRead" -> Event.ItemRead.serializer()
             "itemAdded" -> Event.ItemAdded.serializer()
             "itemChanged" -> Event.ItemChanged.serializer()
             "textAppended" -> Event.TextAppended.serializer()
@@ -401,6 +406,8 @@ object Commands {
         before?.let { put("before", it) }
         put("rows", rows)
     }
+    /** The item `item` of `thread`, whole, and those right under it: `Event.ItemRead`. */
+    fun readItem(thread: String, item: String) = command("readItem", thread) { put("item", item) }
     fun closeThread() = command("closeThread")
     fun send(
         thread: String,
@@ -553,8 +560,20 @@ object Commands {
 
 /** The connection's own messages: a JSON object with exactly one key. */
 sealed interface Message {
-    /** `codec`: what both speak after it (`kwire1`); null: JSON. `allows`: null from a Kapelle before the switches. */
-    data class Welcome(val name: String, val kapelle: String, val key: String, val codec: String? = null, val allows: Allows? = null) : Message
+    /**
+     * `codec`: what both speak after it (`kwire2`, `kwire1`); null: JSON. `allows`: null from a
+     * Kapelle before the switches. `session`: names the kwire2 conversation; `resumed`: it is the
+     * one asked for, of which the host has that many bytes.
+     */
+    data class Welcome(
+        val name: String,
+        val kapelle: String,
+        val key: String,
+        val codec: String? = null,
+        val allows: Allows? = null,
+        val session: String? = null,
+        val resumed: Long? = null,
+    ) : Message
     data class Refused(val reason: String) : Message
     data class EventMessage(val event: Event) : Message
     data class Ping(val n: Long) : Message
@@ -576,6 +595,8 @@ sealed interface Message {
                         it.string("key"),
                         (it["codec"] as? JsonPrimitive)?.takeIf { c -> c.isString }?.content,
                         (it["allows"] as? JsonObject)?.let { a -> wireJson.decodeFromJsonElement(Allows.serializer(), a) },
+                        (it["session"] as? JsonPrimitive)?.takeIf { s -> s.isString }?.content,
+                        (it["resumed"] as? JsonPrimitive)?.longOrNull,
                     )
                 }
                 "refused" -> Refused(body.jsonObject.string("reason"))
@@ -588,8 +609,19 @@ sealed interface Message {
 
         private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.content ?: ""
 
-        /** The hello, asking for `codecs` after the welcome: kwire, where the host speaks it. */
-        fun hello(name: String, client: String, pair: String?, codecs: List<String> = listOf(Kwire.NAME)): JsonObject =
+        /**
+         * The hello, asking for `codecs` after the welcome: kwire, where the host speaks it, and in
+         * kwire2 only what the app shows of a thread (`lean`). `resume`: the conversation to go on
+         * with, and how much of it came; `asking`: only for the welcome.
+         */
+        fun hello(
+            name: String,
+            client: String,
+            pair: String?,
+            codecs: List<String> = listOf(Kwire.NAME2, Kwire.NAME),
+            resume: Pair<String, Long>? = null,
+            asking: Boolean = false,
+        ): JsonObject =
             buildJsonObject {
                 putJsonObject("hello") {
                     put("protocol", 1)
@@ -597,6 +629,14 @@ sealed interface Message {
                     put("client", client)
                     put("pair", pair?.let { JsonPrimitive(it) } ?: JsonNull)
                     if (codecs.isNotEmpty()) put("codecs", JsonArray(codecs.map(::JsonPrimitive)))
+                    if (Kwire.NAME2 in codecs) put("lean", true)
+                    if (asking) put("asking", true)
+                    resume?.let { (session, have) ->
+                        putJsonObject("resume") {
+                            put("session", session)
+                            put("have", have)
+                        }
+                    }
                 }
             }
 

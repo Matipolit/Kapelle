@@ -118,6 +118,12 @@ class SecureStream(private val input: InputStream, private val output: OutputStr
         }
     }
 
+    /** Sends `piece`, at most [MAX_PLAINTEXT] bytes, as one transport message with no length of its own. */
+    fun sendPiece(piece: ByteArray) = synchronized(writeLock) { output.writeFrame(transport.encrypt(piece)) }
+
+    /** The next transport message's bytes; blocks. Not mixed with [receive] inside a message. */
+    fun receivePiece(): ByteArray = transport.decrypt(input.readFrame())
+
     /** The next whole message; blocks. */
     fun receive(): ByteArray {
         while (ready.isEmpty()) ready.addAll(decoder.feed(transport.decrypt(input.readFrame())))

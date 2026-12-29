@@ -221,6 +221,8 @@ class KapelleApp : Application() {
         scope,
         onPaired = { paired -> scope.launch { keep(paired) } },
         onNotify = { s, event -> scope.launch { notified(s, event) } },
+        // The thread's composer has it when it is opened again, unless something else was typed there.
+        onHandedBack = { s, thread, text -> ThreadRef(s.host.key, thread).let { if (drafts[it].isBlank()) drafts[it] = text } },
         profile = store.profiles()[host.key],
         seen = store.seen()[host.key],
         away = { !computers.foreground },
