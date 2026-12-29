@@ -7,12 +7,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kapelle_core::access::steady::{More, Speaker, Steady, talk};
 use kapelle_core::access::{Hello, Identity, Incoming, Key, Message, Resume, Welcome, noise};
-use kapelle_core::model::{Id, ItemBody, ThreadState};
+use kapelle_core::model::{Id, ItemBody, PermissionMode, ThreadState};
 use kapelle_core::protocol::{Command, Event};
+use serde_json::{Value, json};
 
 use crate::common::*;
-use crate::service_access::{Client, free_port, host, host_key, host_of, replied, view};
+use crate::service_access::{Client, free_port, host, host_in, host_key, host_of, replied, view};
 
 /// Between a client and its host: what goes through it can be swallowed, each way, and every
 /// connection cut at once.
@@ -217,13 +219,15 @@ fn a_device_removed_while_away_cant_come_back() {
 fn a_host_for_a_phone() {
     let file = std::path::PathBuf::from(std::env::var("PHONE_LINK").expect("PHONE_LINK"));
     let port = free_port();
-    let h = host(port, &[]);
+    // `PHONE_SCENARIO=lean PHONE_ADDRESS=10.0.2.2` to look at rows on an emulator.
+    let given = |name: &str, or: &str| std::env::var(name).unwrap_or_else(|_| or.into());
+    let h = host_in(&given("PHONE_SCENARIO", "turn"), port, &[]);
     let proxy = Proxy::to(port);
     h.send(Command::PairDevice { may: None });
     let mut link = kapelle_core::access::pairing::PairingLink::parse(&view(&h, |view| view.pairing.is_some()).pairing.unwrap().link).unwrap();
-    link.direct = vec![format!("127.0.0.1:{}", proxy.port)];
+    link.direct = vec![format!("{}:{}", given("PHONE_ADDRESS", "127.0.0.1"), proxy.port)];
     std::fs::write(&file, link.to_url()).unwrap();
-    let every = Duration::from_millis(std::env::var("PHONE_CUT_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(2000));
+    let every = Duration::from_millis(given("PHONE_CUT_MS", "2000").parse().unwrap());
     let (mut cuts, started) = (0, std::time::Instant::now());
     while file.exists() && started.elapsed() < Duration::from_secs(180) {
         std::thread::sleep(every);
@@ -256,14 +260,125 @@ fn an_item_is_read_by_itself() {
     assert_eq!(c.wait(|e| matches!(e, Event::ItemRead { .. })), Event::ItemRead { thread: t, items: Vec::new() });
 }
 
-type Raw =(noise::Receiver<tokio::io::ReadHalf<tokio::net::TcpStream>>, noise::Sender<tokio::io::WriteHalf<tokio::net::TcpStream>>);
+/// The app, as far as a host sees: a lean client, what it says and what it was sent, as JSON.
+struct Phone {
+    say: tokio::sync::mpsc::UnboundedSender<Command>,
+    got: std::sync::mpsc::Receiver<Value>,
+}
+
+struct Speaking {
+    say: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    waiting: Vec<Command>,
+    got: std::sync::mpsc::Sender<Value>,
+}
+
+impl Speaker for Speaking {
+    async fn more(&mut self) -> More {
+        match self.say.recv().await {
+            Some(command) => {
+                self.waiting.push(command);
+                More::Yes
+            }
+            None => More::Done,
+        }
+    }
+    fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+    fn urgent(&self) -> bool {
+        true
+    }
+    fn take(&mut self) -> Vec<Value> {
+        self.waiting.drain(..).map(|command| json!({ "command": command })).collect()
+    }
+    fn heard(&mut self, mut message: Value) {
+        let _ = self.got.send(message["event"].take());
+    }
+}
+
+impl Phone {
+    fn connect(port: u16, me: Identity) -> Phone {
+        let ((say, said), (got, gets)) = (tokio::sync::mpsc::unbounded_channel(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                let ((mut receiver, mut sender), _) = hello_as(port, &me, None, true).await;
+                talk(&mut Steady::new(true), &mut receiver, &mut sender, &mut Speaking { say: said, waiting: Vec::new(), got }).await
+            })
+        });
+        Phone { say, got: gets }
+    }
+
+    /// The events up to the first that is `wanted`, which is the last of them.
+    fn until(&self, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.got.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("the phone wasn't sent what it waited for; it got {seen:#?}")));
+            if wanted(seen.last().unwrap()) {
+                return seen;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_phone_is_sent_what_it_shows_and_the_rest_when_it_asks() {
+    let (me, port) = (Identity::generate(), free_port());
+    let h = host_in("lean", port, &[&me]);
+    host_key(&h);
+    let phone = Phone::connect(port, me);
+    phone.until(|e| e["type"] == "sidebar");
+    let t = Id::new();
+    phone.say.send(Command::OpenThreadEnd { thread: t, rows: 150 }).unwrap();
+    let mut hi = send(t, h.project(), "tidy up");
+    let Command::Send { permission_mode, .. } = &mut hi else { unreachable!() };
+    *permission_mode = PermissionMode::Ask;
+    phone.say.send(hi).unwrap();
+
+    // Up to what the subagent asks: neither what the command printed nor what the subagent did.
+    let is_ask = |e: &Value| e["item"]["body"]["kind"] == "approval";
+    let seen = phone.until(is_ask);
+    let items: Vec<&Value> = seen.iter().filter_map(|e| e.get("item").filter(|item| item.is_object())).collect();
+    let tool = |title: &str| items.iter().rev().find(|item| item["body"]["title"].as_str().is_some_and(|known| known.contains(title))).unwrap_or_else(|| panic!("no {title}: {items:#?}"));
+    let (tests, agent) = (tool("cargo test"), tool("Tidy the notes"));
+    assert!(tests["body"].get("output").is_none() && tests["body"]["more"] == true, "{tests}");
+    assert!(!seen.iter().any(|e| e.to_string().contains("41 passed") || e.to_string().contains("ls notes") || e.to_string().contains("Two notes")));
+    // The approval is under the row there is to show it under.
+    let ask = items.last().unwrap();
+    assert_eq!(ask["parent"], agent["id"]);
+
+    // Unfolded, they come.
+    let id = |item: &Value| item["id"].as_str().unwrap().parse::<Id>().unwrap();
+    let read = |item: &Value| {
+        phone.say.send(Command::ReadItem { thread: t, item: id(item) }).unwrap();
+        phone.until(|e| e["type"] == "itemRead").pop().unwrap()["items"].as_array().unwrap().clone()
+    };
+    assert!(read(tests)[0]["body"]["output"].as_str().unwrap().contains("41 passed"));
+    let steps = read(agent);
+    assert_eq!(steps[0]["id"], agent["id"]);
+    assert!(steps.iter().any(|item| item["body"]["text"] == "Two notes, one of them empty."), "{steps:#?}");
+    let ls = steps.iter().find(|item| item["body"]["title"].as_str().is_some_and(|title| title.contains("ls notes"))).unwrap();
+    assert!(ls["body"].get("output").is_none());
+    assert!(read(ls)[0]["body"]["output"].as_str().unwrap().contains("a.txt"));
+
+    // Answered, it is told so, and what the unfolded subagent does next comes.
+    phone.say.send(Command::AnswerApproval { thread: t, item: id(ask), allow: true }).unwrap();
+    let after = phone.until(|e| e["item"]["body"]["text"] == "Tidied: one empty note is gone.");
+    assert!(after.iter().any(|e| is_ask(e) && e["item"]["body"]["state"] == "allowed"), "{after:#?}");
+    assert!(after.iter().any(|e| e["item"]["body"]["title"].as_str().is_some_and(|title| title.contains("rm notes")) && e["item"]["body"]["status"] == "done"), "{after:#?}");
+}
+
+type Raw = (noise::Receiver<tokio::io::ReadHalf<tokio::net::TcpStream>>, noise::Sender<tokio::io::WriteHalf<tokio::net::TcpStream>>);
 
 async fn hello(port: u16, me: &Identity, resume: Option<Resume>) -> (Raw, Welcome) {
+    hello_as(port, me, resume, false).await
+}
+
+async fn hello_as(port: u16, me: &Identity, resume: Option<Resume>, lean: bool) -> (Raw, Welcome) {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
     let (r, w) = tokio::io::split(stream);
     let (mut receiver, mut sender) = noise::split(transport, r, w);
-    let hello = Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs: vec!["kwire2".into(), "kwire1".into()], reach: None, asking: false, purpose: Default::default(), show: None, id: None, lean: false, resume };
+    let hello = Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs: vec!["kwire2".into(), "kwire1".into()], reach: None, asking: false, purpose: Default::default(), show: None, id: None, lean, resume };
     sender.send(&Message::Hello(hello)).await.unwrap();
     let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
     ((receiver, sender), welcome)

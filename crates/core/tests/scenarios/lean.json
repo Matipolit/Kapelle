@@ -1,0 +1,20 @@
+{"default": [
+  {"expect":{"request":{"subtype":"initialize"}}}, {"replay": "turns", "until": {"type": "control_response"}},
+  {"expect": {"type": "user"}},
+  {"send": {"type": "system", "subtype": "init", "session_id": "s-lean"}},
+  {"send": {"type": "assistant", "message": {"id": "m1", "model": "m", "content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "cargo test", "description": "Run the tests"}}]}}},
+  {"send": {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b1", "content": "running 41 tests\ntest result: ok. 41 passed"}]}}},
+  {"send": {"type": "assistant", "message": {"id": "m2", "model": "m", "content": [{"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "Tidy the notes", "prompt": "Tidy them"}}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a1", "task_type": "local_agent", "description": "Tidy the notes"}]}},
+  {"send": {"type": "assistant", "parent_tool_use_id": "agent1", "message": {"id": "m3", "model": "m", "content": [{"type": "tool_use", "id": "g1", "name": "Bash", "input": {"command": "ls notes"}}]}}},
+  {"send": {"type": "user", "parent_tool_use_id": "agent1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": "a.txt\nb.txt"}]}}},
+  {"send": {"type": "assistant", "parent_tool_use_id": "agent1", "message": {"id": "m4", "model": "m", "content": [{"type": "text", "text": "Two notes, one of them empty."}]}}},
+  {"send": {"type": "assistant", "parent_tool_use_id": "agent1", "message": {"id": "m5", "model": "m", "content": [{"type": "tool_use", "id": "r1", "name": "Bash", "input": {"command": "rm notes/b.txt"}}]}}},
+  {"send": {"type": "control_request", "request_id": "r-rm", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm notes/b.txt"}, "tool_use_id": "r1", "agent_id": "a1"}}},
+  {"expect": {"type": "control_response", "response": {"request_id": "r-rm"}}},
+  {"send": {"type": "user", "parent_tool_use_id": "agent1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "r1", "content": "removed"}]}}},
+  {"send": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}},
+  {"send": {"type": "assistant", "message": {"id": "m6", "model": "m", "content": [{"type": "text", "text": "Tidied: one empty note is gone."}]}}},
+  {"send": {"type": "result", "subtype": "success", "is_error": false, "num_turns": 1}},
+  {"sleep_ms": 60000}
+]}

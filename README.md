@@ -570,10 +570,9 @@ The design, with the protocol, is
 encoding and one deflate stream, about 0.6% of the JSON during a turn. A
 connection that breaks goes on where it was, for 10 minutes: only what was on
 its way goes again, and a message sent as it broke arrives once. The app is
-sent what a tool was given and answered, and a subagent's steps, only as their
-row is unfolded. A
-connection for a project's files and commands is one deflate stream each
-way, about a third of what it carries.
+sent what a tool was given and answered, and a subagent's steps, only as
+their row is unfolded. A connection for a project's files and commands is one
+deflate stream each way, about a third of what it carries.
 
 ## What it needs
 

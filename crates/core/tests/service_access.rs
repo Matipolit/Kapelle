@@ -77,9 +77,14 @@ pub(crate) fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
 
 /// A host taking clients on `port`, with `devices` paired.
 pub(crate) fn host(port: u16, devices: &[&Identity]) -> Harness {
+    host_in("turn", port, devices)
+}
+
+/// One whose fake `claude` follows `scenario`.
+pub(crate) fn host_in(scenario: &str, port: u16, devices: &[&Identity]) -> Harness {
     let devices: Vec<_> = devices.iter().map(|me| json!({ "name": "phone", "key": me.key().to_string(), "paired": 0 })).collect();
     let config = json!({ "remoteAccess": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "devices": devices } });
-    Harness::with_config("turn", config, service::ssh_dialer())
+    Harness::with_config(scenario, config, service::ssh_dialer())
 }
 
 pub(crate) fn view(h: &Harness, wanted: impl Fn(&RemoteAccessView) -> bool) -> RemoteAccessView {
