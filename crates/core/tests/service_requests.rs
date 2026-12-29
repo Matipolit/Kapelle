@@ -262,3 +262,27 @@ fn titles_can_be_turned_off() {
     h.send(Command::SetTitleModel { model: Some(haiku()) });
     h.wait(|e| matches!(e, Event::Settings { settings } if settings.title_model == Some(haiku())));
 }
+
+#[test]
+fn the_default_model_is_set_and_kept() {
+    let mut h = Harness::with_codex("turn", "service");
+    let codex = ModelChoice { provider: "codex".into(), model: "gpt-6-luna".into(), options: [("effort".into(), "high".into())].into() };
+    h.send(Command::SetDefaultModel { model: codex.clone() });
+    h.wait(|e| matches!(e, Event::Settings { settings } if settings.default_model == codex));
+    h.restart();
+    assert!(matches!(h.wait(|e| matches!(e, Event::Settings { .. })), Event::Settings { settings } if settings.default_model == codex));
+}
+
+#[test]
+fn a_default_mode_the_agent_lacks_is_said_as_the_one_it_works_in() {
+    let config = serde_json::json!({ "defaultPermissionMode": "acceptEdits" });
+    let h = Harness::with_config_and_codex("turn", config, kapelle_core::service::ssh_dialer(), "service");
+    h.seen_or_wait(|e| matches!(e, Event::Settings { settings } if settings.default_permission_mode == PermissionMode::AcceptEdits));
+    // Codex has no Accept edits.
+    h.send(Command::SetDefaultModel { model: ModelChoice { provider: "codex".into(), model: "gpt-6-luna".into(), options: Default::default() } });
+    let Event::Settings { settings } = h.wait(|e| matches!(e, Event::Settings { settings } if settings.default_model.provider == "codex")) else { unreachable!() };
+    assert_eq!(settings.default_permission_mode, PermissionMode::Ask);
+    // What was set is kept, for when the default is an agent that has it.
+    h.send(Command::SetDefaultModel { model: default_model() });
+    h.wait(|e| matches!(e, Event::Settings { settings } if settings.default_model == default_model() && settings.default_permission_mode == PermissionMode::AcceptEdits));
+}

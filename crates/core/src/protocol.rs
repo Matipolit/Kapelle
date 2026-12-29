@@ -136,6 +136,8 @@ pub enum Command {
     RemoveQueued { thread: Id, queued: Id },
     /// `None`: titles are the first line of the first message.
     SetTitleModel { model: Option<ModelChoice> },
+    /// What a new thread starts with.
+    SetDefaultModel { model: ModelChoice },
     /// `target` as written in the chat: `src/ui.rs:42`. In `thread`'s own
     /// folder if it has one, else in the project's.
     ReadFile {
@@ -916,6 +918,7 @@ impl Command {
             | Command::SetProfileActivity { .. }
             | Command::CloseThread
             | Command::SetTitleModel { .. }
+            | Command::SetDefaultModel { .. }
             | Command::ListCommands { .. }
             | Command::SetTextSize { .. }
             | Command::SetUsageShown { .. }
@@ -991,6 +994,7 @@ impl Command {
             | Command::SendQueuedNow { .. }
             | Command::RemoveQueued { .. }
             | Command::SetTitleModel { .. }
+            | Command::SetDefaultModel { .. }
             | Command::SetTextSize { .. }
             | Command::SetUsageShown { .. }
             | Command::ReconnectMachine { .. }
@@ -1155,6 +1159,7 @@ mod tests {
             Command::RemoveQueued { thread: id(), queued: id() },
             Command::SetTitleModel { model: Some(model.clone()) },
             Command::SetTitleModel { model: None },
+            Command::SetDefaultModel { model: model.clone() },
             Command::ReadFile { request: id(), project: id(), thread: Some(id()), target: "src/ui.rs:42".into() },
             Command::ReadImage { project: id(), thread: Some(id()), target: "shot.png".into() },
             Command::ListCommands { project: id() },
@@ -1191,10 +1196,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 70 variants (seven of them twice).
+        // One of each of the 71 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 70);
+        assert_eq!(names.len(), 71);
         commands.iter().for_each(round_trip);
     }
 

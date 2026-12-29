@@ -59,6 +59,12 @@ impl Service {
         self.save_config();
     }
 
+    /// What a new thread starts with, unless another is picked for it.
+    pub(super) fn set_default_model(&mut self, model: crate::model::ModelChoice) {
+        self.config.default_model = model;
+        self.save_config();
+    }
+
     /// Writes the config and tells the window.
     pub(super) fn save_config(&mut self) {
         if let Err(err) = self.config.save(&self.paths.config_file) {

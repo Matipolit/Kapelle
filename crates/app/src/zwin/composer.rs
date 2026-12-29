@@ -872,7 +872,7 @@ fn picker<T: Fn() -> bool + 'static>(win: Shared, theme: &Theme, models_open: Si
 
 /// The options a model is picked with: what is picked now where the model has it, else its
 /// default or first value.
-fn options_for(model: &kapelle_core::model::ModelInfo, now: &ModelChoice) -> std::collections::BTreeMap<String, String> {
+pub(super) fn options_for(model: &kapelle_core::model::ModelInfo, now: &ModelChoice) -> std::collections::BTreeMap<String, String> {
     model
         .options
         .iter()

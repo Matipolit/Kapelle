@@ -646,7 +646,8 @@ impl Service {
             settings: SettingsView {
                 title_model: self.config.title_model.clone(),
                 default_model: self.config.default_model.clone(),
-                default_permission_mode: self.config.default_permission_mode,
+                // As the default agent works in it: a mode it lacks isn't offered as its own.
+                default_permission_mode: self.mode_of(&self.config.default_model.provider, self.config.default_permission_mode),
                 text_size: self.config.text_size,
                 show_claude_usage: self.config.show_claude_usage,
                 show_codex_usage: self.config.show_codex_usage,

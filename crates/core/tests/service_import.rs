@@ -5,7 +5,7 @@ use crate::common::{self, items};
 use std::path::PathBuf;
 
 use common::*;
-use kapelle_core::model::{Imported, ItemBody, PermissionMode, ThreadState, TitleSource};
+use kapelle_core::model::{Imported, ItemBody, ModelChoice, PermissionMode, ThreadState, TitleSource};
 use kapelle_core::protocol::{Command, Event, ImportFailure, ThreadView};
 use kapelle_core::t3::ChatInfo;
 use kapelle_core::t3::fixture::T3Home;
@@ -118,6 +118,19 @@ fn a_1m_context_is_named_as_kapelle_names_it() {
     let model = imported(&h, "t-w").thread.model;
     assert_eq!(model.model, "claude-opus-5-5[1m]");
     assert_eq!(model.options, [("effort".to_string(), "high".to_string())].into());
+}
+
+#[test]
+fn a_claude_chat_with_no_model_isnt_given_codexs() {
+    let h = Harness::with_codex("turn", "service");
+    h.send(Command::SetDefaultModel { model: ModelChoice { provider: "codex".into(), model: "gpt-6-luna".into(), options: Default::default() } });
+    let t3 = T3Home::new(&h.t3_home());
+    t3.project("p-kap", "Kapelle in T3", &h.project_dir());
+    let mut bare = payload("Water the beans", "2026-10-01T09:00:00.000Z");
+    bare["modelSelection"] = json!({ "instanceId": "claudeAgent" });
+    chat(&t3, "t-m", "p-kap", bare);
+    assert_eq!(import(&h, &["t-m"]), (1, Vec::new()));
+    assert_eq!(imported(&h, "t-m").thread.model, default_model());
 }
 
 #[test]

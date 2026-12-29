@@ -1,12 +1,12 @@
 //! Settings: a list of categories (General, Chats, Profiles, Computers) with
 //! the one picked beside it; in a narrow window the list alone, a category opening over it. The
-//! general ones (the chat's text size, the usage meter), the chats' (the model that writes titles,
-//! importing T3 Code's), profiles (each tied to a Plasma activity or none), and the computers.
+//! general ones (the chat's text size, the usage meter), the chats' (the model a new thread starts
+//! with, the one that writes titles, importing T3 Code's), profiles (each tied to a Plasma activity or none), and the computers.
 //! Every change applies at once.
 
 use std::rc::Rc;
 
-use kapelle_core::model::ModelChoice;
+use kapelle_core::model::{ModelChoice, ProviderInfo};
 use kapelle_core::profiles::Profile;
 use kapelle_core::protocol::{Command, SettingsView};
 use zax::reactive::{effect, signal, untrack};
@@ -135,7 +135,7 @@ fn category(win: Shared, at: usize) -> AnyView {
             section("USAGE METER", hairline_panel((usage(win.clone(), "Claude", "claude", |s| s.show_claude_usage), separator(), usage(win.clone(), "Codex", "codex", |s| s.show_codex_usage), separator(), usage(win.clone(), "Antigravity", "antigravity", |s| s.show_antigravity_usage)))),
         ))
         .gap(space::L)),
-        1 => AnyView::new(section("CHATS", hairline_panel((title_model(win.clone()), separator(), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import))))),
+        1 => AnyView::new(section("CHATS", hairline_panel((default_model(win.clone()), separator(), title_model(win.clone()), separator(), link_row("Chats from T3 Code", "Import…", win.clone(), Page::Import))))),
         2 => AnyView::new(profiles(win.clone())),
         // What each paired computer lets this one do is asked again whenever it shows, as on
         // the Computers page: a switch turned on there since is heard here.
@@ -256,28 +256,84 @@ fn usage(win: Shared, name: &'static str, provider: &'static str, shows: fn(&Set
 
 // ---- Chats
 
+/// Every model of every agent that is there, named with its agent, and where among them the one
+/// chosen is: `now`, listed last when its agent isn't there or no longer has it.
+fn models(now: Option<&ModelChoice>, providers: &[ProviderInfo]) -> (Vec<(String, ModelChoice)>, Option<usize>) {
+    let mut list: Vec<(String, ModelChoice)> = Vec::new();
+    for provider in providers.iter().filter(|p| p.available) {
+        for model in &provider.models {
+            list.push((format!("{} · {}", provider.name, model.name), ModelChoice { provider: provider.id.clone(), model: model.id.clone(), options: Default::default() }));
+        }
+    }
+    let Some(now) = now else { return (list, None) };
+    let at = list.iter().position(|(_, choice)| choice.provider == now.provider && choice.model == now.model).unwrap_or_else(|| {
+        list.push((format!("{} · {} (not available)", now.provider, now.model), now.clone()));
+        list.len() - 1
+    });
+    (list, Some(at))
+}
+
+/// What a new thread starts with: an agent's model, and its effort where it has one.
+fn default_model(win: Shared) -> impl View + use<> {
+    let settings = settings_now(&win);
+    let providers = win.shown.providers;
+    let shown = move || (settings().map(|settings| settings.default_model), providers.get());
+    let picker = switch(shown, move |(now, providers)| {
+        let Some(now) = now else { return super::parts::nothing() };
+        let known = |choice: &ModelChoice| providers.iter().find(|p| p.id == choice.provider).and_then(|p| p.models.iter().find(|m| m.id == choice.model)).cloned();
+        let (list, at) = models(Some(&now), &providers);
+        // Each with the options it starts with: what is set now where it has that, else its own.
+        let choices: Vec<ModelChoice> = list
+            .iter()
+            .map(|(_, choice)| known(choice).map_or_else(|| choice.clone(), |model| ModelChoice { options: super::composer::options_for(&model, &now), ..choice.clone() }))
+            .collect();
+        let model = picked(win.clone(), list.into_iter().map(|(name, _)| name).collect(), at.unwrap_or(0), choices);
+        let effort = known(&now).and_then(|model| model.options.into_iter().find(|option| option.id == "effort")).filter(|option| !option.values.is_empty());
+        let effort: AnyView = match effort {
+            Some(option) => {
+                let set = now.options.get(&option.id).or(option.default.as_ref());
+                let at = option.values.iter().position(|value| Some(value) == set).unwrap_or(0);
+                let choices = option.values.iter().map(|value| {
+                    let mut choice = now.clone();
+                    choice.options.insert(option.id.clone(), value.clone());
+                    choice
+                });
+                let choices = choices.collect();
+                AnyView::new(picked(win.clone(), option.values, at, choices).tooltip(option.name))
+            }
+            None => super::parts::nothing(),
+        };
+        AnyView::new(row((model, effort)).gap(space::S).align_center())
+    });
+    setting("Default model", picker)
+}
+
+/// A list of `names`, the one at `at` shown: another picked sets the default model to the choice
+/// at its place.
+fn picked(win: Shared, names: Vec<String>, at: usize, choices: Vec<ModelChoice>) -> impl View + use<> {
+    let index = signal(at);
+    effect(move || {
+        let picked = index.get();
+        if picked != at
+            && let Some(model) = choices.get(picked).cloned()
+        {
+            untrack(|| win.send(Command::SetDefaultModel { model }));
+        }
+    });
+    select(names, index).small()
+}
+
 /// Who writes a thread's title: the first line of its first message, or a model.
 fn title_model(win: Shared) -> impl View + use<> {
     let settings = settings_now(&win);
     let providers = win.shown.providers;
-    // The first line, then every model of every provider that is there; and the model chosen
-    // when its provider isn't there now.
+    // The first line, then the models.
     let choices = move || {
         let now = settings().and_then(|settings| settings.title_model);
+        let (offered, at) = models(now.as_ref(), &providers.get());
         let mut list: Vec<(String, Option<ModelChoice>)> = vec![("First line of the message".to_string(), None)];
-        for provider in providers.get().iter().filter(|p| p.available) {
-            for model in &provider.models {
-                list.push((format!("{} · {}", provider.name, model.name), Some(ModelChoice { provider: provider.id.clone(), model: model.id.clone(), options: Default::default() })));
-            }
-        }
-        let same = |a: &ModelChoice, b: &ModelChoice| a.provider == b.provider && a.model == b.model;
-        if let Some(now) = &now
-            && !list.iter().any(|(_, choice)| choice.as_ref().is_some_and(|choice| same(choice, now)))
-        {
-            list.push((format!("{} · {} (not available)", now.provider, now.model), Some(now.clone())));
-        }
-        let at = now.map_or(0, |now| list.iter().position(|(_, choice)| choice.as_ref().is_some_and(|choice| same(choice, &now))).unwrap_or(0));
-        (list, at)
+        list.extend(offered.into_iter().map(|(name, choice)| (name, Some(choice))));
+        (list, at.map_or(0, |at| at + 1))
     };
     let picker = switch(choices, move |(list, at)| {
         let index = signal(at);
@@ -490,5 +546,52 @@ struct WithCx<F>(F);
 impl<V: View + 'static, F: FnOnce(&mut Cx) -> V> View for WithCx<F> {
     fn build(self, cx: &mut Cx) -> NodeId {
         (self.0)(cx).build(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kapelle_core::model::ModelInfo;
+
+    fn provider(id: &str, name: &str, available: bool, models: &[&str]) -> ProviderInfo {
+        ProviderInfo {
+            id: id.into(),
+            name: name.into(),
+            account: String::new(),
+            available,
+            problem: String::new(),
+            models: models.iter().map(|model| ModelInfo { id: model.to_string(), name: model.to_uppercase(), description: String::new(), options: Vec::new() }).collect(),
+            permission_modes: Vec::new(),
+            reviews_edits: false,
+            reviews_everywhere: false,
+        }
+    }
+
+    fn choice(provider: &str, model: &str) -> ModelChoice {
+        ModelChoice { provider: provider.into(), model: model.into(), options: [("effort".to_string(), "high".to_string())].into() }
+    }
+
+    fn names(now: Option<&ModelChoice>, providers: &[ProviderInfo]) -> (Vec<String>, Option<usize>) {
+        let (list, at) = models(now, providers);
+        (list.into_iter().map(|(name, _)| name).collect(), at)
+    }
+
+    #[test]
+    fn the_models_of_the_agents_that_are_there_are_offered() {
+        let providers = [provider("claude", "Claude", true, &["opus", "haiku"]), provider("codex", "Codex", false, &["gpt"])];
+        // Known by its agent and model, whatever its effort.
+        assert_eq!(names(Some(&choice("claude", "haiku")), &providers), (vec!["Claude · OPUS".to_string(), "Claude · HAIKU".into()], Some(1)));
+        assert_eq!(names(None, &providers).1, None);
+    }
+
+    #[test]
+    fn a_default_that_is_gone_is_still_listed() {
+        let providers = [provider("claude", "Claude", true, &["opus"]), provider("codex", "Codex", false, &["gpt"])];
+        // Its agent isn't there; its agent is, and no longer has the model.
+        for (gone, said) in [(choice("codex", "gpt"), "codex · gpt (not available)"), (choice("claude", "old"), "claude · old (not available)")] {
+            assert_eq!(names(Some(&gone), &providers), (vec!["Claude · OPUS".to_string(), said.into()], Some(1)));
+            assert_eq!(models(Some(&gone), &providers).0[1].1, gone, "kept as it was set");
+        }
     }
 }

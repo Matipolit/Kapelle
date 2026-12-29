@@ -45,6 +45,7 @@ impl Service {
             Command::RenameThread { thread, title } => self.rename_thread(thread, title),
             Command::RegenerateTitle { thread } => self.regenerate_title(thread),
             Command::SetTitleModel { model } => self.set_title_model(model),
+            Command::SetDefaultModel { model } => self.set_default_model(model),
             Command::Settle { thread } => self.settle(thread),
             Command::Unsettle { thread } => self.unsettle(thread),
             Command::SendQueuedNow { thread, queued } => self.send_queued_now(thread, queued),
@@ -262,6 +263,7 @@ pub(super) fn needs(command: &Command) -> Needs {
         | Command::RemoveProfile { .. }
         | Command::SetProfileActivity { .. } => Needs::Projects,
         Command::SetTitleModel { .. }
+        | Command::SetDefaultModel { .. }
         | Command::SetTextSize { .. }
         | Command::SetUsageShown { .. }
         | Command::ListT3Chats
@@ -298,5 +300,10 @@ mod tests {
         assert_eq!(needs(&Command::StopService { restart: false, when_idle: false }), Needs::Here);
         assert_eq!(needs(&Command::SetKeepRunning { on: true }), Needs::Here);
         assert_eq!(needs(&Command::EnableLinger), Needs::Here);
+    }
+
+    #[test]
+    fn the_default_model_is_set_here_only() {
+        assert_eq!(needs(&Command::SetDefaultModel { model: crate::config::Config::default().default_model }), Needs::Here);
     }
 }
