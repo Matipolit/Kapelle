@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.2 — 2026-12-29
+
+- Kapelle no longer crashes when the chat, or another scrolling area, has
+  almost no height left. The fix is in zax.
+- A tool's title stays on one line, whatever its command's length: in the
+  chat, in the running work and jobs above the composer, and as a
+  subagent's title.
+
 ## 0.11.1 — 2026-12-25
 
 - Review edits works with Codex and Antigravity too, and in projects on
