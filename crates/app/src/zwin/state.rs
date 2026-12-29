@@ -223,6 +223,8 @@ pub struct Shown {
     pub service: Signal<String>,
     /// The agent's `/` commands in the open thread's project.
     pub commands: Signal<Vec<SlashCommand>>,
+    /// The files and folders last listed, to be named with `@`, and where they are.
+    pub files: Signal<Option<(FilesPlace, Rc<Vec<String>>)>>,
     /// What the open thread's agent runs in the background.
     pub background: Signal<Vec<BackgroundTask>>,
     /// The secrets the open thread's agent waits on.
@@ -312,6 +314,12 @@ pub const NEAR_FIRST: usize = 40;
 /// How long rows put in above the first have to get their places: a few frames.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// How long a listing of the project's files serves the words begun with `@`: an agent makes files.
+const FILES_KEPT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Where files are: a project, and the thread if it has a folder of its own.
+pub type FilesPlace = (Id, Option<Id>);
+
 /// A place in the window going back from a subagent's view returns to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Back {
@@ -387,6 +395,8 @@ pub struct Win {
     /// The commands each agent takes in a project, and which were asked for.
     slash: RefCell<HashMap<(Id, Option<String>), Vec<SlashCommand>>>,
     pub(super) slash_asked: RefCell<std::collections::HashSet<(Id, String)>>,
+    /// The listing of files asked for last: its request, of where, and when.
+    files_asked: Cell<Option<(Id, FilesPlace, std::time::Instant)>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
     secrets: RefCell<HashMap<Id, Vec<SecretAsk>>>,
     task_tools: RefCell<HashMap<Id, String>>,
@@ -478,6 +488,7 @@ impl Win {
             send_first: RefCell::new(send_first),
             slash: RefCell::default(),
             slash_asked: RefCell::default(),
+            files_asked: Cell::new(None),
             background: RefCell::default(),
             secrets: RefCell::default(),
             task_tools: RefCell::default(),
@@ -748,6 +759,15 @@ impl Win {
                     self.images.borrow_mut().insert(key, picture);
                 }
                 self.shown.pictures.update(|n| *n += 1);
+            }
+            Event::FilesListed { request, paths, problem, .. } => {
+                let Some((_, place, _)) = self.files_asked.get().filter(|(asked, _, _)| *asked == request) else { return };
+                match problem {
+                    // Nothing is offered; the next word asks again.
+                    Some(problem) => log::warn!("the files to name with @ couldn't be listed: {problem}"),
+                    None if self.shown.files.with_untracked(|listed| listed.as_ref().is_some_and(|(of, known)| *of == place && **known == paths)) => {}
+                    None => self.shown.files.set(Some((place, Rc::new(paths)))),
+                }
             }
             Event::Commands { project, provider, commands } => {
                 self.slash.borrow_mut().insert((project, provider), commands);
@@ -1850,9 +1870,26 @@ impl Win {
         self.send(Command::ReadFile { request, project, thread: open.filter(|_| own), target });
     }
 
+    /// The files of the open thread's folder, to be named in a message, as last listed; asked for
+    /// when they aren't known, and as a word is `begun` once they are `FILES_KEPT` old.
+    pub fn files(&self, begun: bool) -> Option<Rc<Vec<String>>> {
+        let place = self.picture_place()?;
+        // A scratch chat not sent to yet has no folder; the one it will be in holds the others'.
+        if self.shown.thread.with_untracked(|shown| shown.is_new) && self.project(place.0).is_some_and(|project| project.scratch) {
+            return None;
+        }
+        let asked = self.files_asked.get().filter(|(_, of, _)| *of == place).map(|(_, _, at)| at.elapsed());
+        if asked.is_none_or(|ago| begun && ago > FILES_KEPT) {
+            let request = Id::new();
+            self.files_asked.set(Some((request, place, std::time::Instant::now())));
+            self.send(Command::ListFiles { request, project: place.0, thread: place.1 });
+        }
+        self.shown.files.with(|listed| listed.as_ref().filter(|(of, _)| *of == place).map(|(_, paths)| paths.clone()))
+    }
+
     /// Where the open thread's pictures are read: its project, and the thread if it has a folder
     /// of its own.
-    fn picture_place(&self) -> Option<(Id, Option<Id>)> {
+    fn picture_place(&self) -> Option<FilesPlace> {
         let project = self.open_project()?;
         let open = self.open.get();
         let own = open.is_some_and(|open| self.thread(open).is_some_and(|view| view.thread.folder.is_some()));

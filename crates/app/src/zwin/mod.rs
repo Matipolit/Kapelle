@@ -184,6 +184,7 @@ fn shown(cx: &mut Cx) -> Shown {
         problem: cx.signal(String::new()),
         service: cx.signal(String::new()),
         commands: cx.signal(Vec::new()),
+        files: cx.signal(None),
         background: cx.signal(Vec::new()),
         secrets: cx.signal(Vec::new()),
         counts: cx.signal((0, 0)),

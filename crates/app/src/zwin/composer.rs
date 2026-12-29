@@ -2,7 +2,7 @@
 //! and files it holds above the text, the paperclip and the model picker under it, Stop while
 //! the agent works and Send (Queue while it works), and above the card the secrets the agent
 //! waits for and what it runs in the background. Enter sends (with any modifier but Shift),
-//! Shift+Enter breaks the line, `/` offers the agent's commands. A picture pasted (Ctrl+V) or a
+//! Shift+Enter breaks the line, `/` offers the agent's commands, `@` the project's files. A picture pasted (Ctrl+V) or a
 //! file dropped on the chat joins the message. What was typed and attached is kept per thread
 //! until it is sent, on the disk too (`shared::drafts`).
 
@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use kapelle_core::attachments::attached;
 use kapelle_core::model::{AttachedFile, Id, ModelChoice, PastedImage, PermissionMode};
 use kapelle_core::protocol::SecretAsk;
+use kapelle_core::window::mention;
 use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
 use zax::{AnyView, FieldControl, Fit, Icon, ImageData, Key, MenuItem, Signal, Suggestions, Theme, View, ViewExt, button, chip, column, elapsed, icon, icon_button, image, item, radius, rich, row, space, span, spinner, suggestion, switch, text, text_area, text_input};
@@ -25,6 +26,9 @@ use super::state::{Page, Shared, ToComposer};
 /// The most base64 one message holds, images and files together, so that it fits in one frame
 /// to a remote Kapelle (16 MiB) with one file of the 10 MiB a file may have.
 const MAX_ATTACHED_DATA: usize = 14 * 1024 * 1024;
+
+/// The most files offered for a word that begins with `@`.
+const MOST_FILES: usize = 50;
 
 /// How long after the last change a draft is written to the disk.
 const DRAFT_REST: Duration = Duration::from_secs(1);
@@ -215,8 +219,11 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     };
 
     let suggest = {
-        let commands = win.shown.commands;
-        move |text: &str, caret: usize| slash(commands.with_untracked(|commands| commands.iter().map(|c| (c.name.clone(), c.argument_hint.clone(), c.description.clone())).collect()), text, caret)
+        let (win, commands) = (win.clone(), win.shown.commands);
+        move |text: &str, caret: usize| {
+            let commands = || commands.with_untracked(|commands| commands.iter().map(|c| (c.name.clone(), c.argument_hint.clone(), c.description.clone())).collect());
+            slash(commands(), text, caret).or_else(|| mention(&win, text, caret))
+        }
     };
     let enter = send.clone();
     // The keyboard comes to it, the caret at the end, when another thread opens and when the chat
@@ -262,7 +269,7 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
     let field_size = move || super::chat::body_size(&super::theme_now(), size_now.get_untracked());
     let field = text_area()
         .value(draft)
-        .placeholder("Write in Markdown (/ for commands)")
+        .placeholder("Write in Markdown (/ for commands, @ for files)")
         .control(control.clone())
         .size(field_size())
         .max_lines(10)
@@ -502,6 +509,17 @@ fn slash(commands: Vec<(String, String, String)>, text: &str, caret: usize) -> O
         })
         .collect();
     Some(Suggestions { range: 0..end, items })
+}
+
+/// While the caret is in a word that begins with `@`, the project's files and folders it may mean:
+/// one taken is put in as `@path`, a space after it.
+fn mention(win: &Shared, text: &str, caret: usize) -> Option<Suggestions> {
+    let range = mention::word(text, caret)?;
+    let query = &text[range.start + 1..range.end];
+    let paths = win.files(query.is_empty())?;
+    let space = if text[range.end..].starts_with(char::is_whitespace) { "" } else { " " };
+    let items = mention::matching(&paths, query, MOST_FILES).into_iter().map(|path| suggestion(path).insert(format!("{}{space}", mention::written(path)))).collect();
+    Some(Suggestions { range, items })
 }
 
 /// The images and files the message holds: compact horizontal chips in a single hairline strip
@@ -1117,6 +1135,97 @@ mod tests {
                 assert_eq!(drafts_in(dir.path()), 1, "the new thread's is its own");
             }
         }
+    }
+
+    impl Window {
+        /// The listing asked for since the last asking: its request, and the thread it names.
+        fn asked_files(&mut self) -> Vec<(Id, Option<Id>)> {
+            std::iter::from_fn(|| self.commands.try_recv().ok()).filter_map(|command| match command {
+                Command::ListFiles { request, thread, .. } => Some((request, thread)),
+                _ => None,
+            }).collect()
+        }
+
+        fn files(&mut self, request: Id, paths: &[&str]) {
+            self.says(Event::FilesListed { request, paths: paths.iter().map(|path| path.to_string()).collect(), more: false, problem: None });
+        }
+
+        fn offers(&self, words: &str) -> bool {
+            self.d.ui.borrow().find_text(words).is_some()
+        }
+
+        fn key(&mut self, key: Key) {
+            self.d.key(&KeyEvent { key, mods: Mods::NONE, text: None, repeat: false });
+            self.update();
+        }
+
+        fn text(&self) -> String {
+            self.win.draft(self.win.open().unwrap()).text
+        }
+    }
+
+    #[test]
+    fn an_at_sign_names_a_file_of_the_project() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types("mail me@example.com");
+        assert_eq!(w.asked_files(), [], "an address is none");
+        w.types(" see @");
+        let asked = w.asked_files();
+        assert_eq!(asked.len(), 1);
+        w.files(asked[0].0, &["my notes.md", "src/", "src/main.rs"]);
+        assert!(w.offers("src/") && !w.offers("src/main.rs"));
+        w.types("mai");
+        assert!(w.offers("src/main.rs"));
+        w.key(Key::Tab);
+        assert_eq!(w.text(), "mail me@example.com see @src/main.rs ");
+        w.types("and @not");
+        w.key(Key::Enter);
+        assert_eq!(w.text(), "mail me@example.com see @src/main.rs and @\"my notes.md\" ");
+        // One list serves them all, for a while.
+        assert_eq!(w.asked_files(), []);
+        // A path typed whole, and what is no file, leave Enter to the message.
+        w.types("@src/main.rs");
+        w.enter();
+        assert!(w.sent().is_some());
+        w.types("@Override");
+        w.enter();
+        assert_eq!(w.sent(), Some(("@Override".into(), 0, 0)));
+    }
+
+    #[test]
+    fn another_projects_files_arent_offered() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        let other = Project { id: Id::new(), title: "Other".into(), ..project.clone() };
+        w.says(Event::Sidebar { projects: vec![project.clone(), other.clone()], threads: vec![thread.clone()], scratch: None, here: Some(project.machine) });
+        w.shows(w.thread);
+        w.types("@");
+        let late = w.asked_files()[0].0;
+        // The other project is asked about for itself; what comes late for the first is dropped.
+        w.win.new_thread(other.id);
+        w.update();
+        w.types("@");
+        let asked = w.asked_files();
+        assert_eq!((asked.len(), asked[0].1), (1, None));
+        w.files(late, &["old.rs"]);
+        assert!(!w.offers("old.rs"));
+        w.files(asked[0].0, &["new.rs"]);
+        assert!(w.offers("new.rs"));
+    }
+
+    #[test]
+    fn a_scratch_chat_not_begun_has_no_files() {
+        // Its folder isn't made yet: the one above holds the other chats'.
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        let scratch: Project = Project { id: Id::new(), scratch: true, ..project.clone() };
+        w.says(Event::Sidebar { projects: vec![project.clone(), scratch.clone()], threads: Vec::new(), scratch: Some(scratch.id), here: Some(project.machine) });
+        w.win.new_scratch_chat();
+        w.update();
+        w.types("@");
+        assert_eq!(w.asked_files(), []);
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod add_project;
 pub mod change;
 pub mod chat;
 pub mod computers;
+pub mod mention;
 pub mod moving;
 pub mod reader;
 pub mod sidebar;

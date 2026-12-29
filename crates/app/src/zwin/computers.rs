@@ -53,7 +53,7 @@ impl Win {
         // and a thread opened is opened there once it is back.
         let by_itself = matches!(
             command,
-            Command::OpenThreadEnd { .. } | Command::CloseThread | Command::Send { .. } | Command::ReadItems { .. } | Command::ListCommands { .. } | Command::ReadImage { .. }
+            Command::OpenThreadEnd { .. } | Command::CloseThread | Command::Send { .. } | Command::ReadItems { .. } | Command::ListCommands { .. } | Command::ReadImage { .. } | Command::ListFiles { .. }
         );
         let away = self.not_connected(&origin);
         if !by_itself && !away.is_empty() {

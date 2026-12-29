@@ -690,7 +690,7 @@ mod tests {
         }
 
         fn composer_is_empty(&self) -> bool {
-            self.shows("Write in Markdown (/ for commands)")
+            self.shows("Write in Markdown (/ for commands, @ for files)")
         }
     }
 
