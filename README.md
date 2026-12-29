@@ -38,7 +38,8 @@ service like any other. (Until 0.9.5 a second one, drawn with Qt, could be
 had with `--qt`; the flag is still taken, and does nothing.) It has:
 
 - **The sidebar**: the profile picker with chats waiting elsewhere, the
-  filter (Ctrl+K, Escape clears it), what is working, projects in their
+  filter (Ctrl+K, Escape clears it; "Include message text" looks in what
+  was said, too), what is working, projects in their
   bands with their colours and machines, folding, rename, settle, delete,
   Move to another profile, menus on ⋯ or a right press, questions in a
   dialog; dragged wider or narrower (kept), hidden with F9 or Ctrl+B, a
@@ -52,7 +53,8 @@ had with `--qt`; the flag is still taken, and does nothing.) It has:
 - **The composer**: thumbnails of the pictures held, files attached by
   Plasma's or GTK's file dialog or dropped on the chat, a picture pasted
   (Ctrl+V; a clipboard with text pastes its text), `/` commands with their
-  argument hints (one that takes none sent by Enter), undo, a field's
+  argument hints (one that takes none sent by Enter), `@` for the project's
+  files, what was typed and not sent kept across restarts, undo, a field's
   menu on a right press, the model picker (compact in a narrow window),
   the context meter, Stop and Send (Queue while the agent works), secret
   cards, the jobs on another machine and the strip of running work.
@@ -267,8 +269,24 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   each. T3's database is only read. A Claude chat carries on from where
   T3 left it, in a copy of its Claude Code session; a Codex chat in a
   fork of its Codex thread.
+- **Drafts:** what was typed and attached and not sent is kept for each
+  thread, on the disk a second after the last change (`drafts/` beside
+  `ui.json`, readable by you alone), and is there again after a restart, a
+  crash too; for a project's new thread, "+" brings it back. It goes when
+  the message is sent or the thread deleted. The phone keeps its own while
+  the app runs.
+- **Naming a file:** `@` at the start of a word in the composer offers the
+  project's files and folders, on another computer too (its Kapelle must be
+  0.11.3 or later); the one taken is written `@src/main.rs`, or
+  `@"my notes.md"` with a space. What is hidden or ignored by git isn't
+  offered. Claude Code puts the file's text in by itself, the others read it.
+- **Searching:** the sidebar's filter knows titles; with "Include message
+  text" under it, it also finds the threads in which one message of yours or
+  of the agent's holds every word, with a line of it, and a click opens the
+  thread there. Tool output, reasoning and subagents aren't searched. Each
+  paired computer searches its own threads (from 0.11.3 on).
 - **Slash commands:** a message starting with `/` offers the commands and
-  skills Claude Code takes in that project, and runs them. `/model`,
+  skills the thread's agent takes in that project, and runs them. `/model`,
   `/effort`, `/clear` (a new thread) and `/rename` are carried out by
   Kapelle itself.
 - **Images** that an agent puts in its Markdown are shown in the thread
@@ -287,7 +305,9 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   wakes it.
 - **Markdown** with its code highlighted; the composer takes Markdown and colours it as you type.
 - **The model, its effort and the permission mode** are picked under the
-  composer, per thread.
+  composer, per thread. A new thread starts with the Default model of
+  Settings → Chats (its agent, model and effort), of the computer its agent
+  runs on.
 - **Questions and permission prompts** from an agent are answered in the
   chat.
 - **Review edits**, the eye beside the permission mode, holds each of
@@ -351,7 +371,7 @@ your first message. `textSize`: the chat's text size in points, 7 to 24;
 activity being Plasma's id for it (Settings sets them).
 
 What the window keeps for itself (folds, the sidebar, the profile shown)
-is in `ui.json` beside the config.
+is in `ui.json` beside the config, and messages not sent yet in `drafts/`.
 
 The data is in `~/.local/share/kapelle/kapelle.sqlite`.
 
@@ -583,7 +603,9 @@ crates/core/src/            everything but the window (kapelle-core)
   window/                   what a window shows, without a window: chat rows, sidebar
                             rows, reader rows, what is kept in ui.json, the other
                             computers it shows (computers.rs), Add project's choices and
-                            a project moved between computers (moving.rs)
+                            a project moved between computers (moving.rs), the files
+                            `@` may mean (mention.rs)
+  search.rs, listing.rs     what was said, searched; a project's files, listed
   machine/                  the machine service, which runs a project's commands and
                             files on the computer its folder is on (server/, tools/),
                             and the link to it, over ssh or a paired connection
@@ -595,7 +617,7 @@ crates/core/src/            everything but the window (kapelle-core)
 crates/app/src/             the window and the command line (kapelle)
   main.rs, windowless.rs    the flags; the modes that run without a window
   shared/                   the window's logic that needs no drawing: how it starts,
-                            what it holds for a message, what it hears of threads
+                            what it holds for a message, drafts, what it hears of threads
   images.rs                 images attached or pasted, read, shrunk and encoded
   zwin/                     the window: state.rs (what it knows, in signals: `Shown`),
                             then a file a part (sidebar, chat, composer, top, reader,
