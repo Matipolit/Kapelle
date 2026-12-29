@@ -1,7 +1,10 @@
 //! The sidebar: the profile shown (and chats waiting in the others) when
-//! there are several, a field narrowing the threads, what is working, then the projects with
+//! there are several, a field narrowing the threads (by their titles, or by what was said in them
+//! too: `search`), what is working, then the projects with
 //! their threads, each project's settled ones folded away; at its foot the usage meter, Add
 //! project and Settings. A row's menu opens on its ⋯ button or a right press.
+
+use std::time::Duration;
 
 use kapelle_core::model::Id;
 use kapelle_core::protocol::Command;
@@ -11,6 +14,7 @@ use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, FieldControl, Icon, MenuItem, Signal, Theme, TypeSize, View, ViewExt, button, column, for_rows, icon, icon_button, item, radius, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
 
 use super::dialogs::Ask;
+use super::import::Tick;
 use super::parts::{COLOUR_NAMES, FOOTER_HEIGHT, GRID, HEADER_HEIGHT, MORE, Pad, bar, compact_input, letter_tile, nothing, rename_field, status_pill, tile_colour, typo, when};
 use super::state::{Page, Shared};
 use crate::shared::threads::id;
@@ -23,6 +27,11 @@ pub const NARROWEST: f32 = 10.0 * GRID;
 const RAIL_X: f32 = space::S + 6.0 - 0.5;
 /// Where the rows under a project begin: their text is under its tile.
 const CHILD_X: f32 = 20.0;
+
+/// How long after the last key the messages are searched, and how long an answer is waited for (an
+/// older Kapelle on a paired computer gives none).
+const SEARCH_REST: Duration = Duration::from_millis(200);
+const SEARCH_WAIT: Duration = Duration::from_secs(3);
 
 /// A compact square ghost icon button for dense sidebar rows so row actions never inflate line
 /// height or waste horizontal room.
@@ -56,6 +65,26 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         effect(move || {
             filter.with(|_| ());
             untrack(|| win.refresh_sidebar());
+        });
+    }
+    // The messages are searched once the typing rests: another key ends the timers before it.
+    {
+        let (win, messages) = (win.clone(), win.shown.search_messages);
+        effect(move || {
+            filter.with(|_| ());
+            messages.get();
+            untrack(|| {
+                if !win.searches_messages() {
+                    return win.search_messages();
+                }
+                win.shown.searching.set(true);
+                let searcher = win.clone();
+                let _ = zax::reactive::timeout(SEARCH_REST, move || {
+                    searcher.search_messages();
+                    let ender = searcher.clone();
+                    let _ = zax::reactive::timeout(SEARCH_WAIT, move || ender.search_is_over());
+                });
+            });
         });
     }
     let new_chat = {
@@ -143,7 +172,25 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
             s.padding.right = zax::taffy::LengthPercentage::length(28.0);
         });
     let search = row((field, search_icon, clear_btn)).align_center().grow(1.0).min_width(0.0);
-    let head = column((bar(HEADER_HEIGHT, space::S, (search, new_chat)), separator()));
+    // Whether the messages count too, while there is something to find in them.
+    let include = {
+        let (win, theme) = (win.clone(), theme.clone());
+        when(move || !filter.with(|filter| filter.trim().is_empty()), move || {
+            let on = win.shown.search_messages;
+            let win = win.clone();
+            let (hovered, body, calm) = (signal(false), theme.text, theme.text_dim);
+            let label = rich(move || vec![span("Include message text")]).size(theme.type_scale.small).color(move || if hovered.get() || on.get() { body } else { calm });
+            row((super::import::check_box(&theme, move || if on.get() { Tick::On } else { Tick::Off }, || true), label))
+                .gap(space::S)
+                .align_center()
+                .padding_xy(space::M, space::S)
+                .hovered(hovered)
+                .cursor(zax::CursorShape::Pointer)
+                .on_click(move || win.set_search_messages(!on.get_untracked()))
+                .tooltip("Look in what you and the agents wrote, not only in titles")
+        })
+    };
+    let head = column((bar(HEADER_HEIGHT, space::S, (search, new_chat)), separator(), include));
     let rows = win.shown.sidebar;
     let list = {
         let win = win.clone();
@@ -155,9 +202,11 @@ pub fn sidebar(win: Shared) -> impl View + use<> {
         let win = win.clone();
         when(move || rows.len() == 0, move || {
             let win = win.clone();
-            switch(move || filter.get().trim().is_empty(), move |unfiltered| {
+            let searching = win.shown.searching;
+            switch(move || (filter.get().trim().is_empty(), searching.get()), move |(unfiltered, searching)| {
                 if !unfiltered {
-                    return AnyView::new(column((text("No threads match").dim(),)).padding(space::L).align_center());
+                    let said = if searching { "Searching…" } else { "No threads match" };
+                    return AnyView::new(column((text(said).dim(),)).padding(space::L).align_center());
                 }
                 let (add, import) = (win.clone(), win.clone());
                 let theme = super::theme_now();
@@ -632,14 +681,18 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
                 .size(text_size)
                 .elide()
                 .color(move || if selected() || kind == SideKind::Working { body } else if kind == SideKind::Settled { dim } else { calm });
+                // What was said in it that the filter found.
+                let found = when(move || side.with(|row| !row.found.is_empty()), move || {
+                    rich(move || vec![span(side.with(|row| row.found.clone()))]).elide().size(TypeSize { size: 11.5, line: 15.0 }).color(dim)
+                });
                 if kind != SideKind::Working {
-                    return AnyView::new(column((line,)).min_width(0.0));
+                    return AnyView::new(column((line, found)).min_width(0.0));
                 }
                 let under = rich(move || vec![span(side.with(SideRow::second_line))])
                 .elide()
                 .size(TypeSize { size: 11.5, line: 15.0 })
                 .color(dim);
-                AnyView::new(column((line, under)).min_width(0.0))
+                AnyView::new(column((line, under, found)).min_width(0.0))
             }
         })
         .grow(1.0)
@@ -707,7 +760,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
-                    opener.pick_thread(row_origin(side), thread);
+                    opener.pick_row(row_origin(side), thread);
                 }
             })
             .context_menu(items);
@@ -743,7 +796,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
     let pill = row((title, marks, more))
         .gap(space::XS)
         .align_center()
-        .height(24.0)
+        .height(move || if side.with(|row| row.found.is_empty()) { 24.0f32 } else { 40.0f32 })
         .radius(theme.radii.small)
         .background(bg)
         .grow(1.0)
@@ -762,7 +815,7 @@ fn thread_row(win: Shared, theme: &Theme, side: Signal<SideRow>, kind: SideKind)
             .cursor(zax::CursorShape::Pointer)
             .on_click(move || {
                 if let Some(thread) = id(&side.with_untracked(|row| row.thread.clone())) {
-                    opener.pick_thread(row_origin(side), thread);
+                    opener.pick_row(row_origin(side), thread);
                 }
             })
             .context_menu(items),

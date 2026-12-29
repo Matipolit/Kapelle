@@ -28,6 +28,7 @@ use zax::{Rows, Signal, WindowControl};
 use super::add_project::{Adding, Awaited};
 use super::computers::{ComputerShown, Connecting};
 use super::moving::{MoveShown, WhereShown};
+use super::search::Search;
 use crate::shared::drafts::{Draft, Drafts};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
@@ -242,6 +243,9 @@ pub struct Shown {
     /// Asks the sidebar's filter to take the keyboard (Ctrl+K): the number tells one ask from
     /// the next.
     pub filter_asked: Signal<u64>,
+    /// "Include message text": the filter looks in what was said, too; and it is looking.
+    pub search_messages: Signal<bool>,
+    pub searching: Signal<bool>,
     pub usage: Signal<Option<UsageView>>,
     /// The chat's text size in points; 0 for the theme's.
     pub text_size: Signal<u32>,
@@ -395,6 +399,8 @@ pub struct Win {
     /// The commands each agent takes in a project, and which were asked for.
     slash: RefCell<HashMap<(Id, Option<String>), Vec<SlashCommand>>>,
     pub(super) slash_asked: RefCell<std::collections::HashSet<(Id, String)>>,
+    /// What the filter found in the messages.
+    pub(super) search: RefCell<Search>,
     /// The listing of files asked for last: its request, of where, and when.
     files_asked: Cell<Option<(Id, FilesPlace, std::time::Instant)>>,
     background: RefCell<HashMap<Id, Vec<BackgroundTask>>>,
@@ -443,6 +449,7 @@ impl Win {
         shown.folded_usage.set(state.folded_usage.clone());
         shown.shown_projects.set(state.shown.clone());
         shown.use_plasma_colors.set(state.use_plasma_colors);
+        shown.search_messages.set(state.search_messages);
         let drafts = Drafts::open(ui_file.with_file_name("drafts"));
         Win {
             shown,
@@ -488,6 +495,7 @@ impl Win {
             send_first: RefCell::new(send_first),
             slash: RefCell::default(),
             slash_asked: RefCell::default(),
+            search: RefCell::default(),
             files_asked: Cell::new(None),
             background: RefCell::default(),
             secrets: RefCell::default(),
@@ -760,6 +768,7 @@ impl Win {
                 }
                 self.shown.pictures.update(|n| *n += 1);
             }
+            Event::MessagesFound { request, found } => self.messages_found(request, found),
             Event::FilesListed { request, paths, problem, .. } => {
                 let Some((_, place, _)) = self.files_asked.get().filter(|(asked, _, _)| *asked == request) else { return };
                 match problem {
@@ -1105,7 +1114,7 @@ impl Win {
         let kept = self.state.borrow();
         let rows = {
             let (projects, threads) = profiles::in_profile(&self.projects.borrow(), &self.threads.borrow(), &profiles, shown);
-            let here = sidebar::Section { projects: &projects, threads: &threads, here: self.here(), machines: &self.other_machines() };
+            let here = sidebar::Section { projects: &projects, threads: &threads, here: self.here(), machines: &self.other_machines(), said: &self.said() };
             let others: Vec<&ComputerState> = states.iter().collect();
             self.shown.filter.with_untracked(|filter| sidebar::sections(here, &others, &kept.shown, &profiles, shown, &kept.folds, filter))
         };
@@ -1351,6 +1360,15 @@ impl Win {
     fn read_until(&self, item: Id) {
         self.wanted_item.set(Some(item));
         self.read_what_is_wanted();
+    }
+
+    /// Goes to `item` of the open thread: at once if its rows are there (`was_open`), else when
+    /// they come.
+    pub(super) fn go_to(&self, item: Id, was_open: bool) {
+        self.wanted_item.set(Some(item));
+        if was_open && self.view.borrow().first().is_some() {
+            self.read_what_is_wanted();
+        }
     }
 
     /// Reads back while something isn't there that must be: the item looked for, or what the
@@ -1761,7 +1779,9 @@ impl Win {
         }
         let ops = self.view.borrow_mut().expand(item);
         self.apply(ops);
-        self.scroll_chat_to(item, 0.5);
+        // A message is read from its beginning, and may be higher than the window.
+        let message = self.view.borrow().markdown_of(item).is_some();
+        self.scroll_chat_to(item, if message { 0.0 } else { 0.5 });
     }
 
     /// Stops a Kapelle task of the open thread's (its thread `task`).

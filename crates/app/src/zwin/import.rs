@@ -242,14 +242,14 @@ fn day(ms: i64) -> String {
 
 /// A box's state.
 #[derive(Clone, Copy, PartialEq)]
-enum Tick {
+pub(super) enum Tick {
     Off,
     On,
     Mixed,
 }
 
 /// A box ticked, unticked or mixed, as `state` says; dimmed while not `enabled`.
-fn check_box<S: Fn() -> Tick + Clone + 'static, E: Fn() -> bool + 'static>(theme: &Theme, state: S, enabled: E) -> impl View + use<S, E> {
+pub(super) fn check_box<S: Fn() -> Tick + Clone + 'static, E: Fn() -> bool + 'static>(theme: &Theme, state: S, enabled: E) -> impl View + use<S, E> {
     let (accent, on_accent, off, edge) = (theme.accent, theme.on_accent, theme.surface, theme.border_strong);
     let glyph = switch(state.clone(), move |tick| match tick {
         Tick::On => AnyView::new(icon(Icon::Check).size(12.0).color(on_accent)),

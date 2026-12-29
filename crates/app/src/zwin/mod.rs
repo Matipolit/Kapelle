@@ -38,6 +38,7 @@ pub(crate) mod notify;
 mod parts;
 mod reader;
 mod review;
+mod search;
 mod settings;
 mod show_projects;
 mod sidebar;
@@ -194,6 +195,8 @@ fn shown(cx: &mut Cx) -> Shown {
         sidebar_hidden: cx.signal(false),
         filter: cx.signal(String::new()),
         filter_asked: cx.signal(0),
+        search_messages: cx.signal(false),
+        searching: cx.signal(false),
         usage: cx.signal(None),
         text_size: cx.signal(0),
         picker_asked: cx.signal(0),
