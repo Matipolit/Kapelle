@@ -163,9 +163,13 @@ impl Input {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             let mut read = [0; 4096];
-            match self.stream.read(&mut read)? {
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                got => self.unread.extend(&read[..got]),
+            match self.stream.read(&mut read) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(got) => self.unread.extend(&read[..got]),
+                // A signal came (a child of the service's ended): a read that has a time limit isn't
+                // taken up again by itself.
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
             }
         }
     }
@@ -328,6 +332,33 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn a_signal_doesnt_end_the_waiting_for_an_answer() {
+        extern "C" fn nothing(_: libc::c_int) {}
+        let handler = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: the handler does nothing, and nobody else in the tests uses the signal.
+        unsafe { libc::signal(libc::SIGUSR2, handler) };
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(ANSWER_WAIT)).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            // SAFETY: it only names this thread.
+            tell.send(unsafe { libc::pthread_self() }).unwrap();
+            let mut input = Input { stream: ours, unread: Vec::new(), next_id: 0, fake: 0, version: 0 };
+            input.message(Instant::now() + ANSWER_WAIT).map(|(object, event, _)| (object, event))
+        });
+        let reader = told.recv().unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(30));
+            // SAFETY: the thread waits for what is written below, so it is still there; one that
+            // ended is joined after, so its name is still good.
+            unsafe { libc::pthread_kill(reader, libc::SIGUSR2) };
+        }
+        let mut end = Input { stream: theirs, unread: Vec::new(), next_id: 0, fake: 0, version: 0 };
+        let _ = end.send(5, 2, Args::default());
+        assert_eq!(reading.join().unwrap().map_err(|err| err.to_string()), Ok((5, 2)));
+    }
 
     /// A stand-in for a KWin that offers fake input of `version`: takes one connection, answers it
     /// as KWin does, and says what the fake input was sent, each as its number and arguments.
