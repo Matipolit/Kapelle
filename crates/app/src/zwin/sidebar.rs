@@ -583,7 +583,7 @@ fn project_menu(win: &Shared, side: Signal<SideRow>, renaming: Signal<bool>) -> 
         let threads = w.threads_in(project);
         let what = if threads == 1 { "its thread".to_string() } else { format!("its {threads} threads") };
         let doer = w.clone();
-        w.ask(Ask::new(format!("Remove \u{201c}{title}\u{201d}?"), format!("This project and {what} are removed from Kapelle{}. Nothing in the folder is touched.", if computer_name.is_empty() { String::new() } else { format!(" on {computer_name}") }), "Remove", move || doer.send(Command::RemoveProject { project })));
+        w.ask(Ask::new(format!("Remove \u{201c}{title}\u{201d}?"), format!("This project and {what} are removed from Kapelle{}. Nothing in the folder is touched.", if computer_name.is_empty() { String::new() } else { format!(" on {computer_name}") }), "Remove", move || doer.remove_project(project)));
     }));
     items
 }

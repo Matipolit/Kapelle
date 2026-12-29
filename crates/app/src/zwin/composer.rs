@@ -4,7 +4,7 @@
 //! waits for and what it runs in the background. Enter sends (with any modifier but Shift),
 //! Shift+Enter breaks the line, `/` offers the agent's commands. A picture pasted (Ctrl+V) or a
 //! file dropped on the chat joins the message. What was typed and attached is kept per thread
-//! while Kapelle runs.
+//! until it is sent, on the disk too (`shared::drafts`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,8 +26,8 @@ use super::state::{Page, Shared, ToComposer};
 /// to a remote Kapelle (16 MiB) with one file of the 10 MiB a file may have.
 const MAX_ATTACHED_DATA: usize = 14 * 1024 * 1024;
 
-/// What the composer holds besides its text: images and files.
-type Held = (Vec<PastedImage>, Vec<AttachedFile>);
+/// How long after the last change a draft is written to the disk.
+const DRAFT_REST: Duration = Duration::from_secs(1);
 
 /// The composer; `text_focus` says whether a field has the keyboard (`Cx::text_focus`), for a
 /// secret asked whether it may take it.
@@ -80,29 +80,48 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
 
     // Each thread keeps what was typed and attached for it.
     {
-        let win = win.clone();
         let hold = hold.clone();
+        // The thread whose draft the fields hold; none while they are filled with another's.
         let last: Rc<Cell<Option<Id>>> = Rc::default();
-        let held: Rc<RefCell<HashMap<Id, Held>>> = Rc::default();
+        // On the disk once nothing changed for a moment: a change ends the timer before it.
+        let soon = |win: &Shared| {
+            let win = win.clone();
+            let _ = zax::reactive::timeout(DRAFT_REST, move || win.save_drafts());
+        };
+        {
+            let (win, last) = (win.clone(), last.clone());
+            effect(move || {
+                draft.with(|text| {
+                    if let Some(thread) = last.get() {
+                        win.keep_draft_text(thread, text);
+                    }
+                });
+                soon(&win);
+            });
+        }
+        {
+            let (win, last) = (win.clone(), last.clone());
+            effect(move || {
+                let (images, files) = (images.get(), files.get());
+                if let Some(thread) = last.get() {
+                    win.keep_draft_held(thread, images, files);
+                }
+                soon(&win);
+            });
+        }
+        let win = win.clone();
         effect(move || {
             let now = thread.with(|shown| shown.id);
             untrack(|| {
                 if last.get() == now {
                     return;
                 }
-                if let Some(old) = last.get() {
-                    win.keep_draft(old, draft.get_untracked());
-                    let kept = (images.get_untracked(), files.get_untracked());
-                    if kept.0.is_empty() && kept.1.is_empty() {
-                        held.borrow_mut().remove(&old);
-                    } else {
-                        held.borrow_mut().insert(old, kept);
-                    }
-                }
-                draft.set(now.map(|id| win.draft(id)).unwrap_or_default());
-                let (kept_images, kept_files) = now.and_then(|id| held.borrow_mut().remove(&id)).unwrap_or_default();
-                images.set(kept_images);
-                files.set(kept_files);
+                last.set(None);
+                win.save_drafts();
+                let kept = now.map(|id| win.draft(id)).unwrap_or_default();
+                draft.set(kept.text);
+                images.set(kept.images);
+                files.set(kept.files);
                 message.set(String::new());
                 last.set(now);
                 // The files Kapelle was started to attach (`--attach`), in the first thread shown.
@@ -175,15 +194,19 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
             if text.trim().is_empty() && held_images.is_empty() && held_files.is_empty() {
                 return;
             }
+            let thread = win.open();
             match win.send_message(text, held_images, held_files) {
                 Ok(()) => {
                     control.focus();
-                    draft.set(String::new());
-                    images.set(Vec::new());
-                    files.set(Vec::new());
-                    message.set(String::new());
-                    if let Some(thread) = win.open() {
-                        win.keep_draft(thread, String::new());
+                    // `/clear` led to another thread, which has a draft of its own.
+                    if win.open() == thread {
+                        draft.set(String::new());
+                        images.set(Vec::new());
+                        files.set(Vec::new());
+                        message.set(String::new());
+                    }
+                    if let Some(thread) = thread {
+                        win.forget_draft(thread);
                     }
                 }
                 Err(said) => message.set(said),
@@ -218,7 +241,9 @@ pub fn composer(win: Shared, text_focus: Signal<bool>) -> impl View + use<> {
                     first_secret.focus();
                 } else {
                     control.focus();
-                    control.caret_to_end();
+                    // Once the field has the text of the thread now open.
+                    let control = control.clone();
+                    let _ = zax::reactive::timeout(Duration::ZERO, move || control.caret_to_end());
                 }
             });
         });
@@ -927,7 +952,188 @@ fn menu_button<I: Fn() -> Vec<MenuItem> + 'static>(theme: &Theme, label: String,
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use kapelle_core::model::Project;
+    use kapelle_core::protocol::{Command, Event, ThreadView};
+    use zax::{KeyEvent, Mods};
+
     use super::*;
+    use crate::shared::threads::UiEvent;
+
+    /// A window on the state kept in a folder, a project with one thread in it.
+    struct Window {
+        d: zax::Driver,
+        win: Shared,
+        commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+        thread: Id,
+        project: Id,
+    }
+
+    impl Window {
+        fn open(dir: &Path, project: &Project, thread: &ThreadView) -> Window {
+            let (d, win, commands) = super::super::bench::driver_with_commands(dir);
+            let mut w = Window { d, win, commands, thread: thread.thread.id, project: project.id };
+            let settings = serde_json::json!({"titleModel": null, "defaultModel": {"provider": "claude", "model": "haiku", "options": {}}, "defaultPermissionMode": "ask"});
+            w.says(Event::Settings { settings: serde_json::from_value(settings).unwrap() });
+            w.says(Event::Sidebar { projects: vec![project.clone()], threads: vec![thread.clone()], scratch: None, here: Some(project.machine) });
+            w
+        }
+
+        fn says(&mut self, event: Event) {
+            self.win.handle(UiEvent::Service(event));
+            self.update();
+        }
+
+        fn update(&mut self) {
+            self.d.update();
+            self.d.run_timers(std::time::Instant::now());
+            self.d.update();
+            self.d.paint();
+        }
+
+        /// A second and more goes by.
+        fn rests(&mut self) {
+            self.d.run_timers(std::time::Instant::now() + Duration::from_millis(1500));
+            self.update();
+        }
+
+        fn shows(&mut self, thread: Id) {
+            self.win.open_thread(thread);
+            self.update();
+        }
+
+        fn types(&mut self, words: &str) {
+            for c in words.chars() {
+                self.d.key(&KeyEvent::typed(&c.to_string()));
+            }
+            self.update();
+        }
+
+        fn enter(&mut self) {
+            self.d.key(&KeyEvent { key: Key::Enter, mods: Mods::NONE, text: None, repeat: false });
+            self.update();
+        }
+
+        /// The message sent last, if one was since the last asking.
+        fn sent(&mut self) -> Option<(String, usize, usize)> {
+            std::iter::from_fn(|| self.commands.try_recv().ok()).filter_map(|command| match command {
+                Command::Send { text, images, files, .. } => Some((text, images.len(), files.len())),
+                _ => None,
+            }).last()
+        }
+    }
+
+    fn place() -> (tempfile::TempDir, Project, ThreadView) {
+        let project: Project = serde_json::from_value(serde_json::json!({"id": Id::new(), "machine": Id::new(), "title": "Kapelle", "path": "/w", "createdAt": 0, "lastUsedAt": 0})).unwrap();
+        let thread = super::super::bench::thread_in(project.id, "Fix");
+        (tempfile::tempdir().unwrap(), project, thread)
+    }
+
+    fn drafts_in(dir: &Path) -> usize {
+        std::fs::read_dir(dir.join("drafts")).map_or(0, |files| files.count())
+    }
+
+    #[test]
+    fn what_was_typed_and_attached_is_there_in_the_next_window() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types("half a");
+        w.win.attach(vec![PastedImage { media_type: "image/png".into(), data: "iVBO".into() }], vec![AttachedFile { name: "a.txt".into(), data: "aGk=".into() }], String::new());
+        w.update();
+        // On the disk a second later, whatever becomes of this window.
+        w.rests();
+        drop(w);
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types(" thought");
+        w.enter();
+        assert_eq!(w.sent(), Some(("half a thought".into(), 1, 1)));
+        assert_eq!(drafts_in(dir.path()), 0, "sent, it is no draft");
+        // Nor does it come back.
+        w.rests();
+        drop(w);
+        assert_eq!(drafts_in(dir.path()), 0);
+    }
+
+    #[test]
+    fn a_new_threads_draft_is_there_in_the_next_window_too() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.win.new_thread(w.project);
+        w.update();
+        let new = w.win.open().unwrap();
+        w.types("an idea");
+        // Another thread shown: kept at once.
+        w.shows(w.thread);
+        w.types("else");
+        // Closed before a second went by.
+        w.win.save_drafts();
+        drop(w);
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.enter();
+        assert_eq!(w.sent(), Some(("else".into(), 0, 0)));
+        w.win.new_thread(w.project);
+        w.update();
+        assert_eq!(w.win.open(), Some(new));
+        w.enter();
+        assert_eq!(w.sent(), Some(("an idea".into(), 0, 0)));
+    }
+
+    #[test]
+    fn a_refused_message_is_a_draft_again() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.shows(w.thread);
+        w.types("hi");
+        w.enter();
+        assert!(w.sent().is_some());
+        w.says(Event::SendFailed { thread: w.thread, text: "hi".into(), message: "no".into(), images: Vec::new(), files: Vec::new() });
+        w.rests();
+        drop(w);
+        let w = Window::open(dir.path(), &project, &thread);
+        assert_eq!(w.win.draft(w.thread).text, "hi");
+    }
+
+    #[test]
+    fn a_thread_or_project_deleted_takes_its_drafts_along() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        for remove_project in [false, true] {
+            w.shows(w.thread);
+            w.types("old");
+            w.win.new_thread(w.project);
+            w.update();
+            w.types("new");
+            w.rests();
+            assert_eq!(drafts_in(dir.path()), 2);
+            if remove_project {
+                w.win.remove_project(w.project);
+                assert_eq!(drafts_in(dir.path()), 0);
+            } else {
+                w.win.delete_thread(&kapelle_core::window::computers::Origin::Here, w.thread);
+                assert_eq!(drafts_in(dir.path()), 1, "the new thread's is its own");
+            }
+        }
+    }
+
+    #[test]
+    fn clear_leaves_the_new_threads_draft_alone() {
+        let (dir, project, thread) = place();
+        let mut w = Window::open(dir.path(), &project, &thread);
+        w.win.new_thread(w.project);
+        w.update();
+        w.types("an idea");
+        w.shows(w.thread);
+        w.types("/clear");
+        w.enter();
+        // It leads to the new thread, whose draft is still there; the command isn't one.
+        w.enter();
+        assert_eq!(w.sent(), Some(("an idea".into(), 0, 0)));
+        assert_eq!(w.win.draft(w.thread).text, "");
+    }
 
     #[test]
     fn tokens_are_said_short() {

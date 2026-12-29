@@ -28,6 +28,7 @@ use zax::{Rows, Signal, WindowControl};
 use super::add_project::{Adding, Awaited};
 use super::computers::{ComputerShown, Connecting};
 use super::moving::{MoveShown, WhereShown};
+use crate::shared::drafts::{Draft, Drafts};
 use crate::shared::start::load_state;
 use crate::shared::threads::{Local, NewThreads, UiEvent, asks, id, local_command};
 
@@ -408,8 +409,8 @@ pub struct Win {
     activity_applied: Cell<bool>,
     /// Open this file in the reader once a thread is open (`--open-file`).
     pub open_file: RefCell<Option<String>>,
-    /// What was typed for each thread and not sent, kept while Kapelle runs.
-    drafts: RefCell<HashMap<Id, String>>,
+    /// What was typed and attached for each thread and not sent.
+    drafts: RefCell<Drafts>,
     /// A new thread's toggle, "Review edits", until its first message makes it.
     pub(super) review_new: RefCell<HashMap<Id, bool>>,
     /// The composer's handler of what comes to it (`ToComposer`), set when it is built.
@@ -432,6 +433,7 @@ impl Win {
         shown.folded_usage.set(state.folded_usage.clone());
         shown.shown_projects.set(state.shown.clone());
         shown.use_plasma_colors.set(state.use_plasma_colors);
+        let drafts = Drafts::open(ui_file.with_file_name("drafts"));
         Win {
             shown,
             window,
@@ -461,7 +463,8 @@ impl Win {
             new_in: Cell::new(None),
             scratch: Cell::new(None),
             here: Cell::new(None),
-            new_threads: RefCell::default(),
+            // The new threads with a draft are the ones "+" opens again.
+            new_threads: RefCell::new(NewThreads { by_project: drafts.begun() }),
             projects: RefCell::default(),
             threads: RefCell::default(),
             state: RefCell::new(state),
@@ -488,7 +491,7 @@ impl Win {
             open_file: RefCell::default(),
             activity: RefCell::default(),
             activity_applied: Cell::new(false),
-            drafts: RefCell::default(),
+            drafts: RefCell::new(drafts),
             review_new: RefCell::default(),
             to_composer: RefCell::default(),
             page_back: RefCell::default(),
@@ -1456,6 +1459,23 @@ impl Win {
             self.close_thread();
         }
         self.send_as(origin.clone(), Command::DeleteThread { thread });
+        self.forget_draft(thread);
+    }
+
+    /// Removes `project` and its threads, and what was typed for them.
+    pub fn remove_project(&self, project: Id) {
+        let origin = self.router.borrow().project(project);
+        let away = self.not_connected(&origin);
+        if !away.is_empty() {
+            return self.set_problem(away);
+        }
+        let mut threads: Vec<Id> = self.with(&origin, |_, threads| threads.iter().filter(|view| view.thread.project == project).map(|view| view.thread.id).collect());
+        threads.extend(self.new_threads.borrow_mut().by_project.remove(&project));
+        if self.open.get().is_some_and(|open| threads.contains(&open)) {
+            self.close_thread();
+        }
+        self.send_as(origin, Command::RemoveProject { project });
+        threads.into_iter().for_each(|thread| self.forget_draft(thread));
     }
 
     fn shown_place(&self) -> Option<Back> {
@@ -1788,17 +1808,33 @@ impl Win {
         }
     }
 
-    /// What was typed for `thread` and not sent.
-    pub fn draft(&self, thread: Id) -> String {
-        self.drafts.borrow().get(&thread).cloned().unwrap_or_default()
+    /// What was typed and attached for `thread` and not sent.
+    pub fn draft(&self, thread: Id) -> Draft {
+        self.drafts.borrow_mut().get(thread)
     }
 
-    pub fn keep_draft(&self, thread: Id, text: String) {
-        if text.is_empty() {
-            self.drafts.borrow_mut().remove(&thread);
-        } else {
-            self.drafts.borrow_mut().insert(thread, text);
-        }
+    pub fn keep_draft_text(&self, thread: Id, text: &str) {
+        self.drafts.borrow_mut().keep_text(thread, self.new_under(thread), text);
+    }
+
+    pub fn keep_draft_held(&self, thread: Id, images: Vec<PastedImage>, files: Vec<AttachedFile>) {
+        self.drafts.borrow_mut().keep_held(thread, self.new_under(thread), images, files);
+    }
+
+    /// `thread` was sent to, or is gone.
+    pub fn forget_draft(&self, thread: Id) {
+        self.drafts.borrow_mut().forget(thread);
+    }
+
+    /// Writes the drafts changed to the disk.
+    pub fn save_drafts(&self) {
+        self.drafts.borrow_mut().save();
+    }
+
+    /// What `thread` is kept under among the new threads, if it is one.
+    fn new_under(&self, thread: Id) -> Option<Id> {
+        let new = self.new_threads.borrow();
+        new.by_project.iter().find(|(_, new)| **new == thread).map(|(under, _)| *under).filter(|_| !self.exists(thread))
     }
 
     // ---- Files, machines, jobs

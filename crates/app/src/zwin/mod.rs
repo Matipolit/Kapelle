@@ -152,6 +152,8 @@ pub fn run() -> ! {
     let result = zax::run(options, move |cx| window(cx, start));
     // Dropping the handle stops this window's own service and its agents.
     if let Some(win) = WIN.with(|win| win.borrow_mut().take()) {
+        // However it was closed: what was typed in the last second too.
+        win.save_drafts();
         drop(win.computers.borrow_mut().take());
         drop(win.commands.borrow_mut().take());
     }
