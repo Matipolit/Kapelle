@@ -239,6 +239,11 @@ pub(super) struct Kept {
 }
 
 impl Kept {
+    #[cfg(test)]
+    pub(super) fn opened(by: Command) -> Kept {
+        Kept { open: Some(by), going: None }
+    }
+
     fn follow(&mut self, command: &Command) {
         command.follow_open(&mut self.open);
     }
