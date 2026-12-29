@@ -519,6 +519,7 @@ impl Service {
             self.read_jobs_here();
         }
         self.mover_gone(client);
+        self.forget_search(client);
         self.close_thread_for(client);
         self.emit_remote_access();
     }

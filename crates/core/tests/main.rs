@@ -48,6 +48,7 @@ mod service_requests;
 mod service_review;
 mod service_review_agents;
 mod service_scratch;
+mod service_search;
 mod service_secrets;
 mod service_sections;
 mod service_tasks;

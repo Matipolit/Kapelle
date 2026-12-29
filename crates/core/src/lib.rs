@@ -22,6 +22,7 @@ pub mod model;
 pub mod profiles;
 pub mod protocol;
 pub mod scratch;
+pub mod search;
 pub mod secrets;
 pub mod service;
 pub mod shell;

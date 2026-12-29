@@ -26,7 +26,7 @@ impl Service {
             Command::RemoveProfile { profile } => self.remove_profile(profile),
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             // `command_from` handles them, knowing who sent them.
-            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread => {}
+            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread | Command::SearchMessages { .. } => {}
             Command::SetProjectPlace { .. } | Command::ExportThread { .. } | Command::ImportThread { .. } => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
@@ -125,6 +125,7 @@ impl Service {
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
             Command::CloseThread => self.close_thread_for(client),
+            Command::SearchMessages { request, text } => self.search_messages(client, request, &text),
             Command::StopService { restart, when_idle } if self.sink.is_window(client) => self.stop_service(restart, when_idle),
             // A client can't quit the host.
             Command::Shutdown => {}
@@ -178,6 +179,7 @@ impl Service {
                 }
             }
             Internal::FilesListed { request, listed } => self.files_listed(request, listed),
+            Internal::Searched { client, search, request, found } => self.searched(client, search, request, found),
             Internal::Titled { thread, replace, result } => {
                 match result {
                     Ok(raw) => self.titled(thread, replace, raw),

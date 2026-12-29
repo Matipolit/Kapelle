@@ -56,6 +56,7 @@ mod projects;
 mod queue;
 mod reader;
 mod review;
+mod search;
 mod secrets;
 mod secrets_moved;
 mod settings;
@@ -263,6 +264,8 @@ pub(crate) enum Internal {
     Described { provider: &'static str, result: Result<(String, Vec<ModelInfo>), AgentError> },
     /// The files in a project's folder here, for the window's `request`, or why not.
     FilesListed { request: Id, listed: Result<crate::listing::Listing, String> },
+    /// What `client`'s search, its `search`th, found for its `request`.
+    Searched { client: crate::access::host::ClientId, search: u64, request: Id, found: Vec<crate::protocol::Found> },
     /// The commands an agent takes in a project's folder, or why not.
     Commands { project: Id, provider: &'static str, result: Result<Vec<SlashCommand>, AgentError> },
     /// T3 Code's chats, or why they can't be read.
@@ -333,6 +336,8 @@ pub(crate) struct Service {
     commands: HashMap<Id, HashMap<String, Vec<SlashCommand>>>,
     /// Projects, and the agents whose commands there are being listed.
     listing: HashSet<(Id, &'static str)>,
+    /// How many searches each client asked for: the newest is the one that counts.
+    searches: HashMap<crate::access::host::ClientId, Arc<std::sync::atomic::AtomicU64>>,
     internal: UnboundedSender<Internal>,
     internal_events: Option<UnboundedReceiver<Internal>>,
     /// When text gathered for the window is handed over.
@@ -471,6 +476,7 @@ impl Service {
             live: HashMap::new(),
             commands: HashMap::new(),
             listing: Default::default(),
+            searches: HashMap::new(),
             internal,
             internal_events: Some(internal_events),
             flush_at: None,
