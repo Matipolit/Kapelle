@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
+use super::conversation::Shared;
 use super::noise::{self, Receiver, Sender};
 use super::relay::{self, Control, Keepalive};
 use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Welcome};
@@ -29,8 +30,13 @@ pub enum ToService {
     /// A client with `key` said `hello`: is it let in?
     Hello { key: Key, hello: Hello, reply: oneshot::Sender<Result<Admitted, String>> },
     Command { client: ClientId, command: Command },
-    /// The client's connection ended.
+    /// The client's connection ended, and with it the client.
     Gone { client: ClientId },
+    /// The client's connection broke; its place is kept, and what is for it.
+    Away { client: ClientId },
+    /// The client that was away, or changes its connection, has another: its welcome as of now;
+    /// none: it was let go meanwhile.
+    Back { client: ClientId, reply: oneshot::Sender<Option<Welcome>> },
     /// The registration at the relay is up, or isn't, and why.
     Relay { up: bool, reason: Option<String> },
     /// The port to listen on stayed taken.
@@ -79,6 +85,7 @@ pub struct Host {
     listen: Option<(String, JoinHandle<()>)>,
     /// The relay registered at, with the password shown it.
     relay: Option<((String, Option<String>), JoinHandle<()>)>,
+    conversations: Shared,
 }
 
 impl Drop for Host {
@@ -103,7 +110,11 @@ fn bind(listen: &str) -> std::io::Result<TcpListener> {
 impl Host {
     /// Takes no clients until `update` says where. Called inside a Tokio runtime.
     pub fn new(me: Identity, tell: Tell) -> Host {
-        Host { me: Arc::new(me), tell, listen: None, relay: None }
+        Host { me: Arc::new(me), tell, listen: None, relay: None, conversations: Shared::default() }
+    }
+
+    fn door(&self) -> Door {
+        Door { me: self.me.clone(), tell: self.tell.clone(), conversations: self.conversations.clone() }
     }
 
     /// The relay it registers at.
@@ -121,7 +132,7 @@ impl Host {
                 task.abort();
             }
             if let Some((relay, password)) = wanted {
-                let task = crate::task::spawn(stay_registered(relay.clone(), password.clone(), self.me.clone(), self.tell.clone()));
+                let task = crate::task::spawn(stay_registered(relay.clone(), password.clone(), self.door()));
                 self.relay = Some(((relay, password), task));
             }
         }
@@ -132,11 +143,11 @@ impl Host {
             task.abort();
         }
         let Some(listen) = places.listen.clone() else { return Ok(()) };
-        let (me, tell) = (self.me.clone(), self.tell.clone());
+        let door = self.door();
         let task = match bind(&listen) {
             Ok(listener) => {
                 log::info!("remote access: listening on {listen}");
-                crate::task::spawn(take_clients(listener, me, tell))
+                crate::task::spawn(take_clients(listener, door))
             }
             Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => crate::task::spawn(async move {
                 let until = Instant::now() + REBIND_FOR;
@@ -145,10 +156,10 @@ impl Host {
                     match bind(&listen) {
                         Ok(listener) => {
                             log::info!("remote access: listening on {listen}");
-                            return take_clients(listener, me, tell).await;
+                            return take_clients(listener, door).await;
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < until => {}
-                        Err(err) => return tell(ToService::Listen { problem: format!("couldn't listen on {listen}: {err}") }),
+                        Err(err) => return (door.tell)(ToService::Listen {problem: format!("couldn't listen on {listen}: {err}") }),
                     }
                 }
             }),
@@ -159,13 +170,21 @@ impl Host {
     }
 }
 
-async fn take_clients(listener: TcpListener, me: Arc<Identity>, tell: Tell) {
+/// What each client's task needs of the host.
+#[derive(Clone)]
+struct Door {
+    me: Arc<Identity>,
+    tell: Tell,
+    conversations: Shared,
+}
+
+async fn take_clients(listener: TcpListener, door: Door) {
     loop {
         match listener.accept().await {
             Ok((stream, from)) => {
                 let _ = stream.set_nodelay(true);
                 log::debug!("remote access: a connection from {from}");
-                crate::task::spawn(session(stream, me.clone(), tell.clone()));
+                crate::task::spawn(session(stream, door.clone()));
             }
             Err(err) => {
                 log::warn!("remote access: couldn't take a connection: {err}");
@@ -175,15 +194,16 @@ async fn take_clients(listener: TcpListener, me: Arc<Identity>, tell: Tell) {
     }
 }
 
-async fn stay_registered(relay: String, password: Option<String>, me: Arc<Identity>, tell: Tell) {
+async fn stay_registered(relay: String, password: Option<String>, door: Door) {
+    let tell = door.tell.clone();
     let mut backoff = Duration::from_secs(1);
     loop {
-        let reason = match relay::register(&relay, &me, password.as_deref()).await {
+        let reason = match relay::register(&relay, &door.me, password.as_deref()).await {
             Ok((mut receiver, mut sender)) => {
                 log::info!("remote access: reachable through the relay at {relay}");
                 tell(ToService::Relay { up: true, reason: None });
                 let since = Instant::now();
-                let ended = registered(&relay, &mut receiver, &mut sender, &me, &tell).await;
+                let ended = registered(&relay, &mut receiver, &mut sender, &door).await;
                 if since.elapsed() >= Duration::from_secs(60) {
                     backoff = Duration::from_secs(1);
                 }
@@ -201,7 +221,7 @@ async fn stay_registered(relay: String, password: Option<String>, me: Arc<Identi
     }
 }
 
-async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, receiver: &mut Receiver<R>, sender: &mut Sender<W>, me: &Arc<Identity>, tell: &Tell) -> io::Result<()> {
+async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, receiver: &mut Receiver<R>, sender: &mut Sender<W>, door: &Door) -> io::Result<()> {
     let mut keepalive = Keepalive::new();
     loop {
         let Some(wait) = keepalive.wait() else {
@@ -213,10 +233,10 @@ async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, re
                 keepalive.heard();
                 match serde_json::from_slice(&bytes) {
                     Ok(Control::Incoming(token)) => {
-                        let (relay, me, tell) = (relay.to_string(), me.clone(), tell.clone());
+                        let (relay, door) = (relay.to_string(), door.clone());
                         crate::task::spawn(async move {
                             match relay::accept(&relay, &token).await {
-                                Ok(stream) => session(stream, me, tell).await,
+                                Ok(stream) => session(stream, door).await,
                                 Err(err) => log::info!("remote access: couldn't take a client through the relay: {err}"),
                             }
                         });
@@ -237,7 +257,8 @@ async fn registered<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(relay: &str, re
 }
 
 /// One client's connection, from the handshake to its end.
-pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me: Arc<Identity>, tell: Tell) {
+async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, door: Door) {
+    let Door { me, tell, conversations } = door;
     let (peer, transport) = match timeout(HELLO_WAIT, noise::handshake(&mut stream, &me, false)).await {
         Ok(Ok(done)) => done,
         Ok(Err(err)) => return log::info!("remote access: a handshake failed: {err}"),
@@ -255,6 +276,22 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         return;
     }
     let codec = hello.codec();
+    let lean = hello.lean;
+    if codec == Some(super::kwire::NAME2)
+        && let Some(resume) = &hello.resume
+        && let Some(conversation) = conversations.resume(resume, peer, &tell).await
+    {
+        let (reply, answer) = oneshot::channel();
+        tell(ToService::Back { client: conversation.client, reply });
+        // Let go of meanwhile, it is asked anew whether it is let in, as any client is.
+        if let Ok(Some(welcome)) = answer.await {
+            log::info!("remote access: client {} ({}) is back", conversation.client, peer.short());
+            let welcome = Welcome { codec: codec.map(String::from), session: Some(conversation.token.clone()), resumed: Some(conversation.steady.have()), ..welcome };
+            let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
+            return conversations.hold(conversation, welcomed.then_some((receiver, sender)), &peer.short()).await;
+        }
+        conversations.over(&conversation, &tell);
+    }
     let (reply, answer) = oneshot::channel();
     tell(ToService::Hello { key: peer, hello, reply });
     let mut admitted = match answer.await {
@@ -293,6 +330,13 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, me
         }
         None => None,
     };
+    if codec == Some(super::kwire::NAME2) {
+        let conversation = conversations.begin(client, peer, lean, admitted.events, tell);
+        let welcome = Welcome { codec: codec.map(String::from), session: Some(conversation.token.clone()), ..admitted.welcome };
+        // One that didn't hear its token can't come back for it: its place goes when the time is up.
+        let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
+        return conversations.hold(conversation, welcomed.then_some((receiver, sender)), &peer.short()).await;
+    }
     // The client speaks kwire: the welcome says so, in JSON, and all after it is kwire.
     let welcome = Welcome { codec: codec.map(String::from), ..admitted.welcome.clone() };
     let welcomed = sender.send(&Message::Welcome(welcome)).await.is_ok();
@@ -346,7 +390,7 @@ async fn pipe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 }
 
 /// The answer to a command this build can't read, for `err`.
-fn cant(err: &str) -> Event {
+pub(super) fn cant(err: &str) -> Event {
     Event::Problem { message: format!("This Kapelle can't do what was asked; update it. ({err})") }
 }
 

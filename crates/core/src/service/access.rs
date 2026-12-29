@@ -208,6 +208,8 @@ pub(super) struct Access {
     relay: Option<(bool, Option<String>)>,
     /// The clients connected, with their keys.
     clients: HashMap<ClientId, Key>,
+    /// Those of them whose connection broke, and whose place is kept.
+    away: HashSet<ClientId>,
     next_client: ClientId,
     pairing: Option<pairing::PairingSecret>,
     /// What the device the pairing link pairs may do.
@@ -341,6 +343,21 @@ impl Service {
                 }
             }
             ToService::Gone { client } => self.client_gone(client),
+            ToService::Away { client } => {
+                if self.access.clients.contains_key(&client) {
+                    self.access.away.insert(client);
+                    // A window that lost its connection takes its move for lost.
+                    self.mover_gone(client);
+                    self.emit_remote_access();
+                }
+            }
+            ToService::Back { client, reply } => {
+                let welcome = self.access.clients.get(&client).copied().and_then(|key| self.welcome(key).ok());
+                if self.access.away.remove(&client) {
+                    self.emit_remote_access();
+                }
+                let _ = reply.send(welcome);
+            }
             ToService::Listen { problem } => {
                 if self.access.host.is_some() {
                     self.access.problem = Some(problem);
@@ -469,17 +486,22 @@ impl Service {
         };
         self.access.clients.insert(client, key);
         log::info!("remote access: client {client} ({}, {}) connected, speaking {}", hello.name, key.short(), hello.codec().unwrap_or("JSON"));
-        let may = self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may);
-        let welcome = Welcome {
+        Ok(Admitted { client, events: receiver, welcome: self.welcome(key)?, work, show })
+    }
+
+    /// What a client with `key` is told of this Kapelle, and of what it may do here now.
+    fn welcome(&mut self, key: Key) -> Result<Welcome, String> {
+        Ok(Welcome {
             protocol: PROTOCOL,
             name: host_name(),
             kapelle: env!("CARGO_PKG_VERSION").into(),
             key: self.identity()?.key(),
             codec: None,
             id: Some(self.store.machine()),
-            allows: may,
-        };
-        Ok(Admitted { client, events: receiver, welcome, work, show })
+            allows: self.config.remote_access.devices.iter().find(|device| device.key == key).map(|device| device.may),
+            session: None,
+            resumed: None,
+        })
     }
 
     /// What a client just let in is told first: what the window is told at the start.
@@ -514,6 +536,7 @@ impl Service {
         if self.access.clients.remove(&client).is_none() {
             return;
         }
+        self.access.away.remove(&client);
         self.sink.clients.remove(&client);
         if self.access.carrying.remove(&client).is_some_and(|(_, needs)| needs == Needed::Files) {
             self.read_jobs_here();
@@ -738,7 +761,7 @@ impl Service {
 
     /// Every paired key once: the devices, then the hosts that aren't devices too.
     fn paired_view(&self) -> Vec<PairedView> {
-        let connected = |key: &Key| self.access.clients.values().filter(|known| *known == key).count() as u32;
+        let connected = |key: &Key| self.access.clients.iter().filter(|(client, known)| *known == key && !self.access.away.contains(client)).count() as u32;
         let machine = |host: Option<&RemoteHost>| {
             let host = host?;
             let paired = self.config.machines.iter().find(|machine| machine.paired == Some(host.key));

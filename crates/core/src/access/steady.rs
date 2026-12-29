@@ -28,6 +28,8 @@ const PONG: u8 = 4;
 /// The conversation is over: its place needn't be kept.
 const OVER: u8 = 8;
 
+/// How long the host keeps a client's place in it with no connection.
+pub const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
 /// The most of the stream in one record: what a break loses of what had arrived.
 const RECORD: usize = 8 * 1024;
 /// With this much not confirmed, what more there is to say waits, and merges meanwhile.
@@ -287,7 +289,10 @@ pub async fn talk<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, S: Speaker>(stead
         }
         if !sender.pending() {
             if steady.unsent() == 0 && steady.on_its_way() < BATCH_WINDOW && speaker.waiting() && (speaker.urgent() || done_by.is_some() || now >= gathered) {
-                steady.put(speaker.take());
+                let said = speaker.take();
+                if !said.is_empty() {
+                    steady.put(said);
+                }
                 gathered = now + if steady.trip < QUICK { Duration::ZERO } else { (steady.trip / 2).min(GATHER_MOST) };
             }
             let data = steady.unsent() > 0 && steady.on_its_way() < SEND_WINDOW;

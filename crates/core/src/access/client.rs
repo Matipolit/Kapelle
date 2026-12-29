@@ -5,15 +5,18 @@
 use std::io;
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{Instant, timeout};
 
+use super::kwire;
 use super::noise::{self, Receiver, Sender};
 use super::pairing::PairingLink;
 use super::relay::{self, Keepalive};
-use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
+use super::steady::{self, KEPT_FOR, More, Speaker, Steady, talk};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Resume, Welcome};
 use crate::config::RemoteHost;
 use crate::protocol::{Command, Event};
 use crate::service::{EventSink, Handle};
@@ -113,8 +116,9 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-pub(super) fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer, show: None, id: None }
+/// A hello that offers no codec: what follows its welcome, if anything, is JSON.
+pub(super) fn hello(name: &str,pair: Option<String>, reach: Option<Reach>) -> Hello {
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: Vec::new(), reach,asking: false, purpose: Purpose::Steer, show: None, id: None, lean: false, resume: None }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
@@ -230,26 +234,190 @@ pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> R
 pub(super) struct Kept {
     /// What opened the thread the window has open, sent again on a new connection.
     open: Option<Command>,
+    /// The kwire2 conversation its connection broke, if the host may still have it.
+    going: Option<Going>,
 }
 
 impl Kept {
     fn follow(&mut self, command: &Command) {
         command.follow_open(&mut self.open);
     }
+
+    fn resume(&self) -> Option<Resume> {
+        self.going.as_ref().map(|going| Resume { session: going.token.clone(), have: going.steady.have() })
+    }
+
+    /// Lets go of the conversation that was, if the host can't have it any more: what isn't known
+    /// to have arrived is told.
+    fn give_up(&mut self, host: &str, sink: &EventSink) {
+        let Some(going) = self.going.take() else { return };
+        let mut others = false;
+        for message in going.steady.unconfirmed() {
+            match Message::from_value(message) {
+                Ok(Incoming::Message(Message::Command(command))) => match *command {
+                    Command::Send { thread, text, images, files, .. } => {
+                        let message = format!("The connection to {host} broke, and this may not have arrived: look in the thread before you send it again.");
+                        sink(Event::SendFailed { thread, text, message, images, files });
+                    }
+                    command => others |= !only_looks(&command),
+                },
+                _ => {}
+            }
+        }
+        if others {
+            sink(Event::Problem { message: format!("The connection to {host} broke, and the last thing you did there may not have arrived.") });
+        }
+    }
+}
+
+/// Whether `command` only asks to be shown something.
+fn only_looks(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::OpenThread { .. }
+            | Command::OpenThreadEnd { .. }
+            | Command::CloseThread
+            | Command::ReadItems { .. }
+            | Command::ReadItem { .. }
+            | Command::ReadFile { .. }
+            | Command::ReadImage { .. }
+            | Command::ReadProposal { .. }
+            | Command::ListFiles { .. }
+            | Command::ListFolders { .. }
+            | Command::ListCommands { .. }
+            | Command::SearchMessages { .. }
+            | Command::WatchJob { .. }
+    )
+}
+
+/// A conversation with the host.
+struct Going {
+    token: String,
+    steady: Steady,
+    /// What was last said there of the thread that is open.
+    open: Option<Command>,
+    /// Since when it has had no connection.
+    broke: Instant,
+}
+
+/// The window's side of it, over one connection.
+struct Window<'a> {
+    commands: &'a mut UnboundedReceiver<Command>,
+    kept: &'a mut Kept,
+    /// The version of the host's Kapelle.
+    kapelle: &'a str,
+    sink: &'a EventSink,
+    waiting: Vec<Command>,
+}
+
+impl Speaker for Window<'_> {
+    async fn more(&mut self) -> More {
+        match self.commands.recv().await {
+            None | Some(Command::Shutdown) => More::Done,
+            Some(command) => {
+                match not_known_there(&command, self.kapelle) {
+                    Some(answer) => (self.sink)(answer),
+                    None => {
+                        self.kept.follow(&command);
+                        self.waiting.push(command);
+                    }
+                }
+                More::Yes
+            }
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    fn urgent(&self) -> bool {
+        true
+    }
+
+    fn take(&mut self) -> Vec<Value> {
+        self.waiting.drain(..).map(|command| serde_json::to_value(Message::Command(Box::new(command))).expect("messages are always JSON")).collect()
+    }
+
+    fn heard(&mut self, message: Value) {
+        match Message::from_value(message) {
+            Ok(Incoming::Message(Message::Event(event))) => (self.sink)(*event),
+            Ok(_) => {}
+            Err(err) => log::warn!("the host said something that can't be read: {err}"),
+        }
+    }
+}
+
+/// Talks kwire2 with the host that said `welcome`, going on with the conversation that was if it
+/// has it.
+async fn converse(connection: &mut Connection, welcome: &Welcome, commands: &mut UnboundedReceiver<Command>, kept: &mut Kept, host: &str, sink: &EventSink) -> Ended {
+    let mut going = match (welcome.resumed, kept.going.take()) {
+        (Some(theirs), Some(mut going)) => match going.steady.resume(theirs) {
+            Ok(()) => going,
+            Err(err) => {
+                kept.going = Some(going);
+                kept.give_up(host, sink);
+                return Ended::Lost(err.to_string());
+            }
+        },
+        (_, before) => {
+            kept.going = before;
+            kept.give_up(host, sink);
+            Going { token: welcome.session.clone().unwrap_or_default(), steady: Steady::new(true), open: None, broke: Instant::now() }
+        }
+    };
+    let mut waiting = Vec::new();
+    // Another thread may have been opened while there was no connection.
+    if going.open != kept.open {
+        waiting.push(kept.open.clone().unwrap_or(Command::CloseThread));
+    }
+    let (receiver, sender) = connection;
+    let mut window = Window { commands, kept, kapelle: &welcome.kapelle, sink, waiting };
+    let ended = talk(&mut going.steady, receiver, sender, &mut window).await;
+    // What was typed and hadn't gone goes with the rest once there is a connection.
+    if window.waiting() {
+        let left = window.take();
+        going.steady.put(left);
+    }
+    going.open = kept.open.clone();
+    going.broke = Instant::now();
+    kept.going = Some(going);
+    match ended {
+        steady::Ended::Done => Ended::Quit,
+        steady::Ended::Over | steady::Ended::Broken(_) => {
+            kept.give_up(host, sink);
+            Ended::Lost(if let steady::Ended::Broken(why) = ended { why } else { "the host closed the connection".into() })
+        }
+        steady::Ended::Lost(why) => Ended::Lost(why),
+        steady::Ended::Elsewhere => Ended::Lost("it went elsewhere".into()),
+    }
 }
 
 async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>) {
-    let mut kept = Kept { open: None };
+    let mut kept = Kept::default();
     let mut backoff = Duration::from_secs(1);
     let say = |connected: bool, reason: Option<String>| sink(Event::RemoteHost { name: host.name.clone(), connected, reason });
     loop {
+        if kept.going.as_ref().is_some_and(|going| going.broke.elapsed() > KEPT_FOR) {
+            kept.give_up(&host.name, &sink);
+        }
         let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
-            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None, None)).await {
+            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, Hello { codecs: vec![kwire::NAME2.into(), kwire::NAME.into()], resume: kept.resume(), ..hello(&name, None, None) }).await {
                 Ok(welcome) => {
                     say(true, None);
                     let since = Instant::now();
-                    let ended = connected(&mut receiver, &mut sender, &mut commands, &mut kept, &welcome.kapelle, &sink).await;
-                    if since.elapsed() >= Duration::from_secs(60) {
+                    let ended = if welcome.codec.as_deref() == Some(kwire::NAME2) {
+                        let mut connection = (receiver, sender);
+                        let ended = converse(&mut connection, &welcome, &mut commands, &mut kept, &host.name, &sink).await;
+                        (receiver, sender) = connection;
+                        ended
+                    } else {
+                        kept.give_up(&host.name, &sink);
+                        connected(&mut receiver, &mut sender, &mut commands, &mut kept, &welcome.kapelle, &sink).await
+                    };
+                    drop(receiver);
+                    // A network that comes and goes is tried again at once each time it is back.
+                    if since.elapsed() >= Duration::from_secs(5) {
                         backoff = Duration::from_secs(1);
                     }
                     match ended {

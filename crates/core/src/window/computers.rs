@@ -279,6 +279,7 @@ impl Router {
             Event::ItemAdded { item } | Event::ItemChanged { item } => self.thread(item.thread) == *origin,
             Event::ThreadOpened { thread, .. }
             | Event::ItemsRead { thread, .. }
+            | Event::ItemRead { thread, .. }
             | Event::TextAppended { thread, .. }
             | Event::QueueChanged { thread, .. }
             | Event::SendFailed { thread, .. }

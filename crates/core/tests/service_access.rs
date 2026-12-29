@@ -31,7 +31,16 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    fn connect(host: RemoteHost, me: Identity) -> Client {
+    /// What it was sent, since `forget`.
+    pub(crate) fn seen(&self) -> &[Event] {
+        &self.seen
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.seen.clear();
+    }
+
+    pub(crate) fn connect(host: RemoteHost, me: Identity) -> Client {
         let (tx, events) = channel();
         let sink: service::EventSink = Arc::new(move |event| {
             let _ = tx.send(event);
@@ -56,7 +65,13 @@ impl Client {
     }
 }
 
-fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
+/// Whether `event` brings a reply `text`, whole: as a change of an item, or as an item that was
+/// done before it went.
+pub(crate) fn replied(event: &Event, text: &str) -> bool {
+    matches!(event, Event::ItemAdded { item } | Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { text: said, streaming: false } if said == text))
+}
+
+pub(crate) fn host_of(key: kapelle_core::access::Key, port: u16) -> RemoteHost {
     RemoteHost { name: "host".into(), key, direct: vec![format!("127.0.0.1:{port}")], relay: None, id: None, allows: None }
 }
 
@@ -93,7 +108,7 @@ fn a_paired_client_drives_the_host_and_gets_only_its_threads_items() {
     c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
     c.send(send(t, h.project(), "from afar"));
     c.wait(|e| matches!(e, Event::ItemAdded { item } if matches!(&item.body, ItemBody::UserMessage { text } if text == "from afar")));
-    c.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { text, streaming: false } if text == "one")));
+    c.wait(|e| replied(e, "one"));
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     // The window has no thread open: none of that thread's items reached it.
     assert!(!h.history().iter().any(|e| matches!(e, Event::ItemAdded { item } | Event::ItemChanged { item } if item.thread == t)));
@@ -120,7 +135,7 @@ fn a_client_gets_a_thread_a_part_at_a_time() {
     c.send(Command::OpenThread { thread: t });
     c.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
     c.send(send(t, h.project(), "from afar"));
-    c.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { streaming: false, .. })));
+    c.wait(|e| replied(e, "one"));
     h.wait_thread(t, |v| v.state == ThreadState::Active);
     let ids = |items: &[kapelle_core::model::Item]| items.iter().map(|item| item.id).collect::<Vec<_>>();
     c.send(Command::OpenThread { thread: t });
@@ -151,7 +166,7 @@ fn hello_with(port: u16, me: &Identity, codecs: Vec<String>) -> (kapelle_core::a
         let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default(), show: None, id: None })).await.unwrap();
+        sender.send(&Message::Hello(Hello { protocol: 1, name: "raw".into(), client: "test".into(), pair: None, codecs, reach: None, asking: false, purpose: Default::default(), show: None, id: None, lean: false, resume: None })).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         if welcome.codec.as_deref() == Some(kapelle_core::access::kwire::NAME) {
             receiver.speak_kwire();
@@ -300,7 +315,7 @@ fn host_of_version(kapelle: &str) -> (RemoteHost, Receiver<Command>) {
             let (r, w) = tokio::io::split(stream);
             let (mut receiver, mut sender) = noise::split(transport, r, w);
             let Some(Incoming::Message(Message::Hello(_))) = receiver.recv().await.unwrap() else { panic!("no hello") };
-            sender.send(&Message::Welcome(Welcome { protocol: 1, name: "old".into(), kapelle, key, codec: None, id: None, allows: None })).await.unwrap();
+            sender.send(&Message::Welcome(Welcome { protocol: 1, name: "old".into(), kapelle, key, codec: None, id: None, allows: None, session: None, resumed: None })).await.unwrap();
             while let Ok(Some(read)) = receiver.recv().await {
                 if let Incoming::Message(Message::Command(command)) = read
                     && tx.send(*command).is_err()
@@ -699,7 +714,7 @@ fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None, id: None };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None, id: None, lean: false, resume: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
         (welcome, receiver.recv().await)
@@ -812,7 +827,7 @@ async fn raw_hello_offering(port: u16, me: &Identity, purpose: kapelle_core::acc
     let (_, transport) = noise::handshake(&mut stream, me, true).await.unwrap();
     let (r, w) = tokio::io::split(stream);
     let (mut receiver, mut sender) = noise::split(transport, r, w);
-    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: codecs.iter().map(|codec| codec.to_string()).collect(), reach: None, asking: false, purpose, show: None, id: None };
+    let hello = Hello { protocol: 1, name: "laptop".into(), client: "test".into(), pair: None, codecs: codecs.iter().map(|codec| codec.to_string()).collect(), reach: None, asking: false, purpose, show: None, id: None, lean: false, resume: None };
     sender.send(&Message::Hello(hello)).await.unwrap();
     match receiver.recv().await.unwrap() {
         Some(Incoming::Message(Message::Welcome(welcome))) => Ok(((receiver, sender), welcome.codec)),
@@ -1016,7 +1031,7 @@ fn a_phone_link_doesnt_open_files_to_a_work_hello() {
         let (_, transport) = noise::handshake(&mut stream, &me, true).await.unwrap();
         let (r, w) = tokio::io::split(stream);
         let (mut receiver, mut sender) = noise::split(transport, r, w);
-        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work, show: None, id: None };
+        let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Work, show: None, id: None, lean: false, resume: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         receiver.recv().await.unwrap()
     });
