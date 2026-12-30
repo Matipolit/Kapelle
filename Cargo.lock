@@ -1523,6 +1523,7 @@ dependencies = [
  "ignore",
  "image",
  "inotify",
+ "kapelle-text",
  "libc",
  "log",
  "minicbor",
@@ -1545,6 +1546,14 @@ dependencies = [
  "kapelle-core",
  "log",
  "tokio",
+]
+
+[[package]]
+name = "kapelle-text"
+version = "0.11.3"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

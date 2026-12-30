@@ -1247,7 +1247,7 @@ impl ChatView {
                 // Or, if the user changed it and it failed, what they made of it: it is nowhere else.
                 let lost = self.lost_version(at).filter(|_| *status == ToolStatus::Failed);
                 if let Some(diff) = lost {
-                    change = Some(change::Change { diff: diff.to_string(), every: false });
+                    change = Some(change::Change::one(diff.to_string(), false));
                 }
                 match change {
                     Some(change) => {

@@ -21,6 +21,16 @@ pub struct Change {
     pub diff: String,
     /// Every occurrence of the old text was replaced, not just one.
     pub every: bool,
+    /// How many edits it is made of: several can come in one call, each then after a line
+    /// `@@ 1 of 2` of the diff.
+    pub places: usize,
+}
+
+impl Change {
+    /// `diff` as one edit.
+    pub fn one(diff: String, every: bool) -> Change {
+        Change { diff, every, places: 1 }
+    }
 }
 
 /// Past this many lines on both sides of what an edit changed, working out
@@ -34,14 +44,23 @@ pub fn of_input(input: &str) -> Option<Change> {
     let input: Value = serde_json::from_str(input).ok()?;
     // What the user made of an edit before it landed: the diff itself (`edits::landed`).
     if let Some(landed) = input["landed"].as_str() {
-        return Some(Change { diff: landed.to_string(), every: false });
+        return Some(Change::one(landed.to_string(), false));
     }
     if let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) {
-        return Some(Change { diff: lines(old, new), every: input["replace_all"].as_bool() == Some(true) });
+        return Some(Change::one(lines(old, new), input["replace_all"].as_bool() == Some(true)));
     }
     // Antigravity's.
     if let (Some(old), Some(new)) = (input["Target"].as_str(), input["Replacement"].as_str()) {
-        return Some(Change { diff: lines(old, new), every: input["AllowMultiple"].as_bool() == Some(true) });
+        return Some(Change::one(lines(old, new), input["AllowMultiple"].as_bool() == Some(true)));
+    }
+    if let Some(edits) = input["Edits"].as_array().filter(|edits| !edits.is_empty()) {
+        let diffs = edits.iter().map(|edit| Some(lines(edit["Target"].as_str()?, edit["Replacement"].as_str()?))).collect::<Option<Vec<_>>>()?;
+        if let [diff] = &diffs[..] {
+            return Some(Change::one(diff.clone(), false));
+        }
+        let places = diffs.len();
+        let diff = diffs.iter().enumerate().map(|(n, diff)| format!("@@ {} of {places}\n{diff}", n + 1)).collect::<Vec<_>>().join("\n");
+        return Some(Change { diff, every: false, places });
     }
     // A notebook's deleted cell: what it held isn't said.
     let written = match input["content"].as_str().or_else(|| input["Content"].as_str()) {
@@ -49,7 +68,7 @@ pub fn of_input(input: &str) -> Option<Change> {
         None if input["edit_mode"].as_str() != Some("delete") => input["new_source"].as_str()?,
         None => return None,
     };
-    Some(Change { diff: lines("", written), every: false })
+    Some(Change::one(lines("", written), false))
 }
 
 /// `old` turned into `new`, line by line.
@@ -129,30 +148,48 @@ fn middle(old: &[&str], new: &[&str], out: &mut Vec<String>) {
     }
 }
 
-/// The stretches of lines a diff took out or put in, for tinting. A
-/// unified diff's file headers (`--- a/x` then `+++ b/x`) aren't changes;
-/// a diff of Kapelle's own has none, so there `--- ` is a removed `-- `.
-pub fn runs(diff: &str) -> Vec<Run> {
+/// What a line of a diff is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Kept,
+    Added,
+    Removed,
+    /// A hunk's `@@` line.
+    Hunk,
+    /// A unified diff's `diff`, `index`, `---` and `+++` lines.
+    File,
+}
+
+/// What each line of `diff` is. A unified diff's file headers (`--- a/x` then `+++ b/x`) aren't
+/// changes; a diff of Kapelle's own has none, so there `--- ` is a removed `-- `.
+pub fn kinds(diff: &str) -> Vec<LineKind> {
     let lines: Vec<&str> = diff.lines().collect();
     let unified = is_unified(diff);
-    let header = |at: usize| {
-        unified
-            && match lines[at] {
-                line if line.starts_with("--- ") => lines.get(at + 1).is_some_and(|next| next.starts_with("+++ ")),
-                line if line.starts_with("+++ ") => at > 0 && lines[at - 1].starts_with("--- "),
-                _ => false,
-            }
+    let header = |at: usize| match lines[at] {
+        line if line.starts_with("--- ") => lines.get(at + 1).is_some_and(|next| next.starts_with("+++ ")),
+        line if line.starts_with("+++ ") => at > 0 && lines[at - 1].starts_with("--- "),
+        line => line.starts_with("diff ") || line.starts_with("index "),
     };
+    (0..lines.len())
+        .map(|at| match lines[at].as_bytes().first() {
+            _ if unified && header(at) => LineKind::File,
+            _ if unified && lines[at].starts_with("@@") => LineKind::Hunk,
+            Some(b'+') => LineKind::Added,
+            Some(b'-') => LineKind::Removed,
+            _ => LineKind::Kept,
+        })
+        .collect()
+}
+
+/// The stretches of lines a diff took out or put in, for tinting.
+pub fn runs(diff: &str) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        let added = match line.as_bytes().first() {
-            Some(b'+') => true,
-            Some(b'-') => false,
+    for (at, kind) in kinds(diff).into_iter().enumerate() {
+        let added = match kind {
+            LineKind::Added => true,
+            LineKind::Removed => false,
             _ => continue,
         };
-        if header(at) {
-            continue;
-        }
         match out.last_mut() {
             Some(run) if run.added == added && run.first + run.count == at => run.count += 1,
             _ => out.push(Run { first: at, count: 1, added }),
@@ -174,6 +211,26 @@ mod tests {
     fn antigravitys_edits_are_changes_too() {
         assert_eq!(of_input(r#"{"Path": "a", "Target": "a\nb", "Replacement": "a\nc"}"#).unwrap().diff, " a\n-b\n+c");
         assert_eq!(of_input(r#"{"Path": "a", "Content": "new"}"#).unwrap().diff, "+new");
+    }
+
+    #[test]
+    fn several_edits_are_one_change() {
+        let change = of_input(r#"{"Path":"a","Edits":[{"Target":"a","Replacement":"b"},{"Target":"c\nd","Replacement":"c"}]}"#).unwrap();
+        assert_eq!((change.diff.as_str(), change.places), ("@@ 1 of 2\n-a\n+b\n@@ 2 of 2\n c\n-d", 2));
+        let one = of_input(r#"{"Path":"a","Edits":[{"Target":"a","Replacement":"b"}]}"#).unwrap();
+        assert_eq!((one.diff.as_str(), one.places), ("-a\n+b", 1));
+        for odd in [r#"{"Path":"a","Edits":{}}"#, r#"{"Path":"a","Edits":[]}"#, r#"{"Path":"a","Edits":[{"Target":"a"}]}"#] {
+            assert_eq!(of_input(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn each_line_of_a_diff_is_of_a_kind() {
+        use LineKind::*;
+        assert_eq!(kinds(" select 1;\n--- old note\n+-- new note"), [Kept, Removed, Added]);
+        assert_eq!(kinds("+++ x"), [Added]);
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n--- b\n+c\n end";
+        assert_eq!(kinds(diff), [File, File, File, Hunk, Removed, Removed, Added, Kept]);
     }
 
     #[test]
