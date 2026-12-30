@@ -80,7 +80,7 @@ import kotlinx.coroutines.withContext
 import org.kapelle.android.model.EDIT_AROUND
 import org.kapelle.android.model.EditDraft
 import org.kapelle.android.model.diffLines
-import org.kapelle.android.model.languageOf
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.linesPutIn
 import org.kapelle.android.model.nearDiff
 import org.kapelle.android.protocol.EditAsked
@@ -162,7 +162,7 @@ fun EditCard(item: String, edit: EditAsked, modifier: Modifier = Modifier) {
                 )
                 LineCounts(worked.added, worked.removed)
             }
-            if (worked.diff.isNotEmpty()) Clipped(worked.diff, diff = true, lang = languageOf(edit.path))
+            if (worked.diff.isNotEmpty()) Clipped(worked.diff, diff = true, lang = remember(edit.path) { Native.language(edit.path) })
             Trouble(draft) { actions.change(item) { it.takeNow() } }
             if (draft.rejecting) Rejecting(item, draft, actions) else Answers(item, edit, draft, actions)
         }
@@ -294,7 +294,7 @@ private fun EditorDialog(item: String, edit: EditAsked, draft: EditDraft, worked
                     Editor(
                         text = draft.typed ?: file.after,
                         firstLine = file.firstLine,
-                        lang = languageOf(edit.path),
+                        lang = remember(edit.path) { Native.language(edit.path) },
                         putIn = worked.putIn,
                         onText = { text -> actions.change(item) { it.copy(typed = text.takeIf { text != file.after }) } },
                     )

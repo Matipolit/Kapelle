@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use kapelle_text::call::{self, Call, Field, Part, Shown};
+use kapelle_text::cut::{cut, cut_all};
 use kapelle_text::title;
 use serde_json::{Value, json};
 
@@ -17,6 +18,9 @@ use crate::model::{ApprovalState, Id, Item, ItemBody, QueuedMessage, RequestStat
 
 /// A tool's output is shown up to this many lines until asked for all.
 pub const OUTPUT_LINES: usize = 40;
+/// A line longer than this counts as several of them: long ones are shown whole, an endless one
+/// isn't.
+const WIDE_LINE: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowKind {
@@ -1332,7 +1336,7 @@ impl ChatView {
 impl ChatView {
     fn render_call(&self, item: Id, shown: Shown, row: &impl Fn(&str, RowKind) -> ChatRow, rows: &mut Vec<ChatRow>) {
         let whole = self.whole.contains(&item);
-        let cut = |text: String| if whole { (text, 0) } else { head(&text) };
+        let cut = |text: String| if whole { (text, 0) } else { head(text) };
         let first = rows.len();
         let inputs = shown.input.len();
         for (n, part) in shown.input.into_iter().chain(shown.output).enumerate() {
@@ -1461,33 +1465,22 @@ fn markdown_rows(text: &str, streaming: bool, row: &impl Fn(&str, RowKind) -> Ch
 }
 
 /// The first `OUTPUT_LINES` lines, and how many more there are.
-fn head(output: &str) -> (String, u32) {
-    let total = output.lines().count();
-    if total <= OUTPUT_LINES {
-        return (output.to_string(), 0);
+fn head(mut output: String) -> (String, u32) {
+    let (end, hidden) = cut(&output, OUTPUT_LINES, WIDE_LINE);
+    if hidden > 0 {
+        output.truncate(end);
     }
-    (output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n"), (total - OUTPUT_LINES) as u32)
+    (output, hidden as u32)
 }
 
 /// The first fields, up to `OUTPUT_LINES` lines of them, and how many more lines there are.
-fn head_fields(fields: Vec<Field>) -> (Vec<Field>, u32) {
-    let (mut kept, mut room, mut hidden) = (Vec::new(), OUTPUT_LINES, 0);
-    for mut field in fields {
-        let lines = if let call::Value::Block(text) = &field.value { text.lines().count().max(1) } else { 1 };
-        if room == 0 {
-            hidden += lines;
-            continue;
-        }
-        if let call::Value::Block(text) = &mut field.value
-            && lines > room
-        {
-            *text = text.lines().take(room).collect::<Vec<_>>().join("\n");
-            hidden += lines - room;
-        }
-        room = room.saturating_sub(lines);
-        kept.push(field);
+fn head_fields(mut fields: Vec<Field>) -> (Vec<Field>, u32) {
+    let (ends, hidden) = cut_all(fields.iter().map(|field| field.value.text()), OUTPUT_LINES, WIDE_LINE);
+    fields.truncate(ends.len());
+    for (field, end) in fields.iter_mut().zip(ends) {
+        field.value.truncate(end);
     }
-    (kept, hidden as u32)
+    (fields, hidden as u32)
 }
 
 fn queued_row(message: &QueuedMessage) -> ChatRow {

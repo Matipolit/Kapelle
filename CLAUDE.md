@@ -50,10 +50,13 @@ of that folder's `main.rs`, and a new file must be added there (a test
 fails until it is). Run one file's tests with
 `cargo test -p <kapelle-core|kapelle> --test integration <file>::`.
 
-What the Android app shares with the window is in `crates/text`; its rules
-for tool calls can be tried on this computer's own chats with
-`crates/text/examples/calls.rs`. The app's tests
-(`cd android && ./gradlew :app:testDebugUnitTest`) build and load it too.
+What the Android app shares with the window is in `crates/text` (what is
+made of text) and `crates/wire` (the connection): write a rule both need
+there, not once more in Kotlin. The rules for tool calls can be tried on
+this computer's own chats with `crates/text/examples/calls.rs`. The app's
+tests (`cd android && ./gradlew :app:testDebugUnitTest`) build and load it
+too. The list of threads is laid out on each side, over what it holds: both
+are held to `crates/core/tests/fixtures/sidebar.json`.
 
 ## Formatting
 

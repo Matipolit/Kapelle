@@ -1,0 +1,20 @@
+[package]
+name = "kapelle-wire"
+version.workspace = true
+edition = "2024"
+description = "The sealed connection between a Kapelle and another's window or the Android app"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# kwire's codec: one deflate stream per connection.
+flate2 = "1"
+tokio = { version = "1", features = ["rt", "io-util", "time", "macros", "net"] }
+libc = "0.2"
+# The end-to-end encryption between clients and hosts.
+snow = { version = "0.10.3", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["test-util"] }

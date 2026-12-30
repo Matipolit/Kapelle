@@ -94,10 +94,11 @@ Stop and settle.
 - **A tool call** opens to what it did, as on the desktop: a command with its
   line breaks, an edit's diff, a search's links, a plan's steps, any other
   tool's values by their names. **Copy as JSON** under it has it as it was.
-- **Code, diffs and tool calls** are made of the desktop's own Rust
-  (`crates/text`), which the app carries as a library (`crates/android`,
-  called in `model/Native.kt`). It is asked once for a whole thing, not a
-  line at a time, and calls of more than 16 KB off the screen's thread.
+- **Markdown, code, diffs and tool calls** are read by the desktop's own
+  Rust (`crates/text`), which the app carries as a library
+  (`crates/android`, called in `model/Native.kt`); the app draws them. It is
+  asked once for a whole thing, not a line at a time, and calls of more than
+  16 KB off the screen's thread.
 - **Above the composer**, too: the thread's jobs on its machine (their
   output followed, or stopped) and what its agent runs in the background,
   and the agent's commands while the message is `/` and a word.
@@ -125,8 +126,8 @@ builds of one computer.
 The protocol is the one in
 `docs/superpowers/specs/2026-12-15-kapelle-remote-access-design.md`:
 Noise XX (`Noise_XX_25519_ChaChaPoly_SHA256`, prologue `kapelle-remote-1`)
-on the platform's own crypto, then Kapelle's `Command`s and `Event`s as
-JSON. Kotlin, Jetpack Compose, Material 3; minSdk 33.
+and then Kapelle's `Command`s and `Event`s, by the desktop's own Rust
+(`crates/wire`). Kotlin, Jetpack Compose, Material 3; minSdk 33.
 
 ## Building
 
@@ -147,7 +148,7 @@ into the repository's `target/` as everything. A release is for 64-bit
 phones only.
 
 `tools/perf/phone.py` measures the app on a phone, as `org.kapelle.android.bench`
-beside the Kapelle on it.
+beside the Kapelle on it, and over its lock screen: what it shows is made up.
 
 A signed release APK, versioned as Kapelle is (its version, the build's
 time and commit), comes from the repository's root:
@@ -210,16 +211,17 @@ forgets it here; remove the phone on the host too to shut it out.
 
 ## How it is laid out
 
-- `noise/` — Noise XX by hand on `XDH`, `ChaCha20-Poly1305`, `HmacSHA256`,
-  `SHA-256` (both roles; the app is the initiator).
-- `transport/` — frames (2-byte lengths), the message stream (4-byte
-  lengths, 64 MiB at most), dialling (direct, then `JOIN <key>` at the
-  relay), the handshake, hello/welcome, ping after 30 s quiet, close after
-  75 s.
+- `transport/` — a connection as the app has it: `Wire` calls the Rust
+  (`crates/android/src/net.rs`), where one thread serves them all: dialling
+  (every direct address, the relay beside them), the handshake,
+  hello/welcome, kwire, pings, giving up on a quiet host. A connection is a
+  number there; `next` and `send` block, so each has a thread here. An
+  event comes with its type before its JSON, and of the list of threads
+  only what changed, the rest as ids.
 - `protocol/` — the JSON: events and items read with kotlinx.serialization
   (unknown kinds are kept as "unknown", not errors), commands written.
-- `model/` — hosts and pairing links, the host's state (a reducer over
-  events), the session (reconnects with a backoff of 1 s doubling to 30 s,
+- `model/` — what the Rust makes of text (`Native`), hosts, the host's state
+  (a reducer over events), the session (reconnects with a backoff of 1 s doubling to 30 s,
   and opens the shown thread again), the list's rows. `Computers` holds a
   session for each host, all live at once; a thread is always named by its
   host's key and its id (`ThreadRef`), since two computers may have one of
@@ -233,22 +235,19 @@ forgets it here; remove the phone on the host too to shut it out.
 
 ## Tests
 
-`./gradlew testDebugUnitTest` runs on the JVM:
+`./gradlew testDebugUnitTest` runs on the JVM, with the Rust built for it.
+What the Rust does is tested there (`cargo test -p kapelle-text -p
+kapelle-wire`, and `-p kapelle-android --features testing`); here, that it
+arrives. The hosts the tests talk to are the same Rust, by a feature that
+is never in a release (`testing`: `TestWire`, in `src/testing`).
 
-- `NoiseTest`: a handshake and transport transcript made by the Rust
-  `snow` crate (0.10) with fixed static and ephemeral keys
-  (`Builder::fixed_ephemeral_key_for_testing_only`): both roles must write
-  exactly snow's bytes and read snow's. The keys are byte `i` =
-  `7·i + b` for `b` = 1 (initiator static), 2 (initiator ephemeral), 3
-  (responder static), 4 (responder ephemeral); the payloads are in the
-  test.
-- `FramingTest`: a stream split anywhere, the 64 MiB limit, a big message
-  cut into transport messages.
 - `ProtocolTest`: events as Kapelle's serde writes them, commands as it
   reads them, pairing links, the reducer.
-- `SessionTest`: the whole connection against a host made of this app's
-  responder over a real socket: pairing, a wrong key, a refusal, the
-  reconnect that opens the thread again, ping/pong, the relay's `JOIN`.
+- `SidebarTest`: the list of threads, on the desktop's own cases
+  (`crates/core/tests/fixtures/sidebar.json`).
+- `SessionTest`: the whole connection against a host over a real socket:
+  pairing, a wrong key, a refusal, the reconnect that opens the thread
+  again, ping/pong, the relay's `JOIN`.
 - `ComputersTest`: the demo host twice, as two computers with the same ids:
   each one's threads are its own, what is sent or tapped goes only to the
   computer it was meant for, one going away leaves the other working and

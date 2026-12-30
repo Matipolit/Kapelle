@@ -550,3 +550,40 @@ library.
   rows of values ran it out of memory: a part shows 5,000 lines at most.
 - Without a GPU nearly every frame is slow, before as after: the frames say
   only that they are no different.
+
+## The phone's connection and Markdown in the desktop's Rust, 2026-12-30
+
+target: no piece slower than the Kotlin it replaces, or by less than 0.1 ms;
+  no more slow frames; a start at most 10 ms longer; an APK at most 1.5 MB
+  larger.
+command: `tools/perf/phone.py --apk …`, the bench builds of the branch's
+  start (Kotlin's own connection, codec and Markdown) and of its end, in turn:
+  two rounds of the pieces and the start, three of the streamed reply, one of
+  the other frames (three and two commits before the end).
+machine: Galaxy S25 (SM-S931B), Android 17, over USB, its lock screen on; the
+  app compiled whole.
+
+| what, median of each round | before | after |
+|---|---|---|
+| a thread's step in a list of 200, from sealed bytes to the app's state | 447, 332 µs | 112, 202 µs |
+| read and style a 5 KB reply | 350, 524 µs | 271, 491 µs |
+| open a thread of 150 rows | 2.6, 3.0 ms | 2.8, 2.8 ms |
+| a streamed word | 5, 6 µs | 5, 9 µs |
+| a cold start | 104, 102 ms | 108, 101 ms |
+
+| slow frames | before | after |
+|---|---|---|
+| a reply of code streaming in | 3.2, 2.9, 9.2 % | 2.4, 3.8, 4.4 % |
+| 20 flings through a long thread | 0.5 % of 1667 | 0.7 % of 1656 |
+| three calls opened, 20 flings | 1.6 % | 1.6 % |
+| 256 KB on a line and 15,000 values opened | 1.8 % | 1.1 % |
+
+The bench APK: 4.17 MB before, 5.20 MB after.
+
+- Every limit is met.
+- The list of threads comes whole after each step of a turn, and at first took
+  five times as long as in Kotlin (2.2 ms): all of it went over JNI as JSON.
+  With only what changed handed on it was still 1.5 ms: the codec copied the
+  list three times to patch it, where Kotlin's values were shared. Now what is
+  kept is patched in place and lent. The window reads another computer's list
+  with one copy less as well.

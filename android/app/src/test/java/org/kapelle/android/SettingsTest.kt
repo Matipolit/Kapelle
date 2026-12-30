@@ -61,13 +61,13 @@ class SettingsTest {
         assertEquals(mapOf(a to "work", b to "home"), store.profiles())
         assertEquals(mapOf(a to setOf("t1", "t2")), store.finishWatched())
         // The key the computers know this phone by.
-        assertArrayEquals(KEY, store.keyPair().private)
+        assertArrayEquals(KEY, store.key().private)
         assertEquals(emptyMap<String, Seen>(), store.seen())
         // Writing what is new leaves the rest as it was.
         store.saveSettings(store.settings())
         store.saveSeen(mapOf(a to Seen("0.10.6")))
         assertEquals(listOf("laptop", "PC"), HostStore(dir).hosts().map { it.name })
-        assertArrayEquals(KEY, HostStore(dir).keyPair().private)
+        assertArrayEquals(KEY, HostStore(dir).key().private)
     }
 
     @Test

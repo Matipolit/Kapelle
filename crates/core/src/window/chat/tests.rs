@@ -211,6 +211,16 @@ fn a_tool_row_opens_to_input_and_output() {
     // Opened again, the output is still shown whole.
     view.toggle(agent.id);
     assert_eq!(view.rows()[3].hidden_lines, 0);
+
+    // Long lines are shown whole, an endless one isn't until asked for.
+    for (output, shown) in [(["x".repeat(900), "y".repeat(3_000)].join("\n"), 3_901), ("x".repeat(256_000), 40_000)] {
+        let agent = item(tool(ToolKind::Command, "cat x", "{\"command\": \"cat x\"}", &output));
+        let mut view = ChatView::open("Claude", vec![agent.clone()], vec![]);
+        view.toggle(agent.id);
+        assert_eq!((view.rows()[3].text.len(), view.rows()[3].hidden_lines), (shown, u32::from(shown < output.len())));
+        view.show_all(agent.id);
+        assert_eq!(view.rows()[3].text.len(), output.len());
+    }
 }
 
 /// A Claude subagent with three children, after the user's message.

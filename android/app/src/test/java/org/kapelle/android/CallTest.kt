@@ -7,7 +7,6 @@ import org.junit.Test
 import org.kapelle.android.model.CallHead
 import org.kapelle.android.model.Part
 import org.kapelle.android.model.StepState
-import org.kapelle.android.model.LINE_CHARS
 import org.kapelle.android.model.PIECE_CHARS
 import org.kapelle.android.model.cutFields
 import org.kapelle.android.model.cutText
@@ -86,7 +85,7 @@ class CallTest {
         val long = (shownOf(call("other", "x", "", """{"a":1,"b":"${"y".repeat(50_000)}","c":{"d":2,"e":3}}"""))!!.output.single() as Part.Fields).fields
         val (first, more) = cutFields(long, 40)
         assertEquals(listOf("A", "B"), first.map { it.label })
-        assertEquals(39 * LINE_CHARS, first[1].value.text.length)
+        assertEquals(3_900, first[1].value.text.length)
         assertEquals(4, more)
     }
 
@@ -110,11 +109,9 @@ class CallTest {
     fun text_is_cut_by_its_lines_and_by_its_length() {
         assertEquals("a\nb" to 0, cutText("a\nb\n", 40))
         assertEquals((1..40).joinToString("\n") to 10, cutText((1..50).joinToString("\n"), 40))
-        // One endless line: no more of it than so many lines' worth, and the rest is a line still to show.
-        assertEquals("z".repeat(40 * LINE_CHARS) to 1, cutText("z".repeat(256_000), 40))
-        assertEquals("z".repeat(256_000) to 0, cutText("z".repeat(256_000), 10_000))
-        // Never through the middle of a letter.
-        val (cut, _) = cutText("z".repeat(40 * LINE_CHARS - 1) + "🐢🐢", 40)
-        assertEquals(40 * LINE_CHARS - 1, cut.length)
+        // One endless line, and never through the middle of a letter.
+        assertEquals("🐢".repeat(4_000) to 1, cutText("🐢".repeat(100_000), 40))
+        // What parts texts from each other on their way is a letter like any other in one.
+        assertEquals("a\u0000b" to 0, cutText("a\u0000b", 40))
     }
 }

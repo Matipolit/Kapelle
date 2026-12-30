@@ -789,6 +789,113 @@ mod tests {
         ShownProject { computer: state.key.clone(), project: project.id, profile, title: project.title.clone(), color: project.color }
     }
 
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        about: String,
+        computers: Vec<CaseComputer>,
+        #[serde(default)]
+        closed: Vec<String>,
+        #[serde(default)]
+        open_settled: Vec<String>,
+        #[serde(default)]
+        filter: String,
+        rows: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct CaseComputer {
+        name: String,
+        #[serde(default)]
+        away: bool,
+        projects: Vec<CaseProject>,
+        threads: Vec<CaseThread>,
+    }
+
+    #[derive(Deserialize)]
+    struct CaseProject {
+        id: String,
+        title: Option<String>,
+        used: Ts,
+        #[serde(default)]
+        scratch: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CaseThread {
+        id: String,
+        title: Option<String>,
+        project: String,
+        state: ThreadState,
+        at: Ts,
+        #[serde(default)]
+        needs_user: bool,
+        #[serde(default)]
+        task: bool,
+    }
+
+    /// The Android app lays its list out by itself, over objects it holds: its tests read the same
+    /// cases (`SidebarTest.kt`), so that neither goes its own way.
+    #[test]
+    fn the_cases_shared_with_the_android_app() {
+        // As an id that sorts as the name does, and back.
+        let id = |name: &str| {
+            let mut bytes = [0; 16];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            Id(uuid::Uuid::from_bytes(bytes))
+        };
+        let name = |id: &str| String::from_utf8(id.parse::<Id>().unwrap().0.as_bytes().iter().copied().take_while(|byte| *byte != 0).collect()).unwrap();
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../../tests/fixtures/sidebar.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let states: Vec<ComputerState> = case
+                .computers
+                .iter()
+                .map(|with| {
+                    let projects: Vec<Project> =
+                        with.projects.iter().map(|p| Project { id: id(&p.id), scratch: p.scratch, ..project(p.title.as_deref().unwrap_or(&p.id), p.used) }).collect();
+                    let threads: Vec<ThreadView> = with
+                        .threads
+                        .iter()
+                        .map(|t| {
+                            let mut view = thread(&projects[0], t.title.as_deref().unwrap_or(&t.id), t.at, t.state, t.needs_user);
+                            (view.thread.id, view.thread.project) = (id(&t.id), id(&t.project));
+                            view.thread.task = t.task.then(|| serde_json::from_value(serde_json::json!({ "parent": Id::new(), "title": "x" })).unwrap());
+                            view
+                        })
+                        .collect();
+                    // Which of its machines a project is on is the desktop's alone to say.
+                    let mut state = ComputerState { here: None, ..computer(&with.name, &projects, &threads) };
+                    if with.away {
+                        state.take(&Event::RemoteHost { name: with.name.clone(), connected: false, reason: None });
+                    }
+                    state
+                })
+                .collect();
+            let folds = Folds { closed_projects: case.closed.iter().map(|p| id(p)).collect(), open_settled: case.open_settled.iter().map(|p| id(p)).collect() };
+            let shown: Vec<ShownProject> = states[1..].iter().flat_map(|state| state.projects.iter().map(|project| shown_of(state, project, None))).collect();
+            let others: Vec<&ComputerState> = states[1..].iter().collect();
+            let rows = sections(here(&states[0].projects, &states[0].threads, &[]), &others, &shown, &[], None, &folds, &case.filter);
+            let said: Vec<String> = rows
+                .iter()
+                .map(|row| {
+                    let what = match row.kind {
+                        SideKind::WorkingHeader => return format!("working {}", row.count),
+                        SideKind::Computer => "computer".into(),
+                        SideKind::Working => format!("working:{}", name(&row.thread)),
+                        SideKind::Project => format!("project:{}", name(&row.project)),
+                        SideKind::SettledHeader => format!("settled:{} {}", name(&row.project), row.count),
+                        SideKind::Thread | SideKind::Settled => format!("thread:{}", name(&row.thread)),
+                    };
+                    let on = if row.computer.is_some() { &row.computer_name } else { &states[0].name };
+                    format!("{on}/{what}{}", if row.away { " away" } else { "" })
+                })
+                .collect();
+            assert_eq!(said, case.rows, "{}", case.about);
+        }
+    }
+
     #[test]
     fn this_computers_header_shows_only_beside_another() {
         let (a, gta) = (project("A", 1), project("gta 6", 2));

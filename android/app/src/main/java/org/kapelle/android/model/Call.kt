@@ -79,28 +79,10 @@ fun headOf(body: ItemBody.ToolCall): CallHead {
     return CallHead(said[0], said[3], count(1) ?: body.added, count(2) ?: body.removed)
 }
 
-/** A line of text counts as no longer than this when it is cut: an endless one would take the screen's whole height many times over. */
-const val LINE_CHARS = 100
-
-/** `text`'s first `most` lines, no longer than so many lines of [LINE_CHARS], and how many lines are left out, one shown in part among them. */
+/** `text`'s first `most` lines, an endless one counted as several, and how many lines are left out, one shown in part among them. */
 fun cutText(text: String, most: Int): Pair<String, Int> {
-    val all = text.trimEnd('\n')
-    var end = 0
-    var lines = 0
-    while (lines < most) {
-        val stop = all.indexOf('\n', end).let { if (it < 0) all.length else it }
-        lines++
-        end = stop
-        if (stop == all.length || lines == most || end >= most * LINE_CHARS) break
-        end++
-    }
-    val room = most * LINE_CHARS
-    if (end > room) {
-        end = if (all[room - 1].isHighSurrogate()) room - 1 else room
-        lines = all.substring(0, end).count { it == '\n' }
-    }
-    if (end >= all.length) return all to 0
-    return all.substring(0, end) to all.count { it == '\n' } + 1 - lines
+    val (hidden, end) = Native.cut(listOf(text), most) ?: return text to 0
+    return text.substring(0, end) to hidden
 }
 
 /** Text longer than this is laid out in pieces: one endless line of 250 KB as one text took 2 GB, and Android ended the app. */
@@ -123,21 +105,13 @@ fun piecesOf(text: CharSequence): List<IntRange> {
 
 /** The first fields, up to `most` lines of them as [cutText] counts, and how many more lines there are. */
 fun cutFields(fields: List<Field>, most: Int): Pair<List<Field>, Int> {
-    var room = most
-    var hidden = 0
-    val kept = mutableListOf<Field>()
-    for (field in fields) {
-        val text = field.value.text
-        if (room <= 0) {
-            hidden += text.trimEnd('\n').count { it == '\n' } + 1
-            continue
-        }
-        val (shown, more) = cutText(text, room)
-        kept += if (more == 0) field else field.copy(value = field.value.copy(text = shown))
-        hidden += more
-        room -= maxOf(shown.count { it == '\n' } + 1, (shown.length + LINE_CHARS - 1) / LINE_CHARS)
+    if (fields.isEmpty()) return fields to 0
+    val cut = Native.cut(fields.map { it.value.text }, most) ?: return fields to 0
+    val kept = fields.take(cut.size - 1).mapIndexed { n, field ->
+        val end = cut[n + 1]
+        if (end == field.value.text.length) field else field.copy(value = field.value.copy(text = field.value.text.substring(0, end)))
     }
-    return kept to hidden
+    return kept to cut[0]
 }
 
 private val readable = Json { prettyPrint = true }

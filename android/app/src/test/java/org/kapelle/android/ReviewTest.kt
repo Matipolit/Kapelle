@@ -25,7 +25,6 @@ import org.kapelle.android.protocol.EditAsked
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
-import org.kapelle.android.protocol.Message
 import org.kapelle.android.protocol.ModelChoice
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.ProviderInfo
@@ -34,7 +33,7 @@ import org.kapelle.android.protocol.ThreadView
 class ReviewTest {
     private val t = "6f1c0f3e-0000-4000-8000-000000000001"
 
-    private fun event(json: String) = (Message.parse("""{"event":$json}""") as Message.EventMessage).event
+    private fun event(json: String) = eventIn(json)
 
     private val call = Item(id = "call", thread = t, body = ItemBody.ToolCall(tool = "fileChange"))
 

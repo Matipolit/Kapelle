@@ -1,9 +1,8 @@
 package org.kapelle.android
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.inProfile
 import org.kapelle.android.model.resolveProfile
 import org.kapelle.android.model.waitingByProfile
@@ -16,14 +15,8 @@ import org.kapelle.android.protocol.SlashCommand
 import org.kapelle.android.protocol.TaskLink
 import org.kapelle.android.protocol.ThreadView
 import org.kapelle.android.protocol.UsageView
-import org.kapelle.android.ui.MdBlock
-import org.kapelle.android.ui.isFileTarget
-import org.kapelle.android.ui.looksLikeAFile
 import org.kapelle.android.ui.matchingCommands
 import org.kapelle.android.ui.parentFolder
-import org.kapelle.android.ui.parseMarkdown
-import org.kapelle.android.ui.shortLimitName
-import org.kapelle.android.ui.untilReset
 import org.kapelle.android.ui.usageSections
 
 /** What the screens work out: profiles, links to files, the usage meter, commands, folders. */
@@ -59,35 +52,11 @@ class ScreensLogicTest {
     }
 
     @Test
-    fun file_links_are_told_as_the_desktop_tells_them() {
-        for (yes in listOf("src/ui.rs:42", "Cargo.toml", "a/b/c.weird", "notes.md:3:7", "~/x/y.py")) assertTrue(yes, looksLikeAFile(yes))
-        for (no in listOf("cargo build", "foo.bar", "v1.2", ".gitignore", "src/", "a.toolongextension", "x = 1")) assertFalse(no, looksLikeAFile(no))
-        for (yes in listOf("src/a.rs", "/abs/path.png", "file:///x.png", "Cargo.toml:5", "shot.png")) assertTrue(yes, isFileTarget(yes))
-        for (no in listOf("https://x.org", "mailto:a@b", "data:image/png;base64,AA", "#heading", "")) assertFalse(no, isFileTarget(no))
-    }
-
-    @Test
-    fun an_image_on_its_own_line_is_a_block() {
-        assertEquals(
-            listOf(MdBlock.Paragraph("Here:"), MdBlock.Image("the plot", "out/plot.png"), MdBlock.Paragraph("done")),
-            parseMarkdown("Here:\n![the plot](out/plot.png)\ndone"),
-        )
-        // One on the web is left in its paragraph: nothing is fetched.
-        assertEquals(listOf(MdBlock.Paragraph("![x](https://e.org/a.png)")), parseMarkdown("![x](https://e.org/a.png)"))
-    }
-
-    @Test
     fun the_usage_meter_reads_as_the_desktops() {
-        assertEquals("5h", shortLimitName("Codex · 5-hour"))
-        assertEquals("Week", shortLimitName("Codex · weekly"))
-        assertEquals("Gemini 5h", shortLimitName("Antigravity · Gemini 5-hour"))
-        assertEquals("Others week", shortLimitName("Antigravity · Claude/GPT weekly"))
-        assertEquals("7d", shortLimitName("Codex · 168 h"))
-        val now = 1_700_000_000_000L
-        assertEquals("45m", untilReset(now / 1000 + 45 * 60, now))
-        assertEquals("2h 10m", untilReset(now / 1000 + 130 * 60, now))
-        assertEquals("6d 23h", untilReset(now / 1000 + (6 * 24 + 23) * 3600, now))
-        assertEquals("", untilReset(null, now))
+        assertEquals("Gemini 5h", Native.limitName("Antigravity · Gemini 5-hour"))
+        assertEquals("2h 10m", Native.until(130 * 60))
+        assertEquals("0m", Native.until(-5))
+        assertEquals("62k", Native.tokens(62_400))
         val usage = UsageView(
             limits = listOf(Limit("session", "Session", 40.0), Limit("weekly_scoped", "Weekly · Fable", 9.0), Limit("weekly_all", "Weekly", 70.0)),
             codex = listOf(Limit("codex", "Codex · 5-hour", 3.0)),

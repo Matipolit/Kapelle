@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use kapelle_core::attachments::attached;
 use kapelle_core::model::{AttachedFile, Id, ModelChoice, PastedImage, PermissionMode};
 use kapelle_core::protocol::SecretAsk;
+use kapelle_core::short::tokens;
 use kapelle_core::window::mention;
 use zax::reactive::{effect, signal, untrack};
 use zax::style::StyleRun;
@@ -466,15 +467,6 @@ fn is_quote_head(line: &str) -> bool {
     let Some((path, lines)) = rest.rsplit_once(", ") else { return false };
     let numbers = lines.strip_prefix("lines ").or_else(|| lines.strip_prefix("line "));
     !path.is_empty() && numbers.is_some_and(|numbers| !numbers.is_empty() && numbers.split('–').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
-}
-
-/// A count of tokens, short: `950`, `62k`, `1.2M`.
-fn tokens(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..1_000_000 => format!("{}k", (n as f64 / 1000.0).round()),
-        _ => format!("{:.1}M", n as f64 / 1e6),
-    }
 }
 
 /// The composer's Markdown, styled as it is typed (`kapelle_core::composer_style`).
@@ -1307,13 +1299,6 @@ mod tests {
         w.enter();
         assert_eq!(w.sent(), Some(("an idea".into(), 0, 0)));
         assert_eq!(w.win.draft(w.thread).text, "");
-    }
-
-    #[test]
-    fn tokens_are_said_short() {
-        assert_eq!(tokens(950), "950");
-        assert_eq!(tokens(62_400), "62k");
-        assert_eq!(tokens(1_234_567), "1.2M");
     }
 
     #[test]

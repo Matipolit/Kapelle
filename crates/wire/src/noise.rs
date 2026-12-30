@@ -8,7 +8,10 @@ use std::sync::Arc;
 use snow::StatelessTransportState;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{Identity, Incoming, Key, Message};
+use serde::Serialize;
+
+use super::kwire::Said;
+use super::{FromMessage, Identity, Key};
 
 pub const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 pub const PROLOGUE: &[u8] = b"kapelle-remote-1";
@@ -21,7 +24,7 @@ pub const MAX_PLAIN: usize = MAX_NOISE - TAG;
 /// The most one message may be.
 pub const MAX_MESSAGE: usize = 64 << 20;
 
-pub(crate) fn params() -> snow::params::NoiseParams {
+pub fn params() -> snow::params::NoiseParams {
     PATTERN.parse().expect("the pattern is one snow knows")
 }
 
@@ -125,6 +128,11 @@ impl<W> Sender<W> {
         Sender { state, nonce: 0, w, codec: None, sent: 0, first: Vec::new(), sealed: Vec::new() }
     }
 
+    /// What it writes to.
+    pub fn writer(&mut self) -> &mut W {
+        &mut self.w
+    }
+
     /// From the next message on, messages go as kwire frames.
     pub fn speak_kwire(&mut self) {
         self.codec = Some(super::kwire::Encoder::default());
@@ -160,10 +168,10 @@ impl<W: AsyncWrite + Unpin> Sender<W> {
         self.w.flush().await
     }
 
-    pub async fn send(&mut self, message: &Message) -> io::Result<()> {
+    pub async fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
         let bytes = match &mut self.codec {
             Some(codec) => codec.encode(&serde_json::to_value(message).expect("messages are always JSON")),
-            None => message.to_json(),
+            None => serde_json::to_vec(message).expect("messages are always JSON"),
         };
         self.sent += bytes.len() as u64;
         self.send_bytes(&bytes).await
@@ -215,18 +223,24 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
     }
 
     /// The next message, or `None` at the end. A message that isn't one is an error.
-    pub async fn recv(&mut self) -> io::Result<Option<Incoming>> {
-        match self.recv_bytes().await? {
-            None => Ok(None),
-            Some(bytes) => {
-                let read = match &mut self.codec {
-                    // A frame that can't be read leaves the two sides out of step: the end.
-                    Some(codec) => codec.decode(&bytes).map_err(|err| err.to_string()).and_then(Message::from_value),
-                    None => Message::from_json(&bytes),
-                };
-                read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-            }
-        }
+    pub async fn recv<M: FromMessage>(&mut self) -> io::Result<Option<M>> {
+        let read = match self.recv_said().await? {
+            None => return Ok(None),
+            Some(Said::Event(event)) => M::from_event(event),
+            Some(Said::Message(message)) => M::from_message(message),
+        };
+        read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// As `recv`, the message as the codec has it.
+    pub async fn recv_said(&mut self) -> io::Result<Option<Said<'_>>> {
+        let Some(bytes) = self.recv_bytes().await? else { return Ok(None) };
+        let read = match &mut self.codec {
+            // A frame that can't be read leaves the two sides out of step: the end.
+            Some(codec) => codec.decode(&bytes).map_err(|err| err.to_string()),
+            None => serde_json::from_slice(&bytes).map(Said::Message).map_err(|err| format!("not JSON: {err}")),
+        };
+        read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
 }
 
@@ -253,11 +267,11 @@ mod tests {
         let (br, bw) = tokio::io::split(b);
         let (_, mut c_send) = split(c_state, ar, aw);
         let (mut h_recv, _) = split(h_state, br, bw);
-        c_send.send(&Message::Ping(7)).await.unwrap();
+        c_send.send(&serde_json::json!({"ping": 7})).await.unwrap();
         // Bigger than one transport message.
         let big = "x".repeat(200_000);
         c_send.send_bytes(big.as_bytes()).await.unwrap();
-        assert!(matches!(h_recv.recv().await.unwrap(), Some(Incoming::Message(Message::Ping(7)))));
+        assert_eq!(h_recv.recv::<serde_json::Value>().await.unwrap(), Some(serde_json::json!({"ping": 7})));
         assert_eq!(h_recv.recv_bytes().await.unwrap().unwrap(), big.as_bytes());
     }
 
@@ -321,7 +335,7 @@ mod tests {
             tap.send_bytes(big.as_bytes()).await.unwrap();
         }
         // The bytes trickle in, a few at a time, with time passing between.
-        let writer = crate::task::spawn(async move {
+        let writer = tokio::spawn(async move {
             for piece in sealed.chunks(997) {
                 sender.w.write_all(piece).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(3)).await;

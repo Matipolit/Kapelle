@@ -1,0 +1,115 @@
+[
+  {
+    "about": "what works is on top, what waits for the user first; then the projects, last used first, their threads newest first",
+    "computers": [{
+      "name": "laptop",
+      "projects": [{"id": "a", "used": 1}, {"id": "b", "used": 2}, {"id": "chats", "used": 3, "scratch": true}],
+      "threads": [
+        {"id": "w1", "project": "a", "state": "working", "at": 10},
+        {"id": "w2", "project": "b", "state": "working", "at": 5, "needsUser": true},
+        {"id": "t1", "project": "a", "state": "active", "at": 3},
+        {"id": "t2", "project": "a", "state": "active", "at": 4},
+        {"id": "s1", "project": "a", "state": "settled", "at": 1},
+        {"id": "task", "project": "a", "state": "working", "at": 20, "task": true}
+      ]
+    }],
+    "rows": ["working 2", "laptop/working:w2", "laptop/working:w1", "laptop/project:b", "laptop/project:a", "laptop/thread:t2", "laptop/thread:t1", "laptop/settled:a 1"]
+  },
+  {
+    "about": "a closed project hides its threads, not what works; an open Settled shows them",
+    "computers": [{
+      "name": "laptop",
+      "projects": [{"id": "a", "used": 1}, {"id": "b", "used": 2}],
+      "threads": [
+        {"id": "w", "project": "b", "state": "working", "at": 5},
+        {"id": "t", "project": "b", "state": "active", "at": 4},
+        {"id": "s1", "project": "a", "state": "settled", "at": 1},
+        {"id": "s2", "project": "a", "state": "settled", "at": 2}
+      ]
+    }],
+    "closed": ["b"],
+    "openSettled": ["a", "b"],
+    "rows": ["working 1", "laptop/working:w", "laptop/project:b", "laptop/project:a", "laptop/settled:a 2", "laptop/thread:s2", "laptop/thread:s1"]
+  },
+  {
+    "about": "scratch is listed while it has chats, and what is as old goes by its id",
+    "computers": [{
+      "name": "laptop",
+      "projects": [{"id": "b", "used": 1}, {"id": "a", "used": 1}, {"id": "chats", "used": 0, "scratch": true}],
+      "threads": [
+        {"id": "y", "project": "chats", "state": "active", "at": 1},
+        {"id": "x", "project": "chats", "state": "active", "at": 1}
+      ]
+    }],
+    "rows": ["laptop/project:a", "laptop/project:b", "laptop/project:chats", "laptop/thread:x", "laptop/thread:y"]
+  },
+  {
+    "about": "a filter wants every word, in any case, in the thread's title or its project's, and opens every group",
+    "computers": [{
+      "name": "laptop",
+      "projects": [{"id": "k", "title": "Kapelle", "used": 2}, {"id": "g", "title": "Garden", "used": 1}],
+      "threads": [
+        {"id": "a", "title": "Fix the usage meter", "project": "k", "state": "active", "at": 1},
+        {"id": "b", "title": "Usage of the relay", "project": "k", "state": "settled", "at": 1},
+        {"id": "c", "title": "Usage of the beds", "project": "g", "state": "active", "at": 1},
+        {"id": "d", "title": "The usage, again", "project": "k", "state": "working", "at": 1}
+      ]
+    }],
+    "closed": ["k"],
+    "filter": "USAGE  kapelle",
+    "rows": ["working 1", "laptop/working:d", "laptop/project:k", "laptop/thread:a", "laptop/settled:k 1", "laptop/thread:b"]
+  },
+  {
+    "about": "a filter knows letters beyond ASCII in either case",
+    "computers": [{
+      "name": "laptop",
+      "projects": [{"id": "a", "used": 1}],
+      "threads": [{"id": "t", "title": "Żółw w ogrodzie", "project": "a", "state": "active", "at": 1}, {"id": "u", "title": "Zolw", "project": "a", "state": "active", "at": 1}]
+    }],
+    "filter": "ŻÓŁW",
+    "rows": ["laptop/project:a", "laptop/thread:t"]
+  },
+  {
+    "about": "spaces alone are no filter",
+    "computers": [{"name": "laptop", "projects": [{"id": "a", "used": 1}], "threads": [{"id": "s", "project": "a", "state": "settled", "at": 1}]}],
+    "filter": "  ",
+    "rows": ["laptop/project:a", "laptop/settled:a 1"]
+  },
+  {
+    "about": "several computers are a section each, what works on any of them on top",
+    "computers": [
+      {
+        "name": "laptop",
+        "projects": [{"id": "a", "used": 1}],
+        "threads": [{"id": "w1", "project": "a", "state": "working", "at": 9}, {"id": "t", "project": "a", "state": "active", "at": 3}]
+      },
+      {
+        "name": "PC",
+        "projects": [{"id": "b", "used": 1}, {"id": "c", "used": 5}],
+        "threads": [{"id": "w2", "project": "b", "state": "working", "at": 2, "needsUser": true}, {"id": "s", "project": "b", "state": "settled", "at": 1}]
+      }
+    ],
+    "rows": [
+      "working 2", "PC/working:w2", "laptop/working:w1",
+      "laptop/computer", "laptop/project:a", "laptop/thread:t",
+      "PC/computer", "PC/project:c", "PC/project:b", "PC/settled:b 1"
+    ]
+  },
+  {
+    "about": "nothing is said to work or wait on a computer that can't be reached",
+    "computers": [
+      {"name": "laptop", "projects": [{"id": "a", "used": 1}], "threads": [{"id": "w1", "project": "a", "state": "working", "at": 9}]},
+      {"name": "PC", "away": true, "projects": [{"id": "b", "used": 1}], "threads": [{"id": "w2", "project": "b", "state": "working", "at": 2, "needsUser": true}]}
+    ],
+    "rows": ["working 1", "laptop/working:w1", "laptop/computer", "laptop/project:a", "PC/computer away", "PC/project:b away", "PC/thread:w2 away"]
+  },
+  {
+    "about": "a filter leaves out the sections with no match",
+    "computers": [
+      {"name": "laptop", "projects": [{"id": "a", "used": 1}], "threads": [{"id": "t", "title": "Beds", "project": "a", "state": "active", "at": 9}]},
+      {"name": "PC", "projects": [{"id": "b", "used": 1}], "threads": [{"id": "u", "title": "Vulkan", "project": "b", "state": "active", "at": 2}]}
+    ],
+    "filter": "vulkan",
+    "rows": ["PC/computer", "PC/project:b", "PC/thread:u"]
+  }
+]

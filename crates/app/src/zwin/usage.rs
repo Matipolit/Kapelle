@@ -4,6 +4,7 @@
 //! which keeps the fullest of them; the settings take an agent out altogether.
 
 use kapelle_core::protocol::UsageView;
+use kapelle_core::short::{limit_name, until};
 use kapelle_core::usage::Limit;
 use zax::reactive::{interval, signal};
 use zax::{AnyView, Color, Icon, Theme, TypeSize, View, ViewExt, column, icon, rich, row, separator, space, span, switch, text};
@@ -122,34 +123,13 @@ fn sections(usage: &UsageView, (claude, codex, antigravity): (bool, bool, bool))
         sections.push(Section { id: "claude", title: "Claude", rows });
     }
     if codex {
-        sections.push(Section { id: "codex", title: "Codex", rows: usage.codex.iter().map(|limit| (short_name(&limit.label), limit.clone())).collect() });
+        sections.push(Section { id: "codex", title: "Codex", rows: usage.codex.iter().map(|limit| (limit_name(&limit.label), limit.clone())).collect() });
     }
     if antigravity {
-        sections.push(Section { id: "antigravity", title: "Antigravity", rows: usage.antigravity.iter().map(|limit| (short_name(&limit.label), limit.clone())).collect() });
+        sections.push(Section { id: "antigravity", title: "Antigravity", rows: usage.antigravity.iter().map(|limit| (limit_name(&limit.label), limit.clone())).collect() });
     }
     sections.retain(|section| !section.rows.is_empty());
     sections
-}
-
-/// `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Antigravity · Gemini 5-hour` →
-/// `Gemini 5h`: the window in the same words everywhere.
-fn short_name(label: &str) -> String {
-    let name = label.replace("Codex · ", "").replace("Antigravity · ", "");
-    match name.as_str() {
-        "5-hour" => return "5h".into(),
-        "weekly" => return "Week".into(),
-        _ => {}
-    }
-    for (suffix, short) in [(" 5-hour", " 5h"), (" weekly", " week")] {
-        if let Some(pool) = name.strip_suffix(suffix) {
-            let pool = if pool == "Claude/GPT" { "Others" } else { pool };
-            return format!("{pool}{short}");
-        }
-    }
-    if let Some(hours) = name.strip_suffix(" h").and_then(|h| h.parse::<u32>().ok()) {
-        return if hours >= 24 { format!("{}d", (hours as f32 / 24.0).round()) } else { format!("{hours}h") };
-    }
-    name
 }
 
 /// The bar's colour: calm monochrome normally, amber from 90%, red from 97%.
@@ -162,20 +142,6 @@ fn colour(theme: &Theme, percent: f64) -> Color {
         let [r, g, b, _] = theme.text;
         [r, g, b, if theme.dark { 0.72 } else { 0.68 }]
     }
-}
-
-/// How long until a reset `seconds` from now: `45m`, `2h 10m`, `6d 23h`.
-fn until(seconds: i64) -> String {
-    let minutes = (seconds / 60).max(0);
-    if minutes < 60 {
-        return format!("{minutes}m");
-    }
-    let hours = minutes / 60;
-    if hours < 24 {
-        return if minutes % 60 == 0 { format!("{hours}h") } else { format!("{hours}h {}m", minutes % 60) };
-    }
-    let (days, rest) = (hours / 24, hours % 24);
-    if rest == 0 { format!("{days}d") } else { format!("{days}d {rest}h") }
 }
 
 /// Every limit, a line each, and when they were read.
@@ -209,26 +175,4 @@ fn day_and_time(ms: i64) -> String {
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_go_by_short_names() {
-        assert_eq!(short_name("Codex · 5-hour"), "5h");
-        assert_eq!(short_name("Codex · weekly"), "Week");
-        assert_eq!(short_name("Antigravity · Gemini 5-hour"), "Gemini 5h");
-        assert_eq!(short_name("Antigravity · Claude/GPT weekly"), "Others week");
-        assert_eq!(short_name("Codex · 168 h"), "7d");
-    }
-
-    #[test]
-    fn resets_are_said_relative() {
-        assert_eq!(until(45 * 60), "45m");
-        assert_eq!(until(2 * 3600 + 10 * 60), "2h 10m");
-        assert_eq!(until(6 * 86400 + 23 * 3600), "6d 23h");
-        assert_eq!(until(-5), "0m");
-    }
 }

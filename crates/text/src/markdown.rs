@@ -71,7 +71,7 @@ pub fn placed_blocks(source: &str) -> Vec<Placed> {
 }
 
 /// What Markdown is read with, here and by the composer's styling.
-pub(crate) fn options() -> Options {
+pub fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
@@ -146,7 +146,7 @@ fn placed(source: &str, local_images: bool) -> Vec<Placed> {
 
 /// Whether an image's address is a file on this computer: a path, or a
 /// `file://` URL. Anything with another scheme (`https:`, `data:`) isn't.
-fn is_local(address: &str) -> bool {
+pub(crate) fn is_local(address: &str) -> bool {
     let address = address.trim();
     if let Some(rest) = address.strip_prefix("file://") {
         return !rest.is_empty();
@@ -181,7 +181,7 @@ fn has_text(html: &str) -> bool {
 }
 
 /// The first word of a fence's info string, lower-cased.
-fn language(kind: &CodeBlockKind) -> String {
+pub(crate) fn language(kind: &CodeBlockKind) -> String {
     match kind {
         CodeBlockKind::Indented => String::new(),
         CodeBlockKind::Fenced(info) => info
@@ -394,12 +394,19 @@ impl Writer {
 /// `file:`) to the reader, anything else nowhere.
 fn href_for(target: &str) -> Option<String> {
     let target = target.trim();
+    Some(if leads_to_a_file(target)? { format!("{FILE_SCHEME}{}", percent_encode(target)) } else { target.to_string() })
+}
+
+/// Whether a link to `target` goes to a file (a path, or `file:`) and not to the web or a mail;
+/// `None` when it leads nowhere.
+pub(crate) fn leads_to_a_file(target: &str) -> Option<bool> {
+    let target = target.trim();
     if target.is_empty() || target.starts_with('#') {
         return None;
     }
     match scheme(target).map(str::to_ascii_lowercase).as_deref() {
-        Some("http" | "https" | "mailto") => Some(target.to_string()),
-        Some("file") | None => Some(format!("{FILE_SCHEME}{}", percent_encode(target))),
+        Some("http" | "https" | "mailto") => Some(false),
+        Some("file") | None => Some(true),
         Some(_) => None,
     }
 }
@@ -416,7 +423,7 @@ fn scheme(target: &str) -> Option<&str> {
 
 /// Whether inline code is a file's path, perhaps with `:line` or
 /// `:line:column` after it: `src/ui.rs:42`, `Cargo.toml`.
-fn looks_like_a_file(code: &str) -> bool {
+pub(crate) fn looks_like_a_file(code: &str) -> bool {
     let mut path = code;
     for _ in 0..2 {
         match path.rsplit_once(':') {

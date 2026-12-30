@@ -22,18 +22,6 @@ data class CodeStretch(val start: Int, val end: Int, val kind: CodeClass)
 /** Longer code is shown plain: colouring it would hold the screen up. */
 const val MOST_COLOURED = 200_000
 
-/** The language a file is in, as [highlight] names it: by a few whole names, else its extension. */
-fun languageOf(path: String): String = when (val name = path.substringAfterLast('/')) {
-    "Makefile", "makefile", "GNUmakefile" -> "make"
-    "Dockerfile", "Containerfile" -> "dockerfile"
-    "CMakeLists.txt" -> "cmake"
-    ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", "PKGBUILD", ".envrc" -> "sh"
-    "Gemfile", "Rakefile" -> "ruby"
-    "Cargo.lock", "Pipfile" -> "toml"
-    ".gitconfig", ".editorconfig" -> "ini"
-    else -> if (name.lastIndexOf('.') > 0) name.substringAfterLast('.').lowercase() else ""
-}
-
 /** The coloured stretches of `code` in the language `name` (a fence's): sorted, apart. Empty for a language that isn't known. */
 fun highlight(code: String, name: String): List<CodeStretch> {
     if (name.isEmpty() || code.length > MOST_COLOURED) return emptyList()

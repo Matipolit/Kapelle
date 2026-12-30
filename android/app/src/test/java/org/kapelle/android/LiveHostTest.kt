@@ -17,7 +17,7 @@ import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
 import org.kapelle.android.model.PairingLink
-import org.kapelle.android.noise.KeyPair
+import org.kapelle.android.transport.AppKey
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.transport.Identity
 
@@ -47,7 +47,7 @@ class LiveHostTest {
     fun pair_reconnect_and_be_refused_with_a_used_secret() {
         assumeTrue("No -PkapelleLink given", link != null)
         val pairing = PairingLink.parse(link!!).getOrThrow()
-        val me = Identity(KeyPair.generate(), "JVM live test", "android-test 0.1")
+        val me = Identity(AppKey.generate(), "JVM live test", "android-test 0.1")
         var kept: Host? = null
         val session = HostSession(pairing.host, me, pairing.secret, scope, onPaired = { kept = it }).also { it.start() }
         val online = waitFor(session, "the welcome") { it.link as? Link.Online ?: (it.link as? Link.Refused)?.let { r -> throw AssertionError("Refused: ${r.reason}") } }
@@ -80,7 +80,7 @@ class LiveHostTest {
         again.stop()
 
         // The secret was good once: another key with it is refused.
-        val stranger = HostSession(pairing.host, Identity(KeyPair.generate(), "Stranger", "android-test 0.1"), pairing.secret, scope).also { it.start() }
+        val stranger = HostSession(pairing.host, Identity(AppKey.generate(), "Stranger", "android-test 0.1"), pairing.secret, scope).also { it.start() }
         val refused = waitFor(stranger, "the refusal") { it.link as? Link.Refused }
         println("A used secret is refused: ${refused.reason}")
         assertEquals(false, stranger.state.value.synced)

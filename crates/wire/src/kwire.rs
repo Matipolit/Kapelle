@@ -38,7 +38,8 @@ const WHOLE: u8 = 0;
 const PATCHED: u8 = 1;
 
 // Values.
-const NULL: u8 = 0;
+#[doc(hidden)]
+pub const NULL: u8 = 0;
 const FALSE: u8 = 1;
 const TRUE: u8 = 2;
 const INT: u8 = 3;
@@ -48,7 +49,8 @@ const STR: u8 = 6;
 const STR_REF: u8 = 7;
 const UUID_NEW: u8 = 8;
 const UUID_REF: u8 = 9;
-const ARR: u8 = 10;
+#[doc(hidden)]
+pub const ARR: u8 = 10;
 const OBJ: u8 = 11;
 const TIME: u8 = 12;
 
@@ -136,13 +138,13 @@ impl Encoder {
 
 impl Decoder {
     /// The next frame off the wire, as the message it is.
-    pub fn decode(&mut self, bytes: &[u8]) -> Result<Value, Broken> {
+    pub fn decode(&mut self, bytes: &[u8]) -> Result<Said<'_>, Broken> {
         let frame = self.inflate.inflate(bytes).map_err(Broken)?;
         self.read_frame(&frame)
     }
 
     /// The next frame, before compression, as the message it is.
-    pub fn read_frame(&mut self, frame: &[u8]) -> Result<Value, Broken> {
+    pub fn read_frame(&mut self, frame: &[u8]) -> Result<Said<'_>, Broken> {
         let mut at = Cursor { bytes: frame, at: 0 };
         let message = match at.byte()? {
             WHOLE => self.reader.value(&mut at)?,
@@ -153,7 +155,9 @@ impl Decoder {
                     Value::String(subject) => format!("{kind}:{subject}"),
                     _ => return Err(broken("a key's subject that isn't a string")),
                 };
-                let old = self.states.get(&key).ok_or_else(|| broken(format!("nothing kept as {key}")))?;
+                // A thread's rows may turn out too many to keep: what was kept of them then stays.
+                let old = if key.starts_with("opened:") || key.starts_with("read:") { self.states.get(&key).cloned() } else { self.states.take(&key) };
+                let old = old.ok_or_else(|| broken(format!("nothing kept as {key}")))?;
                 let event = self.reader.patch(Some(old), &mut at)?;
                 Value::Object(Map::from_iter([("event".to_string(), event)]))
             }
@@ -162,10 +166,37 @@ impl Decoder {
         if at.at != frame.len() {
             return Err(broken("bytes after the message"));
         }
+        let mut message = message;
+        if let Value::Object(fields) = &mut message
+            && fields.len() == 1
+            && let Some(event) = fields.get_mut("event")
+            && let Some(key) = key_of(event).filter(|key| !matches!(key.kind, "opened" | "read"))
+        {
+            // All that `after` does for one of these is to keep it.
+            return Ok(Said::Event(self.states.put(key.name(), event.take())));
+        }
         if let Some(event) = message.get("event") {
             self.states.after(event);
         }
-        Ok(message)
+        Ok(Said::Message(message))
+    }
+}
+
+/// A message as it was read.
+#[derive(Debug, PartialEq)]
+pub enum Said<'a> {
+    /// `{"event": …}`, only its event: lent, as it is kept to read the next one by. The list of
+    /// threads comes again at each step of a turn, and copying it took most of the reading.
+    Event(&'a Value),
+    Message(Value),
+}
+
+impl Said<'_> {
+    pub fn into_message(self) -> Value {
+        match self {
+            Said::Event(event) => Value::Object(Map::from_iter([("event".to_string(), event.clone())])),
+            Said::Message(message) => message,
+        }
     }
 }
 
@@ -214,18 +245,21 @@ impl States {
         self.kept.get(key)
     }
 
-    fn put(&mut self, key: String, value: Value) {
-        if let Some(kept) = self.kept.get_mut(&key) {
-            *kept = value;
-            return;
+    /// What is kept as `key`, whose place waits for what it becomes.
+    fn take(&mut self, key: &str) -> Option<Value> {
+        self.kept.get_mut(key).map(Value::take)
+    }
+
+    fn put(&mut self, key: String, value: Value) -> &Value {
+        if !self.kept.contains_key(&key) {
+            if self.order.len() == STATES_MAX
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.kept.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
         }
-        if self.order.len() == STATES_MAX
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.kept.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.kept.insert(key, value);
+        self.kept.entry(key).insert_entry(value).into_mut()
     }
 
     /// What `event` changes in what is kept.
@@ -287,7 +321,8 @@ fn uuid_text(bytes: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
-fn varint(mut n: u64, out: &mut Vec<u8>) {
+#[doc(hidden)]
+pub fn varint(mut n: u64, out: &mut Vec<u8>) {
     while n >= 0x80 {
         out.push((n as u8 & 0x7f) | 0x80);
         n >>= 7;
@@ -300,8 +335,10 @@ fn ids(list: &[Value]) -> Option<Vec<&str>> {
     list.iter().map(|element| element.get("id").and_then(Value::as_str)).collect()
 }
 
+/// Public for the core's measurement of what kwire would make of a `work` connection.
+#[doc(hidden)]
 #[derive(Default)]
-struct Writer {
+pub struct Writer {
     keys: HashMap<String, u64>,
     strings: HashMap<String, u64>,
     uuids: HashMap<[u8; 16], u64>,
@@ -309,7 +346,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn value(&mut self, value: &Value, out: &mut Vec<u8>) {
+    pub fn value(&mut self, value: &Value, out: &mut Vec<u8>) {
         match value {
             Value::Null => out.push(NULL),
             Value::Bool(false) => out.push(FALSE),
@@ -367,7 +404,7 @@ impl Writer {
         }
     }
 
-    fn string(&mut self, text: &str, out: &mut Vec<u8>) {
+    pub fn string(&mut self, text: &str, out: &mut Vec<u8>) {
         if let Some(uuid) = uuid_bytes(text) {
             if let Some(&at) = self.uuids.get(&uuid) {
                 out.push(UUID_REF);
@@ -612,23 +649,25 @@ impl Reader {
         }
     }
 
-    /// `old` (`None`: there was none) as the patch at `at` changes it.
-    fn patch(&mut self, old: Option<&Value>, at: &mut Cursor) -> Result<Value, Broken> {
+    /// `old` (`None`: there was none) as the patch at `at` changes it: what it leaves alone is
+    /// moved, not copied.
+    fn patch(&mut self, old: Option<Value>, at: &mut Cursor) -> Result<Value, Broken> {
         let tag = at.byte()?;
         let missing = || broken("a patch of nothing");
         match tag {
-            SAME => old.cloned().ok_or_else(missing),
+            SAME => old.ok_or_else(missing),
             SET => self.value(at),
             APPEND => {
-                let Some(Value::String(old)) = old else { return Err(broken("an end added to what isn't a string")) };
-                Ok(Value::String(format!("{old}{}", self.string(at)?)))
+                let Some(Value::String(mut text)) = old else { return Err(broken("an end added to what isn't a string")) };
+                text.push_str(&self.string(at)?);
+                Ok(Value::String(text))
             }
             FIELDS => {
-                let Some(Value::Object(old)) = old else { return Err(broken("fields of what isn't an object")) };
-                let mut object = old.clone();
+                let Some(Value::Object(mut object)) = old else { return Err(broken("fields of what isn't an object")) };
                 for _ in 0..at.count()? {
                     let key = self.key(at)?;
-                    let value = self.patch(old.get(&key), at)?;
+                    let was = object.get_mut(&key).map(Value::take);
+                    let value = self.patch(was, at)?;
                     object.insert(key, value);
                 }
                 for _ in 0..at.count()? {
@@ -638,11 +677,10 @@ impl Reader {
                 Ok(Value::Object(object))
             }
             AT => {
-                let Some(Value::Array(old)) = old else { return Err(broken("elements of what isn't a list")) };
-                let mut list = old.clone();
+                let Some(Value::Array(mut list)) = old else { return Err(broken("elements of what isn't a list")) };
                 for _ in 0..at.count()? {
                     let n = at.varint()? as usize;
-                    let was = old.get(n).ok_or_else(|| broken(format!("no element {n}")))?;
+                    let was = list.get_mut(n).ok_or_else(|| broken(format!("no element {n}")))?.take();
                     list[n] = self.patch(Some(was), at)?;
                 }
                 Ok(Value::Array(list))
@@ -654,7 +692,8 @@ impl Reader {
                 let mut list = Vec::with_capacity(n);
                 for _ in 0..n {
                     let id = self.string(at)?;
-                    list.push(self.patch(before.get(id.as_str()).copied(), at)?);
+                    // Copied: the new list may have it twice.
+                    list.push(self.patch(before.get(id.as_str()).map(|was| (*was).clone()), at)?);
                 }
                 Ok(Value::Array(list))
             }
@@ -675,8 +714,10 @@ mod tests {
         for message in messages {
             let bytes = encoder.encode(message);
             sent += bytes.len();
-            assert_eq!(&decoder.decode(&bytes).unwrap(), message);
+            assert_eq!(&decoder.decode(&bytes).unwrap().into_message(), message);
         }
+        // Both keep the same to go on from.
+        assert_eq!((encoder.states.kept, encoder.states.order), (decoder.states.kept, decoder.states.order));
         sent
     }
 
@@ -758,6 +799,19 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_grown_too_long_to_keep_leaves_what_was_kept() {
+        let rows = |n: usize| -> Vec<Value> { (0..n).map(|n| json!({"id": format!("i{n}"), "n": n})).collect() };
+        let opened = |n: usize| json!({"event": {"type": "threadOpened", "thread": T, "items": rows(n)}});
+        through(&[opened(KEPT_ITEMS_MAX), opened(KEPT_ITEMS_MAX + 1), opened(KEPT_ITEMS_MAX + 2), opened(KEPT_ITEMS_MAX - 1)]);
+    }
+
+    #[test]
+    fn a_list_with_an_id_twice_comes_whole() {
+        let list = |models: Value| json!({"event": {"type": "providers", "providers": models}});
+        through(&[list(json!([{"id": "a", "n": 1}, {"id": "b"}])), list(json!([{"id": "a", "n": 2}, {"id": "a", "n": 3}, {"id": "a", "n": 1}])), list(json!([{"id": "a", "n": 5}, {"id": "a", "n": 3}, {"id": "a", "n": 1}]))]);
+    }
+
+    #[test]
     fn frames_out_of_step_or_broken_are_refused() {
         let mut decoder = Decoder::default();
         assert!(decoder.read_frame(&[PATCHED, STR, 7, b's', b'i', b'd', b'e', b'b', b'a', b'r', SAME]).is_err());
@@ -787,8 +841,7 @@ mod tests {
         assert!(states.kept.is_empty());
     }
 
-    /// Messages that take every path of the format, for the fixture the Android app's codec is
-    /// held to.
+    /// Messages that take every path of the format, for the fixture.
     fn fixture_messages() -> Vec<Value> {
         let thread = |n: u64, title: &str, at: u64| json!({"id": format!("6f1c0f3e-0000-4000-8000-{n:012x}"), "title": title, "lastActivityAt": at, "state": "active", "needsUser": false, "context": {"used": 1200, "window": 1000000}});
         let bar = |threads: Vec<Value>| json!({"event": {"type": "sidebar", "projects": [{"id": "6f1c0f3e-0000-4000-8000-0000000000f1", "title": "kapelle", "scratch": false}], "threads": threads, "scratch": null}});
@@ -838,11 +891,11 @@ mod tests {
         let lines = |each: &mut dyn FnMut(&Value) -> String| messages.iter().map(|message| each(message) + "\n").collect::<String>();
         let mut frames = Encoder::default();
         let mut stream = Encoder::default();
-        [lines(&mut |message| message.to_string()), lines(&mut |message| super::super::hex(&frames.frame(message))), lines(&mut |message| super::super::hex(&stream.encode(message)))]
+        [lines(&mut |message| message.to_string()), lines(&mut |message| crate::hex(&frames.frame(message))), lines(&mut |message| crate::hex(&stream.encode(message)))]
     }
 
-    /// The fixture the Android app's codec is held to: its own frames must be these, byte for
-    /// byte, and it must read these. `KWIRE_BLESS=1` writes it anew after a change of format.
+    /// The frames as every Kapelle since 0.8.14 makes and reads them, byte for byte. `KWIRE_BLESS=1`
+    /// writes them anew, for a codec of another name.
     #[test]
     fn the_fixture_is_what_this_codec_makes() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kwire");
@@ -856,17 +909,17 @@ mod tests {
         }
         for (name, text) in names.iter().zip(&made) {
             let kept = std::fs::read_to_string(dir.join(name)).unwrap_or_else(|_| panic!("no {name}: run with KWIRE_BLESS=1"));
-            assert_eq!(&kept, text, "{name} isn't what the codec makes: a change of format? Then KWIRE_BLESS=1, and the Android codec too");
+            assert_eq!(&kept, text, "{name} isn't what the codec makes: older Kapelles can't read a changed format");
         }
         // And it reads them back.
         let mut decoder = Decoder::default();
         for (message, frame) in fixture_messages().iter().zip(made[2].lines()) {
-            assert_eq!(&decoder.decode(&super::super::unhex(frame).unwrap()).unwrap(), message);
+            assert_eq!(&decoder.decode(&crate::unhex(frame).unwrap()).unwrap().into_message(), message);
         }
     }
 
     /// What the codec makes of a corpus from `tools/kwire-corpus.py`, by kind of message:
-    /// `KWIRE_CORPUS=<file> cargo test -p kapelle-core --lib kwire_measures -- --ignored --nocapture`.
+    /// `KWIRE_CORPUS=<file> cargo test -p kapelle-wire --lib kwire_measures -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn kwire_measures_a_corpus() {
@@ -879,7 +932,7 @@ mod tests {
             let message: Value = serde_json::from_str(line).unwrap();
             let kind = message.pointer("/event/type").and_then(Value::as_str).unwrap_or("other").to_string();
             let bytes = encoder.encode(&message);
-            assert_eq!(decoder.decode(&bytes).unwrap(), message);
+            assert_eq!(decoder.decode(&bytes).unwrap().into_message(), message);
             let row = by_kind.entry(kind).or_default();
             row[0] += 1;
             row[1] += line.len();
@@ -892,123 +945,6 @@ mod tests {
             println!("{kind:>14} {count:>6} {json:>12} {sent:>10}");
         }
         println!("{:>14} {:>6} {json:>12} {sent:>10}  ({:.2}% of the JSON, encoded and decoded in {elapsed:?})", "all", "", sent as f64 * 100.0 / json as f64);
-    }
-
-    /// The tag kwire2 would have for raw bytes, which JSON has none of.
-    const BYTES: u8 = 19;
-
-    /// The value `cbor` is at, as kwire would write it, with raw bytes: ids numbered, short strings
-    /// numbered, times as changes.
-    fn as_kwire(writer: &mut Writer, cbor: &mut minicbor::Decoder, out: &mut Vec<u8>) {
-        use minicbor::data::Type;
-        match cbor.datatype().unwrap() {
-            Type::Null | Type::Undefined => {
-                cbor.skip().unwrap();
-                out.push(NULL);
-            }
-            Type::Bool => writer.value(&json!(cbor.bool().unwrap()), out),
-            Type::Bytes => {
-                let bytes = cbor.bytes().unwrap();
-                match <[u8; 16]>::try_from(bytes) {
-                    Ok(id) => writer.string(&uuid::Uuid::from_bytes(id).to_string(), out),
-                    Err(_) => {
-                        out.push(BYTES);
-                        varint(bytes.len() as u64, out);
-                        out.extend_from_slice(bytes);
-                    }
-                }
-            }
-            Type::String => writer.string(cbor.str().unwrap(), out),
-            Type::Array => {
-                let len = cbor.array().unwrap().expect("minicbor writes how many");
-                out.push(ARR);
-                varint(len, out);
-                (0..len).for_each(|_| as_kwire(writer, cbor, out));
-            }
-            _ => writer.value(&json!(cbor.i64().unwrap()), out),
-        }
-    }
-
-    /// One direction of the connection, each way it could be written.
-    struct Ways {
-        writer: Writer,
-        /// Messages; bytes as CBOR, CBOR through one deflate stream, kwire2 without one, and through
-        /// one.
-        sizes: [usize; 5],
-        times: [std::time::Duration; 2],
-        cbor: Deflater,
-        kwire: Deflater,
-        /// What was sent, as CBOR.
-        frames: Vec<Vec<u8>>,
-    }
-
-    impl Ways {
-        fn new() -> Ways {
-            Ways { writer: Writer::default(), sizes: [0; 5], times: Default::default(), cbor: Deflater::new(6), kwire: Deflater::new(6), frames: Vec::new() }
-        }
-
-        fn send<T: minicbor::Encode<()>>(&mut self, message: &T) {
-            let cbor = crate::machine::wire::encode(message);
-            let started = std::time::Instant::now();
-            let deflated = self.cbor.deflate(&cbor).len();
-            let between = std::time::Instant::now();
-            let mut value = Vec::with_capacity(cbor.len());
-            as_kwire(&mut self.writer, &mut minicbor::Decoder::new(&cbor), &mut value);
-            let kwire = self.kwire.deflate(&value).len();
-            self.times[0] += between - started;
-            self.times[1] += between.elapsed();
-            // Each goes with a length of 4 bytes.
-            for (size, more) in self.sizes.iter_mut().zip([1, cbor.len() + 4, deflated + 4, value.len() + 4, kwire + 4]) {
-                *size += more;
-            }
-            self.frames.push(cbor);
-        }
-    }
-
-    /// `docs/kwire.md`, "The work connection": whether its messages gain from kwire over the CBOR they
-    /// are, on a corpus of `tools/work-corpus.py`.
-    #[test]
-    #[ignore = "WORK_CORPUS=<a file from tools/work-corpus.py>"]
-    fn work_measures_a_corpus() {
-        use crate::machine::job::{JobInfo, JobStatus};
-        use crate::machine::output::ToolOutput;
-        use crate::machine::wire::{Outcome, Reply, Request, ToLaptop, ToPc};
-        use crate::model::Id;
-        let text = std::fs::read_to_string(std::env::var("WORK_CORPUS").expect("WORK_CORPUS")).unwrap();
-        let (mut there, mut back) = (Ways::new(), Ways::new());
-        let laptop = Id::new();
-        for line in text.lines() {
-            let said: Value = serde_json::from_str(line).unwrap();
-            let word = |name: &str| said[name].as_str().unwrap().to_string();
-            let (call, session, at) = (Id::new(), word("session").parse::<Id>().unwrap(), said["at"].as_i64().unwrap());
-            there.send(&ToPc::Call { call, request: Request::Tool { session, dir: word("dir"), name: word("name"), input: word("input") } });
-            let mut output = if said["failed"] == true { ToolOutput::error(word("output")) } else { ToolOutput::text(word("output")) };
-            if said["name"] == "Bash" {
-                let command = serde_json::from_str::<Value>(&word("input")).ok().and_then(|input| input["command"].as_str().map(String::from)).unwrap_or_default();
-                let info = JobInfo { id: Id::new(), dir: word("dir"), command, label: word("title"), thread: Some(session), started_at: at, status: JobStatus::Exited { code: 0, ended_at: at + 900 }, output_bytes: word("output").len() as u64, foreground: true, cwd: None, by: Some(laptop) };
-                (output.job, output.job_info) = (Some(info.id), Some(Box::new(info)));
-            }
-            back.send(&ToLaptop::Result { call, outcome: Outcome::Done(Reply::Tool(output)) });
-            there.send(&ToPc::Ack { calls: vec![call] });
-        }
-        println!("{:>10} {:>8} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10}", "", "messages", "CBOR", "CBOR+deflate", "kwire2 bare", "kwire2", "time CBOR", "time kwire2");
-        for (name, ways) in [("to the PC", &there), ("back", &back)] {
-            let [count, cbor, deflated, bare, kwire] = ways.sizes;
-            println!("{name:>10} {count:>8} {cbor:>12} {deflated:>12} {bare:>12} {kwire:>12} {:>10.0?} {:>10.0?}", ways.times[0], ways.times[1]);
-        }
-        let all = |at: usize| there.sizes[at] + back.sizes[at];
-        let of = |part: usize, whole: usize| part as f64 * 100.0 / whole as f64;
-        // What each level costs, both ways together.
-        for level in [1, 2, 3, 4, 6] {
-            let started = std::time::Instant::now();
-            let sent: usize = [&there, &back].iter().map(|ways| {
-                let mut stream = Deflater::new(level);
-                ways.frames.iter().map(|frame| stream.deflate(frame).len() + 4).sum::<usize>()
-            }).sum();
-            let took = started.elapsed();
-            println!("deflate level {level}: {:.1}% of CBOR, {:.0} MB/s", of(sent, all(1)), all(1) as f64 / 1e6 / took.as_secs_f64());
-        }
-        println!("CBOR+deflate is {:.1}% of CBOR; kwire2 is {:.1}% of CBOR, {:.1}% of CBOR+deflate", of(all(2), all(1)), of(all(4), all(1)), of(all(4), all(2)));
     }
 
     #[test]

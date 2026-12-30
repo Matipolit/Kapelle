@@ -62,7 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.kapelle.android.model.Reading
-import org.kapelle.android.model.languageOf
+import org.kapelle.android.model.Native
 import org.kapelle.android.protocol.FileBody
 
 /** The picture in a `data:<type>;base64,…` address, or `null` when it isn't one that decodes. */
@@ -198,7 +198,7 @@ fun ReaderDialog(reading: Reading, onClose: () -> Unit) {
                     body?.kind == "text" && opened.markdown && opened.line == null -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                         item { Markdown(body.text ?: "", Modifier.padding(vertical = 14.dp)) }
                     }
-                    body?.kind == "text" -> NumberedText(body.text ?: "", opened.line, languageOf(opened.path))
+                    body?.kind == "text" -> NumberedText(body.text ?: "", opened.line, remember(opened.path) { Native.language(opened.path) })
                     else -> Text(
                         unreadable(body ?: FileBody("missing"), "file"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

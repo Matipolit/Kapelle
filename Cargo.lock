@@ -1506,7 +1506,10 @@ version = "0.11.4"
 dependencies = [
  "jni",
  "kapelle-text",
+ "kapelle-wire",
+ "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1515,7 +1518,6 @@ version = "0.11.4"
 dependencies = [
  "dirs",
  "env_logger",
- "flate2",
  "futures-core",
  "globset",
  "grep-matcher",
@@ -1526,6 +1528,7 @@ dependencies = [
  "image",
  "inotify",
  "kapelle-text",
+ "kapelle-wire",
  "libc",
  "log",
  "minicbor",
@@ -1535,7 +1538,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "snow",
  "tempfile",
  "tokio",
  "uuid",
@@ -1554,8 +1556,23 @@ dependencies = [
 name = "kapelle-text"
 version = "0.11.4"
 dependencies = [
+ "pulldown-cmark",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kapelle-wire"
+version = "0.11.4"
+dependencies = [
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "snow",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -86,7 +86,6 @@ import org.kapelle.android.model.HostState
 import org.kapelle.android.model.PairingLink
 import org.kapelle.android.model.Reach
 import org.kapelle.android.model.reach
-import org.kapelle.android.noise.toHex
 
 private fun Screen.depth(): Int = when (this) {
     Screen.Threads -> 0
@@ -235,7 +234,7 @@ fun ComputersScreen(app: KapelleApp) {
                     OverlineLabel("PREFERENCES & DEVICE", Modifier.padding(start = 2.dp, top = 12.dp, bottom = 2.dp))
                 }
                 item(key = "settings-card") {
-                    val key = remember { app.store.keyPair().public.toHex() }
+                    val key = remember { app.store.key().public }
                     val clipboard = LocalClipboardManager.current
                     var copied by remember { mutableStateOf(false) }
                     LaunchedEffect(copied) {

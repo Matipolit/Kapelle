@@ -383,7 +383,7 @@ fn the_relay_registers_a_key_only_for_its_holder() {
         let mut rest = Vec::new();
         let _ = tokio::time::timeout(WAIT, stream.read_to_end(&mut rest)).await.expect("the relay hangs up");
         // So a client asking for that key finds no host.
-        let joined = relay::join(&format!("127.0.0.1:{relay_port}"), owner.key()).await;
+        let joined = relay::join(&format!("127.0.0.1:{relay_port}"), owner.key(), relay::CONNECT_WAIT).await;
         assert!(joined.is_err_and(|err| err.to_string().contains("isn't reachable")));
     });
 }
@@ -458,7 +458,7 @@ fn a_relay_with_a_password_registers_only_hosts_that_know_it() {
     assert!(refused.relay_reason.as_deref().is_some_and(|reason| reason.contains("password is wrong")), "{refused:?}");
     assert!(!wrong.history().iter().any(|e| matches!(e, Event::RemoteAccess { view } if view.relay_up == Some(true))));
     // So a client asking for it finds no host there.
-    let joined = runtime().block_on(relay::join(&format!("127.0.0.1:{relay_port}"), host_key(&wrong)));
+    let joined = runtime().block_on(relay::join(&format!("127.0.0.1:{relay_port}"), host_key(&wrong), relay::CONNECT_WAIT));
     assert!(joined.is_err_and(|err| err.to_string().contains("isn't reachable")));
 
     // Given the password in the settings, it registers, and a client reaches it: the client
@@ -702,7 +702,7 @@ fn a_link_that_lets_nothing_be_seen_pairs_but_shows_nothing() {
         let hello = Hello { protocol: 1, name: "phone".into(), client: "test".into(), pair: Some(secret), codecs: Vec::new(), reach: None, asking: false, purpose: Default::default(), show: None, id: None };
         sender.send(&Message::Hello(hello)).await.unwrap();
         let Some(Incoming::Message(Message::Welcome(welcome))) = receiver.recv().await.unwrap() else { panic!("no welcome") };
-        (welcome, receiver.recv().await)
+        (welcome, receiver.recv::<Incoming>().await)
     });
     assert_eq!(welcome.allows, Some(Allows { steer: false, files: true, projects: false }));
     assert!(matches!(after, Ok(None) | Err(_)), "{after:?}");

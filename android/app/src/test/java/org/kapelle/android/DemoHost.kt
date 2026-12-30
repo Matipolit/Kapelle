@@ -8,16 +8,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.kapelle.android.noise.HandshakeState
-import org.kapelle.android.noise.KeyPair
-import org.kapelle.android.noise.toHex
 import org.kapelle.android.protocol.wireJson
-import org.kapelle.android.transport.SecureStream
-import org.kapelle.android.transport.readFrame
-import org.kapelle.android.transport.writeFrame
+import org.kapelle.android.transport.AppKey
+import org.kapelle.android.transport.TestHost
 import java.io.File
-import java.net.ServerSocket
-import java.net.Socket
 import java.security.SecureRandom
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -26,15 +20,15 @@ import kotlin.concurrent.thread
  * A pretend host for trying the app by hand (on a phone or an emulator)
  * without a Kapelle: projects, threads with every kind of item, an agent
  * that streams a reply, questions, approvals, a secret ask, notifications.
- * Speaks the real protocol with this app's own Noise responder.
+ * Speaks the real protocol with the same Rust as a real host's.
  *
  * Any two have the same ids for their projects and threads, so that what
  * mixes two computers up shows. `other`: its titles are others, and
  * `allows` says what it lets a phone do (null: it doesn't say).
  */
 class DemoComputer(val name: String, private val address: String, private val other: Boolean = false, private val allows: String? = null) {
-    private val static = KeyPair.generate()
-    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.toHex()
+    private val static = AppKey.generate()
+    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val devices = mutableSetOf<String>()
 
     private val garden = "6f1c0f3e-0000-4000-8000-0000000000a1"
@@ -84,9 +78,9 @@ class DemoComputer(val name: String, private val address: String, private val ot
     /** How many times a phone was let in. */
     val welcomed = java.util.concurrent.atomic.AtomicInteger()
 
-    private inner class Client(val stream: SecureStream) {
+    private inner class Client(val stream: TestHost.Client) {
         var open: String? = null
-        fun send(json: String) = synchronized(this) { stream.send(json.toByteArray()) }
+        fun send(json: String) = stream.send(json)
         fun event(json: String) = send("""{"event":$json}""")
     }
 
@@ -203,29 +197,22 @@ class DemoComputer(val name: String, private val address: String, private val ot
     private fun everyone(json: String) = synchronized(clients) { clients.toList() }.forEach { runCatching { it.event(json) } }
     private fun viewers(thread: String, json: String) = synchronized(clients) { clients.filter { it.open == thread } }.forEach { runCatching { it.event(json) } }
 
-    private fun serve(socket: Socket) {
-        val input = socket.getInputStream()
-        val output = socket.getOutputStream()
-        val hs = HandshakeState(false, static, "kapelle-remote-1".toByteArray())
-        hs.readMessage(input.readFrame())
-        output.writeFrame(hs.writeMessage(ByteArray(0)))
-        hs.readMessage(input.readFrame())
-        val stream = SecureStream(input, output, hs.finish())
-        val device = hs.remoteStatic!!.toHex()
-        val hello = wireJson.parseToJsonElement(String(stream.receive())).jsonObject["hello"]!!.jsonObject
+    private fun serve(stream: TestHost.Client) {
+        val device = stream.peer
+        val hello = wireJson.parseToJsonElement(stream.receive()!!).jsonObject["hello"]!!.jsonObject
         val pair = (hello["pair"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         println("$name: hello from ${hello["name"]} (${device.take(8)}), pair=${pair != null}")
         if (device !in devices) {
             if (pair != secret) {
-                stream.send("""{"refused":{"reason":"This device isn't paired with $name."}}""".toByteArray())
-                socket.close()
+                stream.send("""{"refused":{"reason":"This device isn't paired with $name."}}""")
+                stream.close()
                 return
             }
             devices += device
         }
         welcomed.incrementAndGet()
         val client = Client(stream)
-        client.send("""{"welcome":{"protocol":1,"name":${str(name)},"kapelle":"0.10.4-demo","key":"$key"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
+        client.send("""{"welcome":{"protocol":1,"name":${str(name)},"kapelle":"0.10.4-demo","key":"$key","codec":"kwire1"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
         client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"],"reviewsEdits":true}]}""")
         client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
             "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
@@ -238,7 +225,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         synchronized(clients) { clients += client }
         try {
             while (true) {
-                val message = wireJson.parseToJsonElement(String(stream.receive())).jsonObject
+                val message = wireJson.parseToJsonElement(stream.receive() ?: break).jsonObject
                 message["ping"]?.let { client.send("""{"pong":${it.jsonPrimitive.content}}""") }
                 message["command"]?.jsonObject?.let { command(client, it) }
             }
@@ -459,33 +446,23 @@ class DemoComputer(val name: String, private val address: String, private val ot
         return """{"kind":"image","url":"data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(bytes)}"}"""
     }
 
-    val key get() = static.public.toHex()
-    private var server: ServerSocket? = null
+    val key get() = static.public
+    private var server: TestHost? = null
     private var port = 0
-    private val sockets = mutableListOf<Socket>()
 
     /** What pairs a phone with it. */
     val link get() = "kapelle://pair?v=1&k=$key&s=$secret&n=${name.replace(" ", "%20")}&d=$address:$port"
 
     /** Is there: at the same port each time. */
     fun start(): DemoComputer {
-        val server = ServerSocket(port).also { port = it.localPort }
-        this.server = server
-        thread(isDaemon = true) {
-            while (true) {
-                val socket = try { server.accept() } catch (_: Exception) { break }
-                synchronized(sockets) { sockets += socket }
-                thread(isDaemon = true) { runCatching { serve(socket) }.onFailure { println("$name: a connection failed: $it") } }
-            }
-        }
+        server = TestHost(static, port) { serve(it) }.also { port = it.port }
         return this
     }
 
     /** Goes away, as one asleep does, but at once. */
     fun stop() {
-        server?.close()
+        server?.stop()
         server = null
-        synchronized(sockets) { sockets.toList().also { sockets.clear() } }.forEach { it.close() }
     }
 
     /** Says that `thread` waits for the user. */
@@ -519,7 +496,20 @@ class DemoComputer(val name: String, private val address: String, private val ot
             2. **Tools**: one line each; tap to see what went in and came out.
             3. Questions and approvals, answerable in place.
 
-            > Reasoning stays folded until opened.
+            > Reasoning stays folded until opened:
+            > - by a tap
+            > - or by *Show all*
+
+            - [x] The rows
+            - [ ] The watch, which has
+              1. the last lines
+              2. what waits, answered with
+
+                 ```sh
+                 adb shell input tap 540 960
+                 ```
+
+            Saved to `out/plot.png` ![the plot](out/plot.png)
 
             ```kotlin
             when (val body = item.body) {

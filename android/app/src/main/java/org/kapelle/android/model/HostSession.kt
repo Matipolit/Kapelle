@@ -22,13 +22,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
-import org.kapelle.android.protocol.Message
 import org.kapelle.android.transport.Connection
-import org.kapelle.android.transport.Dialer
 import org.kapelle.android.transport.Identity
 import org.kapelle.android.transport.RefusedException
-import org.kapelle.android.transport.TcpDialer
 import org.kapelle.android.transport.WrongKeyException
+import org.kapelle.android.transport.isSince
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -44,7 +42,6 @@ class HostSession(
     /** A pairing went through: the host to keep. */
     private val onPaired: (Host) -> Unit = {},
     private val onNotify: (HostSession, Event.Notify) -> Unit = { _, _ -> },
-    private val dialer: Dialer = TcpDialer,
     private val backoff: Backoff = Backoff(),
     /** The profile the user last picked to see on this host. */
     profile: String? = null,
@@ -187,7 +184,7 @@ class HostSession(
             val conn = try {
                 // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
                 // right after.
-                Connection.open(host, identity, pairSecret, dialer).also {
+                Connection.open(host, identity, pairSecret).also {
                     if (!currentCoroutineContext().isActive || !current()) {
                         it.close()
                         return
@@ -220,7 +217,7 @@ class HostSession(
             connection = conn
             _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle), kapelle = conn.welcome.kapelle, allows = conn.welcome.allows) }
             val closed = CompletableDeferred<Throwable?>()
-            conn.start(onMessage = ::received, onClosed = { closed.complete(it) })
+            conn.start(onEvent = ::received, onClosed = { closed.complete(it) })
             // The thread shown is opened again: its rows come anew and
             // replace the ones shown meanwhile.
             // As many rows as were shown, so that what was scrolled back to stays.
@@ -256,8 +253,7 @@ class HostSession(
     /** When the link went down, from now if it just did. */
     private fun downSince(): Long = downAt ?: System.currentTimeMillis().also { downAt = it }
 
-    private fun received(message: Message) {
-        val event = (message as? Message.EventMessage)?.event ?: return
+    private fun received(event: Event) {
         _state.update { it.apply(event) }
         when (event) {
             is Event.ItemsRead -> peeking[event.thread]?.complete(event.items)
@@ -288,7 +284,7 @@ class HostSession(
     fun askAllows() {
         if (!online) return
         scope.launch(Dispatchers.IO) {
-            val welcome = runCatching { Connection.open(host, identity, null, dialer).run { close(); welcome } }.getOrNull() ?: return@launch
+            val welcome = runCatching { Connection.open(host, identity, null).run { close(); welcome } }.getOrNull() ?: return@launch
             _state.update { it.copy(kapelle = welcome.kapelle, allows = welcome.allows) }
         }
     }
@@ -306,7 +302,7 @@ class HostSession(
     }
 
     /** Whether the host sends a thread a part at a time (Kapelle 0.8.10 and later). */
-    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { versionAtLeast(it, "0.8.10") } == true
+    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { isSince(it, "0.8.10") } == true
 
     /** What opens `thread`: its last `rows` rows where the host can, else all of it. */
     private fun opening(thread: String, rows: Int = PAGE_ROWS) = if (inParts) Commands.openThreadEnd(thread, rows) else Commands.openThread(thread)
@@ -530,16 +526,3 @@ const val PAGE_ROWS = 150
 
 /** How many of a thread's last rows a notification looks through for what it waits on. */
 const val PEEK_ROWS = 40
-
-/** Whether Kapelle `version` ("0.8.10", "0.9.0+2026…") is `least` or newer. */
-fun versionAtLeast(version: String, least: String): Boolean {
-    fun parts(v: String) = v.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    val a = parts(version)
-    val b = parts(least)
-    for (i in 0 until maxOf(a.size, b.size)) {
-        val x = a.getOrElse(i) { 0 }
-        val y = b.getOrElse(i) { 0 }
-        if (x != y) return x > y
-    }
-    return true
-}

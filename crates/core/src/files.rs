@@ -5,6 +5,8 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+pub(crate) use kapelle_text::brought::normalize;
+
 use crate::protocol::{FileBody, ImageBody};
 
 /// A larger file isn't shown.
@@ -320,24 +322,6 @@ pub fn mention(display: &str, first_line: u32, last_line: u32, selected: &str) -
     }
     quote.push('\n');
     quote
-}
-
-/// `.` and `..` taken out without asking the filesystem. A leading `~`,
-/// a home left for another machine to find, is as far up as `..` goes.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out.as_os_str() != "~" {
-                    out.pop();
-                }
-            }
-            part => out.push(part),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

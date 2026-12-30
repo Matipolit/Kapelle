@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/app", "crates/relay", "crates/text", "crates/android"]
+members = ["crates/core", "crates/app", "crates/relay", "crates/text", "crates/wire", "crates/android"]
 resolver = "3"
 
 # Kapelle's one version, for every crate: see CLAUDE.md for when it moves.
@@ -50,6 +50,10 @@ opt-level = 0
 debug = true
 
 [profile.dev.package.kapelle-text]
+opt-level = 0
+debug = true
+
+[profile.dev.package.kapelle-wire]
 opt-level = 0
 debug = true
 

@@ -3,7 +3,7 @@
 to measure the kwire codec against (`docs/kwire.md`).
 
     tools/kwire-corpus.py [<thread to open> [<thread to replay>]] > corpus.jsonl
-    KWIRE_CORPUS=corpus.jsonl cargo test -p kapelle-core --lib kwire_measures -- --ignored --nocapture
+    KWIRE_CORPUS=corpus.jsonl cargo test -p kapelle-wire --lib kwire_measures -- --ignored --nocapture
 
 One message per line, as the host serialises it:
   - connecting: the sidebar;

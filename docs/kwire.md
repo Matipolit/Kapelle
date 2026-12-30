@@ -16,10 +16,10 @@ On a turn replayed from a real thread (`tools/kwire-corpus.py`), 39.4 MB of JSON
 
 Both sides keep the same tables and states, changed the same way by each message, in order. A
 frame can only be read after every frame before it, and one that can't be read ends the
-connection. The reference is `crates/core/src/access/kwire.rs`; the Android app's
-`protocol/Kwire.kt` must make the same frames byte for byte, which its test checks against the
-fixture in `crates/core/tests/fixtures/kwire` (written with `KWIRE_BLESS=1 cargo test -p
-kapelle-core --lib kwire`).
+connection. The codec is `crates/wire/src/kwire.rs`, the Android app's too. Apps up to 0.11.4
+have one of their own, so its frames must stay as they are, byte for byte: a test holds them to
+the fixture in `crates/wire/tests/fixtures/kwire` (written with `KWIRE_BLESS=1 cargo test -p
+kapelle-wire --lib kwire`).
 
 ## Negotiation
 
