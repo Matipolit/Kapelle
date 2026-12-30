@@ -3,7 +3,7 @@
 ## Versions
 
 Kapelle has one version, in the workspace `Cargo.toml`
-(`[workspace.package] version`); both crates take it.
+(`[workspace.package] version`); every crate takes it.
 
 When a branch is merged to `main`, decide whether the version moves:
 
@@ -49,6 +49,11 @@ each file of `crates/core/tests/` and of `crates/app/tests/` is a module
 of that folder's `main.rs`, and a new file must be added there (a test
 fails until it is). Run one file's tests with
 `cargo test -p <kapelle-core|kapelle> --test integration <file>::`.
+
+What the Android app shares with the window is in `crates/text`; its rules
+for tool calls can be tried on this computer's own chats with
+`crates/text/examples/calls.rs`. The app's tests
+(`cd android && ./gradlew :app:testDebugUnitTest`) build and load it too.
 
 ## Formatting
 

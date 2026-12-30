@@ -91,8 +91,13 @@ Stop and settle.
   of yours, when it was sent. What is typed and not sent is kept with its
   thread while the app runs, and Edit on a held message takes it back into
   the composer.
-- **Code** is coloured as on the desktop (`model/Highlight.kt`, a port of the
-  core's `highlight.rs`: a change belongs in both).
+- **A tool call** opens to what it did, as on the desktop: a command with its
+  line breaks, an edit's diff, a search's links, a plan's steps, any other
+  tool's values by their names. **Copy as JSON** under it has it as it was.
+- **Code, diffs and tool calls** are made of the desktop's own Rust
+  (`crates/text`), which the app carries as a library (`crates/android`,
+  called in `model/Native.kt`). It is asked once for a whole thing, not a
+  line at a time, and calls of more than 16 KB off the screen's thread.
 - **Above the composer**, too: the thread's jobs on its machine (their
   output followed, or stopped) and what its agent runs in the background,
   and the agent's commands while the message is `/` and a word.
@@ -125,16 +130,24 @@ JSON. Kotlin, Jetpack Compose, Material 3; minSdk 33.
 
 ## Building
 
-Needs an Android SDK with `platforms;android-37.2` (and build tools) and a
-JDK 17 or newer (JDK 25 works). Point `local.properties` at the SDK:
+Needs an Android SDK with `platforms;android-37.2` (and build tools), a
+JDK 17 or newer (JDK 25 works), and for the Rust in it the NDK and Rust's
+targets for a phone and an emulator. Point `local.properties` at the SDK:
 
 ```sh
+sdkmanager --install "ndk;29.0.14206865"
+rustup target add aarch64-linux-android x86_64-linux-android
 echo "sdk.dir=$HOME/Android/Sdk" > android/local.properties
 cd android
 ./gradlew assembleDebug testDebugUnitTest
 ```
 
-The APK is `app/build/outputs/apk/debug/app-debug.apk`.
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. Gradle runs cargo,
+into the repository's `target/` as everything. A release is for 64-bit
+phones only.
+
+`tools/perf/phone.py` measures the app on a phone, as `org.kapelle.android.bench`
+beside the Kapelle on it.
 
 A signed release APK, versioned as Kapelle is (its version, the build's
 time and commit), comes from the repository's root:

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """What the Android app costs on a phone: its text work, its start, its frames, its size.
 
-    tools/perf/phone.py [--serial S] [--parts speed,start,frames]
+    tools/perf/phone.py [--serial S] [--parts speed,start,frames] [--apk FILE]
 
 Builds the `bench` build (the release one as `org.kapelle.android.bench`, beside the
 Kapelle that is on the phone, which isn't touched), installs it on the one device adb
 reaches, and prints a Markdown table. The frames are of the app with the demo host of its
 tests, served from this computer: 20 flings through a long thread, and a reply of code
-streaming in. The phone must be unlocked, and is left with the bench app closed.
+streaming in. `--apk` measures a bench build made before, of another commit, in place of one made now.
+The phone must be unlocked, and is left with the bench app closed.
 """
 import argparse
 import pathlib
@@ -168,11 +169,12 @@ def main():
     parser.add_argument("--serial")
     parser.add_argument("--parts", default="speed,start,frames")
     parser.add_argument("--address", help="this computer as the phone reaches it (default: found out)")
+    parser.add_argument("--apk", type=pathlib.Path, help="a bench build made before, to measure instead of building one")
     args = parser.parse_args()
     phone = Phone(args.serial)
     emulated = ["-PkapelleBenchX86"] if phone.serial.startswith("emulator") else []
-    subprocess.run(["./gradlew", "--quiet", ":app:assembleBench", ":app:compileDebugUnitTestKotlin", *emulated], cwd=ANDROID, check=True)
-    apk = ANDROID / "app/build/outputs/apk/bench/app-bench.apk"
+    subprocess.run(["./gradlew", "--quiet", *([] if args.apk else [":app:assembleBench"]), ":app:compileDebugUnitTestKotlin", *emulated], cwd=ANDROID, check=True)
+    apk = args.apk or ANDROID / "app/build/outputs/apk/bench/app-bench.apk"
     phone.run("install", "-r", str(apk))
     # Compiled whole, so that what ART learnt by then doesn't change the numbers.
     phone.shell(f"cmd package compile -m speed -f {APP}")

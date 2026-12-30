@@ -6,7 +6,10 @@ import android.util.Log
 import org.kapelle.android.model.Native
 import org.kapelle.android.model.changeOf
 import org.kapelle.android.model.diffOf
+import org.kapelle.android.model.headOf
 import org.kapelle.android.model.highlight
+import org.kapelle.android.model.shownOf
+import org.kapelle.android.protocol.ItemBody
 import kotlin.concurrent.thread
 
 /**
@@ -46,6 +49,11 @@ class SpeedActivity : Activity() {
         time("colour a diff, its lines' kinds too") { diffOf("$diff\n $it", "rust").run { kinds.size + stretches.size } }
         time("colour a 200 KB file", 40) { highlight("$file$it", "rust").size }
         time("an edit as a diff") { changeOf(edit)!!.diff.length }
+        val command = """{"command":"${"echo \\\"zażółć\\\" | grep -c ż\\n".repeat(100)}","description":"Count them","timeout":600000}"""
+        time("open a command of 100 lines") { shownOf(ItemBody.ToolCall("command", "echo", command, "$it"))!!.input.size }
+        val issues = (1..60).joinToString(",", "{\"data\":[", "]}") { """{"key":"A-$it","fields":{"summary":"Something to do, number $it","status":{"name":"To do"},"assignee":null,"labels":["one","two"]}}""" }
+        time("open a JSON reply of ${issues.length / 1024} KB") { shownOf(ItemBody.ToolCall("other", "mcp__x__y", "{\"n\":$it}", issues))!!.output.size }
+        time("a row's title") { headOf(ItemBody.ToolCall("other", "mcp__atlassian__getJiraIssue$it", "{}")).title.length }
         val small = "x".repeat(100)
         time("a bare call, 100 bytes") { Native.echo(small)!![0] }
         time("a bare call, 4 KB") { Native.echo(block)!![0] }
