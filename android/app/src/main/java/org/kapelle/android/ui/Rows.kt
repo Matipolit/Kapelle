@@ -58,6 +58,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +74,7 @@ import org.kapelle.android.model.Task
 import org.kapelle.android.model.TaskState
 import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.changeOf
-import org.kapelle.android.model.diffKinds
+import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.isUnified
 import org.kapelle.android.model.languageOf
 import org.kapelle.android.model.splitAttached
@@ -428,8 +430,16 @@ fun Clipped(text: String, diff: Boolean = false, lang: String = "") {
 @Composable
 fun DiffBlock(diff: String, lang: String = "") {
     val colors = codeColors()
-    val lines = remember(diff) { diff.split('\n') }
-    val kinds = remember(diff) { diffKinds(diff) }
+    // Asked of Rust once for the whole of it, then cut into its lines.
+    val (kinds, lines) = remember(diff, lang, colors) {
+        val said = diffOf(diff, lang)
+        val whole = buildAnnotatedString {
+            append(diff)
+            for (stretch in said.stretches) addStyle(SpanStyle(color = colors.of(stretch.kind)), stretch.start, stretch.end)
+        }
+        var start = 0
+        said.kinds to diff.split('\n').map { line -> whole.subSequence(start, start + line.length).also { start += line.length + 1 } }
+    }
     val palette = KapellePalette.colors
     val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp)
     Surface(
@@ -465,13 +475,8 @@ fun DiffBlock(diff: String, lang: String = "") {
                         .background(background),
                 ) {
                     Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent))
-                    val code = kind == DiffLine.Added || kind == DiffLine.Removed || kind == DiffLine.Kept
                     Text(
-                        remember(line, code, lang, colors) {
-                            // Its mark, then its code.
-                            if (code && line.isNotEmpty()) AnnotatedString(line.take(1)) + coloured(line.drop(1), lang, colors)
-                            else AnnotatedString(line.ifEmpty { " " })
-                        },
+                        if (line.isEmpty()) AnnotatedString(" ") else line,
                         style = style,
                         color = color,
                         modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp),

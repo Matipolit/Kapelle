@@ -8,4 +8,5 @@ description = "What the Android app has from Kapelle's Rust: a thin layer the ap
 crate-type = ["cdylib"]
 
 [dependencies]
+kapelle-text = { path = "../text" }
 jni = { version = "0.22", default-features = false }

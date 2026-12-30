@@ -5,7 +5,7 @@ import android.os.Bundle
 import android.util.Log
 import org.kapelle.android.model.Native
 import org.kapelle.android.model.changeOf
-import org.kapelle.android.model.diffKinds
+import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.highlight
 import kotlin.concurrent.thread
 
@@ -43,7 +43,7 @@ class SpeedActivity : Activity() {
         val diff = changeOf(edit)!!.diff
         // A digit of its own each round, so that nothing is remembered from the one before.
         time("colour 4 KB, a streamed block") { highlight("$block$it", "rust").size }
-        time("colour a diff, its lines' kinds too") { round -> val d = "$diff\n $round"; diffKinds(d).size + d.split('\n').sumOf { highlight(it.drop(1), "rust").size } }
+        time("colour a diff, its lines' kinds too") { diffOf("$diff\n $it", "rust").run { kinds.size + stretches.size } }
         time("colour a 200 KB file", 40) { highlight("$file$it", "rust").size }
         time("an edit as a diff") { changeOf(edit)!!.diff.length }
         val small = "x".repeat(100)
