@@ -2145,4 +2145,6 @@ Left for later:
 
 - The thinking text still streams to the phone, though its row is folded.
 - After a restart of Kapelle on the host, a client starts anew.
-- Not tried on a real phone, or a real bad network.
+- Tried on a Galaxy S25 over USB, its connection cut every 2 and 6 s; not on a
+  real bad network. In a break of a second or two the app says "Can't reach …"
+  and "New thread" goes away: it needn't.

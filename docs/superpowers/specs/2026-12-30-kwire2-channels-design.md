@@ -1,8 +1,8 @@
 # kwire2: channels, and the work connection in them
 
 2026-12-30. The direction is the user's: one connection that carries everything, where nothing waits
-behind something large and one fault doesn't take the rest with it. The rest is a proposal: **not
-approved yet**. What is marked *(my call)* is theirs to change.
+behind something large and one fault doesn't take the rest with it. Approved by the user,
+who decides on stage 4 once 2 and 3 are there. What is marked *(my call)* is theirs to change.
 
 ## Why
 
@@ -78,7 +78,7 @@ is worth having without it, over two connections)*.
 
 Each is measured, reviewed and fit to be released by itself.
 
-1. **kwire2 on the shared Rust**: done on the branch `kwire2-shared`; goes out first.
+1. **kwire2 on the shared Rust**: out in 0.11.7.
 2. **Channels and bodies**, 0 and 1: the phone feels it.
 3. **Work and secrets**, 2 and 3, over a connection of their own.
 4. **One connection to a computer.**

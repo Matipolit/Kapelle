@@ -3,6 +3,18 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.7 — 2026-12-30
+
+- kwire2 (`docs/kwire.md`): a phone, or another Kapelle's window, whose
+  connection breaks goes on where it was for 10 minutes, without the list and
+  the thread coming again. What is done as it breaks arrives once, or a
+  message comes back to its composer, saying so.
+- The phone is sent what a tool was given and answered, and a subagent's
+  steps, only as their row is unfolded: a thread opens in 7 s where it took 25
+  on a very poor network, for a third of the data.
+- A message that takes long to arrive is no longer taken for silence.
+- Both sides need this version for it; with an older one they speak as before.
+
 ## 0.11.6 — 2026-12-30
 
 - A large message that compresses poorly (a screenshot, a picture, long
