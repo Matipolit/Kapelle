@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "env_logger",
  "image",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-android"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "jni",
  "kapelle-text",
@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-core"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "dirs",
  "env_logger",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-relay"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "kapelle-core",
  "log",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-text"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "kapelle-wire"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "flate2",
  "libc",

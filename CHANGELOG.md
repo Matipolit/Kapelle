@@ -3,6 +3,18 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.5 — 2026-12-30
+
+- The phone app connects with the desktop's own Rust and reads Markdown with
+  its parser, where it had Kotlin of its own: 1,500 lines less, and the two
+  can't differ. Task boxes, code inside a list, a list inside a quote and an
+  image after words now show on the phone as they do on the desktop.
+- The watch gets a thread's lines without their Markdown from the phone.
+- The list of threads, which comes after each step of a turn, takes a phone
+  less time to read, and another Kapelle copies less of it.
+- An endless line of a tool's output is cut on the desktop too, until "Show
+  all". Why a computer couldn't be reached is said in plainer words.
+
 ## 0.11.4 — 2026-12-30
 
 - An opened tool call reads as what was done, on the desktop and the phone,
