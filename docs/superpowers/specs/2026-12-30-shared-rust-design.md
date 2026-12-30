@@ -62,7 +62,8 @@ and tool calls; the phone still has its own copies of about 1,700 lines.
 ## Limits
 
 As in 0.11.4's design, measured with `tools/perf/phone.py`: each piece no
-slower than the Kotlin it replaces; no more slow frames; a start at most
+slower than the Kotlin it replaces, or under 0.1 ms, which nobody sees (a
+streamed word is 5 µs today); no more slow frames; a start at most
 10 ms longer; the APK at most 1.5 MB over 0.11.4's 4.16 MB.
 
 ## Tests

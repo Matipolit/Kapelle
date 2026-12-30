@@ -9,6 +9,7 @@ import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.headOf
 import org.kapelle.android.model.highlight
 import org.kapelle.android.model.shownOf
+import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.ItemBody
 import kotlin.concurrent.thread
 
@@ -54,11 +55,52 @@ class SpeedActivity : Activity() {
         val issues = (1..60).joinToString(",", "{\"data\":[", "]}") { """{"key":"A-$it","fields":{"summary":"Something to do, number $it","status":{"name":"To do"},"assignee":null,"labels":["one","two"]}}""" }
         time("open a JSON reply of ${issues.length / 1024} KB") { shownOf(ItemBody.ToolCall("other", "mcp__x__y", "{\"n\":$it}", issues))!!.output.size }
         time("a row's title") { headOf(ItemBody.ToolCall("other", "mcp__atlassian__getJiraIssue$it", "{}")).title.length }
+        wire()
+        markdown()
         val small = "x".repeat(100)
         time("a bare call, 100 bytes") { Native.echo(small)!![0] }
         time("a bare call, 4 KB") { Native.echo(block)!![0] }
         time("a bare call, 200 KB") { Native.echo(file)!![0] }
         Log.i(TAG, "done|$sink|0")
+    }
+
+    private val words = "The list asks for **one page at a time**, and a page above what shows is put in without keeping its place, as `src/view.rs:212` says; zażółć gęślą jaźń. "
+
+    /** What comes from a host, from the sealed bytes to an event of the app's. Each round's is another, as the host would patch one sent again. */
+    private fun wire() {
+        val sealed = Sealed()
+        fun id(n: Int) = "6f1c0f3e-0000-4000-8000-%012d".format(n)
+        fun item(thread: Int, n: Int): String {
+            val body = when (n % 3) {
+                0 -> """{"kind":"userMessage","text":"${words.repeat(2)}"}"""
+                1 -> """{"kind":"toolCall","tool":"command","title":"cargo test $n","input":"{\\\"command\\\":\\\"cargo test $n\\\"}","output":"${"test view::case_$n ... ok\\n".repeat(60)}","status":"done","added":null,"removed":null}"""
+                else -> """{"kind":"assistantMessage","text":"${words.repeat(20)}","streaming":false}"""
+            }
+            return """{"id":"${id(thread * 1000 + n)}","thread":"${id(thread)}","parent":null,"createdAt":${1_790_000_000_000 + n},"updatedAt":${1_790_000_000_000 + n},"body":$body}"""
+        }
+        val opened = List(60) { t -> sealed.seal("""{"type":"threadOpened","thread":"${id(t + 1)}","items":[${(0 until 150).joinToString(",") { item(t + 1, it) }}],"queue":[],"earlier":true}""") }
+        time("open a thread of 150 rows", 30, inTurn = opened) { (sealed.open(it) as Event.ThreadOpened).items.size }
+        fun sidebar(round: Int): String {
+            val threads = (0 until 200).joinToString(",") { t ->
+                """{"id":"${id(900_000 + t)}","project":"${id(800_000 + t % 18)}","title":"Thread number $t","titleSource":"generated","provider":"claude","session":null,"model":{"provider":"claude","model":"opus","options":{"effort":"high"}},"permissionMode":"acceptEdits","createdAt":1790000000000,"lastActivityAt":${1_790_000_000_000 + if (t == 7) round else t},"settledAt":null,"unsettledAt":null,"state":"active","needsUser":false,"failed":false,"turnRunning":false,"jobsRunning":0}"""
+            }
+            val projects = (0 until 18).joinToString(",") { """{"id":"${id(800_000 + it)}","machine":"m","title":"project $it","path":"/p/$it","createdAt":1,"lastUsedAt":$it,"color":2,"scratch":false,"profile":null}""" }
+            return """{"type":"sidebar","projects":[$projects],"threads":[$threads],"scratch":null,"here":"m"}"""
+        }
+        time("a thread's step in a list of 200", inTurn = List(600) { sealed.seal(sidebar(it)) }) { (sealed.open(it) as Event.Sidebar).threads.size }
+        time("a streamed word", inTurn = List(600) { sealed.seal("""{"type":"textAppended","thread":"${id(1)}","item":"${id(1002)}","delta":"word $it "}""") }) { (sealed.open(it) as Event.TextAppended).delta.length }
+    }
+
+    /** A reply of 6 KB, read and styled, as at each of its pieces that comes. */
+    private fun markdown() {
+        val reply = "## What happens\n\n${words.repeat(4)}\n\n- one *thing*\n- another, [linked](https://example.com)\n  1. nested\n\n```rust\n${"let line = render(1);\n".repeat(20)}```\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n> ${words}\n\n".repeat(4)
+        time("read and style a reply of ${reply.length / 1024} KB") { styled("$reply$it") }
+    }
+
+    /** Each of `inTurn` once, in order: the first half to warm up. */
+    private fun time(piece: String, rounds: Int = ROUNDS, inTurn: List<ByteArray>, work: (ByteArray) -> Int) {
+        var next = 0
+        time(piece, rounds) { work(inTurn[next++]) }
     }
 
     private companion object {
