@@ -22,6 +22,9 @@ object Native {
     private external fun linesBytes(old: ByteArray, new: ByteArray): ByteArray?
     private external fun nearBytes(diff: ByteArray, around: Int): ByteArray?
     private external fun putInBytes(diff: ByteArray): IntArray?
+    private external fun headBytes(kind: ByteArray, title: ByteArray, input: ByteArray): ByteArray?
+    private external fun aloneBytes(title: ByteArray): ByteArray?
+    private external fun shownBytes(kind: ByteArray, title: ByteArray, input: ByteArray, output: ByteArray): ByteArray?
 
     /** How long `text` is, asked of Rust: only to measure what a call costs. */
     fun echo(text: String): IntArray? = if (loaded) echoBytes(text.encodeToByteArray()) else null
@@ -41,4 +44,15 @@ object Native {
 
     /** The runs of lines `diff` puts in: the first and how many, over and over. */
     fun putIn(diff: String): IntArray? = if (loaded) putInBytes(diff.encodeToByteArray()) else null
+
+    /** What a call's row shows, a line each: its kind, lines added, lines removed (-1: not known), its title. */
+    fun head(kind: String, title: String, input: String): String? =
+        if (loaded) headBytes(kind.encodeToByteArray(), title.encodeToByteArray(), input.encodeToByteArray())?.decodeToString() else null
+
+    /** A call's title, in words, where nothing else of it is known. */
+    fun alone(title: String): String? = if (loaded) aloneBytes(title.encodeToByteArray())?.decodeToString() else null
+
+    /** An opened call's parts, as JSON: [Shown]. */
+    fun shown(kind: String, title: String, input: String, output: String): String? =
+        if (loaded) shownBytes(kind.encodeToByteArray(), title.encodeToByteArray(), input.encodeToByteArray(), output.encodeToByteArray())?.decodeToString() else null
 }

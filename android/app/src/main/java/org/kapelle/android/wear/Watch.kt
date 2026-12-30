@@ -19,6 +19,7 @@ import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.headOf
 import org.kapelle.android.model.Reach
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.knownThreads
@@ -107,7 +108,7 @@ fun watchLines(items: List<Item>): List<Line> {
             when (val body = item.body) {
                 is ItemBody.UserMessage -> Line(LineKind.User, body.text)
                 is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { Line(LineKind.Agent, it) }
-                is ItemBody.ToolCall -> Line(LineKind.Tool, body.title.ifBlank { body.tool })
+                is ItemBody.ToolCall -> Line(LineKind.Tool, headOf(body).title)
                 is ItemBody.Error -> Line(LineKind.Notice, body.message)
                 is ItemBody.Notice -> Line(LineKind.Notice, body.text)
                 else -> null

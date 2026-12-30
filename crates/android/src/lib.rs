@@ -7,8 +7,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use jni::objects::{JByteArray, JIntArray, JObject};
 use jni::sys::jint;
 use jni::{Env, EnvUnowned, Outcome};
+use kapelle_text::call::{self, Call};
 use kapelle_text::change::{self, LineKind};
 use kapelle_text::highlight::highlight;
+use kapelle_text::{ToolKind, title};
 
 /// What `work` gives; `None` if it panics, which must not reach the app.
 fn caught<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -93,6 +95,25 @@ fn changed(input: &str) -> Option<String> {
     change::of_input(input).map(|change| format!("{} {}\n{}", i32::from(change.every), change.places, change.diff))
 }
 
+/// A call's kind by its stored name; `None` for one this app doesn't know.
+fn kind(name: &str) -> Option<ToolKind> {
+    serde_json::from_value(name.into()).ok()
+}
+
+/// What a call's row shows, a line each: its kind, the lines it added and removed when only its
+/// input says them (else -1), and its title.
+fn headed(name: &str, title: &str, input: &str) -> Option<String> {
+    let stored = kind(name)?;
+    let (kind, shown) = title::head(stored, title, input);
+    let (added, removed) = call::counts(&Call { kind: stored, title, input, output: "" }).map_or((-1, -1), |(added, removed)| (added as i32, removed as i32));
+    Some(format!("{}\n{added}\n{removed}\n{shown}", serde_json::to_value(kind).ok()?.as_str()?))
+}
+
+/// An opened call's parts, as JSON (`kapelle_text::call::Shown`).
+fn parts(name: &str, title: &str, input: &str, output: &str) -> Option<String> {
+    serde_json::to_string(&call::shown(&Call { kind: kind(name)?, title, input, output })).ok()
+}
+
 /// Exports a function of texts to `Native.kt`: its name there, what it takes, and how it answers.
 macro_rules! native {
     ($name:ident($($arg:ident),+ $(; $number:ident)?) -> $answer:ident via $hand:ident, $work:expr) => {
@@ -115,6 +136,10 @@ native!(Java_org_kapelle_android_model_Native_putInBytes(diff) -> JIntArray via 
     Some(change::put_in(given[0]).into_iter().flat_map(|(first, count)| [first as i32, count as i32]).collect::<Vec<i32>>())
 });
 
+native!(Java_org_kapelle_android_model_Native_headBytes(kind, title, input) -> JByteArray via text, |given: &[&str]| headed(given[0], given[1], given[2]));
+native!(Java_org_kapelle_android_model_Native_aloneBytes(title) -> JByteArray via text, |given: &[&str]| Some(title::alone(given[0])));
+native!(Java_org_kapelle_android_model_Native_shownBytes(kind, title, input, output) -> JByteArray via text, |given: &[&str]| parts(given[0], given[1], given[2], given[3]));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +161,16 @@ mod tests {
         assert_eq!(coloured("🐢 let ż = 1", "rust"), [3, 6, 0, 11, 12, 4]);
         // Lines, each one's kind, then the colours: none in a hunk's line.
         assert_eq!(coloured_diff("@@ let\n-🐢 let\n+x\n", "rust"), [4, 3, 2, 1, 0, 11, 14, 0]);
+    }
+
+    #[test]
+    fn a_calls_kind_is_read_by_its_stored_name() {
+        assert_eq!(headed("other", "Run mcp_kapelle_be5802e6_Read", r#"{"file_path":"/a"}"#).as_deref(), Some("fileRead\n-1\n-1\n/a"));
+        let edits = r#"{"Edits":[{"Target":"a","Replacement":"b"},{"Target":"c","Replacement":""}]}"#;
+        assert_eq!(headed("fileChange", "/a", edits).as_deref(), Some("fileChange\n1\n2\n/a"));
+        assert_eq!(headed("hologram", "x", ""), None);
+        assert_eq!(parts("web", "x", "x", "").as_deref(), Some(r#"{"input":[],"output":[],"inputJson":false,"outputJson":false}"#));
+        assert_eq!(parts("hologram", "x", "", ""), None);
     }
 
     #[test]

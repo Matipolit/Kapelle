@@ -539,9 +539,9 @@ fun CodeColors.of(kind: CodeClass): Color = when (kind) {
     CodeClass.Number, CodeClass.Literal -> number
 }
 
-/** Code, scrolled sideways, coloured as `header`'s language; with a `header` (a reply's code: its language, perhaps `""`), a header bar with Copy. */
+/** Code, scrolled sideways (or its long lines wrapped, with `wrap`), coloured as `lang`, else as `header`'s language; with a `header` (a reply's code: its language, perhaps `""`), a header bar with Copy. */
 @Composable
-fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = null) {
+fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = null, lang: String = header ?: "", wrap: Boolean = false) {
     val palette = KapellePalette.colors
     Surface(
         color = palette.codeBg,
@@ -572,13 +572,12 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = nul
                 HorizontalDivider(color = palette.codeBorder)
             }
             Box(
-                Modifier
-                    .horizontalScroll(rememberScrollState())
+                (if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 val colors = codeColors()
                 Text(
-                    remember(text, header, colors) { coloured(text, header ?: "", colors) },
+                    remember(text, lang, colors) { coloured(text, lang, colors) },
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                     color = MaterialTheme.colorScheme.onSurface,

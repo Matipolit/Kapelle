@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 kapelle-text = { path = "../text" }
+serde_json = "1"
 jni = { version = "0.22", default-features = false }
