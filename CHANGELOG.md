@@ -3,6 +3,22 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.4 — 2026-12-30
+
+- An opened tool call reads as what was done, on the desktop and the phone,
+  in old chats too: a command with its line breaks and what it is for, which
+  lines were read, where was searched, a web search's links, an agent's plan
+  as a checklist, any other tool's values by their names. "Copy as JSON" has
+  it as it was.
+- Tools have names in words ("Atlassian · Get Jira issue"), and several edits
+  in one call are one diff, with their count of lines.
+- The phone app makes diffs, code's colours and tool calls with the desktop's
+  own Rust, in half the time its Kotlin took. It needs a 64-bit phone now.
+- A very large output no longer ends the phone app, and what an opened call
+  shows can be selected there.
+- `tools/build-apk.py --test` runs again; the APK needs the Android NDK and a
+  Rust target (`android/README.md`).
+
 ## 0.11.3 — 2026-12-29
 
 - Settings → Chats has the default model: the agent, model and effort a new
