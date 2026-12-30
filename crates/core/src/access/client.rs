@@ -3,19 +3,24 @@
 //! a window can show another Kapelle's threads as it shows its own.
 
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::Instant;
 
+use kapelle_wire::FromMessage;
 pub use kapelle_wire::client::Refusal;
 use kapelle_wire::client::{Connection, Keepalive};
 
+use super::kwire::{self, Said};
 use super::noise::{Receiver, Sender};
 use super::pairing::PairingLink;
 use super::relay;
-use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
+use super::steady::{self, KEPT_FOR, More, Speaker, Steady, talk};
+use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Resume, Welcome};
 use crate::config::RemoteHost;
 use crate::protocol::{Command, Event};
 use crate::service::{EventSink, Handle};
@@ -31,8 +36,9 @@ pub async fn dial(key: Key, direct: &[String], relay: Option<&str>, me: &Identit
     kapelle_wire::client::dial(key, direct, relay, me, relay::CONNECT_WAIT).await.map_err(|err| err.to_string())
 }
 
-pub(super) fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {
-    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: vec![super::kwire::NAME.into()], reach, asking: false, purpose: Purpose::Steer, show: None, id: None }
+/// A hello that offers no codec: what follows its welcome, if anything, is JSON.
+pub(super) fn hello(name: &str,pair: Option<String>, reach: Option<Reach>) -> Hello {
+    Hello { protocol: PROTOCOL, name: name.to_string(), client: format!("kapelle {}", env!("CARGO_PKG_VERSION")), pair, codecs: Vec::new(), reach,asking: false, purpose: Purpose::Steer, show: None, id: None, lean: false, resume: None }
 }
 
 /// Pairs with the host of `link`, as `name`: the host to keep among `remoteHosts`. `reach`: how
@@ -132,41 +138,294 @@ async fn work(host: &RemoteHost, me: &Identity, name: &str, reach: Option<Reach>
 /// would run: the window's commands go to the host, the host's events to `sink`. Whether it is
 /// connected comes in `Event::RemoteHost`.
 pub fn spawn(host: RemoteHost, me: Identity, name: String, sink: EventSink) -> Result<Handle, String> {
+    spawn_in(&Place::default(), host, me, name, sink)
+}
+
+/// As `spawn`, in the place of the client before it in `place`, if there was one: it goes on with
+/// that one's conversation, and what that one said isn't lost with it.
+pub fn spawn_in(place: &Place, host: RemoteHost, me: Identity, name: String, sink: EventSink) -> Result<Handle, String> {
+    let kept = Kept { open: None, tenant: place.0.lock().unwrap().next(), place: place.clone() };
     let (commands, receiver) = unbounded_channel();
     let thread = std::thread::Builder::new()
         .name("kapelle-remote".into())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-            runtime.block_on(stay_connected(host, me, name, sink, receiver));
+            runtime.block_on(stay_connected(host, me, name, sink, receiver, kept));
         })
         .map_err(|err| format!("couldn't start the connection's thread: {err}"))?;
     Ok(Handle::detached(commands, thread))
 }
 
-/// What the client keeps across connections.
-struct Kept {
-    /// What opened the thread the window has open, sent again on a new connection.
-    open: Option<Command>,
+/// Where a computer's clients, one after another, keep the kwire2 conversation with it while it
+/// has no connection. The last begun has it: one let go may still be dialling.
+#[derive(Clone, Default)]
+pub struct Place(Arc<Mutex<Held>>);
+
+#[derive(Default)]
+struct Held {
+    going: Option<Going>,
+    tenant: u64,
 }
 
-impl Kept {
-    fn follow(&mut self, command: &Command) {
-        command.follow_open(&mut self.open);
+impl Held {
+    fn next(&mut self) -> u64 {
+        self.tenant += 1;
+        self.tenant
     }
 }
 
-async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>) {
-    let mut kept = Kept { open: None };
+/// What the client keeps across connections.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// What opened the thread the window has open, sent again on a new connection.
+    open: Option<Command>,
+    place: Place,
+    /// Which of the place's clients it is.
+    tenant: u64,
+}
+
+impl Kept {
+    #[cfg(test)]
+    pub(super) fn opened(by: Command) -> Kept {
+        Kept { open: Some(by), ..Kept::default() }
+    }
+
+    fn follow(&mut self, command: &Command) {
+        command.follow_open(&mut self.open);
+    }
+
+    /// Whether another client has taken its place.
+    fn replaced(&self) -> bool {
+        self.place.0.lock().unwrap().tenant != self.tenant
+    }
+
+    /// The conversation there is, if it is this client's to go on with.
+    fn going(&self) -> Option<Going> {
+        let mut held = self.place.0.lock().unwrap();
+        if held.tenant == self.tenant { held.going.take() } else { None }
+    }
+
+    /// Puts `going` in the place, for the next connection, whoever's it is.
+    fn keep(&self, going: Going) {
+        self.place.0.lock().unwrap().going = Some(going);
+    }
+
+    fn resume(&self) -> Option<Resume> {
+        let mut held = self.place.0.lock().unwrap();
+        if held.tenant != self.tenant {
+            return None;
+        }
+        held.going.as_mut().map(|going| going.steady.ask(&going.token))
+    }
+
+    /// The conversation has had no connection for longer than the host keeps it.
+    fn expired(&self) -> bool {
+        self.place.0.lock().unwrap().going.as_ref().is_some_and(|going| going.broke.elapsed() > KEPT_FOR)
+    }
+
+    /// Says `command` in the conversation whose connection just broke: it goes with the next one,
+    /// or is told as not known to have arrived. Back, if there is none, or the break is a long one.
+    fn say_later(&mut self, command: Command) -> Option<Command> {
+        let mut held = self.place.0.lock().unwrap();
+        match &mut held.going {
+            Some(going) if going.broke.elapsed() < SHORT_BREAK => {
+                going.steady.put(vec![as_message(command)]);
+                going.open = Some(self.open.clone());
+                None
+            }
+            Some(going) => {
+                // The window waits for the thread it opened, be it the one the host has open.
+                if matches!(command, Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::CloseThread) {
+                    going.open = None;
+                }
+                Some(command)
+            }
+            None => Some(command),
+        }
+    }
+
+    /// Lets go of the conversation that was, if the host can't have it any more: what isn't known
+    /// to have arrived is told.
+    fn give_up(&mut self, host: &str, sink: &EventSink) {
+        let Some(going) = self.going() else { return };
+        let mut others = false;
+        for message in going.steady.unconfirmed() {
+            match Message::from_value(message) {
+                Ok(Incoming::Message(Message::Command(command))) => match *command {
+                    Command::Send { thread, text, images, files, .. } => {
+                        let message = format!("The connection to {host} broke, and this may not have arrived: look in the thread before you send it again.");
+                        sink(Event::SendFailed { thread, text, message, images, files });
+                    }
+                    command => others |= !only_looks(&command),
+                },
+                _ => {}
+            }
+        }
+        if others {
+            sink(Event::Problem { message: format!("The connection to {host} broke, and the last thing you did there may not have arrived.") });
+        }
+    }
+}
+
+/// How long after a connection broke what is done meanwhile is kept for the next one: done much
+/// later, it might not be what is wanted any more.
+const SHORT_BREAK: Duration = Duration::from_secs(60);
+
+fn as_message(command: Command) -> Value {
+    serde_json::to_value(Message::Command(Box::new(command))).expect("messages are always JSON")
+}
+
+/// Whether `command` only asks to be shown something.
+fn only_looks(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::OpenThread { .. }
+            | Command::OpenThreadEnd { .. }
+            | Command::CloseThread
+            | Command::ReadItems { .. }
+            | Command::ReadItem { .. }
+            | Command::ReadFile { .. }
+            | Command::ReadImage { .. }
+            | Command::ReadProposal { .. }
+            | Command::ListFiles { .. }
+            | Command::ListFolders { .. }
+            | Command::ListCommands { .. }
+            | Command::SearchMessages { .. }
+            | Command::WatchJob { .. }
+    )
+}
+
+/// A conversation with the host.
+struct Going {
+    token: String,
+    steady: Steady,
+    /// What was last said there of the thread that is open; `None`: not all the window did.
+    open: Option<Option<Command>>,
+    /// Since when it has had no connection.
+    broke: Instant,
+}
+
+/// The window's side of it, over one connection.
+struct Window<'a> {
+    commands: &'a mut UnboundedReceiver<Command>,
+    kept: &'a mut Kept,
+    /// The version of the host's Kapelle.
+    kapelle: &'a str,
+    sink: &'a EventSink,
+    waiting: Vec<Command>,
+}
+
+impl Speaker for Window<'_> {
+    async fn more(&mut self) -> More {
+        match self.commands.recv().await {
+            None | Some(Command::Shutdown) => More::Done,
+            Some(command) => {
+                match not_known_there(&command, self.kapelle) {
+                    Some(answer) => (self.sink)(answer),
+                    None => {
+                        self.kept.follow(&command);
+                        self.waiting.push(command);
+                    }
+                }
+                More::Yes
+            }
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    fn urgent(&self) -> bool {
+        true
+    }
+
+    fn take(&mut self) -> Vec<Value> {
+        self.waiting.drain(..).map(as_message).collect()
+    }
+
+    fn heard(&mut self, said: Said) {
+        match Incoming::from_said(said) {
+            Ok(Incoming::Message(Message::Event(event))) => (self.sink)(*event),
+            Ok(_) => {}
+            Err(err) => log::warn!("the host said something that can't be read: {err}"),
+        }
+    }
+}
+
+/// Talks kwire2 with the host that said `welcome`, going on with the conversation that was if it
+/// has it.
+async fn converse(connection: &mut Connection, welcome: &Welcome, commands: &mut UnboundedReceiver<Command>, kept: &mut Kept, host: &str, sink: &EventSink) -> Ended {
+    let mut going = match (welcome.resumed, kept.going()) {
+        (Some(theirs), Some(mut going)) => match going.steady.resume(theirs) {
+            Ok(()) => going,
+            Err(err) => {
+                kept.keep(going);
+                kept.give_up(host, sink);
+                return Ended::Lost(err.to_string());
+            }
+        },
+        (_, before) => {
+            if let Some(before) = before {
+                kept.keep(before);
+                kept.give_up(host, sink);
+            }
+            Going { token: welcome.session.clone().unwrap_or_default(), steady: Steady::new(true), open: Some(None), broke: Instant::now() }
+        }
+    };
+    let mut waiting = Vec::new();
+    // Another thread may have been opened while there was no connection.
+    if going.open.as_ref() != Some(&kept.open) {
+        waiting.push(kept.open.clone().unwrap_or(Command::CloseThread));
+    }
+    let (receiver, sender) = connection;
+    let mut window = Window { commands, kept, kapelle: &welcome.kapelle, sink, waiting };
+    let ended = talk(&mut going.steady, receiver, sender, &mut window).await;
+    // What was typed and hadn't gone goes with the rest once there is a connection.
+    if window.waiting() {
+        let left = window.take();
+        going.steady.put(left);
+    }
+    going.open = Some(kept.open.clone());
+    going.broke = Instant::now();
+    kept.keep(going);
+    match ended {
+        steady::Ended::Done => Ended::Quit,
+        steady::Ended::Over | steady::Ended::Broken(_) => {
+            kept.give_up(host, sink);
+            Ended::Lost(if let steady::Ended::Broken(why) = ended { why } else { "the host closed the connection".into() })
+        }
+        steady::Ended::Lost(why) => Ended::Lost(why),
+        steady::Ended::Elsewhere => Ended::Lost("it went elsewhere".into()),
+    }
+}
+
+async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: EventSink, mut commands: UnboundedReceiver<Command>, mut kept: Kept) {
     let mut backoff = Duration::from_secs(1);
     let say = |connected: bool, reason: Option<String>| sink(Event::RemoteHost { name: host.name.clone(), connected, reason });
     loop {
+        if kept.expired() {
+            kept.give_up(&host.name, &sink);
+        }
         let reason = match dial(host.key, &host.direct, host.relay.as_deref(), &me).await {
-            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, hello(&name, None, None)).await {
+            // Let go of while it dialled: the client in its place has the conversation.
+            Ok(_) if kept.replaced() => return,
+            Ok((mut receiver, mut sender)) => match greet(&mut receiver, &mut sender, Hello { codecs: vec![kwire::NAME2.into(), kwire::NAME.into()], resume: kept.resume(), ..hello(&name, None, None) }).await {
                 Ok(welcome) => {
                     say(true, None);
                     let since = Instant::now();
-                    let ended = connected(&mut receiver, &mut sender, &mut commands, &mut kept, &welcome.kapelle, &sink).await;
-                    if since.elapsed() >= Duration::from_secs(60) {
+                    let ended = if welcome.codec.as_deref() == Some(kwire::NAME2) {
+                        let mut connection = (receiver, sender);
+                        let ended = converse(&mut connection, &welcome, &mut commands, &mut kept, &host.name, &sink).await;
+                        (receiver, sender) = connection;
+                        ended
+                    } else {
+                        kept.give_up(&host.name, &sink);
+                        connected(&mut receiver, &mut sender, &mut commands, &mut kept, &welcome.kapelle, &sink).await
+                    };
+                    drop(receiver);
+                    // A network that comes and goes is tried again at once each time it is back.
+                    if since.elapsed() >= Duration::from_secs(5) {
                         backoff = Duration::from_secs(1);
                     }
                     match ended {
@@ -188,7 +447,9 @@ async fn stay_connected(host: RemoteHost, me: Identity, name: String, sink: Even
                     None | Some(Command::Shutdown) => return,
                     Some(command) => {
                         kept.follow(&command);
-                        offline(&command, &host.name, &sink);
+                        if let Some(command) = kept.say_later(command) {
+                            offline(&command, &host.name, &sink);
+                        }
                     }
                 },
                 _ = tokio::time::sleep_until(retry) => break,
@@ -218,7 +479,8 @@ fn not_known_there(command: &Command, kapelle: &str) -> Option<Event> {
     (!super::is_since(kapelle, ASKED_SINCE)).then_some(answer)
 }
 
-enum Ended {
+#[derive(Debug)]
+pub(super) enum Ended {
     /// The window is closing.
     Quit,
     /// The connection broke, and why.
@@ -226,7 +488,7 @@ enum Ended {
 }
 
 /// `kapelle`: the version of the host's.
-async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+pub(super) async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     receiver: &mut Receiver<R>,
     sender: &mut Sender<W>,
     commands: &mut UnboundedReceiver<Command>,
@@ -235,16 +497,19 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     sink: &EventSink,
 ) -> Ended {
     if let Some(opened) = kept.open.clone()
-        && let Err(err) = sender.send(&Message::Command(Box::new(opened))).await
+        && let Err(err) = sender.enqueue(&Message::Command(Box::new(opened)))
     {
         return Ended::Lost(err.to_string());
     }
     let mut keepalive = Keepalive::new();
     loop {
+        keepalive.note(receiver, sender);
         let Some(wait) = keepalive.wait() else {
             return Ended::Lost("the host went quiet".into());
         };
+        // Written while it reads, as the host does.
         let sent = tokio::select! {
+            wrote = sender.write_some(), if sender.pending() => wrote,
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => return Ended::Quit,
                 Some(command) => match not_known_there(&command, kapelle) {
@@ -254,28 +519,23 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     }
                     None => {
                         kept.follow(&command);
-                        sender.send(&Message::Command(Box::new(command))).await
+                        sender.enqueue(&Message::Command(Box::new(command)))
                     }
                 },
             },
             read = receiver.recv() => match read {
                 Ok(None) => return Ended::Lost("the host closed the connection".into()),
                 Err(err) => return Ended::Lost(err.to_string()),
-                Ok(Some(read)) => {
-                    keepalive.heard();
-                    match read {
-                        Incoming::Message(Message::Event(event)) => {
-                            sink(*event);
-                            Ok(())
-                        }
-                        Incoming::Message(Message::Ping(n)) => sender.send(&Message::Pong(n)).await,
-                        _ => Ok(()),
-                    }
+                Ok(Some(Incoming::Message(Message::Event(event)))) => {
+                    sink(*event);
+                    Ok(())
                 }
+                Ok(Some(Incoming::Message(Message::Ping(n)))) => sender.enqueue(&Message::Pong(n)),
+                Ok(Some(_)) => Ok(()),
             },
             _ = tokio::time::sleep(wait) => {
                 match keepalive.ping() {
-                    Some(n) => sender.send(&Message::Ping(n)).await,
+                    Some(n) => sender.enqueue(&Message::Ping(n)),
                     None => Ok(()),
                 }
             }
@@ -283,5 +543,30 @@ async fn connected<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         if let Err(err) = sent {
             return Ended::Lost(err.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Id;
+
+    /// Seen in review: a thread opened again in a long break, the one the host had open, stayed
+    /// empty: the window had let go of its rows, and nobody asked for them.
+    #[tokio::test(start_paused = true)]
+    async fn a_thread_opened_in_a_long_break_is_asked_for_after_it() {
+        let open = Command::OpenThreadEnd { thread: Id::new(), rows: 150 };
+        let mut kept = Kept::opened(open.clone());
+        let there = |kept: &Kept| kept.place.0.lock().unwrap().going.as_ref().unwrap().open.clone();
+        kept.keep(Going { token: "t".into(), steady: Steady::new(true), open: Some(Some(open.clone())), broke: Instant::now() });
+        // In a short one it goes with the next connection.
+        assert_eq!(kept.say_later(open.clone()), None);
+        assert_eq!(there(&kept), Some(Some(open.clone())));
+        tokio::time::advance(SHORT_BREAK).await;
+        let stop = Command::Stop { thread: Id::new() };
+        assert_eq!(kept.say_later(stop.clone()), Some(stop));
+        assert_eq!(there(&kept), Some(Some(open.clone())));
+        assert_eq!(kept.say_later(open.clone()), Some(open));
+        assert_eq!(there(&kept), None, "what the host has open isn't what the window shows");
     }
 }

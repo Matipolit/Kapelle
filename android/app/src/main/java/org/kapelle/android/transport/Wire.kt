@@ -16,12 +16,21 @@ internal object Wire {
     external fun newKey(): ByteArray?
     /** The public key, in hex, of a private one in hex. */
     external fun publicKey(private: ByteArray): ByteArray?
-    /** Dials, shakes hands, says hello and waits for the answer: `<number>\n<the welcome's JSON>`, or [why]'s words. Blocks. */
+    /**
+     * Dials, shakes hands, says hello and waits for the answer: `<number> <its conversation's, or 0>
+     * <1 if it goes on with the one asked for, else 0>\n<the welcome's JSON>`, or [why]'s words. Blocks.
+     */
     external fun open(asked: ByteArray, private: ByteArray): ByteArray?
     /** The next event: `<its type>\n<its JSON>`; null at the end. Blocks. */
     external fun next(id: Int): ByteArray?
-    /** Why it ended: `refused`, `key` or `failed`, a line break, and the words. */
+    /** Why it ended: `refused`, `key`, `failed` or `over` (its conversation is, too), a line break, and the words. */
     external fun why(id: Int): ByteArray?
+    /** Says a message in a conversation, connected or not; null when there is none such. */
+    external fun say(talk: Int, message: ByteArray): IntArray?
+    /** Waits, at most `patience` milliseconds, until all that was said there has arrived. */
+    external fun arrived(talk: Int, patience: ByteArray): IntArray?
+    /** Lets go of a conversation: a list of the messages that aren't known to have arrived. */
+    external fun over(talk: Int): ByteArray?
     /** Sends a message, waiting until it is written; null when it can't be. */
     external fun send(id: Int, message: ByteArray): IntArray?
     /** Ends it, and lets go whoever waits for it. */

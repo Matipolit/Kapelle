@@ -5,17 +5,22 @@
 //! bytes; after the handshake each side sends JSON messages (`Message`), the client `Command`s and
 //! the host `Event`s, as the window and the service exchange them in one process.
 
+#[cfg(test)]
+mod bad_network;
 pub mod client;
+mod conversation;
 pub mod host;
+mod lean;
+mod outbox;
 pub mod pairing;
 pub mod relay;
 pub mod stream;
 #[cfg(test)]
 mod work_corpus;
 
-pub use kapelle_wire::{Identity, Key, PROTOCOL, deflate, is_since, kwire, noise};
+pub use kapelle_wire::steady::Resume;
+pub use kapelle_wire::{Identity, Key, PROTOCOL, deflate, is_since, kwire, noise, steady};
 pub(crate) use kapelle_wire::{hex, random_bytes, unhex};
-
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +65,13 @@ pub struct Hello {
     /// by it the host tells whose the jobs are that it starts there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<crate::model::Id>,
+    /// In kwire2, it is sent of a thread only what it shows folded, and asks for the rest
+    /// (`lean`): the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lean: bool,
+    /// The kwire2 conversation it goes on with, if the host still has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
 }
 
 /// What Show me runs on the host, its windows shown to the client (`stream`).
@@ -75,17 +87,19 @@ pub enum Show {
 }
 
 impl Hello {
-    /// What the host speaks with it after the welcome: kwire to a steering client that offers
-    /// it, deflate over the bytes of a `work` connection that does; none: JSON, or the bytes as
-    /// they are.
+    /// What the host speaks with it after the welcome: the newest kwire that a steering client
+    /// offers, deflate over the bytes of a `work` connection that offers it; none: JSON, or the
+    /// bytes as they are.
     pub fn codec(&self) -> Option<&'static str> {
-        let codec = match self.purpose {
-            Purpose::Steer => kwire::NAME,
-            Purpose::Work => deflate::NAME,
+        let codecs: &[&str] = match self.purpose {
+            // Nothing is said after the welcome.
+            _ if self.asking => &[],
+            Purpose::Steer => &[kwire::NAME2, kwire::NAME],
+            Purpose::Work => &[deflate::NAME],
             // What waypipe sends is compressed by it.
-            Purpose::Stream => return None,
+            Purpose::Stream => &[],
         };
-        self.codecs.iter().any(|offered| offered == codec).then_some(codec)
+        codecs.iter().find(|codec| self.codecs.iter().any(|offered| offered == *codec)).copied()
     }
 }
 
@@ -144,6 +158,13 @@ pub struct Welcome {
     /// What the client's key may do there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allows: Option<crate::config::Allows>,
+    /// In kwire2: the token of the conversation this begins, or goes on with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// It goes on: how many bytes of what the client said the host has. None: the host doesn't
+    /// have the one the hello asked for, and this is a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<u64>,
 }
 
 /// One message on a connection between a client and a host: a JSON object with one key.
@@ -210,7 +231,7 @@ mod tests {
 
     #[test]
     fn messages_are_objects_of_one_key() {
-        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None, id: None });
+        let hello = Message::Hello(Hello { protocol: 1, name: "phone".into(), client: "android 0.1".into(), pair: None, codecs: Vec::new(), reach: None, asking: false, purpose: Purpose::Steer, show: None, id: None, lean: false, resume: None });
         let json = String::from_utf8(hello.to_json()).unwrap();
         assert_eq!(json, r#"{"hello":{"protocol":1,"name":"phone","client":"android 0.1","pair":null}}"#);
         assert_eq!(String::from_utf8(Message::Ping(3).to_json()).unwrap(), r#"{"ping":3}"#);

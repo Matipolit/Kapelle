@@ -18,13 +18,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
+import org.kapelle.android.protocol.wireJson
 import org.kapelle.android.transport.Connection
 import org.kapelle.android.transport.Identity
+import org.kapelle.android.transport.KEPT_FOR_MS
+import org.kapelle.android.transport.OutOfStepException
 import org.kapelle.android.transport.RefusedException
+import org.kapelle.android.transport.Talk
 import org.kapelle.android.transport.WrongKeyException
 import org.kapelle.android.transport.isSince
 import java.util.UUID
@@ -42,6 +49,8 @@ class HostSession(
     /** A pairing went through: the host to keep. */
     private val onPaired: (Host) -> Unit = {},
     private val onNotify: (HostSession, Event.Notify) -> Unit = { _, _ -> },
+    /** A message for a thread wasn't taken, or may not have arrived: its text, to be kept for the composer. */
+    private val onHandedBack: (HostSession, String, String) -> Unit = { _, _, _ -> },
     private val backoff: Backoff = Backoff(),
     /** The profile the user last picked to see on this host. */
     profile: String? = null,
@@ -73,6 +82,14 @@ class HostSession(
      */
     private val generation = AtomicInteger()
     @Volatile private var connection: Connection? = null
+    /** The conversation with the host, kept while its connection is broken: the next one goes on with it. */
+    private var going: Talk? = null
+    /** The thread the host was last told is open, in [going]. */
+    private var openThere: String? = null
+    /** Since when [going] has had no connection. */
+    private var brokeAt = 0L
+    /** Of the three above. */
+    private val goingLock = Any()
     /** What the host said of its stopping before it went; kept until it is back. */
     @Volatile private var stopping: HostStop? = null
     /** When the link went down: kept across tries (each first shows [Link.Connecting]) until it is back. */
@@ -89,10 +106,13 @@ class HostSession(
         if (outbox.trySend(json).isFailure) handled.update { it + 1 }
     }
 
-    /** Waits (at most `timeout`) until what was queued so far has been written. */
+    /** Waits (at most `timeout`) until what was queued so far has been written, and where the host says so, has arrived. */
     suspend fun flush(timeout: Long = 3_000) {
         val until = queued.get()
-        withTimeoutOrNull(timeout) { handled.first { it >= until } }
+        val from = System.currentTimeMillis()
+        withTimeoutOrNull(timeout) { handled.first { it >= until } } ?: return
+        val left = timeout - (System.currentTimeMillis() - from)
+        if (left > 0) withContext(Dispatchers.IO) { connection?.talk?.arrived(left) }
     }
 
     val running get() = job?.isActive == true
@@ -119,7 +139,7 @@ class HostSession(
         for (command in outbox) {
             val conn = connection
             try {
-                if (conn != null && conn.isOpen) conn.send(command)
+                if (!say(command) && conn != null && conn.isOpen) conn.send(command)
             } catch (e: Exception) {
                 conn?.close()
             } finally {
@@ -128,11 +148,45 @@ class HostSession(
         }
     }
 
+    /** Says `command` in the conversation there is, connected or not: it arrives, or is handed back. False: there is none. */
+    private fun say(command: JsonObject): Boolean = synchronized(goingLock) {
+        val talk = going ?: return false
+        when (command["type"]?.jsonPrimitive?.content) {
+            "openThread", "openThreadEnd" -> openThere = command["thread"]?.jsonPrimitive?.content
+            "closeThread" -> openThere = null
+        }
+        talk.say(command)
+        return true
+    }
+
+    /** Lets go of the conversation there was, which the host doesn't have any more: what may not have arrived is told. */
+    private fun giveUp() {
+        _state.update { it.copy(goesOn = false) }
+        val commands = synchronized(goingLock) { going.also { going = null } }?.over() ?: return
+        val (messages, others) = commands.partition { it["type"]?.jsonPrimitive?.content == "send" }
+        for (command in messages) {
+            val sent = runCatching { wireJson.decodeFromJsonElement(Event.SendFailed.serializer(), JsonObject(command + ("message" to JsonPrimitive("")))) }.getOrNull() ?: continue
+            handBack(sent.copy(message = "The connection to ${host.name} broke, and this may not have arrived: look in the thread before you send it again."))
+        }
+        if (others.any { it["type"]?.jsonPrimitive?.content !in LOOKS }) {
+            _notices.tryEmit(Notice.Problem("The connection to ${host.name} broke, and the last thing you did there may not have arrived."))
+        }
+    }
+
+    /** What went with a message comes back to the composer, and its text. */
+    private fun handBack(event: Event.SendFailed) {
+        attachments.handBack(event.thread, event.images, event.files)
+        onHandedBack(this, event.thread, event.text)
+        _notices.tryEmit(Notice.SendFailed(event.thread, event.text, event.message))
+    }
+
     /** Ends the connection and stops trying, for good. */
     fun stop() {
         stopped = true
         pause()
         outbox.close()
+        val talk = synchronized(goingLock) { going.also { going = null } } ?: return
+        scope.launch(Dispatchers.IO) { talk.over() }
     }
 
     /** Drops the connection for now, keeping what is shown; [reconnectNow] resumes. */
@@ -143,6 +197,7 @@ class HostSession(
         job = null
         connection?.close()
         connection = null
+        synchronized(goingLock) { brokeAt = System.currentTimeMillis() }
         downAt = null
         stopping = null
         _state.update { it.copy(link = Link.Idle) }
@@ -168,6 +223,7 @@ class HostSession(
         if (link is Link.Refused || (link is Link.Idle && !running)) return
         android.util.Log.i("Kapelle", "session: the network changed, dialling ${host.name} again")
         connection?.close()
+        synchronized(goingLock) { brokeAt = System.currentTimeMillis() }
         backoff.reset()
         startLoop()
     }
@@ -181,19 +237,30 @@ class HostSession(
             // A wake asked for before this try is answered by it.
             wake.tryReceive()
             _state.update { it.copy(link = Link.Connecting(attempt, it.link.gone)) }
+            // The host has let its place go by now.
+            if (synchronized(goingLock) { going != null && System.currentTimeMillis() - brokeAt > KEPT_FOR_MS }) giveUp()
             val conn = try {
                 // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
                 // right after.
-                Connection.open(host, identity, pairSecret).also {
+                Connection.open(host, identity, pairSecret, going = synchronized(goingLock) { going }).also {
                     if (!currentCoroutineContext().isActive || !current()) {
-                        it.close()
+                        it.drop()
                         return
                     }
                 }
+            } catch (e: OutOfStepException) {
+                if (!current()) return
+                giveUp()
+                continue
             } catch (e: RefusedException) {
-                if (current()) _state.update { it.copy(link = Link.Refused(e.reason)) }
+                if (current()) {
+                    // Nobody goes on with what was said: it isn't tried again by itself.
+                    giveUp()
+                    _state.update { it.copy(link = Link.Refused(e.reason)) }
+                }
                 return
             } catch (e: WrongKeyException) {
+                if (current()) giveUp()
                 if (current()) _state.update { it.copy(link = Link.Refused(e.message ?: "Another key answered.")) }
                 return
             } catch (e: Exception) {
@@ -214,21 +281,37 @@ class HostSession(
             }
             stopping = null
             downAt = null
+            if (!conn.resumed) {
+                giveUp()
+                synchronized(goingLock) {
+                    going = conn.talk
+                    openThere = null
+                }
+            }
             connection = conn
-            _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle), kapelle = conn.welcome.kapelle, allows = conn.welcome.allows) }
+            _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle), goesOn = conn.talk != null, kapelle = conn.welcome.kapelle, allows = conn.welcome.allows) }
             val closed = CompletableDeferred<Throwable?>()
             conn.start(onEvent = ::received, onClosed = { closed.complete(it) })
             // The thread shown is opened again: its rows come anew and
             // replace the ones shown meanwhile.
             // As many rows as were shown, so that what was scrolled back to stays.
-            _state.value.chat?.let { chat -> queue(opening(chat.thread, maxOf(PAGE_ROWS, rowsOf(chat.items).size))) }
+            // One that goes on where it was has the thread open, unless another was opened since, or
+            // it anew, in a break too long for that to be said.
+            val chat = _state.value.chat
+            val open = synchronized(goingLock) { openThere }
+            if (chat != null && (!conn.resumed || !chat.loaded || open != chat.thread)) queue(opening(chat.thread, maxOf(PAGE_ROWS, rowsOf(chat.items).size)))
+            else if (chat == null && conn.resumed && open != null) queue(Commands.closeThread())
             val why = try {
                 closed.await()
             } finally {
                 conn.close()
                 // A newer run may have its own connection by now.
-                if (connection === conn) connection = null
+                if (connection === conn) {
+                    connection = null
+                    synchronized(goingLock) { brokeAt = System.currentTimeMillis() }
+                }
             }
+            if (conn.over && current()) giveUp()
             if (!current()) return
             if (why is RefusedException) {
                 _state.update { it.copy(link = Link.Refused(why.reason)) }
@@ -265,9 +348,7 @@ class HostSession(
             }
             is Event.Problem -> _notices.tryEmit(Notice.Problem(event.message))
             is Event.SendFailed -> {
-                // What went with it comes back to the composer too.
-                attachments.handBack(event.thread, event.images, event.files)
-                _notices.tryEmit(Notice.SendFailed(event.thread, event.text, event.message))
+                handBack(event)
             }
             is Event.Notify -> onNotify(this, event)
             is Event.Stopping -> stopping = if (event.restart) HostStop.Restarting else HostStop.Stopped
@@ -284,13 +365,13 @@ class HostSession(
     fun askAllows() {
         if (!online) return
         scope.launch(Dispatchers.IO) {
-            val welcome = runCatching { Connection.open(host, identity, null).run { close(); welcome } }.getOrNull() ?: return@launch
+            val welcome = runCatching { Connection.open(host, identity, null, asking = true).run { drop(); welcome } }.getOrNull() ?: return@launch
             _state.update { it.copy(kapelle = welcome.kapelle, allows = welcome.allows) }
         }
     }
 
     private fun command(json: JsonObject): Boolean {
-        if (!online) return false
+        if (!_state.value.takes()) return false
         queue(json)
         return true
     }
@@ -302,7 +383,7 @@ class HostSession(
     }
 
     /** Whether the host sends a thread a part at a time (Kapelle 0.8.10 and later). */
-    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { isSince(it, "0.8.10") } == true
+    private val inParts get() = _state.value.run { (link as? Link.Online)?.version ?: kapelle }?.let { isSince(it, "0.8.10") } == true
 
     /** What opens `thread`: its last `rows` rows where the host can, else all of it. */
     private fun opening(thread: String, rows: Int = PAGE_ROWS) = if (inParts) Commands.openThreadEnd(thread, rows) else Commands.openThread(thread)
@@ -314,6 +395,11 @@ class HostSession(
         if (!chat.loaded || !chat.earlier || chat.readingEarlier || !online) return
         _state.update { state -> state.copy(chat = state.chat?.takeIf { it.thread == chat.thread }?.copy(readingEarlier = true) ?: state.chat) }
         queue(Commands.readItems(chat.thread, first.id, PAGE_ROWS))
+    }
+
+    /** Asks for what the host left out of the item `item` of `thread`, whose row was unfolded. */
+    fun readItem(thread: String, item: String) {
+        command(Commands.readItem(thread, item))
     }
 
     /** An empty thread in `project`; it is made by its first message. */
@@ -523,6 +609,9 @@ class HostSession(
 
 /** How many rows of a thread come at a time: a long thread's 30 MB took seconds to come whole. */
 const val PAGE_ROWS = 150
+
+/** The commands that only ask to be shown something: one that didn't arrive is no loss to tell of. */
+private val LOOKS = setOf("openThread", "openThreadEnd", "closeThread", "readItems", "readItem", "readFile", "readImage", "readProposal", "listFolders", "listCommands", "watchJob")
 
 /** How many of a thread's last rows a notification looks through for what it waits on. */
 const val PEEK_ROWS = 40

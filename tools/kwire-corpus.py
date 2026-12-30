@@ -18,7 +18,7 @@ import os
 import sqlite3
 import sys
 
-# Titles default to the threads this was first measured on.
+# Threads are named by their titles; by default, the two with the most items.
 DB = os.path.expanduser("~/.local/share/kapelle/kapelle.sqlite")
 db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
 
@@ -34,7 +34,7 @@ def view(thread):
 
 def sidebar(views):
     # A copy: the turn below changes the views after each sidebar has gone.
-    return {"type": "sidebar", "projects": projects, "threads": copy.deepcopy(views), "scratch": projects[0]["id"], "here": "m"}
+    return {"type": "sidebar", "projects": projects, "threads": copy.deepcopy(views), "scratch": projects[0]["id"], "here": projects[0]["machine"]}
 
 
 def items_of(thread, last):
@@ -42,19 +42,25 @@ def items_of(thread, last):
     return rows[::-1]
 
 
-def find(title):
-    return next(t for t in threads if t["title"] == title)
+longest = [id for (id,) in db.execute("select thread from items group by thread order by count(*) desc limit 2")]
+
+
+def find(argument, longest):
+    """The thread titled as that argument says, or without it the one with the id `longest`."""
+    given = sys.argv[argument] if len(sys.argv) > argument else None
+    found = next((t for t in threads if (t["title"] == given if given else t["id"] == longest)), None)
+    return found or sys.exit(f"no thread is titled {given!r}")
 
 
 out = []
 views = [view(t) for t in threads]
 out.append(sidebar(views))
 
-opened = find(sys.argv[1] if len(sys.argv) > 1 else "Implement GTA 6 in Vulkan")
+opened = find(1, longest[0])
 out.append({"type": "threadOpened", "thread": opened["id"], "items": items_of(opened["id"], 400)[-150:], "queue": [], "earlier": True})
 
 # A turn: the last 300 items of a long thread, as they came.
-live = find(sys.argv[2] if len(sys.argv) > 2 else "Wear OS App Functionality Ideas")
+live = find(2, longest[1])
 live_view = next(v for v in views if v["id"] == live["id"])
 live_view["state"] = "working"
 live_view["turnRunning"] = True

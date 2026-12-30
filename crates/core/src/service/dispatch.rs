@@ -26,7 +26,7 @@ impl Service {
             Command::RemoveProfile { profile } => self.remove_profile(profile),
             Command::SetProfileActivity { profile, activity } => self.set_profile_activity(profile, activity),
             // `command_from` handles them, knowing who sent them.
-            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::CloseThread | Command::SearchMessages { .. } => {}
+            Command::OpenThread { .. } | Command::OpenThreadEnd { .. } | Command::ReadItems { .. } | Command::ReadItem { .. } | Command::CloseThread | Command::SearchMessages { .. } => {}
             Command::SetProjectPlace { .. } | Command::ExportThread { .. } | Command::ImportThread { .. } => {}
             Command::Send { thread, project, text, images, files, model, permission_mode, profile } => {
                 self.send(thread, project, text, images, files, model, permission_mode, profile)
@@ -124,6 +124,7 @@ impl Service {
             Command::OpenThread { thread } => self.open_thread(client, thread, None),
             Command::OpenThreadEnd { thread, rows } => self.open_thread(client, thread, Some(rows as usize)),
             Command::ReadItems { thread, before, rows } => self.read_items(client, thread, before, rows as usize),
+            Command::ReadItem { thread, item } => self.read_item(client, thread, item),
             Command::CloseThread => self.close_thread_for(client),
             Command::SearchMessages { request, text } => self.search_messages(client, request, &text),
             Command::StopService { restart, when_idle } if self.sink.is_window(client) => self.stop_service(restart, when_idle),

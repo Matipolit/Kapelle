@@ -569,8 +569,11 @@ The design, with the protocol, is
 (the app, another Kapelle) switch to kwire after the welcome
 (`docs/kwire.md`): patches against what the other side has, a binary
 encoding and one deflate stream, about 0.6% of the JSON during a turn. A
-connection for a project's files and commands is one deflate stream each
-way, about a third of what it carries.
+connection that breaks goes on where it was, for 10 minutes: only what was on
+its way goes again, and a message sent as it broke arrives once. The app is
+sent what a tool was given and answered, and a subagent's steps, only as
+their row is unfolded. A connection for a project's files and commands is one
+deflate stream each way, about a third of what it carries.
 
 ## What it needs
 
@@ -630,7 +633,8 @@ crates/text/                what the window and the Android app both make of tex
 crates/wire/                the connection to another Kapelle, for the window and the Android app
                             (kapelle-wire): keys, pairing links (link.rs), dialling and the
                             greeting (client.rs), Noise (noise.rs), and kwire, the compact
-                            codec after the welcome
+                            codec after the welcome, whose conversation outlives its
+                            connection (steady.rs)
 crates/relay/               kapelle-relay, the relay for remote access
 crates/android/             kapelle-android: kapelle-text and kapelle-wire for the Android app,
                             over JNI

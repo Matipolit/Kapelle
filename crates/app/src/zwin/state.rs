@@ -685,7 +685,8 @@ impl Win {
                 }
                 self.refresh_thread();
             }
-            Event::ThreadOpened { .. } | Event::FileOpened { .. } => {}
+            // A window has its threads whole, and asks for no item of one.
+            Event::ThreadOpened { .. } | Event::ItemRead { .. } | Event::FileOpened { .. } => {}
             // The move's, which has them (`follow_move`).
             Event::ProjectPlaced { .. } | Event::ThreadExported { .. } | Event::ThreadImported { .. } => {}
             Event::Proposal { item, stale, body, .. } => self.take_proposal(&item.to_string(), stale, body),

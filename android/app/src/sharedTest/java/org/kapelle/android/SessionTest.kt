@@ -358,7 +358,8 @@ class SessionTest {
         assertEquals("b.txt", send["files"]!!.jsonArray.single().jsonObject["name"]!!.jsonPrimitive.content)
         assertTrue(session.attachments.byThread.value["t1"].isNullOrEmpty())
         fake.send("""{"event":{"type":"sendFailed","thread":"t1","text":"","message":"no","images":[{"mediaType":"image/png","data":"AAAA"}],"files":[{"name":"b.txt","data":"YWJj"}]}}""")
-        val back = waitFor(session, "the attachments back") { session.attachments.byThread.value["t1"]?.takeIf { it.size == 2 } }
+        // Not part of the session's state, which stays as it was.
+        val back = runBlocking { withTimeout(5_000) { session.attachments.byThread.first { it["t1"]?.size == 2 }["t1"]!! } }
         assertEquals(listOf("Image", "b.txt"), back.map { it.name })
         session.stop()
     }

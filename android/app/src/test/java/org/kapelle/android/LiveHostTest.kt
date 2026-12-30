@@ -69,6 +69,13 @@ class LiveHostTest {
             println("The agent said: ${answer.text}")
             val items = session.state.value.chat!!.items
             println("Items: ${items.map { it.body.javaClass.simpleName }}")
+            // One after another, whatever becomes of the connection: each is done once, in order.
+            for (step in 1..60) {
+                session.renameThread(thread, "step $step")
+                Thread.sleep(50)
+            }
+            waitFor(session, "the last title", millis = 30_000) { s -> s.thread(thread)?.takeIf { it.title == "step 60" } }
+            waitFor(session, "the link") { it.link as? Link.Online }
             session.settle(thread)
             waitFor(session, "the thread settled") { s -> s.thread(thread)?.takeIf { it.state == "settled" } }
         }

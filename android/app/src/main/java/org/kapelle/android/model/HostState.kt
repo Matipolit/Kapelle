@@ -41,6 +41,9 @@ enum class HostStop { Restarting, Stopped }
 /** How long a host that restarts is said to be restarting; after that it is just unreachable. */
 const val RESTART_SHOWN_MS = 60_000L
 
+/** How long after its connection broke a host is still given what is done here ([HostState.takes]). */
+const val SHORT_BREAK_MS = 60_000L
+
 /** The thread shown, with its rows. */
 data class ChatState(
     val thread: String,
@@ -116,7 +119,20 @@ data class HostState(
     val edits: Map<String, EditDraft> = emptyMap(),
     /** The threads not made yet whose agents' edits are to be reviewed. */
     val reviewNew: Set<String> = emptySet(),
+    /** What is said to it outlasts a broken connection: the next one goes on where it was. */
+    val goesOn: Boolean = false,
 ) {
+    /**
+     * Whether it takes what is done here now: it is connected, or its connection just broke (or is
+     * changed for another) and what is done goes with the next one. After a longer break it might
+     * not be what is wanted any more.
+     */
+    fun takes(now: Long = System.currentTimeMillis()): Boolean = when (link) {
+        is Link.Online -> true
+        is Link.Connecting, is Link.Retrying -> goesOn && link.gone.let { it == null || now - it.since < SHORT_BREAK_MS }
+        Link.Idle, is Link.Refused -> false
+    }
+
     fun thread(id: String): ThreadView? = threads.firstOrNull { it.id == id }
     fun project(id: String): Project? = projects.firstOrNull { it.id == id }
 
@@ -175,6 +191,7 @@ fun HostState.apply(event: Event): HostState = when (event) {
             chat.copy(items = event.items.filter { it.id !in shown } + chat.items, earlier = event.earlier, readingEarlier = false)
         }
     }
+    is Event.ItemRead -> withChat(event.thread) { it.copy(items = it.items.withRead(event.items)) }
     is Event.ItemAdded -> withItem(event.item)
     is Event.ItemChanged -> withItem(event.item).copy(edits = edits.stillWaiting(listOf(event.item)))
     is Event.Proposal -> edits[event.item]?.let { copy(edits = edits + (event.item to it.take(event))) } ?: this
@@ -220,6 +237,23 @@ private inline fun HostState.withChat(thread: String, change: (ChatState) -> Cha
 private fun HostState.withItem(item: Item): HostState = withChat(item.thread) { chat ->
     val at = chat.items.indexOfFirst { it.id == item.id }
     chat.copy(items = if (at >= 0) chat.items.replaced(at, item) else chat.items + item)
+}
+
+/**
+ * These with `read`, an item and those right under it, in place of what was there of them. The
+ * item is shown already, or was let go since (its thread opened anew): then nothing changes. New
+ * ones go right after it, so that the last item stays the last.
+ */
+internal fun List<Item>.withRead(read: List<Item>): List<Item> {
+    val item = read.firstOrNull() ?: return this
+    if (none { it.id == item.id }) return this
+    val byId = read.associateBy { it.id }
+    val shown = mapTo(HashSet()) { it.id }
+    return flatMap { old ->
+        val now = byId[old.id] ?: old
+        // Those not shown yet, in their order, under the item they are under.
+        if (old.id == item.id) listOf(now) + read.filter { it.id !in shown } else listOf(now)
+    }
 }
 
 private fun <T> List<T>.replaced(at: Int, value: T): List<T> = toMutableList().also { it[at] = value }

@@ -279,6 +279,7 @@ impl Router {
             Event::ItemAdded { item } | Event::ItemChanged { item } => self.thread(item.thread) == *origin,
             Event::ThreadOpened { thread, .. }
             | Event::ItemsRead { thread, .. }
+            | Event::ItemRead { thread, .. }
             | Event::TextAppended { thread, .. }
             | Event::QueueChanged { thread, .. }
             | Event::SendFailed { thread, .. }
@@ -340,6 +341,8 @@ pub struct Computers {
     sink: ComputersSink,
     /// By the computer's key.
     links: HashMap<String, Link>,
+    /// By the computer's key: the conversation with it, which one connection leaves the next.
+    places: HashMap<String, access::client::Place>,
     /// The Show mes, each with what stops it when dropped.
     shown: Vec<(tokio::sync::oneshot::Sender<()>, std::thread::JoinHandle<()>)>,
 }
@@ -363,7 +366,7 @@ impl Link {
 
 impl Computers {
     pub fn new(me: Identity, name: String, sink: ComputersSink) -> Computers {
-        Computers { me, name, sink, links: HashMap::new(), shown: Vec::new() }
+        Computers { me, name, sink, links: HashMap::new(), places: HashMap::new(), shown: Vec::new() }
     }
 
     /// Connects to those of `wanted` it isn't connected to, and lets go of the others. One
@@ -374,6 +377,7 @@ impl Computers {
             if let Some(link) = self.links.remove(&key) {
                 link.let_go();
             }
+            self.places.remove(&key);
         }
         for host in wanted {
             let key = host.key.to_string();
@@ -401,7 +405,7 @@ impl Computers {
                 }
             })
         };
-        match access::client::spawn(host.clone(), self.me.clone(), self.name.clone(), sink) {
+        match access::client::spawn_in(self.places.entry(key.clone()).or_default(), host.clone(), self.me.clone(), self.name.clone(), sink) {
             Ok(handle) => {
                 if let Some(open) = &open {
                     handle.send(open.clone());

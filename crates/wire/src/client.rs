@@ -57,6 +57,20 @@ impl Keepalive {
         Some(if quiet >= PING_AFTER { (GIVE_UP - quiet).min(PING_AGAIN) } else { PING_AFTER - quiet })
     }
 
+    /// Counts what `receiver` got of a message still arriving, and what `sender` got through of one
+    /// still going, as word of the peer.
+    pub fn note<R: AsyncRead + Unpin, W>(&mut self, receiver: &Receiver<R>, sender: &Sender<W>) {
+        self.came(receiver.heard_at().max(sender.moved_at().unwrap_or(self.last)));
+    }
+
+    /// There was word of the peer at `last`.
+    pub fn came(&mut self, last: tokio::time::Instant) {
+        if last > self.last {
+            self.last_awake = since_boot().saturating_sub(last.elapsed()).max(self.last_awake);
+            self.last = last;
+        }
+    }
+
     /// Something came from the peer.
     pub fn heard(&mut self) {
         self.last = tokio::time::Instant::now();
@@ -73,7 +87,7 @@ impl Keepalive {
 }
 
 /// How long the machine has been up, its sleep counted.
-fn since_boot() -> Duration {
+pub(crate) fn since_boot() -> Duration {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: it writes the time into the struct it is given.
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
