@@ -27,9 +27,6 @@ fun linesPutIn(diff: String): Set<Int> {
     return (runs.indices step 2).flatMapTo(HashSet()) { runs[it] until runs[it] + runs[it + 1] }
 }
 
-/** Whether `text` is a unified diff already: it has a hunk's header. */
-fun isUnified(text: String): Boolean = text.lineSequence().any { it.startsWith("@@") }
-
 /** What a line of a diff is: in the order of the Rust's `LineKind`. */
 enum class DiffLine { Kept, Added, Removed, Hunk, File }
 

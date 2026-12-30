@@ -487,6 +487,38 @@ All 60,828 tool calls of this computer's chats, by
 `crates/text/examples/calls.rs`: the slowest takes 6.7 ms (97 KB in and out),
 the slowest of up to 16 KB 0.4 ms.
 
+### The app, on a phone
+
+command: `tools/perf/phone.py --apk …`, the bench builds of the commit that
+  brought it (Kotlin's own diffs and colours) and of the branch's end, in
+  turn: two rounds, three of the streamed reply.
+machine: Galaxy S25 (SM-S931B), Android 17, over USB; the app compiled whole.
+
+| what, median of each round | before | after |
+|---|---|---|
+| colour 4 KB, a streamed block | 128, 126 µs | 75, 78 µs |
+| colour a 40-line diff | 30, 35 µs | 14, 16 µs |
+| colour a 200 KB file | 6.2, 6.2 ms | 3.6, 3.9 ms |
+| an edit as a diff | 16, 19 µs | 8, 9 µs |
+| open a command of 100 lines | | 38, 46 µs |
+| open a JSON reply of 7 KB | | 539, 521 µs |
+| a row's title in words | | 2, 3 µs |
+| a bare call into Rust, 4 KB | 8, 7 µs | 8, 8 µs |
+| a cold start | 92, 95 ms | 91, 92 ms |
+
+| slow frames | before | after |
+|---|---|---|
+| 20 flings through a long thread | 0.5 % of 1664 | 0.5 % of 1665 |
+| three calls opened, 20 flings | 1.7 % | 1.9, 1.6 % |
+| a reply of code streaming in | 15.8, 4.0, 8.7 % | 14.0, 3.2, 9.5 % |
+| 256 KB on a line and 15,000 values opened | 3.4 %, 99th percentile 300 ms | 1.8, 1.4 %, 11 ms |
+
+- Every limit is met. The Rust takes about half the Kotlin's time, its
+  calls' copying counted.
+- The streamed reply differs from round to round more than before from
+  after: compare it only within a round. The first round of "before" drew a
+  fifth of the frames of all others.
+
 ### The app, on an emulator
 
 command: `tools/perf/phone.py --apk …` with the bench build of the commit
@@ -508,7 +540,7 @@ machine: Android 13 on the same laptop, an emulator without a GPU: to
 | a reply of code streaming in: slow frames | 80.2 % of 484 | 82.2 % of 483 |
 
 The release APK: 3.40 MB before (0.9.1), 4.16 MB after; 0.67 MB of it is the
-library. On the user's phone: still to be measured.
+library.
 
 - A call into Rust and back copies its text and costs little beside the
   work: 1 µs for 100 bytes, about 11 µs for 4 KB. So a diff is asked for

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the Android app costs on a phone: its text work, its start, its frames, its size.
 
-    tools/perf/phone.py [--serial S] [--parts speed,start,frames] [--apk FILE]
+    tools/perf/phone.py [--serial S] [--parts speed,start,frames (or fling, stream, opened, large)] [--apk FILE]
 
 Builds the `bench` build (the release one as `org.kapelle.android.bench`, beside the
 Kapelle that is on the phone, which isn't touched), installs it on the one device adb
@@ -105,16 +105,19 @@ def frames_of(phone, name):
     return (f"{name}: slow frames of {total}", f"{slow} ({100 * slow / max(total, 1):.1f} %)", f"50th {at[50]}, 95th {at[95]}, 99th {at[99]} ms")
 
 
-def frames(phone, address):
+def frames(phone, acts=("fling", "stream", "opened", "large")):
     link_file = ANDROID / "app/build/demo-link.txt"
     link_file.unlink(missing_ok=True)
-    host = subprocess.Popen(["./gradlew", "--quiet", ":app:testDebugUnitTest", "--tests", "*DemoHost*", "-PkapelleDemo=4", f"-PkapelleDemoAddress={address}"],
+    host = subprocess.Popen(["./gradlew", "--quiet", ":app:testDebugUnitTest", "--tests", "*DemoHost*", "-PkapelleDemo=4", "-PkapelleDemoAddress=127.0.0.1"],
                             cwd=ANDROID, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         end = time.time() + 120
         while not link_file.exists() and time.time() < end:
             time.sleep(0.5)
         link = link_file.read_text().split()[0]
+        # Over adb, so that neither the network nor this computer's firewall is in the way.
+        port = re.search(r"127\.0\.0\.1(?::|%3A)(\d+)", link).group(1)
+        phone.run("reverse", f"tcp:{port}", f"tcp:{port}")
         phone.shell(f"pm clear {APP}")
         phone.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
         phone.shell(f"am start -W -n {MAIN} -a android.intent.action.VIEW -d '{link}'")
@@ -123,7 +126,10 @@ def frames(phone, address):
         if phone.find("Not now", 6):
             phone.tap("Not now")
         rows = []
-        for thread, name, act in (("Version 0.7.12", "20 flings through a long thread", fling), ("Why does the sidebar", "a reply of code streaming in", stream)):
+        for thread, name, act in (("Version 0.7.12", "20 flings through a long thread", fling), ("Why does the sidebar", "a reply of code streaming in", stream),
+                                  ("A tool call of each kind", "three calls opened, 20 flings", opened), ("Large replies", "a line of 256 KB and 15,000 values opened", large)):
+            if act.__name__ not in acts:
+                continue
             open_thread(phone, thread)
             phone.shell(f"dumpsys gfxinfo {APP} reset")
             act(phone)
@@ -133,6 +139,7 @@ def frames(phone, address):
         return rows
     finally:
         phone.shell(f"am force-stop {APP}")
+        phone.run("reverse", "--remove-all")
         host.terminate()
         host.wait()
 
@@ -157,6 +164,27 @@ def fling(phone):
         time.sleep(0.6)
 
 
+def open_calls(phone, titles, wait):
+    """Opens calls from the last up: what opens under one pushes it off the screen."""
+    width, height = size_of(phone)
+    for title in titles:
+        for _ in range(30):
+            if phone.find(title, 0.1):
+                break
+            phone.shell(f"input swipe {width // 2} {int(height * 0.35)} {width // 2} {int(height * 0.6)} 200")
+        phone.tap(title, 1)
+        time.sleep(wait)
+
+
+def opened(phone):
+    open_calls(phone, ("raised bed spacing", "pub fn of_input", "cargo test"), 0.5)
+    fling(phone)
+
+
+def large(phone):
+    open_calls(phone, ("many values", "one line"), 3)
+
+
 def stream(phone):
     phone.tap("android.widget.EditText")
     phone.shell("input text code")
@@ -168,22 +196,18 @@ def main():
     parser = argparse.ArgumentParser(description="Measure the Android app on a phone.")
     parser.add_argument("--serial")
     parser.add_argument("--parts", default="speed,start,frames")
-    parser.add_argument("--address", help="this computer as the phone reaches it (default: found out)")
     parser.add_argument("--apk", type=pathlib.Path, help="a bench build made before, to measure instead of building one")
     args = parser.parse_args()
     phone = Phone(args.serial)
     emulated = ["-PkapelleBenchX86"] if phone.serial.startswith("emulator") else []
     subprocess.run(["./gradlew", "--quiet", *([] if args.apk else [":app:assembleBench"]), ":app:compileDebugUnitTestKotlin", *emulated], cwd=ANDROID, check=True)
     apk = args.apk or ANDROID / "app/build/outputs/apk/bench/app-bench.apk"
-    phone.run("install", "-r", str(apk))
+    # Not into a work profile or a Secure Folder.
+    phone.run("install", "-r", "--user", "0", str(apk))
+    # Asked at the first start otherwise, in front of the app.
+    phone.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
     # Compiled whole, so that what ART learnt by then doesn't change the numbers.
     phone.shell(f"cmd package compile -m speed -f {APP}")
-    address = args.address
-    if not address:
-        import socket
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 53))
-            address = "10.0.2.2" if phone.serial.startswith("emulator") else s.getsockname()[0]
     model, release = (phone.shell(f"getprop {name}").strip() for name in ("ro.product.model", "ro.build.version.release"))
     rows = [("the APK", f"{apk.stat().st_size / 1e6:.2f} MB", "")]
     parts = args.parts.split(",")
@@ -191,8 +215,8 @@ def main():
         rows += speed(phone)
     if "start" in parts:
         rows += start(phone)
-    if "frames" in parts:
-        rows += frames(phone, address)
+    if {"frames", "fling", "stream", "opened", "large"} & set(parts):
+        rows += frames(phone, ("fling", "stream", "opened", "large") if "frames" in parts else parts)
     print(f"On a {model}, Android {release}:\n\n| what | median | 95th percentile |\n|---|---|---|")
     for row in rows:
         print("| " + " | ".join(row) + " |")
