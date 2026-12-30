@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
  * mixes two computers up shows. `other`: its titles are others, and
  * `allows` says what it lets a phone do (null: it doesn't say).
  */
-class DemoComputer(val name: String, private val address: String, private val other: Boolean = false, private val allows: String? = null) {
+class DemoComputer(val name: String, private val address: String, private val other: Boolean = false, private val allows: String? = null, private val version: String = "0.10.4-demo") {
     private val static = AppKey.generate()
     private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val devices = mutableSetOf<String>()
@@ -212,7 +212,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         }
         welcomed.incrementAndGet()
         val client = Client(stream)
-        client.send("""{"welcome":{"protocol":1,"name":${str(name)},"kapelle":"0.10.4-demo","key":"$key","codec":"kwire1"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
+        client.send("""{"welcome":{"protocol":1,"name":${str(name)},"kapelle":"$version","key":"$key","codec":"kwire1"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
         client.event("""{"type":"providers","providers":[{"id":"claude","name":"Claude","account":"","available":true,"problem":"","models":[{"id":"opus","name":"Opus","description":"","options":[]}],"permissionModes":["fullAccess","acceptEdits","ask"],"reviewsEdits":true}]}""")
         client.event("""{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"opus","options":{"effort":"high"}},"defaultPermissionMode":"acceptEdits",
             "profiles":[{"id":"work","name":"Work","activity":null},{"id":"personal","name":"Personal","activity":null}]}}""")
@@ -264,6 +264,10 @@ class DemoComputer(val name: String, private val address: String, private val ot
                 // As over a slow link, to see the earlier rows coming.
                 Thread.sleep(400)
                 client.event("""{"type":"itemsRead","thread":"$thread","items":[${list.joinToString(",")}],"earlier":$earlier}""")
+            }
+            "readItem" -> {
+                val found = items[thread!!].orEmpty().filter { c.s("item") in listOf(it.s("id"), it.opt("parent")) }.sortedBy { it.s("id") != c.s("item") }
+                client.event("""{"type":"itemRead","thread":"$thread","items":[${found.joinToString(",")}]}""")
             }
             "send" -> thread(isDaemon = true) { reply(thread!!, c["project"]!!.jsonPrimitive.content, c["text"]!!.jsonPrimitive.content) }
             "answerApproval" -> change(thread!!, c["item"]!!.jsonPrimitive.content) { body ->
@@ -353,7 +357,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         }
     }
 
-    private fun add(thread: String, body: String): JsonObject {
+    fun add(thread: String, body: String): JsonObject {
         val item = item(thread, body)
         items.getOrPut(thread) { mutableListOf() } += item
         viewers(thread, """{"type":"itemAdded","item":$item}""")

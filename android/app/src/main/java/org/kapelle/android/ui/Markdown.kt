@@ -59,13 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.kapelle.android.model.CodeClass
-import org.kapelle.android.model.MdBlock
 import org.kapelle.android.model.PIECE_CHARS
-import org.kapelle.android.model.Rich
-import org.kapelle.android.model.RichStyle
 import org.kapelle.android.model.highlight
 import org.kapelle.android.model.markdownBlocks
 import org.kapelle.android.model.piecesOf
+import org.kapelle.wearlink.MdBlock
+import org.kapelle.wearlink.Rich
+import org.kapelle.wearlink.RichStyle
 
 /** What a chat's links reach: the host's files, through its reader. */
 interface ChatLinks {

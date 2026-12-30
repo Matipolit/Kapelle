@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
+import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.wireJson
 import org.kapelle.android.transport.Connection
 import org.kapelle.android.transport.Identity
@@ -345,6 +346,7 @@ class HostSession(
         _state.update { it.apply(event) }
         when (event) {
             is Event.ItemsRead -> peeking[event.thread]?.complete(event.items)
+            is Event.ItemRead -> looking?.takeIf { it.thread == event.thread && (event.items.isEmpty() || event.items[0].id == it.item) }?.got?.complete(event.items)
             is Event.ThreadOpened -> {
                 peeking[event.thread]?.complete(event.items)
                 // Opening a thread ends the watches of the one before: the shown thread's go on.
@@ -388,7 +390,9 @@ class HostSession(
     }
 
     /** Whether the host sends a thread a part at a time (Kapelle 0.8.10 and later). */
-    private val inParts get() = _state.value.run { (link as? Link.Online)?.version ?: kapelle }?.let { isSince(it, "0.8.10") } == true
+    private val inParts get() = hostIsSince("0.8.10")
+
+    private fun hostIsSince(version: String) = _state.value.run { (link as? Link.Online)?.version ?: kapelle }?.let { isSince(it, version) } == true
 
     /** What opens `thread`: its last `rows` rows where the host can, else all of it. */
     private fun opening(thread: String, rows: Int = PAGE_ROWS) = if (inParts) Commands.openThreadEnd(thread, rows) else Commands.openThread(thread)
@@ -595,6 +599,30 @@ class HostSession(
             peeking.remove(thread)
             val shown = _state.value.chat?.thread
             if (shown != thread) queue(if (shown != null) Commands.openThread(shown) else Commands.closeThread())
+        }
+    }
+
+    private class Looking(val thread: String, val item: String, val got: CompletableDeferred<List<org.kapelle.android.protocol.Item>> = CompletableDeferred())
+
+    /** The look at an item under way ([look]). */
+    @Volatile private var looking: Looking? = null
+    private val lookLock = kotlinx.coroutines.sync.Mutex()
+
+    /** The item `item` of `thread`, whole; none when it is gone, `null` when it didn't come in `timeout`. */
+    suspend fun look(thread: String, item: String, timeout: Long = 10_000): List<org.kapelle.android.protocol.Item>? = lookLock.withLock {
+        val here = _state.value.chat?.takeIf { it.thread == thread }?.items?.firstOrNull { it.id == item }
+        // What the open thread has of a call may be only its title.
+        if (here != null && (here.body as? ItemBody.ToolCall)?.more != true) return@withLock listOf(here)
+        // An older host leaves nothing out of a thread's last items.
+        if (!hostIsSince("0.11.7")) return@withLock peek(thread, timeout)?.filter { it.id == item }
+        if (!online) return@withLock null
+        val asked = Looking(thread, item).also { looking = it }
+        try {
+            queue(Commands.readItem(thread, item))
+            // Those under it come with it.
+            withTimeoutOrNull(timeout) { asked.got.await() }?.take(1)
+        } finally {
+            looking = null
         }
     }
 

@@ -371,6 +371,9 @@ class KapelleApp : Application() {
         }
     }
 
+    /** What is opened on the watch, whole. */
+    val watchLooks by lazy { org.kapelle.android.wear.WatchLooks(computers) }
+
     companion object {
         /** What the computers say of themselves is written down once it stays the same this long. */
         const val SEEN_AFTER_MS = 2_000L

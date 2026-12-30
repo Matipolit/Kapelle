@@ -10,13 +10,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import org.kapelle.android.model.MdBlock
-import org.kapelle.android.model.Rich
-import org.kapelle.android.model.RichSpan
-import org.kapelle.android.model.RichStyle
 import org.kapelle.android.model.markdownBlocks
 import org.kapelle.android.ui.styled
 import org.kapelle.android.ui.tableColumns
+import org.kapelle.wearlink.MdBlock
+import org.kapelle.wearlink.Rich
+import org.kapelle.wearlink.RichSpan
+import org.kapelle.wearlink.RichStyle
 
 class MarkdownTest {
     @Test

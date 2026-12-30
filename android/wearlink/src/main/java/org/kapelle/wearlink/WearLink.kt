@@ -7,8 +7,8 @@ import kotlinx.serialization.json.Json
 /**
  * What the phone app and the watch app say to each other over the Wearable Data Layer. The watch
  * has no connection of its own: the phone keeps [WatchState] up to date as a data item, answers
- * the watch's requests for a thread's last lines, and does what is tapped on the watch through
- * its own connection to the host.
+ * the watch's requests for a thread's last lines and for one of them whole, and does what is tapped
+ * on the watch through its own connection to the host.
  */
 object Paths {
     /** The data item the phone keeps up to date: [WatchState] under [KEY_STATE]. */
@@ -16,6 +16,8 @@ object Paths {
     const val KEY_STATE = "state"
     /** A request with a [WatchThread.id]; the answer is [ThreadLines]. */
     const val THREAD = "/kapelle/thread"
+    /** A request with a [WatchLook]; the answer is a [WholePage]. */
+    const val ITEM = "/kapelle/item"
     /** A request with a [WatchAction]; the answer is [Done]. */
     const val ACT = "/kapelle/act"
     /** What the phone app declares, so the watch finds it among the devices it is paired with. */
@@ -98,8 +100,17 @@ data class ThreadLines(
     val problem: String? = null,
 )
 
+/** A message, a tool call or a notice, cut to what a list of them has room for. */
 @Serializable
-data class Line(val kind: LineKind, val text: String)
+data class Line(
+    val kind: LineKind,
+    /** In plain words, which is all a watch app before 0.11.8 shows. */
+    val text: String,
+    /** What to ask for to see it whole ([WatchLook]); null from a phone app that can't show it. */
+    val item: String? = null,
+    /** The same as its Markdown sets it; empty where `text` is as good. */
+    val pieces: List<Piece> = emptyList(),
+)
 
 @Serializable
 enum class LineKind {
@@ -108,6 +119,39 @@ enum class LineKind {
     @SerialName("tool") Tool,
     @SerialName("notice") Notice,
 }
+
+/** The [MdBlock.Heading.level] of a small label over what follows it, which no Markdown has. */
+const val LABEL = 0
+
+/** What the watch draws as one row: a block, or a part of one too long to be laid out at once. */
+@Serializable
+data class Piece(
+    val block: MdBlock,
+    /** It is the rest of the one before, with no gap between them. */
+    val goesOn: Boolean = false,
+    /** What each line of a diff is, a letter each: `+` put in, `-` taken out, `@` a place, `f` a file, else a space. */
+    val lines: String = "",
+)
+
+/** Asks for a page, counted from 0, of the message, call or request `item` of the thread the phone knows as `thread`. */
+@Serializable
+data class WatchLook(val thread: String, val item: String, val page: Int = 0)
+
+/** A page of a message, a call or a request that is shown whole (all of it at once could be too much), or why it couldn't be had. */
+@Serializable
+data class WholePage(
+    /** What it is: `Agent`, `Command`. */
+    val label: String = "",
+    /** A call's title; empty where the pieces say it. */
+    val title: String = "",
+    val failed: Boolean = false,
+    /** It isn't finished: there will be more of it. */
+    val going: Boolean = false,
+    val pieces: List<Piece> = emptyList(),
+    /** There is a page after this one. */
+    val more: Boolean = false,
+    val problem: String? = null,
+)
 
 /**
  * What was tapped on the watch, for a thread of the computer with key `host`: from a watch,
