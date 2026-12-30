@@ -20,10 +20,3 @@ fun turnTime(at: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = Zo
     }
     return DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH).format(then)
 }
-
-/** A count of tokens, short: `950`, `62k`, `1.2M`. */
-fun tokens(n: Long): String = when {
-    n < 1_000 -> "$n"
-    n < 1_000_000 -> "${Math.round(n / 1000.0)}k"
-    else -> String.format(Locale.ENGLISH, "%.1fM", n / 1e6)
-}

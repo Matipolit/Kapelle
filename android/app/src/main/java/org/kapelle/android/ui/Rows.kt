@@ -73,12 +73,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.kapelle.android.model.Attached
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.DiffLine
 import org.kapelle.android.model.Task
 import org.kapelle.android.model.TaskState
 import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.diffOf
-import org.kapelle.android.model.languageOf
 import org.kapelle.android.model.splitAttached
 import org.kapelle.android.model.turnTime
 import org.kapelle.android.protocol.Item
@@ -391,7 +391,7 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
     ) {
         // The user's version of an edit that then failed: it is nowhere else.
         val lost = review?.takeIf { failed && it.state == "allowed" && it.edit?.changed == true }?.edit?.diff
-        val lang = if (head.kind == "fileChange") languageOf(review?.edit?.path ?: head.title) else ""
+        val lang = remember(head, review?.edit?.path) { if (head.kind == "fileChange") Native.language(review?.edit?.path ?: head.title) else "" }
         if (lost != null) {
             OverlineLabel("YOUR VERSION, WHICH DIDN'T LAND")
             Clipped(lost, diff = true, lang = lang)

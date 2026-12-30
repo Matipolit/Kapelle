@@ -44,31 +44,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import org.kapelle.android.model.Native
 import org.kapelle.android.protocol.Limit
 import org.kapelle.android.protocol.SettingsView
 import org.kapelle.android.protocol.UsageView
 
 /** A provider's limits as the meter shows them: its name, and each limit with its short name. */
 data class UsageSection(val title: String, val rows: List<Pair<String, Limit>>)
-
-/**
- * `Codex · 5-hour` → `5h`, `Codex · weekly` → `Week`, `Antigravity · Gemini 5-hour` → `Gemini 5h`:
- * as the desktop's meter names them.
- */
-fun shortLimitName(label: String): String {
-    val name = label.replace("Codex · ", "").replace("Antigravity · ", "")
-    if (name == "5-hour") return "5h"
-    if (name == "weekly") return "Week"
-    Regex("^(.+) (5-hour|weekly)$").matchEntire(name)?.let { m ->
-        val pool = if (m.groupValues[1] == "Claude/GPT") "Others" else m.groupValues[1]
-        return pool + if (m.groupValues[2] == "weekly") " week" else " 5h"
-    }
-    Regex("^(\\d+) h$").matchEntire(name)?.let { m ->
-        val hours = m.groupValues[1].toInt()
-        return if (hours >= 24) "${Math.round(hours / 24.0)}d" else "${hours}h"
-    }
-    return name
-}
 
 /** The sections the meter shows: Claude's session and week, Codex's and Antigravity's limits, each if shown and there. */
 fun usageSections(usage: UsageView, settings: SettingsView?): List<UsageSection> {
@@ -77,20 +59,9 @@ fun usageSections(usage: UsageView, settings: SettingsView?): List<UsageSection>
     val antigravity = if (settings?.showAntigravityUsage != false) usage.antigravity else emptyList()
     return listOf(
         UsageSection("Claude", listOfNotNull(claude.firstOrNull { it.kind == "session" }?.let { "5h" to it }, claude.firstOrNull { it.kind == "weekly_all" }?.let { "Week" to it })),
-        UsageSection("Codex", codex.map { shortLimitName(it.label) to it }),
-        UsageSection("Antigravity", antigravity.map { shortLimitName(it.label) to it }),
+        UsageSection("Codex", codex.map { Native.limitName(it.label) to it }),
+        UsageSection("Antigravity", antigravity.map { Native.limitName(it.label) to it }),
     ).filter { it.rows.isNotEmpty() }
-}
-
-/** How long until `resetsAt` (unix seconds), always relative: `45m`, `2h 10m`, `6d 23h`. */
-fun untilReset(resetsAt: Long?, now: Long): String {
-    resetsAt ?: return ""
-    val minutes = ((resetsAt * 1000 - now) / 60_000).coerceAtLeast(0)
-    if (minutes < 60) return "${minutes}m"
-    val hours = minutes / 60
-    if (hours < 24) return if (minutes % 60 == 0L) "${hours}h" else "${hours}h ${minutes % 60}m"
-    val days = hours / 24
-    return if (hours % 24 == 0L) "${days}d" else "${days}d ${hours % 24}h"
 }
 
 @Composable
@@ -243,8 +214,8 @@ private fun UsageRow(name: String, limit: Limit, now: Long, providerIcon: Int?) 
             textAlign = TextAlign.End,
             modifier = Modifier.width(36.dp),
         )
-        val reset = untilReset(limit.resetsAt, now)
-        if (reset.isNotEmpty()) {
+        val reset = remember(limit.resetsAt, now) { limit.resetsAt?.let { Native.until(it - now / 1000) } }
+        if (!reset.isNullOrEmpty()) {
             Text(
                 reset,
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),

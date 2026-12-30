@@ -6,23 +6,18 @@
 //! `docs/superpowers/specs/2026-12-15-kapelle-attachments-design.md`.
 
 use std::io::Write;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, Parser, Tag};
+pub use kapelle_text::brought::{FOLDER, Found};
+use kapelle_text::brought::{is_attached, take_out_files};
 
-use crate::files::{self, base64_decode};
+use crate::files::base64_decode;
 use crate::model::AttachedFile;
 
 /// A larger file isn't taken: one file for a project on another machine
 /// goes over the link in one frame (16 MiB), and in the window's command
 /// as base64.
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
-
-/// The name of the folder attached files are kept in, a folder each thread
-/// below it: how a window, which doesn't know where the service keeps them,
-/// tells their links.
-pub const FOLDER: &str = "attached";
 
 /// What comes before the list of attached files the agent is given.
 pub const FOR_AGENT: &str = "Attached files (read them with your tools when you need them):";
@@ -32,16 +27,6 @@ pub const FOR_AGENT: &str = "Attached files (read them with your tools when you 
 pub struct Saved {
     pub path: PathBuf,
     pub size: u64,
-}
-
-/// An attached file a message links to.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Found {
-    /// Its name: the last part of its path.
-    pub name: String,
-    pub path: PathBuf,
-    /// Its size as the link says it: `12.3 KB`.
-    pub size: String,
 }
 
 /// A size for people: `512 B`, `12.3 KB`, `4.2 MB`.
@@ -143,48 +128,6 @@ pub fn attach(text: &str, saved: &[Saved], root: &Path) -> String {
     super::attach(text, saved, markdown, |after| found_in(after, root).iter().map(|found| &found.path).eq(saved.iter().map(|file| &file.path)))
 }
 
-/// The links in `text` that are a line of their own and have a title, with
-/// where each is in it.
-fn links(text: &str) -> Vec<(Range<usize>, Found)> {
-    let alone = |range: &Range<usize>| {
-        let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
-        let end = text[range.end..].find('\n').map_or(text.len(), |at| range.end + at);
-        text[start..range.start].trim().is_empty() && text[range.end..end].trim().is_empty()
-    };
-    Parser::new(text)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::Link { dest_url, title, .. }) if !title.is_empty() && alone(&range) => {
-                let path = files::normalize(Path::new(dest_url.as_ref()));
-                let name = path.file_name()?.to_string_lossy().into_owned();
-                path.is_absolute().then(|| (range, Found { name, path, size: title.to_string() }))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// `text` without the links `which` picks, and those links: the lines they
-/// were left out, and the blank lines at its ends.
-fn take_out(text: &str, which: impl Fn(&Found) -> bool) -> (String, Vec<Found>) {
-    let (mut kept, mut found, mut from) = (String::new(), Vec::new(), 0);
-    for (range, link) in links(text) {
-        if !which(&link) {
-            continue;
-        }
-        let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
-        let end = text[range.end..].find('\n').map_or(text.len(), |at| range.end + at + 1);
-        kept.push_str(&text[from..start]);
-        from = end;
-        found.push(link);
-    }
-    kept.push_str(&text[from..]);
-    let kept = kept.trim_end();
-    // Blank lines at the start go, a first line's indent stays.
-    let start = kept.char_indices().take_while(|(_, c)| c.is_whitespace()).filter(|(_, c)| *c == '\n').last().map_or(0, |(at, _)| at + 1);
-    (kept[start..].to_string(), found)
-}
-
 /// Whether `path` is a file in a thread's folder of `root`.
 fn in_root(path: &Path, root: &Path) -> bool {
     path.parent().and_then(Path::parent) == Some(root)
@@ -194,7 +137,7 @@ fn in_root(path: &Path, root: &Path) -> bool {
 /// their own, with a title, to a file in a thread's folder in `root`. Any
 /// other link is the user's own writing and nothing goes with the message.
 pub fn found_in(text: &str, root: &Path) -> Vec<Found> {
-    take_out(text, |found| in_root(&found.path, root)).1
+    take_out_files(text, |found| in_root(&found.path, root)).1
 }
 
 /// A user message's text for the thread to show, and the attached files to
@@ -202,14 +145,14 @@ pub fn found_in(text: &str, root: &Path) -> Vec<Found> {
 /// them, so they are told by the shape of their links: a title, and a path
 /// whose folder's folder is named `attached`.
 pub fn split(text: &str) -> (String, Vec<Found>) {
-    take_out(text, |found| found.path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|name| name == FOLDER))
+    take_out_files(text, is_attached)
 }
 
 /// A message as the agent is given it: without the links of attached
 /// files in `root`, and after it the list of them, each with where it is
 /// for the agent (`place`, which says why when it isn't anywhere) .
 pub fn for_agent(text: &str, root: &Path, place: impl Fn(&Found) -> Result<String, String>) -> String {
-    let (rest, found) = take_out(text, |found| in_root(&found.path, root));
+    let (rest, found) = take_out_files(text, |found| in_root(&found.path, root));
     if found.is_empty() {
         return text.to_string();
     }

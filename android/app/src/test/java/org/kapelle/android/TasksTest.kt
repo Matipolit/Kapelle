@@ -11,7 +11,6 @@ import org.kapelle.android.model.TaskState
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.tasksOf
-import org.kapelle.android.model.tokens
 import org.kapelle.android.model.turnTime
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
@@ -81,10 +80,5 @@ class TasksTest {
         assertEquals("1 Dec 14:02", turnTime(ms("2026-12-01T14:02:00"), now, zone))
         assertEquals("31 Dec 2025 08:00", turnTime(ms("2025-12-31T08:00:00"), now, zone))
         assertEquals("", turnTime(0, now, zone))
-    }
-
-    @Test
-    fun tokens_are_counted_short() {
-        assertEquals(listOf("950", "62k", "1.2M"), listOf(950L, 62_400L, 1_200_000L).map(::tokens))
     }
 }

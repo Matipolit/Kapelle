@@ -61,6 +61,21 @@ pub enum Value {
     Block(String),
 }
 
+impl Value {
+    pub fn text(&self) -> &str {
+        match self {
+            Value::Group | Value::None => "",
+            Value::Plain(text) | Value::Block(text) => text,
+        }
+    }
+
+    pub fn truncate(&mut self, end: usize) {
+        if let Value::Plain(text) | Value::Block(text) = self {
+            text.truncate(end);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Link {
     pub title: String,

@@ -13,8 +13,9 @@ use jni::sys::jint;
 use jni::{Env, EnvUnowned, Outcome};
 use kapelle_text::call::{self, Call};
 use kapelle_text::change::{self, LineKind};
-use kapelle_text::highlight::highlight;
-use kapelle_text::{ToolKind, rich, title};
+use kapelle_text::cut::cut_all;
+use kapelle_text::highlight::{highlight, language_of};
+use kapelle_text::{ToolKind, brought, rich, short, title};
 use kapelle_wire::Identity;
 
 /// What `work` gives; `None` if it panics, which must not reach the app.
@@ -123,6 +124,20 @@ fn parts(name: &str, title: &str, input: &str, output: &str) -> Option<String> {
     serde_json::to_string(&call::shown(&Call { kind: kind(name)?, title, input, output })).ok()
 }
 
+/// How much is shown of texts under each other (a zero byte between them): how many lines are left
+/// out, then where each text that is shown ends.
+fn cut(texts: &str, most: jint) -> Vec<i32> {
+    let texts: Vec<&str> = texts.split('\0').collect();
+    let (ends, hidden) = cut_all(texts.iter().copied(), most.max(0) as usize);
+    std::iter::once(hidden as i32).chain(texts.iter().zip(ends).map(|(text, end)| units(&text[..end]))).collect()
+}
+
+/// A message's words without what it brought, and that, as JSON.
+fn brought_with(text: &str) -> String {
+    let (words, things) = brought::split(text);
+    serde_json::json!({ "text": words, "things": things }).to_string()
+}
+
 /// Exports a function of texts to `Native.kt`: its name there, what it takes, and how it answers.
 macro_rules! native {
     ($name:ident($($arg:ident),* $(; $number:ident)?) -> $answer:ident via $hand:ident, $work:expr) => {
@@ -147,6 +162,12 @@ native!(Java_org_kapelle_android_model_Native_putInBytes(diff) -> JIntArray via 
 
 native!(Java_org_kapelle_android_model_Native_markdownBytes(source) -> JByteArray via text, |given: &[&str]| serde_json::to_string(&rich::blocks(given[0])).ok());
 native!(Java_org_kapelle_android_model_Native_plainBytes(source) -> JByteArray via text, |given: &[&str]| Some(rich::plain(given[0])));
+native!(Java_org_kapelle_android_model_Native_cutBytes(texts; most) -> JIntArray via numbers, |given: &[&str], most: jint| Some(cut(given[0], most)));
+native!(Java_org_kapelle_android_model_Native_broughtBytes(message) -> JByteArray via text, |given: &[&str]| Some(brought_with(given[0])));
+native!(Java_org_kapelle_android_model_Native_languageBytes(path) -> JByteArray via text, |given: &[&str]| Some(language_of(given[0])));
+native!(Java_org_kapelle_android_model_Native_limitBytes(label) -> JByteArray via text, |given: &[&str]| Some(short::limit_name(given[0])));
+native!(Java_org_kapelle_android_model_Native_untilBytes(; seconds) -> JByteArray via text, |_: &[&str], seconds: jint| Some(short::until(seconds.into())));
+native!(Java_org_kapelle_android_model_Native_tokensBytes(; count) -> JByteArray via text, |_: &[&str], count: jint| Some(short::tokens(count.max(0) as u64)));
 native!(Java_org_kapelle_android_model_Native_headBytes(kind, title, input) -> JByteArray via text, |given: &[&str]| headed(given[0], given[1], given[2]));
 native!(Java_org_kapelle_android_model_Native_aloneBytes(title) -> JByteArray via text, |given: &[&str]| Some(title::alone(given[0])));
 native!(Java_org_kapelle_android_model_Native_shownBytes(kind, title, input, output) -> JByteArray via text, |given: &[&str]| parts(given[0], given[1], given[2], given[3]));
@@ -185,6 +206,9 @@ fn paired(link: &str) -> String {
 }
 
 native!(Java_org_kapelle_android_transport_Wire_pairingLink(link) -> JByteArray via text, |given: &[&str]| Some(paired(given[0])));
+native!(Java_org_kapelle_android_transport_Wire_isSince(version, since) -> JIntArray via numbers, |given: &[&str]| {
+    kapelle_wire::is_since(given[0], kapelle_wire::version(given[1])?).then(Vec::new)
+});
 
 #[cfg(feature = "testing")]
 mod testing_natives {
@@ -239,6 +263,12 @@ mod tests {
         assert_eq!(coloured("🐢 let ż = 1", "rust"), [3, 6, 0, 11, 12, 4]);
         // Lines, each one's kind, then the colours: none in a hunk's line.
         assert_eq!(coloured_diff("@@ let\n-🐢 let\n+x\n", "rust"), [4, 3, 2, 1, 0, 11, 14, 0]);
+    }
+
+    #[test]
+    fn texts_are_cut_where_kotlin_counts() {
+        assert_eq!(cut("🐢\nb\0c\nd\0e", 3), [2, 4, 1]);
+        assert_eq!(cut("", 3), [0, 0]);
     }
 
     #[test]

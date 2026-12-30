@@ -5,6 +5,7 @@ import org.junit.Test
 import org.kapelle.android.model.Attached
 import org.kapelle.android.model.Choice
 import org.kapelle.android.model.label
+import org.kapelle.android.model.Brought
 import org.kapelle.android.model.splitAttached
 import org.kapelle.android.model.withModel
 import org.kapelle.android.model.withOption
@@ -41,6 +42,6 @@ class ChoiceTest {
         assertEquals(listOf(Attached.Image("/home/me/.local/share/kapelle/pasted/1f.png"), Attached.File("report.pdf", "12.3 KB", "/home/me/.local/share/kapelle/attached/t1/report.pdf")), attached)
         // The user's own links and images stay text.
         val own = "See [docs](<https://example.org/a> \"x\") and ![x](<pics/a.png>)"
-        assertEquals(own to emptyList<Attached>(), splitAttached(own))
+        assertEquals(Brought(own), splitAttached(own))
     }
 }

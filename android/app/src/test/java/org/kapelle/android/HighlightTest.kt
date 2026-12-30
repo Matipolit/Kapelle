@@ -5,9 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.CodeClass
 import org.kapelle.android.model.DiffLine
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.highlight
-import org.kapelle.android.model.languageOf
 
 /** As the core's `highlight` tests: the two must agree. */
 class HighlightTest {
@@ -67,10 +67,8 @@ class HighlightTest {
 
     @Test
     fun a_file_name_says_its_language() {
-        assertEquals("make", languageOf("/src/Makefile"))
-        assertEquals("sh", languageOf("~/.bashrc"))
-        assertEquals("html", languageOf("a/b/page.HTML"))
-        assertEquals("", languageOf("README"))
+        assertEquals("make", Native.language("/src/Makefile"))
+        assertEquals("", Native.language("README"))
         assertTrue(highlight("<!-- note --><a href=\"x\">", "html").isNotEmpty())
         assertTrue(highlight("local x = nil -- a comment", "lua").isNotEmpty())
     }

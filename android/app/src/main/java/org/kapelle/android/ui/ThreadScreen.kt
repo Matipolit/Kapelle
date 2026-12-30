@@ -114,6 +114,7 @@ import org.kapelle.android.model.EFFORT
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.Notice
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.canReview
@@ -126,7 +127,6 @@ import org.kapelle.android.model.provider
 import org.kapelle.android.model.reviews
 import org.kapelle.android.model.reviewsOf
 import org.kapelle.android.model.tasksOf
-import org.kapelle.android.model.tokens
 import org.kapelle.android.model.withModel
 import org.kapelle.android.model.withOption
 import org.kapelle.android.model.withoutTwice
@@ -648,7 +648,7 @@ private fun ContextMeter(context: ContextUse) {
         Box(Modifier.width(26.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))) {
             Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(tint))
         }
-        Text("${tokens(context.used)} / ${tokens(context.window)}", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = tint, maxLines = 1)
+        Text(remember(context) { "${Native.tokens(context.used)} / ${Native.tokens(context.window)}" }, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = tint, maxLines = 1)
     }
 }
 

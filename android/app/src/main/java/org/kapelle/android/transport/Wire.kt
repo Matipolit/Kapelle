@@ -28,7 +28,12 @@ internal object Wire {
     external fun close(id: Int): IntArray?
     /** A pairing link as JSON, or `!` and why it isn't one. */
     external fun pairingLink(link: ByteArray): ByteArray?
+    /** Whether a Kapelle of `version` can what came with the version `since`; null when it can't. */
+    external fun isSince(version: ByteArray, since: ByteArray): IntArray?
 }
+
+/** Whether Kapelle `version` ("0.8.10", "0.9.0+2026…") is `since` or newer. */
+fun isSince(version: String, since: String): Boolean = Wire.isSince(version.encodeToByteArray(), since.encodeToByteArray()) != null
 
 /** The app's key: its private half as it is kept, its public one, in hex, as hosts know it. */
 class AppKey(val private: ByteArray) {

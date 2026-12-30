@@ -9,11 +9,11 @@ import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.apply
 import org.kapelle.android.model.rowsOf
-import org.kapelle.android.model.versionAtLeast
 import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
+import org.kapelle.android.transport.isSince
 
 /** A long thread comes a part at a time: its last rows, then earlier ones as they are scrolled to. */
 class ThreadPartsTest {
@@ -62,11 +62,7 @@ class ThreadPartsTest {
 
     @Test
     fun newer_hosts_are_told_apart() {
-        assertTrue(versionAtLeast("0.8.10", "0.8.10"))
-        assertTrue(versionAtLeast("0.8.11+20261216.gabc", "0.8.10"))
-        assertTrue(versionAtLeast("0.9.0", "0.8.10"))
-        assertTrue(versionAtLeast("0.8.10-demo", "0.8.10"))
-        assertFalse(versionAtLeast("0.8.9", "0.8.10"))
-        assertFalse(versionAtLeast("0.7.12", "0.8.10"))
+        assertTrue(isSince("0.8.10-demo", "0.8.10"))
+        assertFalse(isSince("0.8.9", "0.8.10"))
     }
 }

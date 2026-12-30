@@ -35,10 +35,14 @@ impl FromMessage for Value {
 /// Whether the Kapelle of the version `kapelle` (`0.11.2+20261226.gabc`) can what came with `since`:
 /// one of this very version can what this one does.
 pub fn is_since(kapelle: &str, since: (u32, u32, u32)) -> bool {
+    kapelle == env!("CARGO_PKG_VERSION") || version(kapelle).is_some_and(|version| version >= since)
+}
+
+/// The numbers of a version, without what follows them.
+pub fn version(kapelle: &str) -> Option<(u32, u32, u32)> {
     let mut parts = kapelle.split(['.', '+', '-']).map(|part| part.parse::<u32>().ok());
     let mut part = || parts.next().flatten();
-    let version = part().zip(part()).zip(part()).map(|((major, minor), patch)| (major, minor, patch));
-    kapelle == env!("CARGO_PKG_VERSION") || version.is_some_and(|version| version >= since)
+    part().zip(part()).zip(part()).map(|((major, minor), patch)| (major, minor, patch))
 }
 
 /// An installation's public key: who it is to its peers and to the relay.
@@ -196,6 +200,19 @@ mod tests {
         let (one, two) = (random_bytes(100), random_bytes(100));
         assert_eq!((one.len(), random_bytes(0).len()), (100, 0));
         assert_ne!(one, two);
+    }
+
+    #[test]
+    fn newer_kapelles_are_told_apart() {
+        let since = version("0.8.10").unwrap();
+        for newer in ["0.8.10", "0.8.11+20261216.gabc", "0.9.0", "0.8.10-demo", "1.0.0", env!("CARGO_PKG_VERSION")] {
+            assert!(is_since(newer, since), "{newer}");
+        }
+        for older in ["0.8.9", "0.7.12", "", "0.9", "later"] {
+            assert!(!is_since(older, since), "{older}");
+        }
+        // What isn't out yet is in this very version.
+        assert!(is_since(env!("CARGO_PKG_VERSION"), (99, 0, 0)));
     }
 
     #[test]

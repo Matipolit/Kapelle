@@ -26,6 +26,7 @@ import org.kapelle.android.transport.Connection
 import org.kapelle.android.transport.Identity
 import org.kapelle.android.transport.RefusedException
 import org.kapelle.android.transport.WrongKeyException
+import org.kapelle.android.transport.isSince
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -301,7 +302,7 @@ class HostSession(
     }
 
     /** Whether the host sends a thread a part at a time (Kapelle 0.8.10 and later). */
-    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { versionAtLeast(it, "0.8.10") } == true
+    private val inParts get() = (_state.value.link as? Link.Online)?.version?.let { isSince(it, "0.8.10") } == true
 
     /** What opens `thread`: its last `rows` rows where the host can, else all of it. */
     private fun opening(thread: String, rows: Int = PAGE_ROWS) = if (inParts) Commands.openThreadEnd(thread, rows) else Commands.openThread(thread)
@@ -525,16 +526,3 @@ const val PAGE_ROWS = 150
 
 /** How many of a thread's last rows a notification looks through for what it waits on. */
 const val PEEK_ROWS = 40
-
-/** Whether Kapelle `version` ("0.8.10", "0.9.0+2026…") is `least` or newer. */
-fun versionAtLeast(version: String, least: String): Boolean {
-    fun parts(v: String) = v.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    val a = parts(version)
-    val b = parts(least)
-    for (i in 0 until maxOf(a.size, b.size)) {
-        val x = a.getOrElse(i) { 0 }
-        val y = b.getOrElse(i) { 0 }
-        if (x != y) return x > y
-    }
-    return true
-}

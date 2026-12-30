@@ -1,5 +1,8 @@
 package org.kapelle.android
 
+import java.io.File
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,57 +37,39 @@ class SidebarTest {
     private fun computer(name: String, projects: List<Project>, threads: List<ThreadView>, link: Link = online) =
         HostState(Host(name, name.lowercase()), link = link, synced = true, projects = projects, threads = threads)
 
-    /** The rows of the only computer paired: nothing in them says there could be others. */
-    private fun rows(projects: List<Project>, threads: List<ThreadView>, closedProjects: Set<String> = emptySet(), openSettled: Set<String> = emptySet(), filter: String = ""): List<SideRow> {
-        fun folds(all: Set<String>) = all.mapTo(HashSet()) { foldKey("laptop", it) }
-        val rows = listRows(listOf(computer("laptop", projects, threads)), folds(closedProjects), folds(openSettled), filter)
-        assertTrue(rows.all { it.computer == null && !it.away })
-        return rows.map { it.row }
-    }
+    @Serializable data class Case(
+        val about: String, val computers: List<CaseComputer>, val closed: List<String> = emptyList(), val openSettled: List<String> = emptyList(),
+        val filter: String = "", val rows: List<String>,
+    )
+    @Serializable data class CaseComputer(val name: String, val away: Boolean = false, val projects: List<CaseProject>, val threads: List<CaseThread>)
+    @Serializable data class CaseProject(val id: String, val title: String? = null, val used: Long, val scratch: Boolean = false)
+    @Serializable data class CaseThread(
+        val id: String, val title: String? = null, val project: String, val state: String, val at: Long, val needsUser: Boolean = false, val task: Boolean = false,
+    )
 
+    /** The desktop's own tests read the same cases (`window/sidebar.rs`): neither list can go its own way. */
     @Test
     fun rows_are_laid_out_as_the_desktop_lays_them() {
-        val projects = listOf(project("a", 1), project("b", 2), project("chats", 3, scratch = true))
-        val threads = listOf(
-            thread("w1", "a", "working", 10),
-            thread("w2", "b", "working", 5, needsUser = true),
-            thread("t1", "a", "active", 3),
-            thread("t2", "a", "active", 4),
-            thread("s1", "a", "settled", 1),
-            thread("task", "a", "working", 20, task = true),
-        )
-        val rows = rows(projects, threads)
-        assertEquals(
-            listOf("working", "working:w2", "working:w1", "project:b", "project:a", "thread:t2", "thread:t1", "settled:a"),
-            rows.map { it.key },
-        )
-        assertEquals(2, (rows[0] as SideRow.WorkingHeader).count)
-        // Unfolded settled, and a closed project.
-        val open = rows(projects, threads, openSettled = setOf("a"))
-        assertEquals("thread:s1", open.last().key)
-        val closed = rows(projects, threads, closedProjects = setOf("a"))
-        assertEquals("project:a", closed.last().key)
-    }
-
-    @Test
-    fun a_filter_keeps_the_threads_that_match_and_opens_their_groups() {
-        val projects = listOf(Project(id = "k", title = "Kapelle", lastUsedAt = 2), Project(id = "g", title = "Garden", lastUsedAt = 1))
-        fun titled(id: String, project: String, state: String, title: String) = thread(id, project, state, 1).copy(title = title)
-        val threads = listOf(
-            titled("a", "k", "active", "Fix the usage meter"),
-            titled("b", "k", "settled", "Usage of the relay"),
-            titled("c", "g", "active", "Plan the beds"),
-        )
-        // Every word, in any case, in the thread's title or its project's; folds are ignored.
-        assertEquals(
-            listOf("project:k", "thread:a", "settled:k", "thread:b"),
-            rows(projects, threads, closedProjects = setOf("k"), filter = "USAGE kapelle").map { it.key },
-        )
-        // A project with no thread that matches is left out.
-        assertEquals(listOf("project:g", "thread:c"), rows(projects, threads, filter = "garden beds").map { it.key })
-        assertEquals(emptyList<String>(), rows(projects, threads, filter = "nothing").map { it.key })
-        // Spaces alone are no filter.
-        assertEquals(rows(projects, threads), rows(projects, threads, filter = "  "))
+        val cases = Json.decodeFromString<List<Case>>(File("../../crates/core/tests/fixtures/sidebar.json").readText())
+        assertTrue(cases.isNotEmpty())
+        for (case in cases) {
+            val computers = case.computers.map { with ->
+                computer(
+                    with.name,
+                    with.projects.map { project(it.id, it.used, it.scratch).copy(title = it.title ?: it.id) },
+                    with.threads.map { thread(it.id, it.project, it.state, it.at, it.needsUser, it.task).copy(title = it.title ?: it.id) },
+                    if (with.away) Link.Retrying(0, "no answer") else online,
+                )
+            }
+            fun folds(all: List<String>) = computers.flatMap { computer -> all.map { foldKey(computer.host.key, it) } }.toSet()
+            val names = computers.associate { it.host.key to it.host.name }
+            val said = listRows(computers, folds(case.closed), folds(case.openSettled), case.filter).map {
+                val row = it.row
+                if (row is SideRow.WorkingHeader) "working ${row.count}"
+                else "${names[it.host]}/${row.key}${if (row is SideRow.SettledHeader) " ${row.count}" else ""}${if (it.away) " away" else ""}"
+            }
+            assertEquals(case.about, case.rows, said)
+        }
     }
 
     @Test
