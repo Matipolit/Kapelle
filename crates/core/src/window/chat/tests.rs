@@ -1301,3 +1301,16 @@ fn a_multiline_tool_title_shows_only_its_first_line() {
     let row = view.rows().into_iter().find(|row| row.kind == RowKind::Tool).unwrap();
     assert_eq!(row.title, "echo one");
 }
+
+#[test]
+fn a_call_is_titled_in_words_wherever_it_shows() {
+    let read = tool(ToolKind::Other, "Run mcp_kapelle_be5802e6_Read", r#"{"file_path": "/a/b.rs"}"#, "x");
+    let jira = tool(ToolKind::Other, "mcp__atlassian__getJiraIssue", "{}", "x");
+    let rows = ChatView::open("Claude", vec![item(read.clone()), item(jira)], vec![]).rows();
+    assert_eq!((rows[1].tool.as_str(), rows[1].title.as_str()), ("fileRead", "/a/b.rs"));
+    assert_eq!((rows[2].tool.as_str(), rows[2].title.as_str()), ("other", "Atlassian · Get Jira issue"));
+    // As what a subagent used last, too.
+    let call = item(tool(ToolKind::Subagent, "Look", "{\"prompt\": \"look\"}", ""));
+    let rows = ChatView::open("Claude", vec![call.clone(), child(&call, read)], vec![]).rows();
+    assert_eq!(rows[1].data["lastTool"], "/a/b.rs");
+}

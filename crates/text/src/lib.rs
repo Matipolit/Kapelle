@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod change;
 pub mod highlight;
+pub mod title;
 
 /// What an agent's tool does, whatever it is called.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

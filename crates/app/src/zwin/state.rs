@@ -805,7 +805,7 @@ impl Win {
                     let mut tools = self.task_tools.borrow_mut();
                     for task in tasks.iter().filter(|task| task.kind == "task" && !task.last_tool.is_empty()) {
                         if let Some(task_thread) = id(&task.id) {
-                            tools.insert(task_thread, task.last_tool.clone());
+                            tools.insert(task_thread, kapelle_core::title::alone(&task.last_tool));
                         }
                     }
                 }

@@ -187,23 +187,11 @@ fn inside(dir: &str, path: &str) -> bool {
 /// it, bare) shows as, whichever agent made it: as Claude Code's own tool of that name, by the file,
 /// pattern or command's first line it is about, or by the tool's name when that's empty.
 pub fn row(tool: &str, input: &Value) -> (ToolKind, String) {
-    let field = |key: &str| input[key].as_str().unwrap_or("");
     if tool == "ScreenInput" {
         let steps = screen_input::steps(input, true).join(", ");
         return (ToolKind::Other, if steps.is_empty() { tool.to_string() } else { steps });
     }
-    let (kind, title) = match tool {
-        "Bash" => (ToolKind::Command, field("command").lines().next().unwrap_or("")),
-        "JobOutput" | "JobStop" => (ToolKind::Command, field("job_id")),
-        "Jobs" => (ToolKind::Command, "jobs"),
-        "Screenshot" => (ToolKind::Other, if field("window") == "active" { "active window" } else { "screen" }),
-        "Read" => (ToolKind::FileRead, field("file_path")),
-        "Edit" | "Write" => (ToolKind::FileChange, field("file_path")),
-        "Grep" | "Glob" => (ToolKind::Search, field("pattern")),
-        _ => (ToolKind::Other, ""),
-    };
-    let title = title.trim();
-    (kind, if title.is_empty() { tool.to_string() } else { title.to_string() })
+    kapelle_text::title::own(tool, input)
 }
 
 /// What a finished call of one of the tools of another machine shows as: as [`row`] says, but a

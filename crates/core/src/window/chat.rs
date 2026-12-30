@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use kapelle_text::title;
 use serde_json::{Value, json};
 
 use crate::attachments::attached;
@@ -484,7 +485,7 @@ impl ChatView {
         };
         let children = self.children.get(&item.id).map_or(&[][..], Vec::as_slice);
         let last_tool = children.iter().rev().find_map(|child| match &self.items[*child].body {
-            ItemBody::ToolCall { title, .. } => Some(one_line(title).to_string()),
+            ItemBody::ToolCall { tool, title, input, .. } => Some(title::head(*tool, one_line(title), input).1),
             _ => None,
         });
         // The thread's agent, and the type it gave its subagent.
@@ -1197,15 +1198,16 @@ impl ChatView {
             }
             ItemBody::ToolCall { tool, title, input, output, status, added, removed } => {
                 let subagent = self.subagent_at(at);
+                let (kind, title) = title::head(*tool, one_line(title), input);
                 rows.push(ChatRow {
-                    title: one_line(title).into(),
+                    title,
                     status: match status {
                         ToolStatus::Running => "running",
                         ToolStatus::Done => "done",
                         ToolStatus::Failed => "failed",
                     }
                     .into(),
-                    tool: match tool {
+                    tool: match kind {
                         ToolKind::Command => "command",
                         ToolKind::FileRead => "fileRead",
                         ToolKind::FileChange => "fileChange",

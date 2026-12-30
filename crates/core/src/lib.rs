@@ -11,7 +11,7 @@ pub mod config;
 pub mod demo;
 pub mod edits;
 pub mod files;
-pub use kapelle_text::highlight;
+pub use kapelle_text::{highlight, title};
 pub mod listing;
 pub mod local;
 pub mod logging;
