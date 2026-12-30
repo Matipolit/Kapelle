@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod call;
 pub mod change;
 pub mod highlight;
 pub mod title;
