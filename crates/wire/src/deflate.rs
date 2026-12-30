@@ -29,8 +29,12 @@ impl Deflater {
 
     /// The next message's bytes, as they go.
     pub fn deflate(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
+        // Room for what doesn't compress at all: all goes in one call, and an empty block that a
+        // second flush would add isn't sent.
+        let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 256 + 128);
         let mut taken = 0;
+        // The last call filled the room there was: some of what it made may still wait inside.
+        let mut waiting = false;
         loop {
             if out.capacity() - out.len() < 64 {
                 out.reserve(out.capacity().max(64));
@@ -38,10 +42,13 @@ impl Deflater {
             let before = self.0.total_in();
             self.0.compress_vec(&bytes[taken..], &mut out, FlushCompress::Sync).expect("deflate takes any bytes");
             taken += (self.0.total_in() - before) as usize;
-            // Done once all is in and the flush had room to end.
-            if taken == bytes.len() && out.len() < out.capacity() {
+            let filled = out.len() == out.capacity();
+            // Done once all is in and the flush had room to end. A call that finds something
+            // waiting hands over that alone: the message's last bytes, and the flush, take one more.
+            if taken == bytes.len() && !filled && !waiting {
                 break;
             }
+            waiting = filled;
         }
         if out.ends_with(&FLUSH_END) {
             out.truncate(out.len() - FLUSH_END.len());
@@ -129,6 +136,38 @@ mod tests {
                 assert!(inflater.inflate(sent).unwrap() == *message, "level {level}");
             }
             assert!(sent[0].len() < text.len() / 10);
+        }
+    }
+
+    /// A message that fills the room it is given has its end left inside the compressor, whose
+    /// next call only hands over what didn't fit.
+    #[test]
+    fn a_message_goes_to_its_last_byte() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut noise = |len: usize| -> Vec<u8> {
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 24) as u8
+            };
+            (0..len).map(|_| next()).collect()
+        };
+        for level in [2, 6] {
+            // A block of the compressor's is 31 KiB of what doesn't compress: around its ends.
+            for len in (31_700..32_100).step_by(7).chain((63_450..63_800).step_by(7)) {
+                let (mut deflater, mut inflater) = (Deflater::new(level), Inflater::default());
+                for message in [noise(len), b"and what comes after it".to_vec()] {
+                    assert!(inflater.inflate(&deflater.deflate(&message)).as_ref() == Ok(&message), "level {level}, {len} bytes");
+                }
+            }
+            // And what gets hundreds of times larger as it is read.
+            for len in [40_000, 65_536, 1_000_000] {
+                let (mut deflater, mut inflater) = (Deflater::new(level), Inflater::default());
+                for message in [vec![0u8; len], noise(300), vec![b'a'; len]] {
+                    assert!(inflater.inflate(&deflater.deflate(&message)).as_ref() == Ok(&message), "level {level}, {len} bytes");
+                }
+            }
         }
     }
 
