@@ -26,7 +26,7 @@ import org.kapelle.android.model.PairingLink
 import org.kapelle.android.model.Reach
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.reach
-import org.kapelle.android.noise.KeyPair
+import org.kapelle.android.transport.AppKey
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.ModelChoice
@@ -41,7 +41,7 @@ import org.kapelle.wearlink.WatchAction
 class ComputersTest {
     private val laptop = DemoComputer("laptop", "127.0.0.1").start()
     private val pc = DemoComputer("PC", "127.0.0.1", other = true).start()
-    private val identity = Identity(KeyPair.generate(), "Pixel", "Kapelle Android test")
+    private val identity = Identity(AppKey.generate(), "Pixel", "Kapelle Android test")
     private val told = java.util.concurrent.LinkedBlockingQueue<Pair<String, Event.Notify>>()
     private val waiting = "6f1c0f3e-0000-4000-8000-0000000000b1"
     private val garden = "6f1c0f3e-0000-4000-8000-0000000000b5"

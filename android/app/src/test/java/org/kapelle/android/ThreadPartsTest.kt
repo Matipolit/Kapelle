@@ -14,13 +14,12 @@ import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
-import org.kapelle.android.protocol.Message
 
 /** A long thread comes a part at a time: its last rows, then earlier ones as they are scrolled to. */
 class ThreadPartsTest {
     private val t = "6f1c0f3e-0000-4000-8000-000000000001"
 
-    private fun event(json: String) = (Message.parse("""{"event":$json}""") as Message.EventMessage).event
+    private fun event(json: String) = eventIn(json)
 
     private fun item(id: String, parent: String? = null) = Item(id = id, thread = t, parent = parent, body = ItemBody.Notice("n"))
 

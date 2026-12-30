@@ -296,7 +296,6 @@ data class BackgroundTask(
     val state: String = "",
 )
 
-@Serializable(with = EventSerializer::class)
 sealed interface Event {
     @Serializable data class Sidebar(val projects: List<Project>, val threads: List<ThreadView>, val scratch: String? = null, val here: String? = null) : Event
     /** `earlier`: rows before these were left out (`openThreadEnd`); `itemsRead` brings them. */
@@ -346,34 +345,35 @@ sealed interface Event {
     @Serializable data class Other(val type: String = "") : Event
 }
 
-object EventSerializer : JsonContentPolymorphicSerializer<Event>(Event::class) {
-    override fun selectDeserializer(element: JsonElement): DeserializationStrategy<Event> =
-        when (element.jsonObject["type"]?.jsonPrimitive?.content) {
-            "sidebar" -> Event.Sidebar.serializer()
-            "threadOpened" -> Event.ThreadOpened.serializer()
-            "itemsRead" -> Event.ItemsRead.serializer()
-            "itemAdded" -> Event.ItemAdded.serializer()
-            "itemChanged" -> Event.ItemChanged.serializer()
-            "textAppended" -> Event.TextAppended.serializer()
-            "queueChanged" -> Event.QueueChanged.serializer()
-            "providers" -> Event.Providers.serializer()
-            "settings" -> Event.Settings.serializer()
-            "sendFailed" -> Event.SendFailed.serializer()
-            "problem" -> Event.Problem.serializer()
-            "notify" -> Event.Notify.serializer()
-            "secrets" -> Event.Secrets.serializer()
-            "background" -> Event.Background.serializer()
-            "usage" -> Event.Usage.serializer()
-            "commands" -> Event.Commands.serializer()
-            "machines" -> Event.Machines.serializer()
-            "folders" -> Event.Folders.serializer()
-            "fileOpened" -> Event.FileOpened.serializer()
-            "imageRead" -> Event.ImageRead.serializer()
-            "proposal" -> Event.Proposal.serializer()
-            "jobOutput" -> Event.JobOutput.serializer()
-            "stopping" -> Event.Stopping.serializer()
-            else -> Event.Other.serializer()
-        }
+/** The event whose type is `type`, from its JSON. */
+fun eventOf(type: String, json: String): Event {
+    val serializer = when (type) {
+        "sidebar" -> Event.Sidebar.serializer()
+        "threadOpened" -> Event.ThreadOpened.serializer()
+        "itemsRead" -> Event.ItemsRead.serializer()
+        "itemAdded" -> Event.ItemAdded.serializer()
+        "itemChanged" -> Event.ItemChanged.serializer()
+        "textAppended" -> Event.TextAppended.serializer()
+        "queueChanged" -> Event.QueueChanged.serializer()
+        "providers" -> Event.Providers.serializer()
+        "settings" -> Event.Settings.serializer()
+        "sendFailed" -> Event.SendFailed.serializer()
+        "problem" -> Event.Problem.serializer()
+        "notify" -> Event.Notify.serializer()
+        "secrets" -> Event.Secrets.serializer()
+        "background" -> Event.Background.serializer()
+        "usage" -> Event.Usage.serializer()
+        "commands" -> Event.Commands.serializer()
+        "machines" -> Event.Machines.serializer()
+        "folders" -> Event.Folders.serializer()
+        "fileOpened" -> Event.FileOpened.serializer()
+        "imageRead" -> Event.ImageRead.serializer()
+        "proposal" -> Event.Proposal.serializer()
+        "jobOutput" -> Event.JobOutput.serializer()
+        "stopping" -> Event.Stopping.serializer()
+        else -> Event.Other.serializer()
+    }
+    return wireJson.decodeFromString(serializer, json)
 }
 
 /** The commands the app sends, as Kapelle reads them. */
@@ -551,57 +551,6 @@ object Commands {
     fun removeQueued(thread: String, queued: String) = command("removeQueued", thread) { put("queued", queued) }
 }
 
-/** The connection's own messages: a JSON object with exactly one key. */
-sealed interface Message {
-    /** `codec`: what both speak after it (`kwire1`); null: JSON. `allows`: null from a Kapelle before the switches. */
-    data class Welcome(val name: String, val kapelle: String, val key: String, val codec: String? = null, val allows: Allows? = null) : Message
-    data class Refused(val reason: String) : Message
-    data class EventMessage(val event: Event) : Message
-    data class Ping(val n: Long) : Message
-    data class Pong(val n: Long) : Message
-    /** A key this app doesn't know, ignored as the spec says. */
-    data class Unknown(val key: String) : Message
-
-    companion object {
-        fun parse(text: String): Message = from(wireJson.parseToJsonElement(text))
-
-        fun from(element: JsonElement): Message {
-            val obj = element as? JsonObject ?: throw IllegalArgumentException("A message that isn't an object.")
-            val (key, body) = obj.entries.singleOrNull() ?: throw IllegalArgumentException("A message with ${obj.size} keys.")
-            return when (key) {
-                "welcome" -> body.jsonObject.let {
-                    Welcome(
-                        it.string("name"),
-                        it.string("kapelle"),
-                        it.string("key"),
-                        (it["codec"] as? JsonPrimitive)?.takeIf { c -> c.isString }?.content,
-                        (it["allows"] as? JsonObject)?.let { a -> wireJson.decodeFromJsonElement(Allows.serializer(), a) },
-                    )
-                }
-                "refused" -> Refused(body.jsonObject.string("reason"))
-                "event" -> EventMessage(wireJson.decodeFromJsonElement(Event.serializer(), body))
-                "ping" -> Ping(body.jsonPrimitive.longOrNull ?: 0)
-                "pong" -> Pong(body.jsonPrimitive.longOrNull ?: 0)
-                else -> Unknown(key)
-            }
-        }
-
-        private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.content ?: ""
-
-        /** The hello, asking for `codecs` after the welcome: kwire, where the host speaks it. */
-        fun hello(name: String, client: String, pair: String?, codecs: List<String> = listOf(Kwire.NAME)): JsonObject =
-            buildJsonObject {
-                putJsonObject("hello") {
-                    put("protocol", 1)
-                    put("name", name)
-                    put("client", client)
-                    put("pair", pair?.let { JsonPrimitive(it) } ?: JsonNull)
-                    if (codecs.isNotEmpty()) put("codecs", JsonArray(codecs.map(::JsonPrimitive)))
-                }
-            }
-
-        fun command(command: JsonObject): JsonObject = buildJsonObject { put("command", command) }
-        fun ping(n: Long): JsonObject = buildJsonObject { put("ping", n) }
-        fun pong(n: Long): JsonObject = buildJsonObject { put("pong", n) }
-    }
-}
+/** The host's answer to the hello; `allows`: null from a Kapelle before the switches. */
+@Serializable
+data class Welcome(val name: String = "", val kapelle: String = "", val allows: Allows? = null)

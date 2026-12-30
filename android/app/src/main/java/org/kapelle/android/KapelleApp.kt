@@ -59,7 +59,7 @@ class KapelleApp : Application() {
     lateinit var notifications: Notifications
         private set
     private val identity by lazy {
-        Identity(store.keyPair(), deviceName(), "Kapelle Android ${BuildConfig.VERSION_NAME}")
+        Identity(store.key(), deviceName(), "Kapelle Android ${BuildConfig.VERSION_NAME}")
     }
 
     private val _hosts = MutableStateFlow<List<Host>>(emptyList())

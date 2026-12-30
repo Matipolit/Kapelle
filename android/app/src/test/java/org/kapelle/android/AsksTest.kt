@@ -8,12 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostSession
-import org.kapelle.android.noise.KeyPair
+import org.kapelle.android.transport.AppKey
 import org.kapelle.android.transport.Identity
 
 class AsksTest {
     private fun session(scope: kotlinx.coroutines.CoroutineScope, key: String = "ab") =
-        HostSession(Host("laptop", key.repeat(32)), Identity(KeyPair.generate(), "phone", "test"), null, scope)
+        HostSession(Host("laptop", key.repeat(32)), Identity(AppKey.generate(), "phone", "test"), null, scope)
 
     @Test
     fun a_thread_is_looked_at_once_while_it_waits() = runBlocking {

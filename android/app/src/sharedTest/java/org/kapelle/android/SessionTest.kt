@@ -23,18 +23,13 @@ import org.kapelle.android.model.HostStop
 import org.kapelle.android.model.Link
 import org.kapelle.android.model.Seen
 import org.kapelle.android.model.seen
-import org.kapelle.android.noise.HandshakeState
-import org.kapelle.android.noise.KeyPair
-import org.kapelle.android.noise.toHex
 import org.kapelle.android.protocol.Allows
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.Profile
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.transport.Identity
-import org.kapelle.android.transport.SecureStream
-import org.kapelle.android.transport.readFrame
-import org.kapelle.android.transport.writeFrame
-import java.io.ByteArrayOutputStream
+import org.kapelle.android.transport.AppKey
+import org.kapelle.android.transport.TestHost
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
@@ -42,90 +37,53 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * A host made of this app's own Noise responder (checked against snow in
- * NoiseTest), speaking the spec's messages over a real socket. With
- * `relay`, it first takes a relay's `JOIN` line and answers `relay`'s
+ * A host made of the same Rust as a real one's connection, speaking the spec's messages over a
+ * real socket. With `relay`, it first takes a relay's `JOIN` line and answers `relay`'s
  * answer, as a relay splicing it to the host would.
  */
 class FakeHost(
-    val static: KeyPair = KeyPair.generate(),
+    val static: AppKey = AppKey.generate(),
     private val secret: String? = null,
     private val refuse: String? = null,
-    private val relay: String? = null,
+    relay: String? = null,
     /** What its welcome says it lets the client do, as JSON; null: it doesn't say. */
     @Volatile var allows: String? = null,
 ) {
-    private val server = ServerSocket(0)
-    val address get() = "127.0.0.1:${server.localPort}"
     val received = LinkedBlockingQueue<JsonObject>()
     val hellos = LinkedBlockingQueue<JsonObject>()
     val joins = LinkedBlockingQueue<String>()
-    @Volatile var client: Socket? = null
-    @Volatile var stream: SecureStream? = null
+    @Volatile var client: TestHost.Client? = null
     val accepted = LinkedBlockingQueue<Unit>()
+    private val server = TestHost(static, relay = relay, serve = ::serve)
+    val address get() = "127.0.0.1:${server.port}"
 
-    init {
-        thread(isDaemon = true) {
-            while (!server.isClosed) {
-                val socket = try { server.accept() } catch (_: Exception) { break }
-                thread(isDaemon = true) { serve(socket) }
-            }
+    private fun serve(s: TestHost.Client) {
+        joins.put(s.line)
+        if (!s.joined) return
+        val hello = Json.parseToJsonElement(s.receive() ?: return).jsonObject["hello"]!!.jsonObject
+        hellos.put(hello)
+        val pair = hello["pair"]?.let { if (it is kotlinx.serialization.json.JsonNull) null else it.jsonPrimitive.content }
+        if (refuse != null || (secret != null && pair != secret)) {
+            s.send("""{"refused":{"reason":"${refuse ?: "Not paired."}"}}""")
+            s.close()
+            return
         }
+        s.send("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.0","key":"${static.public}"${allows?.let { ",\"allows\":$it" } ?: ""}}}""")
+        s.send("""{"event":{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"default","options":{}},"defaultPermissionMode":"fullAccess"}}}""")
+        s.send("""{"event":{"type":"sidebar","projects":[{"id":"p1","machine":"m","title":"garden","path":"/g","createdAt":1,"lastUsedAt":1}],""" +
+            """"threads":[{"id":"t1","project":"p1","title":"Beds","titleSource":"firstLine","provider":"claude","session":null,""" +
+            """"model":{"provider":"claude","model":"opus","options":{}},"permissionMode":"ask","createdAt":1,"lastActivityAt":1,""" +
+            """"settledAt":null,"unsettledAt":null,"state":"active","needsUser":false,"failed":false}]}}""")
+        client = s
+        accepted.put(Unit)
+        while (true) received.put(Json.parseToJsonElement(s.receive() ?: break).jsonObject)
     }
 
-    private fun serve(socket: Socket) {
-        try {
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
-            if (relay != null) {
-                val line = ByteArrayOutputStream()
-                while (true) {
-                    val b = input.read()
-                    if (b < 0 || b == '\n'.code) break
-                    line.write(b)
-                }
-                joins.put(line.toString())
-                output.write("$relay\n".toByteArray())
-                if (relay != "OK") {
-                    socket.close()
-                    return
-                }
-            }
-            val hs = HandshakeState(false, static, "kapelle-remote-1".toByteArray())
-            hs.readMessage(input.readFrame())
-            output.writeFrame(hs.writeMessage(ByteArray(0)))
-            hs.readMessage(input.readFrame())
-            val s = SecureStream(input, output, hs.finish())
-            val hello = Json.parseToJsonElement(String(s.receive())).jsonObject["hello"]!!.jsonObject
-            hellos.put(hello)
-            val pair = hello["pair"]?.let { if (it is kotlinx.serialization.json.JsonNull) null else it.jsonPrimitive.content }
-            if (refuse != null || (secret != null && pair != secret)) {
-                s.send("""{"refused":{"reason":"${refuse ?: "Not paired."}"}}""".toByteArray())
-                socket.close()
-                return
-            }
-            s.send("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.0","key":"${static.public.toHex()}"${allows?.let { ",\"allows\":$it" } ?: ""}}}""".toByteArray())
-            s.send("""{"event":{"type":"settings","settings":{"titleModel":null,"defaultModel":{"provider":"claude","model":"default","options":{}},"defaultPermissionMode":"fullAccess"}}}""".toByteArray())
-            s.send(("""{"event":{"type":"sidebar","projects":[{"id":"p1","machine":"m","title":"garden","path":"/g","createdAt":1,"lastUsedAt":1}],""" +
-                """"threads":[{"id":"t1","project":"p1","title":"Beds","titleSource":"firstLine","provider":"claude","session":null,""" +
-                """"model":{"provider":"claude","model":"opus","options":{}},"permissionMode":"ask","createdAt":1,"lastActivityAt":1,""" +
-                """"settledAt":null,"unsettledAt":null,"state":"active","needsUser":false,"failed":false}]}}""").toByteArray())
-            client = socket
-            stream = s
-            accepted.put(Unit)
-            while (true) {
-                val message = Json.parseToJsonElement(String(s.receive())).jsonObject
-                received.put(message)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    fun send(json: String) = stream!!.send(json.toByteArray())
+    fun send(json: String) = client!!.send(json)
 
     fun dropClient() = client?.close()
 
-    fun close() = server.close()
+    fun close() = server.stop()
 
     fun next(): JsonObject = received.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("Nothing came from the app.")
 
@@ -139,7 +97,7 @@ class FakeHost(
 
 class SessionTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val identity = Identity(KeyPair.generate(), "Pixel", "Kapelle Android test")
+    private val identity = Identity(AppKey.generate(), "Pixel", "Kapelle Android test")
     private val hosts = mutableListOf<FakeHost>()
 
     @After
@@ -148,7 +106,7 @@ class SessionTest {
         hosts.forEach { it.close() }
     }
 
-    private fun host(fake: FakeHost, key: String = fake.static.public.toHex(), relay: Boolean = false) =
+    private fun host(fake: FakeHost, key: String = fake.static.public, relay: Boolean = false) =
         Host("link name", key, if (relay) emptyList() else listOf(fake.address), if (relay) fake.address else null)
 
     private fun session(host: Host, secret: String? = null, paired: (Host) -> Unit = {}) =
@@ -216,7 +174,7 @@ class SessionTest {
     @Test
     fun another_key_than_the_pinned_one_is_refused() {
         val fake = FakeHost().also { hosts += it }
-        val session = session(host(fake, key = KeyPair.generate().public.toHex()))
+        val session = session(host(fake, key = AppKey.generate().public))
         val refused = waitFor(session, "refused") { it.link as? Link.Refused }
         assertTrue(refused.reason, refused.reason.contains("another key"))
     }
@@ -309,7 +267,7 @@ class SessionTest {
         val fake = FakeHost(relay = "OK").also { hosts += it }
         val session = session(host(fake, relay = true))
         waitFor(session, "online") { it.link as? Link.Online }
-        assertEquals("JOIN ${fake.static.public.toHex()}", fake.joins.poll(5, TimeUnit.SECONDS))
+        assertEquals("JOIN ${fake.static.public}", fake.joins.poll(5, TimeUnit.SECONDS))
         session.stop()
 
         val away = FakeHost(relay = "NO host not registered").also { hosts += it }
@@ -354,7 +312,7 @@ class SessionTest {
         val filler = List(4) { runCatching { Socket().apply { connect(java.net.InetSocketAddress("127.0.0.1", silent.localPort), 200) } }.getOrNull() }
         val fake = FakeHost(relay = "OK").also { hosts += it }
         val started = System.currentTimeMillis()
-        val session = session(Host("link name", fake.static.public.toHex(), listOf("10.255.255.1:47100", "127.0.0.1:${silent.localPort}"), fake.address))
+        val session = session(Host("link name", fake.static.public, listOf("10.255.255.1:47100", "127.0.0.1:${silent.localPort}"), fake.address))
         waitFor(session, "online through the relay") { it.link as? Link.Online }
         val took = System.currentTimeMillis() - started
         assertTrue("took $took ms", took < 4_000)

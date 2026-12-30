@@ -11,6 +11,7 @@ import org.kapelle.android.model.highlight
 import org.kapelle.android.model.shownOf
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.ItemBody
+import org.kapelle.android.transport.Sealed
 import kotlin.concurrent.thread
 
 /**

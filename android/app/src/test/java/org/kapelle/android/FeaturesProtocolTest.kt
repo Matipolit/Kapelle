@@ -16,7 +16,6 @@ import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.FileBody
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
-import org.kapelle.android.protocol.Message
 import org.kapelle.android.protocol.PcJob
 import org.kapelle.android.protocol.Project
 import org.kapelle.android.protocol.Question
@@ -29,7 +28,7 @@ class FeaturesProtocolTest {
     private val r = "6f1c0f3e-0000-4000-8000-000000000003"
     private val j = "6f1c0f3e-0000-4000-8000-000000000004"
 
-    private fun event(json: String) = (Message.parse("""{"event":$json}""") as Message.EventMessage).event
+    private fun event(json: String) = eventIn(json)
 
     @Test
     fun the_new_events_read() {

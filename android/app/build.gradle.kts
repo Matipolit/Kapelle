@@ -1,4 +1,6 @@
 import javax.inject.Inject
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.process.ExecOperations
 
 plugins {
@@ -19,6 +21,8 @@ abstract class CargoLibrary @Inject constructor(private val exec: ExecOperations
     @get:Internal abstract val root: DirectoryProperty
     @get:Internal abstract val ndk: DirectoryProperty
     @get:Input abstract val minSdk: Property<Int>
+    /** With the tests' host in it: never for a release. */
+    @get:Input abstract val testing: Property<Boolean>
     @get:OutputDirectory abstract val out: DirectoryProperty
 
     init {
@@ -35,13 +39,17 @@ abstract class CargoLibrary @Inject constructor(private val exec: ExecOperations
             val done = exec.exec {
                 workingDir = root.get().asFile
                 environment("CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER", bin.resolve("$target${minSdk.get()}-clang").path)
-                commandLine("cargo", "build", "--quiet", "--release", "-p", "kapelle-android", "--target", target)
+                commandLine(listOf("cargo", "build", "--quiet", "--release", "-p", "kapelle-android", "--target", target) + if (testing.get()) listOf("--features", "testing") else emptyList())
                 isIgnoreExitValue = true
             }
             if (done.exitValue != 0) throw GradleException("Kapelle's Rust didn't build for $target (above). If the target is missing: rustup target add $target")
             val library = out.get().asFile.resolve("$abi/libkapelle_android.so")
             library.parentFile.mkdirs()
-            built.resolve("$target/release/libkapelle_android.so").copyTo(library, overwrite = true)
+            // Both kinds are built in one place: this is the one that was asked for.
+            val built = built.resolve("$target/release/libkapelle_android.so")
+            val has = String(built.readBytes(), Charsets.ISO_8859_1).contains("TestWire_listen")
+            if (has != testing.get()) throw GradleException("Another build put its own library in the way: build again.")
+            built.copyTo(library, overwrite = true)
         }
     }
 }
@@ -62,11 +70,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // The Noise, framing and connection tests run on the JVM and, on a
-    // device, against Android's own crypto.
+    // The connection's tests run on the JVM and on a device. The host they talk to is Rust with the
+    // feature `testing` (`CargoLibrary.testing`), as is the one the bench build measures by.
     sourceSets {
-        getByName("test").kotlin.srcDir("src/sharedTest/java")
-        getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
+        for (name in listOf("test", "androidTest")) getByName(name).kotlin.srcDirs("src/sharedTest/java", "src/testing/java")
     }
 
     // The release key, from tools/build-apk.py (which keeps it outside the repository); without
@@ -109,6 +116,7 @@ android {
             isProfileable = true
         }
     }
+    sourceSets.getByName("bench").kotlin.srcDir("src/testing/java")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -122,6 +130,10 @@ android {
     }
 }
 
+/** One at a time: what cargo built is copied before the next build of it takes its place. */
+abstract class OneCargo : BuildService<BuildServiceParameters.None>
+val oneCargo = gradle.sharedServices.registerIfAbsent("oneCargo", OneCargo::class) { maxParallelUsages = 1 }
+
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
@@ -131,6 +143,8 @@ androidComponents {
             root = rootProject.layout.projectDirectory.dir("..")
             ndk = sdkComponents.sdkDirectory.map { it.dir("ndk/$ndkRelease") }
             minSdk = 33
+            testing = variant.buildType != "release"
+            usesService(oneCargo)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(library, CargoLibrary::out)
     }
@@ -139,7 +153,7 @@ androidComponents {
 // The JVM tests load the same library, built for this computer.
 val cargoHost = tasks.register<Exec>("cargoHost") {
     workingDir = rootDir.resolve("..")
-    commandLine("cargo", "build", "--quiet", "-p", "kapelle-android")
+    commandLine("cargo", "build", "--quiet", "-p", "kapelle-android", "--features", "testing")
 }
 tasks.withType<Test>().configureEach {
     dependsOn(cargoHost)

@@ -8,7 +8,7 @@ package org.kapelle.android.model
  * and keep the answer.
  */
 object Native {
-    private val loaded = try {
+    internal val loaded = try {
         System.loadLibrary("kapelle_android")
         true
     } catch (e: UnsatisfiedLinkError) {
@@ -20,7 +20,7 @@ object Native {
     private external fun diffBytes(diff: ByteArray, lang: ByteArray): IntArray?
     private external fun changeBytes(input: ByteArray): ByteArray?
     private external fun linesBytes(old: ByteArray, new: ByteArray): ByteArray?
-    private external fun nearBytes(diff: ByteArray, around: Int): ByteArray?
+    private external fun nearBytes(around: Int, diff: ByteArray): ByteArray?
     private external fun putInBytes(diff: ByteArray): IntArray?
     private external fun headBytes(kind: ByteArray, title: ByteArray, input: ByteArray): ByteArray?
     private external fun aloneBytes(title: ByteArray): ByteArray?
@@ -40,7 +40,7 @@ object Native {
 
     fun lines(old: String, new: String): String? = if (loaded) linesBytes(old.encodeToByteArray(), new.encodeToByteArray())?.decodeToString() else null
 
-    fun near(diff: String, around: Int): String? = if (loaded) nearBytes(diff.encodeToByteArray(), around)?.decodeToString() else null
+    fun near(diff: String, around: Int): String? = if (loaded) nearBytes(around, diff.encodeToByteArray())?.decodeToString() else null
 
     /** The runs of lines `diff` puts in: the first and how many, over and over. */
     fun putIn(diff: String): IntArray? = if (loaded) putInBytes(diff.encodeToByteArray()) else null

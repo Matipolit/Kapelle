@@ -1,5 +1,7 @@
 package org.kapelle.android
 
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -9,11 +11,12 @@ import org.kapelle.android.model.Host
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.PairingLink
 import org.kapelle.android.model.apply
-import org.kapelle.android.model.splitAddress
 import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.ItemBody
-import org.kapelle.android.protocol.Message
+import org.kapelle.android.protocol.Welcome
+import org.kapelle.android.protocol.eventOf
+import org.kapelle.android.protocol.wireJson
 import org.kapelle.android.protocol.ModelChoice
 
 /**
@@ -39,7 +42,7 @@ class ProtocolTest {
 
     private fun item(body: String) = """{"id":"$i","thread":"$t","parent":null,"createdAt":1,"updatedAt":2,"body":$body}"""
 
-    private fun event(text: String) = (Message.parse(text) as Message.EventMessage).event
+    private fun event(text: String) = eventIn(wireJson.parseToJsonElement(text).jsonObject["event"]!!.toString())
 
     @Test
     fun the_sidebar_reads() {
@@ -112,24 +115,16 @@ class ProtocolTest {
     }
 
     @Test
-    fun the_connection_messages_read_and_write() {
-        assertEquals(Message.Welcome("laptop", "0.8.0", "ab"), Message.parse("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.0","key":"ab"}}"""))
-        assertEquals(Message.Refused("Not paired."), Message.parse("""{"refused":{"reason":"Not paired."}}"""))
-        assertEquals(Message.Ping(5), Message.parse("""{"ping":5}"""))
-        assertEquals(Message.Pong(5), Message.parse("""{"pong":5}"""))
-        assertTrue(Message.parse("""{"later":{}}""") is Message.Unknown)
-        assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"Kapelle Android 0.1","pair":null,"codecs":["kwire1"]}}""", Message.hello("Pixel", "Kapelle Android 0.1", null).toString())
-        assertEquals("""{"hello":{"protocol":1,"name":"Pixel","client":"c","pair":"00ff"}}""", Message.hello("Pixel", "c", "00ff", codecs = emptyList()).toString())
-        assertEquals("""{"ping":3}""", Message.ping(3).toString())
-        assertEquals(Message.Welcome("laptop", "0.8.14", "ab", "kwire1"), Message.parse("""{"welcome":{"protocol":1,"name":"laptop","kapelle":"0.8.14","key":"ab","codec":"kwire1"}}"""))
+    fun a_welcome_reads() {
+        assertEquals(Welcome("laptop", "0.8.14"), wireJson.decodeFromString(Welcome.serializer(), """{"protocol":1,"name":"laptop","kapelle":"0.8.14","key":"ab","codec":"kwire1"}"""))
     }
 
     @Test
     fun commands_are_written_as_kapelle_reads_them() {
         val model = ModelChoice("claude", "haiku", mapOf("effort" to "low"))
         assertEquals(
-            """{"command":{"type":"send","thread":"$t","project":"$p","text":"hi","images":[],"files":[],"model":{"provider":"claude","model":"haiku","options":{"effort":"low"}},"permissionMode":"ask","profile":null}}""",
-            Message.command(Commands.send(t, p, "hi", model, "ask")).toString(),
+            """{"type":"send","thread":"$t","project":"$p","text":"hi","images":[],"files":[],"model":{"provider":"claude","model":"haiku","options":{"effort":"low"}},"permissionMode":"ask","profile":null}""",
+            Commands.send(t, p, "hi", model, "ask").toString(),
         )
         assertEquals("""{"type":"openThread","thread":"$t"}""", Commands.openThread(t).toString())
         assertEquals("""{"type":"closeThread"}""", Commands.closeThread().toString())
@@ -156,8 +151,6 @@ class ProtocolTest {
         assertTrue(PairingLink.parse("kapelle://pair?v=2&k=$key&s=00112233445566778899aabbccddeeff&r=r:1").isFailure)
         assertTrue(PairingLink.parse("kapelle://pair?v=1&k=abc&s=00112233445566778899aabbccddeeff&r=r:1").isFailure)
         assertTrue(PairingLink.parse("kapelle://pair?v=1&k=$key&s=00112233445566778899aabbccddeeff").isFailure)
-        assertEquals("192.168.1.20" to 47100, splitAddress("192.168.1.20:47100"))
-        assertEquals("fd00::1" to 47100, splitAddress("[fd00::1]:47100"))
     }
 
     @Test
@@ -182,3 +175,6 @@ class ProtocolTest {
         assertNull(s.secrets[t])
     }
 }
+
+/** The event `json` is, as a connection hands it on. */
+fun eventIn(json: String) = eventOf(wireJson.parseToJsonElement(json).jsonObject["type"]!!.jsonPrimitive.content, json)
