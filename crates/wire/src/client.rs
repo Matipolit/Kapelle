@@ -91,7 +91,16 @@ pub(crate) fn since_boot() -> Duration {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: it writes the time into the struct it is given.
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
-    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    let now = Duration::new(now.tv_sec as u64, now.tv_nsec as u32);
+    #[cfg(test)]
+    let now = now + SLEPT.get();
+    now
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How long the machine is to have slept, for a test.
+    pub(crate) static SLEPT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
 pub type Connection = (Receiver<OwnedReadHalf>, Sender<OwnedWriteHalf>);

@@ -55,6 +55,9 @@ const GATHER_MOST: Duration = Duration::from_millis(250);
 const QUICK: Duration = Duration::from_millis(80);
 /// A sleep longer than this may have cost the connection.
 const A_NAP: Duration = Duration::from_secs(5);
+/// How often a side looks whether it slept: while it waits for an answer, and else.
+const LOOK_WAITING: Duration = Duration::from_secs(3);
+const LOOK_IDLE: Duration = Duration::from_secs(15);
 /// How long what is left to say has to go once a side is done.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
@@ -97,6 +100,8 @@ pub struct Steady {
     trip: Duration,
     /// How many times a connection was asked to go on with it.
     turns: u64,
+    /// What came couldn't be read: it can't go on, over whichever connection.
+    out_of_step: bool,
 }
 
 /// What a record said beside its messages.
@@ -110,7 +115,7 @@ pub struct Taken {
 impl Steady {
     /// `remember`: keep what is said until it is known to have arrived, for `unconfirmed`.
     pub fn new(remember: bool) -> Steady {
-        Steady { encoder: Encoder::second(), decoder: Decoder::second(), kept: VecDeque::new(), had: 0, sent: 0, partial: Vec::new(), have: 0, told: 0, remember: remember.then(VecDeque::new), trip: Duration::ZERO, turns: 0 }
+        Steady { encoder: Encoder::second(), decoder: Decoder::second(), kept: VecDeque::new(), had: 0, sent: 0, partial: Vec::new(), have: 0, told: 0, remember: remember.then(VecDeque::new), trip: Duration::ZERO, turns: 0, out_of_step: false }
     }
 
     fn end(&self) -> u64 {
@@ -195,7 +200,13 @@ impl Steady {
 
     /// Takes a record: `each` of the messages that are whole with it. `Err`: the two sides are out
     /// of step, and can't go on.
-    pub fn take(&mut self, record: &[u8], mut each: impl FnMut(Said)) -> Result<Taken, Broken> {
+    pub fn take(&mut self, record: &[u8], each: impl FnMut(Said)) -> Result<Taken, Broken> {
+        let taken = self.read(record, each);
+        self.out_of_step |= taken.is_err();
+        taken
+    }
+
+    fn read(&mut self, record: &[u8], mut each: impl FnMut(Said)) -> Result<Taken, Broken> {
         let (&marks, mut rest) = record.split_first().ok_or_else(|| broken("an empty record"))?;
         if marks & !(HAVE | PING | PONG | OVER) != 0 {
             return Err(broken("a record's mark this build doesn't know"));
@@ -243,6 +254,9 @@ impl Steady {
     /// Goes on over a new connection with a side that has `theirs` bytes of what this one said,
     /// and was told what this one has. `Err`: it can't have.
     pub fn resume(&mut self, theirs: u64) -> Result<(), Broken> {
+        if self.out_of_step {
+            return Err(broken("a conversation out of step"));
+        }
         if !(self.had..=self.end()).contains(&theirs) {
             return Err(broken("a place in the conversation that isn't kept"));
         }
@@ -370,7 +384,9 @@ pub async fn talk<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, S: Speaker>(stead
         let idle = ping_sent.is_none().then_some(heard + IDLE).filter(|at| *at > now);
         let patience = waiting_since.map(|since| since.max(heard) + PATIENCE);
         let confirm = confirm_by.filter(|_| !sender.pending());
-        let look = [gather, idle, patience, confirm, done_by].into_iter().flatten().min().unwrap_or(now + IDLE);
+        // This wait stands still in a sleep: a short one finds out soon after it.
+        let awake = now + if waiting_since.is_some() { LOOK_WAITING } else { LOOK_IDLE };
+        let look = [gather, idle, patience, confirm, done_by].into_iter().flatten().fold(awake, Instant::min);
         tokio::select! {
             wrote = sender.write_some(), if sender.pending() => if let Err(err) = wrote {
                 return Ended::Lost(err.to_string());
@@ -521,5 +537,110 @@ mod tests {
         assert!(taken(&[0, 3, 0xff, 0xff, 0xff]).is_err(), "a batch that can't be read");
         assert!(taken(&[0, 0xff, 0xff, 0xff, 0xff, 0x7f]).is_err(), "a batch over the limit");
         assert_eq!(taken(&[PING | OVER]).unwrap(), Taken { ping: true, over: true, ..Taken::default() });
+        // What is out of step doesn't go on over another connection either.
+        let mut steady = Steady::new(false);
+        assert!(steady.resume(0).is_ok());
+        assert!(steady.take(&[16], |_| {}).is_err());
+        assert!(steady.resume(0).is_err());
+    }
+
+    use crate::client::SLEPT;
+    use crate::{Identity, noise};
+    use tokio::io::{DuplexStream, ReadHalf, WriteHalf, duplex};
+    use tokio::sync::mpsc;
+
+    /// Says what it is given, and lets what it hears go.
+    struct Says(mpsc::UnboundedReceiver<Value>, Vec<Value>);
+
+    impl Speaker for Says {
+        async fn more(&mut self) -> More {
+            match self.0.recv().await {
+                Some(message) => {
+                    self.1.push(message);
+                    More::Yes
+                }
+                None => More::Done,
+            }
+        }
+        fn waiting(&self) -> bool {
+            !self.1.is_empty()
+        }
+        fn urgent(&self) -> bool {
+            true
+        }
+        fn take(&mut self) -> Vec<Value> {
+            std::mem::take(&mut self.1)
+        }
+        fn heard(&mut self, _: Said) {}
+    }
+
+    /// The other end of a connection a side talks over: its records, as they come.
+    struct Other {
+        receiver: Receiver<ReadHalf<DuplexStream>>,
+        sender: Sender<WriteHalf<DuplexStream>>,
+        since: Instant,
+    }
+
+    impl Other {
+        /// The next record's marks, and how many seconds after the last thing done here it came.
+        async fn next(&mut self) -> (u8, u64) {
+            let record = self.receiver.recv_piece().await.unwrap().unwrap();
+            let after = (Instant::now() - self.since).as_secs();
+            self.since = Instant::now();
+            (record[0], after)
+        }
+
+        async fn send(&mut self, record: &[u8]) {
+            self.sender.enqueue_piece(record).unwrap();
+            while self.sender.pending() {
+                self.sender.write_some().await.unwrap();
+            }
+            self.since = Instant::now();
+        }
+    }
+
+    async fn talking() -> (mpsc::UnboundedSender<Value>, Other, tokio::task::JoinHandle<Ended>) {
+        let (mut a, mut b) = duplex(1 << 16);
+        let (me, them) = (Identity::generate(), Identity::generate());
+        let (here, there) = tokio::join!(noise::handshake(&mut a, &me, true), noise::handshake(&mut b, &them, false));
+        let ((a_r, a_w), (b_r, b_w)) = (tokio::io::split(a), tokio::io::split(b));
+        let (mut receiver, mut sender) = noise::split(here.unwrap().1, a_r, a_w);
+        let (other_r, other_w) = noise::split(there.unwrap().1, b_r, b_w);
+        let (say, said) = mpsc::unbounded_channel();
+        let talk = tokio::spawn(async move { talk(&mut Steady::new(true), &mut receiver, &mut sender, &mut Says(said, Vec::new())).await });
+        let mut other = Other { receiver: other_r, sender: other_w, since: Instant::now() };
+        // A new connection is tried at once.
+        assert_eq!(other.next().await, (PING, 0));
+        other.send(&[PONG]).await;
+        (say, other, talk)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_side_confirms_pings_and_gives_up_in_time() {
+        let (_say, mut other, talk) = talking().await;
+        let mut host = Steady::new(false);
+        host.put(hosts()[0].clone());
+        other.send(&host.record(0)).await;
+        assert_eq!(other.next().await, (HAVE, CONFIRM_AFTER.as_secs()));
+        // 30 s after the last it heard, a second of which went.
+        assert_eq!(other.next().await, (PING, IDLE.as_secs() - 1));
+        assert_eq!(talk.await.unwrap(), Ended::Lost("it went quiet".into()));
+        assert_eq!((Instant::now() - other.since).as_secs(), PATIENCE.as_secs());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sleep_costs_a_connection_that_waited_and_tries_one_that_didnt() {
+        let (say, mut other, talk) = talking().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        SLEPT.set(SLEPT.get() + Duration::from_secs(60));
+        other.since = Instant::now();
+        let (marks, after) = other.next().await;
+        assert!(marks == PING && after <= LOOK_IDLE.as_secs(), "{marks} after {after} s");
+        other.send(&[PONG]).await;
+        say.send(json!({"command": {"type": "stop"}})).unwrap();
+        assert_eq!(other.next().await, (0, 0));
+        SLEPT.set(SLEPT.get() + Duration::from_secs(60));
+        assert_eq!(talk.await.unwrap(), Ended::Lost("it went quiet in a sleep".into()));
+        assert!((Instant::now() - other.since) <= LOOK_WAITING);
     }
 }

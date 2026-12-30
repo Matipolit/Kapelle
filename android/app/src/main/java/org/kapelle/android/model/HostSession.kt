@@ -182,7 +182,7 @@ class HostSession(
 
     /** Ends the connection and stops trying, for good. */
     fun stop() {
-        stopped = true
+        synchronized(goingLock) { stopped = true }
         pause()
         outbox.close()
         val talk = synchronized(goingLock) { going.also { going = null } } ?: return
@@ -242,7 +242,7 @@ class HostSession(
             val conn = try {
                 // Blocks (at most the dial and handshake timeouts); a run let go meanwhile is seen
                 // right after.
-                Connection.open(host, identity, pairSecret, going = synchronized(goingLock) { going }).also {
+                Connection.open(host, identity, pairSecret, going = synchronized(goingLock) { going }, run = gen).also {
                     if (!currentCoroutineContext().isActive || !current()) {
                         it.drop()
                         return
@@ -283,10 +283,15 @@ class HostSession(
             downAt = null
             if (!conn.resumed) {
                 giveUp()
-                synchronized(goingLock) {
-                    going = conn.talk
-                    openThere = null
+                val kept = synchronized(goingLock) {
+                    if (!stopped) {
+                        going = conn.talk
+                        openThere = null
+                    }
+                    !stopped
                 }
+                // Stopped just now: nobody lets go of the conversation but this.
+                if (!kept) return conn.drop()
             }
             connection = conn
             _state.update { it.copy(link = Link.Online(conn.welcome.name, conn.welcome.kapelle), goesOn = conn.talk != null, kapelle = conn.welcome.kapelle, allows = conn.welcome.allows) }

@@ -1255,7 +1255,7 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 73 variants (seven of them twice).
+        // One of each of the 74 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
         assert_eq!(names.len(), 74);
@@ -1529,7 +1529,7 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 38 variants.
+        // One of each of the 39 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
         assert_eq!(names.len(), 39);

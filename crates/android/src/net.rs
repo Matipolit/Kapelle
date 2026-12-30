@@ -241,11 +241,12 @@ pub struct Opened {
 }
 
 /// Connects to a host and says hello. `asked`: `{key, direct, relay, name, client, pair, going,
-/// asking}`; `going`: the conversation to go on with, 0 for none; `asking`: only for the welcome.
-/// Of several that would go on with one conversation, the last to begin does.
+/// run, asking}`; `going`: the conversation to go on with, 0 for none; `asking`: only for the
+/// welcome. Of several that would go on with one conversation, those of the latest `run` may.
 pub fn open(asked: &Value, me: &Identity) -> Result<Opened, Why> {
     let text = |key: &str| asked[key].as_str().unwrap_or_default();
-    let going = asked["going"].as_i64().and_then(|id| Some((id as i32, talk::get(id as i32)?))).map(|(id, going)| (id, going.dialled(), going));
+    let run = asked["run"].as_u64().unwrap_or_default();
+    let going = asked["going"].as_i64().and_then(|id| Some((id as i32, talk::get(id as i32)?))).map(|(id, going)| (id, going.dialled(run), going));
     let key: Key = text("key").parse().map_err(Why::Failed)?;
     let direct: Vec<String> = asked["direct"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
     RUNTIME.block_on(async {

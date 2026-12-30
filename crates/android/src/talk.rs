@@ -33,8 +33,8 @@ pub struct Conversation {
     count: Mutex<u64>,
     /// How many of them the host has.
     arrived: watch::Receiver<u64>,
-    /// How many dials began that would go on with it: only the last may.
-    dials: AtomicU64,
+    /// The latest of Kotlin's runs that dialled to go on with it: only its dials may.
+    run: AtomicU64,
 }
 
 /// What its connections hold, one after another.
@@ -103,7 +103,7 @@ pub fn begin(token: String) -> (i32, Arc<Conversation>) {
     let come = Arc::new(Come::default());
     let voice = Voice { commands, waiting: Vec::new(), taken: 0, arrived: tell, handing: Handing::default(), come: come.clone() };
     let side = Arc::new(tokio::sync::Mutex::new(Side { steady: Steady::new(true), voice }));
-    let conversation = Arc::new(Conversation { token, side, come, said, count: Mutex::new(0), arrived, dials: AtomicU64::new(0) });
+    let conversation = Arc::new(Conversation { token, side, come, said, count: Mutex::new(0), arrived, run: AtomicU64::new(0) });
     TALKS.lock().unwrap().insert(id, conversation.clone());
     (id, conversation)
 }
@@ -113,28 +113,30 @@ pub fn get(id: i32) -> Option<Arc<Conversation>> {
 }
 
 impl Conversation {
-    /// A dial begins that would go on with it: those before may not any more.
-    pub fn dialled(&self) -> u64 {
-        self.dials.fetch_add(1, Ordering::SeqCst) + 1
+    /// A dial of Kotlin's `run` begins that would go on with it: those of the runs before it may
+    /// not any more, whenever they began.
+    pub fn dialled(&self, run: u64) -> u64 {
+        self.run.fetch_max(run, Ordering::SeqCst);
+        run
     }
 
     pub async fn hold(&self) -> Result<OwnedMutexGuard<Side>, Why> {
         timeout(HAND_BACK, self.side.clone().lock_owned()).await.map_err(|_| overtaken())
     }
 
-    /// What the hello of the dial `dial` says to go on with it.
-    pub async fn ask(&self, dial: u64) -> Result<Resume, Why> {
+    /// What the hello of a dial of `run` says to go on with it.
+    pub async fn ask(&self, run: u64) -> Result<Resume, Why> {
         let mut side = self.hold().await?;
-        if self.dials.load(Ordering::SeqCst) != dial {
+        if self.run.load(Ordering::SeqCst) != run {
             return Err(overtaken());
         }
         Ok(side.steady.ask(&self.token))
     }
 
     /// Goes on with it, as `asked`, with a host that has `theirs` bytes of what was said.
-    pub async fn resume(&self, dial: u64, asked: &Resume, theirs: u64) -> Result<OwnedMutexGuard<Side>, Why> {
+    pub async fn resume(&self, run: u64, asked: &Resume, theirs: u64) -> Result<OwnedMutexGuard<Side>, Why> {
         let mut side = self.hold().await?;
-        if self.dials.load(Ordering::SeqCst) != dial || side.steady.asked_since(asked.turn) {
+        if self.run.load(Ordering::SeqCst) != run || side.steady.asked_since(asked.turn) {
             return Err(overtaken());
         }
         side.steady.resume(theirs).map_err(|err| Why::Over(err.to_string()))?;
@@ -313,13 +315,14 @@ mod tests {
         let here = here.unwrap();
         close(here.id);
         let conversation = get(here.talk).unwrap();
-        let first = conversation.dialled();
-        let second = conversation.dialled();
+        let second = conversation.dialled(2);
+        // Let go of before, it gets there later.
+        let first = conversation.dialled(1);
         RUNTIME.block_on(async {
             assert_eq!(conversation.ask(first).await, Err(overtaken()));
             let asked = conversation.ask(second).await.unwrap();
             // Another began before the host answered this one.
-            let third = conversation.dialled();
+            let third = conversation.dialled(3);
             assert!(matches!(conversation.resume(second, &asked, 0).await, Err(Why::Failed(_))));
             let asked = conversation.ask(third).await.unwrap();
             assert_eq!(asked.turn, 2);

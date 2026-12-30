@@ -2128,7 +2128,7 @@ The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model
   ends before the next begins (`Talk.hearing`).
 - **Two connections on one conversation would put it out of step:** a
   connection's task holds it (`Conversation.side`), and of several dials only
-  the last to begin may go on with it (`dials`).
+  those of the latest run of `HostSession`'s loop may go on with it.
 - **What the review of this found**, each fixed: a dial overtaken by a later one
   could take the conversation from it (`resume` has a `turn` now); a thread
   opened again in a break of over a minute stayed empty; what was merged away
@@ -2136,9 +2136,10 @@ The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model
   way (`client::Place` outlives the client); of two messages handed back to a
   thread the second was lost on the phone.
 - **`talk` looks at the clock that goes on in sleep** (`since_boot`; tokio's
-  stands still): a phone that slept while it waited for an answer dials again at
-  once, as its connection is most likely dead and another costs little; one that
-  waited for nothing tries it with a ping.
+  stands still, and its timers), every 3 s while it waits for an answer and
+  every 15 s else: a phone that slept while it waited dials again, as its
+  connection is most likely dead and another costs little; one that waited for
+  nothing tries it with a ping.
 
 Left for later:
 

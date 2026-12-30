@@ -134,9 +134,10 @@ class Connection private constructor(
          * Reaches `host` at any of its addresses or through its relay, checks that its key is the
          * pinned one, says hello (with `pairSecret` when pairing) and waits for the welcome. Blocks.
          * `going`: the conversation to go on with, if the host still has it; of several dials that
-         * would, the last does. `asking`: only for the welcome; the host sends nothing after it.
+         * would, those of the latest `run` may. `asking`: only for the welcome; the host sends
+         * nothing after it.
          */
-        fun open(host: Host, identity: Identity, pairSecret: String?, going: Talk? = null, asking: Boolean = false): Connection {
+        fun open(host: Host, identity: Identity, pairSecret: String?, going: Talk? = null, run: Int = 0, asking: Boolean = false): Connection {
             val asked = buildJsonObject {
                 put("key", host.key)
                 putJsonArray("direct") { host.direct.forEach { add(JsonPrimitive(it)) } }
@@ -145,6 +146,7 @@ class Connection private constructor(
                 put("client", identity.client)
                 put("pair", pairSecret)
                 put("going", going?.id ?: 0)
+                put("run", run)
                 put("asking", asking)
             }
             val said = Wire.open(asked.toString().encodeToByteArray(), identity.key.hex.encodeToByteArray())?.decodeToString() ?: throw IOException("It couldn't be tried.")

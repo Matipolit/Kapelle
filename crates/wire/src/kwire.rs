@@ -14,7 +14,7 @@
 //! read in order, after every frame before it: one that can't be read ends the connection.
 //!
 //! kwire2 adds two frames, for streamed text and for a list of items, and puts several messages in
-//! one batch; `access::steady` carries its batches from one connection to the next.
+//! one batch; `steady` carries its batches from one connection to the next.
 
 use std::collections::{HashMap, VecDeque};
 
