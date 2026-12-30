@@ -496,7 +496,20 @@ class DemoComputer(val name: String, private val address: String, private val ot
             2. **Tools**: one line each; tap to see what went in and came out.
             3. Questions and approvals, answerable in place.
 
-            > Reasoning stays folded until opened.
+            > Reasoning stays folded until opened:
+            > - by a tap
+            > - or by *Show all*
+
+            - [x] The rows
+            - [ ] The watch, which has
+              1. the last lines
+              2. what waits, answered with
+
+                 ```sh
+                 adb shell input tap 540 960
+                 ```
+
+            Saved to `out/plot.png` ![the plot](out/plot.png)
 
             ```kotlin
             when (val body = item.body) {
