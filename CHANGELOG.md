@@ -3,6 +3,14 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.6 — 2026-12-30
+
+- A large message that compresses poorly (a screenshot, a picture, long
+  output) could go to another computer or the phone without its last bytes:
+  they came late, or the connection broke ("deflate decompression error"), or
+  what was read was wrong. Each computer garbled what it sent, so each needs
+  this version.
+
 ## 0.11.5 — 2026-12-30
 
 - The phone app connects with the desktop's own Rust and reads Markdown with
