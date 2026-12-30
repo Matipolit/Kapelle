@@ -1,7 +1,7 @@
 package org.kapelle.android.transport
 
 import org.kapelle.android.protocol.Event
-import org.kapelle.android.protocol.eventOf
+import org.kapelle.android.protocol.EventReader
 import kotlin.concurrent.thread
 
 /** A host made of the same Rust as the app's connection (`crates/android/src/testing.rs`): not in a release. */
@@ -63,12 +63,13 @@ class TestHost(private val key: AppKey, port: Int = 0, private val relay: String
 /** What a host sends, sealed, and how the app has it. */
 class Sealed {
     private var anew = 1
+    private val events = EventReader()
 
     fun seal(event: String): ByteArray = TestWire.seal(anew, """{"event":$event}""".encodeToByteArray())!!.also { anew = 0 }
 
     fun open(bytes: ByteArray): Event {
         val come = TestWire.unseal(bytes)!!
         val at = come.indexOf('\n'.code.toByte())
-        return eventOf(String(come, 0, at), String(come, at + 1, come.size - at - 1))
+        return events.read(String(come, 0, at), String(come, at + 1, come.size - at - 1))
     }
 }

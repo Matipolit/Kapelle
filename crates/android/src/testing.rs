@@ -13,7 +13,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::net::TcpListener;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-use crate::net::{HandOn, Orders, RUNTIME, Why, keep};
+use crate::net::{HandOn, Handing, Orders, RUNTIME, Why, keep};
 
 type Host = Arc<(TcpListener, Identity)>;
 
@@ -110,6 +110,7 @@ pub struct Sealed {
     host: Sender<Vec<u8>>,
     app: Receiver<ReadHalf<DuplexStream>>,
     wire: WriteHalf<DuplexStream>,
+    handing: Handing,
 }
 
 static SEALED: LazyLock<Mutex<Option<Sealed>>> = LazyLock::new(Default::default);
@@ -127,7 +128,7 @@ pub fn seal(message: &Value, anew: bool) -> Vec<u8> {
             let (mut app, _) = noise::split(app.unwrap().1, tokio::io::split(theirs).0, tokio::io::sink());
             host.speak_kwire();
             app.speak_kwire();
-            Sealed { host, app, wire: tokio::io::split(mine).1 }
+            Sealed { host, app, wire: tokio::io::split(mine).1, handing: Handing::default() }
         }));
     }
     let sealed = kept.as_mut().unwrap();
@@ -142,6 +143,6 @@ pub fn unseal(bytes: &[u8]) -> Option<Vec<u8>> {
     RUNTIME.block_on(async {
         sealed.wire.write_all(bytes).await.ok()?;
         let mut message = sealed.app.recv::<Value>().await.ok()??;
-        crate::net::handed(message.get_mut("event")?.take()).into()
+        Some(sealed.handing.on(message.get_mut("event")?.take()))
     })
 }

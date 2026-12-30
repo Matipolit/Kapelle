@@ -105,6 +105,7 @@ async fn write<W: AsyncWrite + Unpin>(mut sender: Sender<W>, mut orders: Orders)
 /// too long, whatever is being sent meanwhile.
 async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, hand_on: HandOn) -> Why {
     let mut keepalive = Keepalive::new();
+    let mut handing = Handing::default();
     loop {
         let Some(wait) = keepalive.wait() else { return Why::Failed("nothing came from it any more".into()) };
         tokio::select! {
@@ -116,7 +117,7 @@ async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::Unboun
                 };
                 keepalive.heard();
                 if let Some(event) = message.get_mut("event").map(Value::take) {
-                    let _ = hand_on.send(handed(event));
+                    let _ = hand_on.send(handing.on(event));
                 } else if let Some(n) = message.get("ping") {
                     let _ = out.send((json!({ "pong": n }), None));
                 } else if let Some(reason) = message.pointer("/refused/reason").and_then(Value::as_str) {
@@ -130,12 +131,37 @@ async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::Unboun
     }
 }
 
-/// An event as Kotlin is given it: its type first, so that it is read straight into its class.
-pub fn handed(event: Value) -> Vec<u8> {
-    let mut said = event["type"].as_str().unwrap_or_default().as_bytes().to_vec();
-    said.push(b'\n');
-    serde_json::to_writer(&mut said, &event).expect("events are always JSON");
-    said
+/// Hands a connection's events on to Kotlin.
+#[derive(Default)]
+pub struct Handing {
+    /// The list of projects and threads as it was handed on last.
+    list: Option<Value>,
+}
+
+impl Handing {
+    /// `event`, its type first, so that it is read straight into its class. Of the list of
+    /// projects and threads, which comes whole after every step of any turn, a thread or project
+    /// that is as it was goes as its id: Kotlin has it, and keeps the very same.
+    pub fn on(&mut self, event: Value) -> Vec<u8> {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let mut said = kind.as_bytes().to_vec();
+        said.push(b'\n');
+        if kind != "sidebar" {
+            serde_json::to_writer(&mut said, &event).expect("events are always JSON");
+            return said;
+        }
+        let before = self.list.take().unwrap_or_default();
+        let brief: serde_json::Map<String, Value> = event.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), if matches!(key.as_str(), "projects" | "threads") { only_new(value, &before[key]) } else { value.clone() })).collect();
+        serde_json::to_writer(&mut said, &brief).expect("events are always JSON");
+        self.list = Some(event);
+        said
+    }
+}
+
+/// `list` with each element that `before` has too, the same, as its id.
+fn only_new(list: &Value, before: &Value) -> Value {
+    let known: HashMap<&str, &Value> = before.as_array().into_iter().flatten().filter_map(|one| Some((one["id"].as_str()?, one))).collect();
+    list.as_array().into_iter().flatten().map(|one| one["id"].as_str().filter(|id| known.get(id) == Some(&one)).map_or_else(|| one.clone(), Value::from)).collect()
 }
 
 /// Connects to a host and says hello: the connection's number and the host's welcome. `asked`:
@@ -232,6 +258,24 @@ mod tests {
             close(here);
             assert_eq!(next(there), None);
         }
+    }
+
+    #[test]
+    fn of_the_list_only_what_changed_is_handed_on() {
+        let mut handing = Handing::default();
+        let mut said = |event: Value| serde_json::from_slice::<Value>(handing.on(event).splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
+        let thread = |id: &str, title: &str| json!({ "id": id, "title": title });
+        let list = |threads: Vec<Value>| json!({ "type": "sidebar", "projects": [{ "id": "p", "title": "garden" }], "threads": threads, "here": "m" });
+        let whole = list(vec![thread("a", "One"), thread("b", "Two")]);
+        assert_eq!(said(whole.clone()), whole);
+        // One renamed, one new, one gone, another order: what was there goes by its id alone.
+        let next = said(list(vec![thread("c", "Three"), thread("b", "Two"), thread("a", "Won")]));
+        assert_eq!(next, json!({ "type": "sidebar", "projects": ["p"], "threads": [thread("c", "Three"), "b", thread("a", "Won")], "here": "m" }));
+        assert_eq!(said(list(vec![thread("a", "Won")]))["threads"], json!(["a"]));
+        // It was gone meanwhile: whole again.
+        assert_eq!(said(list(vec![thread("b", "Two")]))["threads"], json!([thread("b", "Two")]));
+        // Any other event is as it was.
+        assert_eq!(said(json!({ "type": "problem", "threads": [thread("b", "Two")] })), json!({ "type": "problem", "threads": [thread("b", "Two")] }));
     }
 
     #[test]

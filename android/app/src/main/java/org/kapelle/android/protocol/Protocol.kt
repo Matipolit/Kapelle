@@ -345,6 +345,30 @@ sealed interface Event {
     @Serializable data class Other(val type: String = "") : Event
 }
 
+/**
+ * Reads a connection's events, each by its type and its JSON (`Handing` in `crates/android/src/net.rs`).
+ * Of the list of projects and threads, what is as it was comes as its id alone, and stays the very
+ * same object: what is drawn of it needn't be again.
+ */
+class EventReader {
+    private var projects = emptyMap<String, Project>()
+    private var threads = emptyMap<String, ThreadView>()
+
+    @Serializable private class Brief(val projects: List<JsonElement>, val threads: List<JsonElement>, val scratch: String? = null, val here: String? = null)
+
+    fun read(type: String, json: String): Event {
+        if (type != "sidebar") return eventOf(type, json)
+        val brief = wireJson.decodeFromString(Brief.serializer(), json)
+        val list = Event.Sidebar(brief.projects.whole(projects, Project.serializer()), brief.threads.whole(threads, ThreadView.serializer()), brief.scratch, brief.here)
+        projects = list.projects.associateBy { it.id }
+        threads = list.threads.associateBy { it.id }
+        return list
+    }
+
+    private fun <T> List<JsonElement>.whole(known: Map<String, T>, serializer: DeserializationStrategy<T>) =
+        mapNotNull { if (it is JsonPrimitive) known[it.content] else wireJson.decodeFromJsonElement(serializer, it) }
+}
+
 /** The event whose type is `type`, from its JSON. */
 fun eventOf(type: String, json: String): Event {
     val serializer = when (type) {

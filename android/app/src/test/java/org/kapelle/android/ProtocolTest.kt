@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.ChatState
@@ -15,6 +16,7 @@ import org.kapelle.android.protocol.Commands
 import org.kapelle.android.protocol.Event
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.Welcome
+import org.kapelle.android.transport.Sealed
 import org.kapelle.android.protocol.eventOf
 import org.kapelle.android.protocol.wireJson
 import org.kapelle.android.protocol.ModelChoice
@@ -112,6 +114,20 @@ class ProtocolTest {
         assertEquals("hi", failed.text)
         assertTrue(event("""{"event":{"type":"usage","usage":{"limits":[],"fetchedAt":null,"error":null}}}""") is Event.Usage)
         assertTrue(event("""{"event":{"type":"t3ImportProgress","done":1,"total":2}}""") is Event.Other)
+    }
+
+    @Test
+    fun a_thread_as_it_was_stays_the_very_same() {
+        val sealed = Sealed()
+        fun thread(id: String, title: String) = """{"id":"$id","project":"p","title":"$title","model":{"provider":"claude","model":"opus"},"permissionMode":"ask","state":"active"}"""
+        fun list(vararg threads: String) = sealed.open(sealed.seal("""{"type":"sidebar","projects":[{"id":"p","title":"garden"}],"threads":[${threads.joinToString(",")}],"here":"m"}""")) as Event.Sidebar
+        val first = list(thread("a", "One"), thread("b", "Two"))
+        assertEquals(listOf("One", "Two"), first.threads.map { it.title })
+        val next = list(thread("b", "Two"), thread("a", "Won"), thread("c", "Three"))
+        assertEquals(listOf("Two", "Won", "Three"), next.threads.map { it.title })
+        assertSame(first.threads[1], next.threads[0])
+        assertSame(first.projects.single(), next.projects.single())
+        assertEquals("m", next.here)
     }
 
     @Test
