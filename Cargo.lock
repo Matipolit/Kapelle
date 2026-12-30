@@ -1507,6 +1507,7 @@ dependencies = [
  "jni",
  "kapelle-text",
  "kapelle-wire",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -173,6 +173,10 @@ impl kapelle_wire::FromMessage for Incoming {
     fn from_message(message: serde_json::Value) -> Result<Incoming, String> {
         Message::from_value(message)
     }
+
+    fn from_event(event: &serde_json::Value) -> Result<Incoming, String> {
+        Event::deserialize(event).map(|event| Incoming::Message(Message::Event(Box::new(event)))).map_err(|err| format!("a `event` this build can't read: {err}"))
+    }
 }
 
 impl Message {

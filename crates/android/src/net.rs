@@ -2,14 +2,16 @@
 //! by one thread for all of them. A connection is a number in a table, so that a call for one
 //! that is gone finds nothing. What Kotlin calls here blocks, from threads of its own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use kapelle_wire::client::{Keepalive, Refusal, dial, greet};
+use kapelle_wire::kwire::Said;
 use kapelle_wire::noise::{Receiver, Sender};
 use kapelle_wire::{Identity, Key, PROTOCOL, kwire};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::runtime::Runtime;
@@ -109,14 +111,21 @@ async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::Unboun
     loop {
         let Some(wait) = keepalive.wait() else { return Why::Failed("nothing came from it any more".into()) };
         tokio::select! {
-            read = receiver.recv::<Value>() => {
-                let mut message = match read {
-                    Ok(Some(message)) => message,
+            read = receiver.recv_said() => {
+                let said = match read {
+                    Ok(Some(said)) => said,
                     Ok(None) => return Why::Failed("the host closed the connection".into()),
                     Err(err) => return Why::Failed(err.to_string()),
                 };
                 keepalive.heard();
-                if let Some(event) = message.get_mut("event").map(Value::take) {
+                let message = match said {
+                    Said::Event(event) => {
+                        let _ = hand_on.send(handing.on(event));
+                        continue;
+                    }
+                    Said::Message(message) => message,
+                };
+                if let Some(event) = message.get("event") {
                     let _ = hand_on.send(handing.on(event));
                 } else if let Some(n) = message.get("ping") {
                     let _ = out.send((json!({ "pong": n }), None));
@@ -134,34 +143,64 @@ async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::Unboun
 /// Hands a connection's events on to Kotlin.
 #[derive(Default)]
 pub struct Handing {
-    /// The list of projects and threads as it was handed on last.
-    list: Option<Value>,
+    /// The projects and the threads as they were handed on last, by id.
+    known: [HashMap<String, Value>; 2],
+}
+
+/// What is handed on of the list of projects and threads: an element's id alone when Kotlin has
+/// it as it is.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Brief<'a> {
+    Known(&'a str),
+    New(&'a Value),
+    List(Vec<Brief<'a>>),
 }
 
 impl Handing {
     /// `event`, its type first, so that it is read straight into its class. Of the list of
     /// projects and threads, which comes whole after every step of any turn, a thread or project
     /// that is as it was goes as its id: Kotlin has it, and keeps the very same.
-    pub fn on(&mut self, event: Value) -> Vec<u8> {
+    pub fn on(&mut self, event: &Value) -> Vec<u8> {
         let kind = event["type"].as_str().unwrap_or_default();
         let mut said = kind.as_bytes().to_vec();
         said.push(b'\n');
         if kind != "sidebar" {
-            serde_json::to_writer(&mut said, &event).expect("events are always JSON");
+            serde_json::to_writer(&mut said, event).expect("events are always JSON");
             return said;
         }
-        let before = self.list.take().unwrap_or_default();
-        let brief: serde_json::Map<String, Value> = event.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), if matches!(key.as_str(), "projects" | "threads") { only_new(value, &before[key]) } else { value.clone() })).collect();
+        let [projects, threads] = &mut self.known;
+        let fields = event.as_object().into_iter().flatten();
+        let brief: BTreeMap<&str, Brief> = fields
+            .map(|(key, value)| match key.as_str() {
+                "projects" => ("projects", only_new(value, projects)),
+                "threads" => ("threads", only_new(value, threads)),
+                key => (key, Brief::New(value)),
+            })
+            .collect();
         serde_json::to_writer(&mut said, &brief).expect("events are always JSON");
-        self.list = Some(event);
         said
     }
 }
 
-/// `list` with each element that `before` has too, the same, as its id.
-fn only_new(list: &Value, before: &Value) -> Value {
-    let known: HashMap<&str, &Value> = before.as_array().into_iter().flatten().filter_map(|one| Some((one["id"].as_str()?, one))).collect();
-    list.as_array().into_iter().flatten().map(|one| one["id"].as_str().filter(|id| known.get(id) == Some(&one)).map_or_else(|| one.clone(), Value::from)).collect()
+/// `list` with each element that is `known` as it is as its id; `known` is then what `list` has.
+fn only_new<'a>(list: &'a Value, known: &mut HashMap<String, Value>) -> Brief<'a> {
+    let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    let brief = list
+        .iter()
+        .map(|one| match one["id"].as_str() {
+            Some(id) if known.get(id) == Some(one) => Brief::Known(id),
+            id => {
+                known.extend(id.map(|id| (id.to_string(), one.clone())));
+                Brief::New(one)
+            }
+        })
+        .collect();
+    if known.len() > list.len() {
+        let there: HashSet<&str> = list.iter().filter_map(|one| one["id"].as_str()).collect();
+        known.retain(|id, _| there.contains(id.as_str()));
+    }
+    Brief::List(brief)
 }
 
 /// Connects to a host and says hello: the connection's number and the host's welcome. `asked`:
@@ -263,7 +302,7 @@ mod tests {
     #[test]
     fn of_the_list_only_what_changed_is_handed_on() {
         let mut handing = Handing::default();
-        let mut said = |event: Value| serde_json::from_slice::<Value>(handing.on(event).splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
+        let mut said = |event: Value| serde_json::from_slice::<Value>(handing.on(&event).splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
         let thread = |id: &str, title: &str| json!({ "id": id, "title": title });
         let list = |threads: Vec<Value>| json!({ "type": "sidebar", "projects": [{ "id": "p", "title": "garden" }], "threads": threads, "here": "m" });
         let whole = list(vec![thread("a", "One"), thread("b", "Two")]);

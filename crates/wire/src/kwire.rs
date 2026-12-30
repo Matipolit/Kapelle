@@ -138,13 +138,13 @@ impl Encoder {
 
 impl Decoder {
     /// The next frame off the wire, as the message it is.
-    pub fn decode(&mut self, bytes: &[u8]) -> Result<Value, Broken> {
+    pub fn decode(&mut self, bytes: &[u8]) -> Result<Said<'_>, Broken> {
         let frame = self.inflate.inflate(bytes).map_err(Broken)?;
         self.read_frame(&frame)
     }
 
     /// The next frame, before compression, as the message it is.
-    pub fn read_frame(&mut self, frame: &[u8]) -> Result<Value, Broken> {
+    pub fn read_frame(&mut self, frame: &[u8]) -> Result<Said<'_>, Broken> {
         let mut at = Cursor { bytes: frame, at: 0 };
         let message = match at.byte()? {
             WHOLE => self.reader.value(&mut at)?,
@@ -155,7 +155,9 @@ impl Decoder {
                     Value::String(subject) => format!("{kind}:{subject}"),
                     _ => return Err(broken("a key's subject that isn't a string")),
                 };
-                let old = self.states.get(&key).ok_or_else(|| broken(format!("nothing kept as {key}")))?;
+                // A thread's rows may turn out too many to keep: what was kept of them then stays.
+                let old = if key.starts_with("opened:") || key.starts_with("read:") { self.states.get(&key).cloned() } else { self.states.take(&key) };
+                let old = old.ok_or_else(|| broken(format!("nothing kept as {key}")))?;
                 let event = self.reader.patch(Some(old), &mut at)?;
                 Value::Object(Map::from_iter([("event".to_string(), event)]))
             }
@@ -164,10 +166,37 @@ impl Decoder {
         if at.at != frame.len() {
             return Err(broken("bytes after the message"));
         }
+        let mut message = message;
+        if let Value::Object(fields) = &mut message
+            && fields.len() == 1
+            && let Some(event) = fields.get_mut("event")
+            && let Some(key) = key_of(event).filter(|key| !matches!(key.kind, "opened" | "read"))
+        {
+            // All that `after` does for one of these is to keep it.
+            return Ok(Said::Event(self.states.put(key.name(), event.take())));
+        }
         if let Some(event) = message.get("event") {
             self.states.after(event);
         }
-        Ok(message)
+        Ok(Said::Message(message))
+    }
+}
+
+/// A message as it was read.
+#[derive(Debug, PartialEq)]
+pub enum Said<'a> {
+    /// `{"event": …}`, only its event: lent, as it is kept to read the next one by. The list of
+    /// threads comes again at each step of a turn, and copying it took most of the reading.
+    Event(&'a Value),
+    Message(Value),
+}
+
+impl Said<'_> {
+    pub fn into_message(self) -> Value {
+        match self {
+            Said::Event(event) => Value::Object(Map::from_iter([("event".to_string(), event.clone())])),
+            Said::Message(message) => message,
+        }
     }
 }
 
@@ -216,18 +245,21 @@ impl States {
         self.kept.get(key)
     }
 
-    fn put(&mut self, key: String, value: Value) {
-        if let Some(kept) = self.kept.get_mut(&key) {
-            *kept = value;
-            return;
+    /// What is kept as `key`, whose place waits for what it becomes.
+    fn take(&mut self, key: &str) -> Option<Value> {
+        self.kept.get_mut(key).map(Value::take)
+    }
+
+    fn put(&mut self, key: String, value: Value) -> &Value {
+        if !self.kept.contains_key(&key) {
+            if self.order.len() == STATES_MAX
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.kept.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
         }
-        if self.order.len() == STATES_MAX
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.kept.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.kept.insert(key, value);
+        self.kept.entry(key).insert_entry(value).into_mut()
     }
 
     /// What `event` changes in what is kept.
@@ -617,23 +649,25 @@ impl Reader {
         }
     }
 
-    /// `old` (`None`: there was none) as the patch at `at` changes it.
-    fn patch(&mut self, old: Option<&Value>, at: &mut Cursor) -> Result<Value, Broken> {
+    /// `old` (`None`: there was none) as the patch at `at` changes it: what it leaves alone is
+    /// moved, not copied.
+    fn patch(&mut self, old: Option<Value>, at: &mut Cursor) -> Result<Value, Broken> {
         let tag = at.byte()?;
         let missing = || broken("a patch of nothing");
         match tag {
-            SAME => old.cloned().ok_or_else(missing),
+            SAME => old.ok_or_else(missing),
             SET => self.value(at),
             APPEND => {
-                let Some(Value::String(old)) = old else { return Err(broken("an end added to what isn't a string")) };
-                Ok(Value::String(format!("{old}{}", self.string(at)?)))
+                let Some(Value::String(mut text)) = old else { return Err(broken("an end added to what isn't a string")) };
+                text.push_str(&self.string(at)?);
+                Ok(Value::String(text))
             }
             FIELDS => {
-                let Some(Value::Object(old)) = old else { return Err(broken("fields of what isn't an object")) };
-                let mut object = old.clone();
+                let Some(Value::Object(mut object)) = old else { return Err(broken("fields of what isn't an object")) };
                 for _ in 0..at.count()? {
                     let key = self.key(at)?;
-                    let value = self.patch(old.get(&key), at)?;
+                    let was = object.get_mut(&key).map(Value::take);
+                    let value = self.patch(was, at)?;
                     object.insert(key, value);
                 }
                 for _ in 0..at.count()? {
@@ -643,11 +677,10 @@ impl Reader {
                 Ok(Value::Object(object))
             }
             AT => {
-                let Some(Value::Array(old)) = old else { return Err(broken("elements of what isn't a list")) };
-                let mut list = old.clone();
+                let Some(Value::Array(mut list)) = old else { return Err(broken("elements of what isn't a list")) };
                 for _ in 0..at.count()? {
                     let n = at.varint()? as usize;
-                    let was = old.get(n).ok_or_else(|| broken(format!("no element {n}")))?;
+                    let was = list.get_mut(n).ok_or_else(|| broken(format!("no element {n}")))?.take();
                     list[n] = self.patch(Some(was), at)?;
                 }
                 Ok(Value::Array(list))
@@ -659,7 +692,8 @@ impl Reader {
                 let mut list = Vec::with_capacity(n);
                 for _ in 0..n {
                     let id = self.string(at)?;
-                    list.push(self.patch(before.get(id.as_str()).copied(), at)?);
+                    // Copied: the new list may have it twice.
+                    list.push(self.patch(before.get(id.as_str()).map(|was| (*was).clone()), at)?);
                 }
                 Ok(Value::Array(list))
             }
@@ -680,8 +714,10 @@ mod tests {
         for message in messages {
             let bytes = encoder.encode(message);
             sent += bytes.len();
-            assert_eq!(&decoder.decode(&bytes).unwrap(), message);
+            assert_eq!(&decoder.decode(&bytes).unwrap().into_message(), message);
         }
+        // Both keep the same to go on from.
+        assert_eq!((encoder.states.kept, encoder.states.order), (decoder.states.kept, decoder.states.order));
         sent
     }
 
@@ -760,6 +796,19 @@ mod tests {
         encoder.frame(&read);
         let again = encoder.frame(&opened).len();
         assert!(again < first / 20, "{again} of {first}");
+    }
+
+    #[test]
+    fn a_thread_grown_too_long_to_keep_leaves_what_was_kept() {
+        let rows = |n: usize| -> Vec<Value> { (0..n).map(|n| json!({"id": format!("i{n}"), "n": n})).collect() };
+        let opened = |n: usize| json!({"event": {"type": "threadOpened", "thread": T, "items": rows(n)}});
+        through(&[opened(KEPT_ITEMS_MAX), opened(KEPT_ITEMS_MAX + 1), opened(KEPT_ITEMS_MAX + 2), opened(KEPT_ITEMS_MAX - 1)]);
+    }
+
+    #[test]
+    fn a_list_with_an_id_twice_comes_whole() {
+        let list = |models: Value| json!({"event": {"type": "providers", "providers": models}});
+        through(&[list(json!([{"id": "a", "n": 1}, {"id": "b"}])), list(json!([{"id": "a", "n": 2}, {"id": "a", "n": 3}, {"id": "a", "n": 1}])), list(json!([{"id": "a", "n": 5}, {"id": "a", "n": 3}, {"id": "a", "n": 1}]))]);
     }
 
     #[test]
@@ -866,7 +915,7 @@ mod tests {
         // And it reads them back.
         let mut decoder = Decoder::default();
         for (message, frame) in fixture_messages().iter().zip(made[2].lines()) {
-            assert_eq!(&decoder.decode(&crate::unhex(frame).unwrap()).unwrap(), message);
+            assert_eq!(&decoder.decode(&crate::unhex(frame).unwrap()).unwrap().into_message(), message);
         }
     }
 
@@ -884,7 +933,7 @@ mod tests {
             let message: Value = serde_json::from_str(line).unwrap();
             let kind = message.pointer("/event/type").and_then(Value::as_str).unwrap_or("other").to_string();
             let bytes = encoder.encode(&message);
-            assert_eq!(decoder.decode(&bytes).unwrap(), message);
+            assert_eq!(decoder.decode(&bytes).unwrap().into_message(), message);
             let row = by_kind.entry(kind).or_default();
             row[0] += 1;
             row[1] += line.len();

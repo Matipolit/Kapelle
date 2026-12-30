@@ -24,6 +24,11 @@ pub const PROTOCOL: u32 = 1;
 pub trait FromMessage: Sized {
     /// `Err`: the connection can't go on.
     fn from_message(message: Value) -> Result<Self, String>;
+
+    /// The message `{"event": event}`, which the codec keeps and only lends.
+    fn from_event(event: &Value) -> Result<Self, String> {
+        Self::from_message(kwire::Said::Event(event).into_message())
+    }
 }
 
 impl FromMessage for Value {

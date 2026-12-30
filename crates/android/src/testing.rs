@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use kapelle_wire::client::read_line;
+use kapelle_wire::kwire::Said;
 use kapelle_wire::noise::{self, Receiver, Sender};
 use kapelle_wire::{Identity, Key, kwire};
 use serde_json::Value;
@@ -142,7 +143,9 @@ pub fn unseal(bytes: &[u8]) -> Option<Vec<u8>> {
     let sealed = kept.as_mut()?;
     RUNTIME.block_on(async {
         sealed.wire.write_all(bytes).await.ok()?;
-        let mut message = sealed.app.recv::<Value>().await.ok()??;
-        Some(sealed.handing.on(message.get_mut("event")?.take()))
+        Some(match sealed.app.recv_said().await.ok()?? {
+            Said::Event(event) => sealed.handing.on(event),
+            Said::Message(message) => sealed.handing.on(message.get("event")?),
+        })
     })
 }

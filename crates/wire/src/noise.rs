@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use serde::Serialize;
 
+use super::kwire::Said;
 use super::{FromMessage, Identity, Key};
 
 pub const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
@@ -223,17 +224,23 @@ impl<R: AsyncRead + Unpin> Receiver<R> {
 
     /// The next message, or `None` at the end. A message that isn't one is an error.
     pub async fn recv<M: FromMessage>(&mut self) -> io::Result<Option<M>> {
-        match self.recv_bytes().await? {
-            None => Ok(None),
-            Some(bytes) => {
-                let read = match &mut self.codec {
-                    // A frame that can't be read leaves the two sides out of step: the end.
-                    Some(codec) => codec.decode(&bytes).map_err(|err| err.to_string()),
-                    None => serde_json::from_slice(&bytes).map_err(|err| format!("not JSON: {err}")),
-                };
-                read.and_then(M::from_message).map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-            }
-        }
+        let read = match self.recv_said().await? {
+            None => return Ok(None),
+            Some(Said::Event(event)) => M::from_event(event),
+            Some(Said::Message(message)) => M::from_message(message),
+        };
+        read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// As `recv`, the message as the codec has it.
+    pub async fn recv_said(&mut self) -> io::Result<Option<Said<'_>>> {
+        let Some(bytes) = self.recv_bytes().await? else { return Ok(None) };
+        let read = match &mut self.codec {
+            // A frame that can't be read leaves the two sides out of step: the end.
+            Some(codec) => codec.decode(&bytes).map_err(|err| err.to_string()),
+            None => serde_json::from_slice(&bytes).map(Said::Message).map_err(|err| format!("not JSON: {err}")),
+        };
+        read.map(Some).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
 }
 
