@@ -2,7 +2,7 @@
 //! known by where it came from, against two real services on the fake `claude`.
 
 use crate::common;
-use crate::service_access::{free_port, host, host_key, view};
+use crate::service_access::{free_port, host, host_key, replied, view};
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use common::*;
 use kapelle_core::access::pairing::PairingLink;
 use kapelle_core::access::Identity;
 use kapelle_core::config::{Allows, Config, RemoteHost};
-use kapelle_core::model::{Id, ItemBody, Project, ThreadState};
+use kapelle_core::model::{Id, Project, ThreadState};
 use kapelle_core::protocol::{Command, Event};
 use kapelle_core::window::add_project::existing;
 use kapelle_core::window::computers::{ComputerState, Computers, Origin, Router, ShownProject, show_project};
@@ -105,7 +105,7 @@ fn a_window_follows_two_services() {
     window.computers.send(&key, Command::OpenThreadEnd { thread: t, rows: 150 });
     window.wait(|e| matches!(e, Event::ThreadOpened { thread, .. } if *thread == t));
     window.computers.send(&key, hello);
-    window.wait(|e| matches!(e, Event::ItemChanged { item } if matches!(&item.body, ItemBody::AssistantMessage { streaming: false, .. })));
+    window.wait(|e| replied(e, "one"));
     pc.wait_thread(t, |view| view.state == ThreadState::Active);
     assert!(!laptop.sidebar().1.iter().any(|view| view.thread.id == t), "nothing of it reached the laptop's service");
 

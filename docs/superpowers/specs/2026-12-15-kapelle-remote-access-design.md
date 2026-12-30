@@ -172,8 +172,9 @@ A message is a JSON object with exactly one key:
 - **Codecs** (Kapelle 0.8.14 and later): a hello may list codecs it speaks
   after the welcome; the welcome names the one the host picked. From the
   next message on, both directions carry that codec's frames instead of
-  JSON, each still a 4-byte length then the frame. `kwire1` is the only
-  one: `docs/kwire.md`. A host or client that doesn't know codecs leaves
+  JSON, each still a 4-byte length then the frame (`kwire1`), or go as
+  records of a conversation that outlives the connection (`kwire2`, which
+  has its own pings): `docs/kwire.md`. A host or client that doesn't know codecs leaves
   them out, and the connection stays JSON.
 
 ### The relay

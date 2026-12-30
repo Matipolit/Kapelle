@@ -92,6 +92,9 @@ pub enum Command {
         before: Option<Id>,
         rows: u32,
     },
+    /// The item `item` of `thread` and those right under it, as `ItemRead`: for a client that
+    /// asked for lean threads (`access::lean`), to which it comes whole from then on.
+    ReadItem { thread: Id, item: Id },
     CloseThread,
     /// A `thread` nobody has seen yet is made in `project`: whoever sends
     /// the first message picks the thread's id. `images` and `files` go
@@ -486,6 +489,9 @@ pub enum Event {
     },
     /// What `ReadItems` asked for, in order; `earlier`: there are rows before these.
     ItemsRead { thread: Id, items: Vec<Item>, earlier: bool },
+    /// What `ReadItem` asked for: the item, then those right under it, in order; none when it is
+    /// gone.
+    ItemRead { thread: Id, items: Vec<Item> },
     ItemAdded { item: Item },
     ItemChanged { item: Item },
     /// Text that arrived for a streaming item since the last of these.
@@ -923,6 +929,7 @@ impl Command {
             | Command::OpenThread { thread }
             | Command::OpenThreadEnd { thread, .. }
             | Command::ReadItems { thread, .. }
+            | Command::ReadItem { thread, .. }
             | Command::Send { thread, .. }
             | Command::Stop { thread }
             | Command::AnswerQuestion { thread, .. }
@@ -1023,6 +1030,7 @@ impl Command {
             | Command::OpenThread { .. }
             | Command::OpenThreadEnd { .. }
             | Command::ReadItems { .. }
+            | Command::ReadItem { .. }
             | Command::CloseThread
             | Command::Stop { .. }
             | Command::AnswerQuestion { .. }
@@ -1173,6 +1181,7 @@ mod tests {
             Command::OpenThreadEnd { thread: id(), rows: 150 },
             Command::ReadItems { thread: id(), before: Some(id()), rows: 150 },
             Command::ReadItems { thread: id(), before: None, rows: 40 },
+            Command::ReadItem { thread: id(), item: id() },
             Command::CloseThread,
             Command::Send {
                 thread: id(),
@@ -1246,10 +1255,10 @@ mod tests {
             Command::EnableLinger,
             Command::Shutdown,
         ];
-        // One of each of the 73 variants (seven of them twice).
+        // One of each of the 74 variants (seven of them twice).
         let names: std::collections::BTreeSet<String> =
             commands.iter().map(|c| serde_json::to_value(c).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 73);
+        assert_eq!(names.len(), 74);
         commands.iter().for_each(round_trip);
     }
 
@@ -1328,6 +1337,7 @@ mod tests {
             },
             Event::ThreadOpened { thread: thread.id, items: vec![item.clone()], queue: vec![queued.clone()], earlier: true },
             Event::ItemsRead { thread: thread.id, items: vec![item.clone()], earlier: false },
+            Event::ItemRead { thread: thread.id, items: vec![item.clone()] },
             Event::ItemAdded { item: item.clone() },
             Event::ItemChanged { item },
             Event::TextAppended { thread: thread.id, item: id(), delta: "more".into() },
@@ -1519,10 +1529,10 @@ mod tests {
             Event::Service { connected: false, reason: Some("gone".into()) },
             Event::ServiceOutdated { kapelle: "0.8.15".into(), working: 2 },
         ];
-        // One of each of the 38 variants.
+        // One of each of the 39 variants.
         let names: std::collections::BTreeSet<String> =
             events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 38);
+        assert_eq!(names.len(), 39);
         events.iter().for_each(round_trip);
         for body in [
             FileBody::Image { url: "data:image/png;base64,AA==".into() },

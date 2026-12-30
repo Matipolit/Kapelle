@@ -3,6 +3,7 @@
 //! One that fails or panics gives null, for the app to show the text as it is.
 
 mod net;
+mod talk;
 #[cfg(feature = "testing")]
 mod testing;
 
@@ -187,10 +188,18 @@ native!(Java_org_kapelle_android_transport_Wire_publicKey(private) -> JByteArray
 native!(Java_org_kapelle_android_transport_Wire_open(asked, private) -> JByteArray via text, |given: &[&str]| {
     let asked = serde_json::from_str(given[0]).ok()?;
     Some(match net::open(&asked, &identity(given[1])?) {
-        Ok((id, welcome)) => format!("{id}\n{welcome}"),
+        Ok(opened) => format!("{} {} {}\n{}", opened.id, opened.talk, i32::from(opened.resumed), opened.welcome),
         Err(why) => why.said(),
     })
 });
+native!(Java_org_kapelle_android_transport_Wire_say(message; talk) -> JIntArray via numbers, |given: &[&str], talk: jint| {
+    talk::say(talk, serde_json::from_str(given[0]).ok()?).then(Vec::new)
+});
+native!(Java_org_kapelle_android_transport_Wire_arrived(patience; talk) -> JIntArray via numbers, |given: &[&str], talk: jint| {
+    talk::arrived(talk, std::time::Duration::from_millis(given[0].parse().ok()?));
+    None
+});
+native!(Java_org_kapelle_android_transport_Wire_over(; talk) -> JByteArray via text, |_: &[&str], talk: jint| serde_json::to_string(&talk::over(talk)).ok());
 native!(Java_org_kapelle_android_transport_Wire_next(; id) -> JByteArray via bytes, |_: &[&str], id: jint| net::next(id));
 native!(Java_org_kapelle_android_transport_Wire_why(; id) -> JByteArray via text, |_: &[&str], id: jint| net::why(id).map(|why| why.said()));
 native!(Java_org_kapelle_android_transport_Wire_send(message; id) -> JIntArray via numbers, |given: &[&str], id: jint| {

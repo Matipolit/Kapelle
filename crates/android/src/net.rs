@@ -2,9 +2,9 @@
 //! by one thread for all of them. A connection is a number in a table, so that a call for one
 //! that is gone finds nothing. What Kotlin calls here blocks, from threads of its own.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 use kapelle_wire::client::{Keepalive, Refusal, dial, greet};
@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::talk;
 
 /// How long an address has to take the connection.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -34,6 +36,9 @@ pub enum Why {
     Key(String),
     /// It couldn't be reached, or broke off.
     Failed(String),
+    /// Its conversation can't go on over another connection: the host ended it, or the two are out
+    /// of step.
+    Over(String),
 }
 
 impl Why {
@@ -42,17 +47,40 @@ impl Why {
             Why::Refused(words) => ("refused", words),
             Why::Key(words) => ("key", words),
             Why::Failed(words) => ("failed", words),
+            Why::Over(words) => ("over", words),
         };
         format!("{kind}\n{words}")
+    }
+}
+
+/// What came and Kotlin hasn't taken: a connection's, or a conversation's, whose next connection
+/// brings what the last one left.
+#[derive(Default)]
+pub struct Come {
+    events: Mutex<VecDeque<Vec<u8>>>,
+    more: Condvar,
+}
+
+impl Come {
+    pub fn put(&self, event: Vec<u8>) {
+        self.events.lock().unwrap().push_back(event);
+        self.more.notify_all();
+    }
+
+    /// Whoever waits looks again whether there is still something to wait for.
+    fn wake(&self) {
+        let _events = self.events.lock().unwrap();
+        self.more.notify_all();
     }
 }
 
 struct Connection {
     /// To be sent, and who waits to know whether it was.
     out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>,
-    /// What came: only one thread waits for it.
-    come: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    come: Arc<Come>,
     ended: Mutex<Option<Why>>,
+    /// Closed here: what came goes to nobody, or to the conversation's next connection.
+    gone: AtomicBool,
     closed: Notify,
 }
 
@@ -62,19 +90,16 @@ fn get(id: i32) -> Option<Arc<Connection>> {
 
 /// What is to be sent, in order.
 pub type Orders = mpsc::UnboundedReceiver<(Value, Option<oneshot::Sender<bool>>)>;
-/// Where what comes is handed on.
-pub type HandOn = mpsc::UnboundedSender<Vec<u8>>;
 
 /// Puts a connection in the table, carried by what `carry` makes of its orders until that ends or
-/// it is closed: its number.
-pub fn keep<F: Future<Output = Why> + Send + 'static>(carry: impl FnOnce(mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, Orders, HandOn) -> F) -> i32 {
+/// it is closed: its number. What comes goes to `come`.
+pub fn keep<F: Future<Output = Why> + Send + 'static>(come: Arc<Come>, carry: impl FnOnce(mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, Orders) -> F) -> i32 {
     static NEXT: AtomicI32 = AtomicI32::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (out, orders) = mpsc::unbounded_channel();
-    let (hand_on, come) = mpsc::unbounded_channel();
-    let connection = Arc::new(Connection { out: out.clone(), come: Mutex::new(come), ended: Mutex::new(None), closed: Notify::new() });
+    let connection = Arc::new(Connection { out: out.clone(), come, ended: Mutex::new(None), gone: AtomicBool::new(false), closed: Notify::new() });
     OPEN.lock().unwrap().insert(id, connection.clone());
-    let carried = carry(out, orders, hand_on.clone());
+    let carried = carry(out, orders);
     RUNTIME.spawn(async move {
         let mut carried = Box::pin(carried);
         // Closed, it is let go wherever it is: a big message half sent to nobody would keep it.
@@ -82,9 +107,10 @@ pub fn keep<F: Future<Output = Why> + Send + 'static>(carry: impl FnOnce(mpsc::U
             why = &mut carried => why,
             _ = connection.closed.notified() => Why::Failed("it was closed here".into()),
         };
-        // Known before `next` finds the end, which it does once nobody can hand on any more.
+        // A conversation it held is free once `next` finds the end.
+        drop(carried);
         *connection.ended.lock().unwrap() = Some(why);
-        drop((carried, hand_on));
+        connection.come.wake();
     });
     id
 }
@@ -105,10 +131,11 @@ async fn write<W: AsyncWrite + Unpin>(mut sender: Sender<W>, mut orders: Orders)
 
 /// Hands on the events that come; answers pings and sends them, and gives up a host that is quiet
 /// too long, whatever is being sent meanwhile.
-async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, hand_on: HandOn) -> Why {
+async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, come: Arc<Come>) -> Why {
     let mut keepalive = Keepalive::new();
     let mut handing = Handing::default();
     loop {
+        keepalive.came(receiver.heard_at());
         let Some(wait) = keepalive.wait() else { return Why::Failed("nothing came from it any more".into()) };
         tokio::select! {
             read = receiver.recv_said() => {
@@ -120,13 +147,13 @@ async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::Unboun
                 keepalive.heard();
                 let message = match said {
                     Said::Event(event) => {
-                        let _ = hand_on.send(handing.on(event));
+                        come.put(handing.on(event));
                         continue;
                     }
                     Said::Message(message) => message,
                 };
                 if let Some(event) = message.get("event") {
-                    let _ = hand_on.send(handing.on(event));
+                    come.put(handing.on(event));
                 } else if let Some(n) = message.get("ping") {
                     let _ = out.send((json!({ "pong": n }), None));
                 } else if let Some(reason) = message.pointer("/refused/reason").and_then(Value::as_str) {
@@ -203,36 +230,85 @@ fn only_new<'a>(list: &'a Value, known: &mut HashMap<String, Value>) -> Brief<'a
     Brief::List(brief)
 }
 
-/// Connects to a host and says hello: the connection's number and the host's welcome. `asked`:
-/// `{key, direct, relay, name, client, pair}`.
-pub fn open(asked: &Value, me: &Identity) -> Result<(i32, Value), Why> {
+/// A connection made: its number, that of the conversation it holds (0: none, before kwire2),
+/// whether it goes on with the one asked for, and the host's welcome.
+#[derive(Debug, PartialEq)]
+pub struct Opened {
+    pub id: i32,
+    pub talk: i32,
+    pub resumed: bool,
+    pub welcome: Value,
+}
+
+/// Connects to a host and says hello. `asked`: `{key, direct, relay, name, client, pair, going,
+/// run, asking}`; `going`: the conversation to go on with, 0 for none; `asking`: only for the
+/// welcome. Of several that would go on with one conversation, those of the latest `run` may.
+pub fn open(asked: &Value, me: &Identity) -> Result<Opened, Why> {
     let text = |key: &str| asked[key].as_str().unwrap_or_default();
+    let run = asked["run"].as_u64().unwrap_or_default();
+    let going = asked["going"].as_i64().and_then(|id| Some((id as i32, talk::get(id as i32)?))).map(|(id, going)| (id, going.dialled(run), going));
     let key: Key = text("key").parse().map_err(Why::Failed)?;
     let direct: Vec<String> = asked["direct"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
     RUNTIME.block_on(async {
         let (mut receiver, mut sender) = dial(key, &direct, asked["relay"].as_str(), me, CONNECT_WAIT)
             .await
             .map_err(|err| if err.another_key { Why::Key(err.said) } else { Why::Failed(err.said) })?;
-        let hello = json!({ "protocol": PROTOCOL, "name": text("name"), "client": text("client"), "pair": asked["pair"], "codecs": [kwire::NAME] });
+        let resume = match &going {
+            Some((_, dial, going)) => Some(going.ask(*dial).await?),
+            None => None,
+        };
+        let mut hello = json!({ "protocol": PROTOCOL, "name": text("name"), "client": text("client"), "pair": asked["pair"], "codecs": [kwire::NAME2, kwire::NAME], "lean": true });
+        if asked["asking"] == true {
+            hello["asking"] = true.into();
+        }
+        if let Some(resume) = &resume {
+            hello["resume"] = json!(resume);
+        }
         let welcome = greet(&mut receiver, &mut sender, &hello).await.map_err(|refusal| match refusal {
             Refusal::Refused(reason) => Why::Refused(reason),
             Refusal::Failed(reason) => Why::Failed(reason),
         })?;
-        let id = keep(|out, orders, hand_on| async move {
+        if welcome["codec"] == kwire::NAME2 {
+            let theirs = welcome["resumed"].as_u64();
+            let (talk, come, side) = match (&going, &resume, theirs) {
+                (Some((id, dial, going)), Some(asked), Some(theirs)) => (*id, going.come.clone(), going.resume(*dial, asked, theirs).await?),
+                (_, _, Some(_)) => return Err(Why::Over("the host goes on with what wasn't asked for".into())),
+                _ => {
+                    let token = welcome["session"].as_str().ok_or_else(|| Why::Failed("the host named no conversation".into()))?;
+                    let (id, new) = talk::begin(token.to_string());
+                    (id, new.come.clone(), new.hold().await?)
+                }
+            };
+            let id = keep(come, |_, _| talk::converse(side, receiver, sender));
+            return Ok(Opened { id, talk, resumed: theirs.is_some(), welcome });
+        }
+        let come = Arc::new(Come::default());
+        let id = keep(come.clone(), |out, orders| async move {
             tokio::select! {
-                why = read(receiver, out, hand_on) => why,
+                why = read(receiver, out, come) => why,
                 why = write(sender, orders) => why,
             }
         });
-        Ok((id, welcome))
+        Ok(Opened { id, talk: 0, resumed: false, welcome })
     })
 }
 
-/// Waits for what comes next on a connection; `None` at its end.
+/// Waits for what comes next on a connection; `None` at its end, or once it is closed here.
 pub fn next(id: i32) -> Option<Vec<u8>> {
     let connection = get(id)?;
-    let mut come = connection.come.lock().unwrap();
-    come.blocking_recv()
+    let mut events = connection.come.events.lock().unwrap();
+    loop {
+        if connection.gone.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(event) = events.pop_front() {
+            return Some(event);
+        }
+        if connection.ended.lock().unwrap().is_some() {
+            return None;
+        }
+        events = connection.come.more.wait(events).unwrap();
+    }
 }
 
 /// Sends `message`, and waits until it is written; whether it was.
@@ -250,7 +326,9 @@ pub fn why(id: i32) -> Option<Why> {
 /// Ends a connection and forgets it: whoever waits for it is let go.
 pub fn close(id: i32) {
     if let Some(connection) = OPEN.lock().unwrap().remove(&id) {
+        connection.gone.store(true, Ordering::SeqCst);
         connection.closed.notify_one();
+        connection.come.wake();
     }
 }
 
@@ -275,9 +353,9 @@ mod tests {
             assert!(send(there, welcome));
             there
         });
-        let (here, welcome) = open(&asked(&host, port), &Identity::generate()).unwrap();
-        assert_eq!(welcome["name"], "laptop");
-        (here, there.join().unwrap())
+        let opened = open(&asked(&host, port), &Identity::generate()).unwrap();
+        assert_eq!((opened.welcome["name"].as_str(), opened.talk), (Some("laptop"), 0));
+        (opened.id, there.join().unwrap())
     }
 
     #[test]
@@ -349,7 +427,7 @@ mod tests {
             crate::testing::stall(there);
             there
         });
-        let (here, _) = open(&asked(&host, port), &Identity::generate()).unwrap();
+        let here = open(&asked(&host, port), &Identity::generate()).unwrap().id;
         let there = there.join().unwrap();
         let sends = std::thread::spawn(move || send(here, json!({ "command": { "text": "x".repeat(40_000_000) } })));
         std::thread::sleep(Duration::from_millis(300));

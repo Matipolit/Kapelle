@@ -1,6 +1,7 @@
 //! The connection between a Kapelle and what drives it from elsewhere, another Kapelle's window or
 //! the Android app: keys and pairing links, the Noise handshake and the sealed stream after it,
-//! and kwire, the compact codec of its messages. It knows a message only as JSON: what they say is
+//! and kwire, the compact codec of its messages, whose second kind outlives its connection
+//! (`steady`). It knows a message only as JSON: what they say is
 //! `kapelle_core::access`'s, and the app's.
 
 pub mod client;
@@ -8,6 +9,7 @@ pub mod deflate;
 pub mod kwire;
 pub mod link;
 pub mod noise;
+pub mod steady;
 
 use std::fmt;
 use std::io;
@@ -28,6 +30,13 @@ pub trait FromMessage: Sized {
     /// The message `{"event": event}`, which the codec keeps and only lends.
     fn from_event(event: &Value) -> Result<Self, String> {
         Self::from_message(kwire::Said::Event(event).into_message())
+    }
+
+    fn from_said(said: kwire::Said) -> Result<Self, String> {
+        match said {
+            kwire::Said::Event(event) => Self::from_event(event),
+            kwire::Said::Message(message) => Self::from_message(message),
+        }
     }
 }
 

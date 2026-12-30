@@ -587,3 +587,45 @@ The bench APK: 4.17 MB before, 5.20 MB after.
   list three times to patch it, where Kotlin's values were shared. Now what is
   kept is patched in place and lent. The window reads another computer's list
   with one copy less as well.
+
+## A bad mobile network, 2026-12-29
+
+target: a phone on very poor mobile data opens a thread and follows a turn
+  while its connection keeps breaking.
+command: `tools/kwire-corpus.py > corpus.jsonl`, then `KWIRE_CORPUS=corpus.jsonl
+  cargo test -p kapelle-core --lib over_bad_networks -- --ignored --nocapture`
+  (40 s). The host's and the client's real code over a simulated pipe with a
+  bandwidth, a delay and cuts (`access/bad_network.rs`), under a clock of its
+  own: the seconds are the network's, not the processor's.
+input: the last 150 rows of the longest thread here, then 300 items of the
+  second longest replayed as a turn, an event each 50 ms (173 s); the phone is
+  back 1 s after each cut. Bytes are with 52 of TCP and IP a packet; TCP's own
+  acknowledgements and lost packets aren't in it.
+networks: EDGE 6 kB/s and 400 ms each way, 3G 60 kB/s and 150 ms, LTE 1 MB/s
+  and 40 ms.
+
+| network | cut every | thread open, kwire1 | kwire2 | to the phone, kwire1 | kwire2 |
+|---|---|---|---|---|---|
+| EDGE | never | 33.5 s | 6.5 s | 627 kB | 182 kB |
+| EDGE | 60 s | 33.5 s | 6.5 s | 825 kB | 181 kB |
+| EDGE | 20 s | never | 6.5 s | – | 177 kB |
+| 3G | never | 4.0 s | 1.3 s | 631 kB | 213 kB |
+| 3G | 20 s | 4.0 s | 1.3 s | 1,360 kB | 207 kB |
+| LTE | never | 0.5 s | 0.3 s | 631 kB | 363 kB |
+| LTE | 20 s | 0.5 s | 0.3 s | 1,363 kB | 353 kB |
+
+- **An opening is what the phone shows.** Of the last 150 rows of 12 long
+  threads, 87% was tools' input and output. Over the 57 threads of more than
+  300 items, an opening was 84 kB at the median and 1.6 MB at most; without
+  those and without subagents' steps it is 16 kB and 33 kB.
+- **A cut costs what was on its way.** With kwire1 the sidebar and the thread
+  went again each time, and an opening longer than the time between two cuts
+  never ended.
+- **The slower the link, the less goes:** text waits up to 250 ms for more of
+  it, and what waits is merged. On LTE each 50 ms piece still goes by itself.
+- **The price** is 12 to 16 kB from the phone in those three minutes, where it
+  was 1 to 5: what came is confirmed.
+- What was wrong whatever the codec: only a whole message counted as a sign of
+  life, so one that took over 75 s was cut off and asked for again. Any byte
+  counts now, for kwire1 and JSON too.
+- Not measured: a real phone on a real bad network.

@@ -225,6 +225,8 @@ sealed interface ItemBody {
         val status: String = "done",
         val added: Int? = null,
         val removed: Int? = null,
+        /** The host left out its input, its output or its steps: `readItem` brings them. */
+        val more: Boolean = false,
     ) : ItemBody
     @Serializable data class QuestionBody(
         val questions: List<Question> = emptyList(),
@@ -302,6 +304,8 @@ sealed interface Event {
     @Serializable data class ThreadOpened(val thread: String, val items: List<Item>, val queue: List<QueuedMessage> = emptyList(), val earlier: Boolean = false) : Event
     /** What `readItems` asked for, in order; `earlier`: there are rows before these. */
     @Serializable data class ItemsRead(val thread: String, val items: List<Item>, val earlier: Boolean = false) : Event
+    /** What `readItem` asked for: the item whole, then those right under it; none when it is gone. */
+    @Serializable data class ItemRead(val thread: String, val items: List<Item>) : Event
     @Serializable data class ItemAdded(val item: Item) : Event
     @Serializable data class ItemChanged(val item: Item) : Event
     @Serializable data class TextAppended(val thread: String, val item: String, val delta: String) : Event
@@ -383,6 +387,7 @@ fun eventOf(type: String, json: String): Event {
         "sidebar" -> Event.Sidebar.serializer()
         "threadOpened" -> Event.ThreadOpened.serializer()
         "itemsRead" -> Event.ItemsRead.serializer()
+        "itemRead" -> Event.ItemRead.serializer()
         "itemAdded" -> Event.ItemAdded.serializer()
         "itemChanged" -> Event.ItemChanged.serializer()
         "textAppended" -> Event.TextAppended.serializer()
@@ -433,6 +438,8 @@ object Commands {
         before?.let { put("before", it) }
         put("rows", rows)
     }
+    /** The item `item` of `thread`, whole, and those right under it: `Event.ItemRead`. */
+    fun readItem(thread: String, item: String) = command("readItem", thread) { put("item", item) }
     fun closeThread() = command("closeThread")
     fun send(
         thread: String,

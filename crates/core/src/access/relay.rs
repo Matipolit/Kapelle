@@ -30,6 +30,7 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(15);
 const MAX_WAITING_PER_HOST: usize = 16;
 const MAX_HOSTS: usize = 256;
 const MAX_PAIRS: usize = 1024;
+
 /// What the relay and a registered host say to each other.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -90,10 +91,15 @@ interface RowActions {
     fun answerApproval(item: String, allow: Boolean)
     /** Opens the thread of a task the agent handed to another. */
     fun openTask(thread: String)
+    /** Asks for what the host left out of a tool call, which was unfolded. */
+    fun readItem(item: String)
 }
 
-/** What the rows show of the thread besides its items: its tasks, and its edits' reviews, by the call each is. */
-class RowInfo(val tasks: Map<String, Task> = emptyMap(), val reviews: Map<String, Item> = emptyMap())
+/**
+ * What the rows show of the thread besides its items: its tasks, and its edits' reviews, by the call
+ * each is; and whether its computer is reached, for what a row still has to ask it for.
+ */
+class RowInfo(val tasks: Map<String, Task> = emptyMap(), val reviews: Map<String, Item> = emptyMap(), val online: Boolean = true)
 
 val LocalRowInfo = compositionLocalOf { RowInfo() }
 
@@ -417,8 +423,10 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
                 for (child in children) if (child !in asks) ItemRow(child, childrenOf(child.id), childrenOf, actions, depth = -1)
             }
         }
-        if (body.input.isBlank() && body.output.isBlank() && children.isEmpty()) {
-            Text("Waiting for details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Left out until it is looked at; asked for again when the connection starts anew.
+        if (body.more) LaunchedEffect(item.id, info.online) { if (info.online) actions.readItem(item.id) }
+        if (body.more || (body.input.isBlank() && body.output.isBlank() && children.isEmpty())) {
+            Text(if (body.more && !info.online) "Its details come once the computer is reached again." else if (body.more) "Loading…" else "Waiting for details…", style =MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         // Where it was JSON, and for what is too long to be shown whole.
         val long = remember(body.input, body.output) { maxOf(body.input.length, body.output.length) >= MOST_LINES && maxOf(cutText(body.input, MOST_LINES).second, cutText(body.output, MOST_LINES).second) > 0 }

@@ -15,6 +15,11 @@ class Drafts {
         if (text.isEmpty()) texts.remove(at) else texts[at] = text
     }
 
+    /** A message that wasn't taken, before what was typed since. */
+    fun handBack(at: ThreadRef, text: String) {
+        if (text.isNotBlank()) texts.merge(at, text) { since, back -> if (since.isBlank()) back else "$back\n$since" }
+    }
+
     /** The new thread at `place`: the one begun there before, unless a message was sent in it (`exists`). */
     fun newThread(place: String, exists: (String) -> Boolean): String {
         begun[place]?.takeIf { !exists(it) }?.let { return it }

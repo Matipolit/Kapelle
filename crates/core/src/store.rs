@@ -221,6 +221,14 @@ impl Store {
         self.bodies("SELECT body FROM items WHERE thread = ?1 ORDER BY position", [thread.to_string()])
     }
 
+    /// The item `id` of a thread and those right under it, in the order they were appended.
+    pub fn item_and_under(&self, thread: Id, id: Id) -> StoreResult<Vec<Item>> {
+        // Only what names it is read as JSON: a long thread's items are tens of megabytes.
+        let mut items: Vec<Item> = self.bodies("SELECT body FROM items WHERE thread = ?1 AND instr(body, ?2) ORDER BY position", [thread.to_string(), id.to_string()])?;
+        items.retain(|item| item.id == id || item.parent == Some(id));
+        Ok(items)
+    }
+
     /// The text of the agent's latest message in the thread's last turn, among its last items: not
     /// a subagent's, and none from a turn before, so a turn that said nothing has none.
     pub fn last_reply(&self, thread: Id) -> StoreResult<Option<String>> {
@@ -420,6 +428,22 @@ mod tests {
         assert_eq!(store.projects().unwrap(), [project]);
         assert_eq!(store.threads().unwrap(), [thread.clone()]);
         assert_eq!(store.items(thread.id).unwrap(), items);
+    }
+
+    #[test]
+    fn an_item_comes_with_those_right_under_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, thread) = seeded(&dir.path().join("k.sqlite"));
+        let call = item(thread.id, "a call");
+        let step = Item { parent: Some(call.id), ..item(thread.id, "its step") };
+        let deeper = Item { parent: Some(step.id), ..item(thread.id, "a step of that") };
+        // Naming it isn't being under it.
+        let names = item(thread.id, &call.id.to_string());
+        for item in [&call, &step, &deeper, &names] {
+            store.append_item(item).unwrap();
+        }
+        assert_eq!(store.item_and_under(thread.id, call.id).unwrap(), [call, step]);
+        assert_eq!(store.item_and_under(thread.id, Id::new()).unwrap(), []);
     }
 
     #[test]

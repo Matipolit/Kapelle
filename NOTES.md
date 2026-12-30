@@ -1983,7 +1983,9 @@ The plan, with what was decided before building, is
   reads the machine service's database without it (read only) and watches
   the jobs' processes with pidfds; one that has ended and isn't waited for
   yet is left out, or its end would be told over and over.
-- **kwire2 isn't built**: see `docs/kwire.md`, "The work connection".
+- **The work connection isn't kwire**: see `docs/kwire.md`, "The work
+  connection". (The kwire2 it speaks of there came later, for the phone, and
+  has no value for bytes either.)
 - **The phone** has a session for each paired computer, all live at once
   (`model/Computers.kt`), and a thread is named by its computer's key and
   its id (`ThreadRef`) wherever it is named: in a notification's tag and
@@ -2101,3 +2103,46 @@ The design and plan are `docs/superpowers/{specs,plans}/2026-12-29-default-model
   that takes over 3 s still shows what it finds; a message refused while another
   thread is shown is its thread's draft again (it was lost); drafts go once a
   removal is done, not when it is asked for; Enter after `@src/` sends.
+
+## kwire2, for a bad mobile network (2026-12-29)
+
+`docs/superpowers/specs/2026-12-29-kwire2-bad-networks-design.md`, the format in
+`docs/kwire.md`, the numbers in `PERF_LEDGER.md`.
+
+- **A merged event isn't two:** an item added and finished while it waits for a
+  client comes as one `ItemAdded`, whole. Clients take that as they take an
+  item of a thread just opened; a test over a remote connection that waits for
+  `ItemChanged` waits for ever (`service_access::replied`). The window's own
+  events aren't merged.
+- **An older host's connection that is only closed isn't over:** a client that
+  is done says so (mark 8). Without it the host keeps its place, and the relay
+  closes both ends cleanly when one breaks, so an end means nothing.
+- **Lean trims JSON, not `Event`s** (`access/lean.rs`): what it leaves out makes
+  an `Item` that `Event` can't be read from. Only the app reads it.
+- **A new event that lists items** goes in `kwire.rs`'s `listed`, or its items
+  aren't patched; that changes the format.
+- **On the phone, what came and wasn't read is the conversation's, not its
+  connection's** (`Come`, `crates/android/src/net.rs`): the host counts it as
+  had, so the next connection must bring it. For the same reason `Talk` keeps
+  its `EventReader`, which knows what Rust sends as ids alone, and one reader
+  ends before the next begins (`Talk.hearing`).
+- **Two connections on one conversation would put it out of step:** a
+  connection's task holds it (`Conversation.side`), and of several dials only
+  those of the latest run of `HostSession`'s loop may go on with it.
+- **What the review of this found**, each fixed: a dial overtaken by a later one
+  could take the conversation from it (`resume` has a `turn` now); a thread
+  opened again in a break of over a minute stayed empty; what was merged away
+  still counted towards the 8 MiB; Retry in a window dropped a message on its
+  way (`client::Place` outlives the client); of two messages handed back to a
+  thread the second was lost on the phone.
+- **`talk` looks at the clock that goes on in sleep** (`since_boot`; tokio's
+  stands still, and its timers), every 3 s while it waits for an answer and
+  every 15 s else: a phone that slept while it waited dials again, as its
+  connection is most likely dead and another costs little; one that waited for
+  nothing tries it with a ping.
+
+Left for later:
+
+- The thinking text still streams to the phone, though its row is folded.
+- After a restart of Kapelle on the host, a client starts anew.
+- Not tried on a real phone, or a real bad network.

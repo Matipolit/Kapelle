@@ -55,9 +55,27 @@ impl Service {
         self.sink.emit_to(client, Event::ItemsRead { thread, items, earlier });
     }
 
-    /// The thread's items as they are now: what still changes is newer in memory than saved.
+    /// The item `id` of the thread and those right under it, for `client` alone.
+    pub(in crate::service) fn read_item(&mut self, client: ClientId, thread: Id, id: Id) {
+        self.flush();
+        let kept = self.sink.check(self.store.item_and_under(thread, id)).unwrap_or_default();
+        let mut items = self.as_now(thread, kept);
+        items.sort_by_key(|item| item.id != id);
+        // Without the item itself, there is nothing for those under it to go under.
+        if items.first().is_some_and(|item| item.id != id) {
+            items.clear();
+        }
+        self.sink.emit_to(client, Event::ItemRead { thread, items });
+    }
+
+    /// The thread's items as they are now.
     fn items_now(&self, thread: Id) -> Vec<Item> {
-        let mut items = self.sink.check(self.store.items(thread)).unwrap_or_default();
+        let items = self.sink.check(self.store.items(thread)).unwrap_or_default();
+        self.as_now(thread, items)
+    }
+
+    /// `items` of the thread as they are now: what still changes is newer in memory than saved.
+    fn as_now(&self, thread: Id, mut items: Vec<Item>) -> Vec<Item> {
         if let Some(session) = self.live.get(&thread).and_then(|live| live.session.as_ref()) {
             for item in &mut items {
                 if let Some(newer) = session.active.get(&item.id) {
