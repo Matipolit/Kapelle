@@ -20,7 +20,9 @@ import org.kapelle.wearlink.Done
 import org.kapelle.wearlink.Paths
 import org.kapelle.wearlink.ThreadLines
 import org.kapelle.wearlink.WatchAction
+import org.kapelle.wearlink.WatchLook
 import org.kapelle.wearlink.WatchState
+import org.kapelle.wearlink.WholePage
 import org.kapelle.wearlink.read
 import org.kapelle.wearlink.toBytes
 
@@ -74,9 +76,17 @@ class WatchLink(context: Context) {
         if (read.at >= (_state.value?.at ?: 0)) _state.value = read
     }
 
+    /** What [lines] last brought: there at once when a thread is come back to. */
+    var seen: ThreadLines? = null
+        private set
+
     suspend fun lines(thread: String): ThreadLines =
-        request(Paths.THREAD, thread.toByteArray(Charsets.UTF_8))?.let { runCatching { it.read<ThreadLines>() }.getOrNull() }
-            ?: ThreadLines(thread, problem = "The phone didn't answer.")
+        (request(Paths.THREAD, thread.toByteArray(Charsets.UTF_8))?.let { runCatching { it.read<ThreadLines>() }.getOrNull() }
+            ?: ThreadLines(thread, problem = "The phone didn't answer.")).also { seen = it }
+
+    suspend fun whole(look: WatchLook): WholePage =
+        request(Paths.ITEM, look.toBytes())?.let { runCatching { it.read<WholePage>() }.getOrNull() }
+            ?: WholePage(problem = "The phone didn't answer.")
 
     suspend fun act(action: WatchAction): Done =
         request(Paths.ACT, action.toBytes())?.let { runCatching { it.read<Done>() }.getOrNull() }

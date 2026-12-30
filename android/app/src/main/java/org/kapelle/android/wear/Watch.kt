@@ -7,6 +7,7 @@ import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -14,8 +15,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.kapelle.android.Ask
 import org.kapelle.android.KapelleApp
+import org.kapelle.android.model.Attached
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
@@ -24,14 +27,18 @@ import org.kapelle.android.model.headOf
 import org.kapelle.android.model.Reach
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.knownThreads
+import org.kapelle.android.model.markdownBlocks
 import org.kapelle.android.model.reach
+import org.kapelle.android.model.splitAttached
 import org.kapelle.android.pendingAsk
 import org.kapelle.android.protocol.Item
 import org.kapelle.android.protocol.ItemBody
 import org.kapelle.wearlink.Done
 import org.kapelle.wearlink.Line
 import org.kapelle.wearlink.LineKind
+import org.kapelle.wearlink.MdBlock
 import org.kapelle.wearlink.Paths
+import org.kapelle.wearlink.Piece
 import org.kapelle.wearlink.ThreadLines
 import org.kapelle.wearlink.ThreadState
 import org.kapelle.wearlink.WatchAction
@@ -108,11 +115,14 @@ fun watchLines(items: List<Item>): List<Line> {
         .filter { it.parent == null || it.parent !in ids }
         .mapNotNull { item ->
             when (val body = item.body) {
-                is ItemBody.UserMessage -> Line(LineKind.User, Native.plain(body.text) ?: body.text)
-                is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { Line(LineKind.Agent, Native.plain(it) ?: it) }
-                is ItemBody.ToolCall -> Line(LineKind.Tool, headOf(body).title)
-                is ItemBody.Error -> Line(LineKind.Notice, body.message)
-                is ItemBody.Notice -> Line(LineKind.Notice, body.text)
+                is ItemBody.UserMessage -> Line(LineKind.User, saidIn(body.text), item.id)
+                is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { said ->
+                    val pieces = beginning(markdownBlocks(said), WATCH_LINE_CHARS)
+                    Line(LineKind.Agent, Native.plain(said) ?: said, item.id, if (isPlain(pieces)) emptyList() else pieces)
+                }
+                is ItemBody.ToolCall -> Line(LineKind.Tool, headOf(body).title, item.id)
+                is ItemBody.Error -> Line(LineKind.Notice, body.message, item.id)
+                is ItemBody.Notice -> Line(LineKind.Notice, body.text, item.id)
                 else -> null
             }
         }
@@ -121,6 +131,15 @@ fun watchLines(items: List<Item>): List<Line> {
         .asReversed()
         .map { it.copy(text = if (it.text.length > WATCH_LINE_CHARS) it.text.take(WATCH_LINE_CHARS) + "…" else it.text) }
 }
+
+/** What the user wrote, or, of a message without words, what it brought. */
+private fun saidIn(text: String): String {
+    val (words, brought) = splitAttached(text)
+    return words.ifEmpty { brought.joinToString { if (it is Attached.File) it.name else "Attached image" } }
+}
+
+/** Whether `pieces` say no more than their plain words. */
+private fun isPlain(pieces: List<Piece>) = (pieces.singleOrNull()?.block as? MdBlock.Paragraph)?.let { it.text.spans.isEmpty() && !it.quoted } == true
 
 /**
  * Keeps the watch's data item up to date with every computer's threads. What a waiting thread
@@ -188,7 +207,7 @@ class WatchBridge(private val app: KapelleApp, private val scope: CoroutineScope
     }
 }
 
-/** The watch's requests: a thread's last lines, and what was tapped. */
+/** The watch's requests: a thread's last lines, one of them whole, and what was tapped. */
 class WatchService : WearableListenerService() {
     override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
         val app = applicationContext as KapelleApp
@@ -198,6 +217,7 @@ class WatchService : WearableListenerService() {
             val bytes = try {
                 when (path) {
                     Paths.THREAD -> app.watchLines(String(request, Charsets.UTF_8)).toBytes()
+                    Paths.ITEM -> app.watchLooks.page(request.read()).toBytes()
                     Paths.ACT -> app.fromWatch(request.read<WatchAction>()).toBytes()
                     else -> Done(false, "This phone app doesn't know \"$path\"; update it.").toBytes()
                 }
@@ -216,5 +236,5 @@ class WatchService : WearableListenerService() {
 /** A thread's last lines and what it waits on, read through `session`. */
 suspend fun threadLines(session: HostSession, thread: String): ThreadLines {
     val items = session.peek(thread) ?: return ThreadLines(thread, problem = "${session.host.name} didn't answer.")
-    return ThreadLines(thread, watchLines(items), pendingAsk(items)?.let(::watchAsk))
+    return withContext(Dispatchers.Default) { ThreadLines(thread, watchLines(items), pendingAsk(items)?.let(::watchAsk)) }
 }

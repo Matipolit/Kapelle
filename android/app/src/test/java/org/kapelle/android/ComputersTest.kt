@@ -32,15 +32,17 @@ import org.kapelle.android.protocol.ItemBody
 import org.kapelle.android.protocol.ModelChoice
 import org.kapelle.android.protocol.ThreadView
 import org.kapelle.android.transport.Identity
+import org.kapelle.android.wear.WatchLooks
 import org.kapelle.android.wear.watchId
 import org.kapelle.android.wear.watched
 import org.kapelle.wearlink.ActionKind
 import org.kapelle.wearlink.WatchAction
+import org.kapelle.wearlink.WatchLook
 
 /** The demo host twice, as two computers: they have the same ids, so what mixes them up shows. */
 class ComputersTest {
     private val laptop = DemoComputer("laptop", "127.0.0.1").start()
-    private val pc = DemoComputer("PC", "127.0.0.1", other = true).start()
+    private val pc = DemoComputer("PC", "127.0.0.1", other = true, version = "0.11.7").start()
     private val identity = Identity(AppKey.generate(), "Pixel", "Kapelle Android test")
     private val told = java.util.concurrent.LinkedBlockingQueue<Pair<String, Event.Notify>>()
     private val waiting = "6f1c0f3e-0000-4000-8000-0000000000b1"
@@ -135,6 +137,32 @@ class ComputersTest {
         assertNull(lines.problem)
         assertEquals(waiting, pc.next("readItems").s("thread"))
         assertTrue(laptop.commands.none { it.s("type") == "readItems" })
+    }
+
+    @Test
+    fun what_is_opened_on_the_watch_is_asked_of_its_computer_once() = both { computers ->
+        val looks = WatchLooks(computers)
+        val long = pc.add(waiting, """{"kind":"assistantMessage","text":"${"word ".repeat(4_000)}"}""").s("id")
+        val look = WatchLook(watchId(ThreadRef(pc.key, waiting)), long)
+        val first = looks.page(look)
+        assertNull(first.problem)
+        assertTrue(first.more)
+        assertEquals(long, pc.next("readItem").s("item"))
+        // Its next page is of what came.
+        assertTrue(looks.page(look.copy(page = 1)).pieces.isNotEmpty())
+        assertTrue(pc.commands.none { it.s("type") == "readItem" })
+        assertEquals("It isn't in the thread any more.", looks.page(look.copy(item = "gone")).problem)
+        assertTrue(laptop.commands.none { it.s("type") == "readItem" })
+        // An older one has no way to be asked for one item: its last ones have it whole.
+        val said = laptop.add(garden, """{"kind":"assistantMessage","text":"Twice a week."}""").s("id")
+        assertNull(looks.page(WatchLook(watchId(ThreadRef(laptop.key, garden)), said)).problem)
+        assertEquals(garden, laptop.next("readItems").s("thread"))
+        // One of the thread open on the phone is there already.
+        val session = computers.session(laptop.key)!!
+        session.openThread(garden)
+        val chat = computers.until(laptop) { it.chat?.loaded == true }.chat!!
+        assertNull(looks.page(WatchLook(watchId(ThreadRef(laptop.key, garden)), chat.items.first().id)).problem)
+        assertTrue(laptop.commands.none { it.s("type") == "readItem" })
     }
 
     @Test

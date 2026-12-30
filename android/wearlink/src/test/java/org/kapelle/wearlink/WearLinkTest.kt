@@ -21,6 +21,18 @@ class WearLinkTest {
         assertEquals(state, state.toBytes().read<WatchState>())
         val lines = ThreadLines("t1", listOf(Line(LineKind.User, "hi"), Line(LineKind.Agent, "hello")), problem = null)
         assertEquals(lines, lines.toBytes().read<ThreadLines>())
+        val pieces = listOf(
+            Piece(MdBlock.Heading(LABEL, Rich("Output"))),
+            Piece(MdBlock.Item("•", Rich("bold", listOf(RichSpan(0, 4, RichStyle.Bold))), depth = 1, quoted = true)),
+            Piece(MdBlock.Code("diff", "+a\n-b"), goesOn = true, lines = "+-"),
+            Piece(MdBlock.Table(listOf(listOf(Rich("a"), Rich("b"))))),
+            Piece(MdBlock.Rule()),
+        )
+        val page = WholePage("Command", "ls", failed = true, going = true, pieces = pieces, more = true)
+        assertEquals(page, page.toBytes().read<WholePage>())
+        val set = ThreadLines("t1", listOf(Line(LineKind.Agent, "Output", "i", pieces)))
+        assertEquals(set, set.toBytes().read<ThreadLines>())
+        assertEquals(WatchLook("ab.t1", "i", 2), WatchLook("ab.t1", "i", 2).toBytes().read<WatchLook>())
         val action = WatchAction("ab", "t1", ActionKind.Answer, item = "q", question = "Which?", options = listOf("A", "B"), text = "A")
         assertEquals(action, action.toBytes().read<WatchAction>())
         assertEquals(Done(false, "no"), Done(false, "no").toBytes().read<Done>())
@@ -44,6 +56,9 @@ class WearLinkTest {
         val read = """{"host":"laptop","hostKey":"ab","connected":true,"at":1,"threads":[{"id":"t","title":"T","project":"p","state":"idle"}]}""".toByteArray().read<WatchState>()
         assertEquals("p", read.threads.single().place)
         assertEquals(null, read.trouble)
+        // Its lines can't be opened; one that is asked says that it can't.
+        assertEquals(Line(LineKind.Tool, "ls"), """{"thread":"t","lines":[{"kind":"tool","text":"ls"}]}""".toByteArray().read<ThreadLines>().lines.single())
+        assertEquals("Update it.", Done(false, "Update it.").toBytes().read<WholePage>().problem)
     }
 
     @Test

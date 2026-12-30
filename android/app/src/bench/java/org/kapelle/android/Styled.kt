@@ -1,8 +1,8 @@
 package org.kapelle.android
 
 import androidx.compose.ui.graphics.Color
-import org.kapelle.android.model.MdBlock
-import org.kapelle.android.model.Rich
+import org.kapelle.wearlink.MdBlock
+import org.kapelle.wearlink.Rich
 import org.kapelle.android.model.markdownBlocks
 import org.kapelle.android.ui.styled
 

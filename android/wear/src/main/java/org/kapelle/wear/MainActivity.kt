@@ -18,16 +18,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -111,7 +108,11 @@ fun KapelleWatch(link: WatchLink) {
             val nav = rememberSwipeDismissableNavController()
             SwipeDismissableNavHost(navController = nav, startDestination = "list") {
                 composable("list") { ThreadList(link, onOpen = { nav.navigate("thread/$it") }) }
-                composable("thread/{id}") { entry -> ThreadScreen(link, entry.arguments?.getString("id") ?: "") }
+                composable("thread/{id}") { entry ->
+                    val id = entry.arguments?.getString("id") ?: ""
+                    ThreadScreen(link, id, onOpen = { nav.navigate("item/$id/$it") })
+                }
+                composable("item/{thread}/{item}") { entry -> WholeScreen(link, entry.arguments?.getString("thread") ?: "", entry.arguments?.getString("item") ?: "") }
             }
         }
     }
@@ -307,11 +308,11 @@ private fun SignalDot(state: ThreadState) {
  * Compact side-by-side Deny | Allow (and Reply | Stop) so conversation lines stay immediately visible.
  */
 @Composable
-fun ThreadScreen(link: WatchLink, id: String) {
+fun ThreadScreen(link: WatchLink, id: String, onOpen: (String) -> Unit) {
     val state by link.state.collectAsStateWithLifecycle()
     val palette = WearPalette.colors
     val thread = state?.threads?.firstOrNull { it.id == id }
-    var lines by remember { mutableStateOf<ThreadLines?>(null) }
+    var lines by remember { mutableStateOf(link.seen?.takeIf { it.thread == id && it.problem == null }) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -400,8 +401,9 @@ fun ThreadScreen(link: WatchLink, id: String) {
             when (ask) {
                 is WatchAsk.Approval -> {
                     item {
+                        // Cut short here: a tap shows all that is asked.
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = TEXT_INSET),
+                            Modifier.fillMaxWidth().clickable { onOpen(ask.item) }.padding(horizontal = TEXT_INSET),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -452,8 +454,9 @@ fun ThreadScreen(link: WatchLink, id: String) {
                 }
                 is WatchAsk.Question -> {
                     item {
+                        // Cut short here: a tap shows all that is asked.
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = TEXT_INSET),
+                            Modifier.fillMaxWidth().clickable { onOpen(ask.item) }.padding(horizontal = TEXT_INSET),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -557,7 +560,7 @@ fun ThreadScreen(link: WatchLink, id: String) {
                     if (shown.lines.isNotEmpty()) {
                         item { Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(palette.hairline)) }
                     }
-                    items(shown.lines.asReversed()) { StreamLine(it) }
+                    items(shown.lines.asReversed()) { StreamLine(it, onOpen) }
                 }
             }
 
@@ -666,56 +669,40 @@ fun Note(text: String) {
     )
 }
 
-/** Ultra-minimal left-accented conversation stream matching Desktop & Android. */
+/** Ultra-minimal left-accented conversation stream matching Desktop & Android; a tap opens a line whole. */
 @Composable
-fun StreamLine(line: Line) {
+fun StreamLine(line: Line, onOpen: (String) -> Unit) {
     val palette = WearPalette.colors
     val text = line.text.trim()
+    val open = line.item?.let { item -> Modifier.clickable { onOpen(item) } } ?: Modifier
     when (line.kind) {
-        LineKind.User -> {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 12.dp, vertical = 2.dp)) {
-                Box(Modifier.width(2.dp).fillMaxHeight().background(palette.signal))
-                Column(Modifier.weight(1f).padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        "YOU",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
-                            fontSize = 9.sp,
-                        ),
-                        color = palette.signal,
-                    )
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                }
-            }
+        LineKind.User -> Said("You", palette.signal, palette.signal, open) {
+            Text(text, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
         }
-        LineKind.Agent -> {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 12.dp, vertical = 2.dp)) {
-                Box(Modifier.width(2.dp).fillMaxHeight().background(palette.textPrimary))
-                Column(Modifier.weight(1f).padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        "AGENT",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
-                            fontSize = 9.sp,
-                        ),
-                        color = palette.textSecondary,
-                    )
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                }
-            }
+        LineKind.Agent -> Said("Agent", palette.textPrimary, palette.textSecondary, open) {
+            if (line.pieces.isEmpty()) Text(text, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
+            else line.pieces.forEachIndexed { n, piece -> PieceRow(piece, line.pieces.getOrNull(n - 1), line.pieces.getOrNull(n + 1), MaterialTheme.typography.bodySmall) }
         }
-        LineKind.Tool -> {
+        LineKind.Tool -> Row(open.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "• $text",
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 1.dp),
+                modifier = Modifier.weight(1f),
             )
+            if (line.item != null) Text("›", style = MaterialTheme.typography.labelMedium, color = palette.textFaint)
         }
-        LineKind.Notice -> Note(text)
+        LineKind.Notice -> Box(open) { Note(text) }
+    }
+}
+
+/** What was said, under who said it, beside a line. */
+@Composable
+private fun Said(who: String, line: Color, name: Color, modifier: Modifier, words: @Composable () -> Unit) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).line(line, 2.dp).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Overline(who, name)
+        words()
     }
 }
