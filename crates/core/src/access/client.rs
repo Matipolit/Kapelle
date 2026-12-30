@@ -6,111 +6,29 @@ use std::io;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 
-use super::noise::{self, Receiver, Sender};
+pub use kapelle_wire::client::Refusal;
+use kapelle_wire::client::{Connection, Keepalive};
+
+use super::noise::{Receiver, Sender};
 use super::pairing::PairingLink;
-use super::relay::{self, Keepalive};
+use super::relay;
 use super::{Hello, Identity, Incoming, Key, Message, PROTOCOL, Purpose, Reach, Welcome};
 use crate::config::RemoteHost;
 use crate::protocol::{Command, Event};
 use crate::service::{EventSink, Handle};
 
-/// How long the handshake and the host's answer may take.
-const ANSWER_WAIT: Duration = Duration::from_secs(20);
-
-type Connection = (Receiver<OwnedReadHalf>, Sender<OwnedWriteHalf>);
-
-/// How long the direct addresses have before the relay is tried beside them.
-const RELAY_HEAD_START: Duration = Duration::from_millis(500);
-
-/// Connects to the host with `key`: at every one of `direct` at once, and through `relay` after a
-/// head start; the first to answer is kept. The connection is the host's only if its key is
-/// `key`. (One by one, a host's LAN addresses seen from another network kept the relay waiting
-/// for each to time out.)
-pub async fn dial(key: Key, direct: &[String], relay: Option<&str>, me: &Identity) -> Result<Connection, String> {
-    let mut attempts = tokio::task::JoinSet::new();
-    for address in direct {
-        let (address, me) = (address.clone(), me.clone());
-        attempts.spawn(async move {
-            let made = async { secure(relay::connect(&address).await?, key, &me).await }.await;
-            (address, made)
-        });
-    }
-    if let Some(relay) = relay {
-        let (relay, me, wait) = (relay.to_string(), me.clone(), !direct.is_empty());
-        attempts.spawn(async move {
-            if wait {
-                tokio::time::sleep(RELAY_HEAD_START).await;
-            }
-            let made = async { secure(relay::join(&relay, key).await?, key, &me).await }.await;
-            (format!("through {relay}"), made)
-        });
-    }
-    if attempts.is_empty() {
-        return Err("there is no address and no relay to reach it by".into());
-    }
-    let mut failed = Vec::new();
-    while let Some(done) = attempts.join_next().await {
-        match done {
-            // The others are let go with the set.
-            Ok((_, Ok(connection))) => return Ok(connection),
-            Ok((label, Err(err))) => failed.push(format!("{label}: {err}")),
-            Err(err) => failed.push(err.to_string()),
-        }
-    }
-    Err(failed.join("; "))
-}
-
-async fn secure(mut stream: tokio::net::TcpStream, key: Key, me: &Identity) -> io::Result<Connection> {
-    let (peer, transport) = timeout(ANSWER_WAIT, noise::handshake(&mut stream, me, true)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the handshake took too long"))??;
-    if peer != key {
-        return Err(io::Error::other(format!("another computer answered there (key {} where {} was expected)", peer.short(), key.short())));
-    }
-    let (r, w) = stream.into_split();
-    Ok(noise::split(transport, r, w))
-}
-
 /// Says hello and waits for the answer.
 pub(super) async fn greet<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(receiver: &mut Receiver<R>, sender: &mut Sender<W>, hello: Hello) -> Result<Welcome, Refusal> {
-    sender.send(&Message::Hello(hello)).await.map_err(|err| Refusal::Failed(err.to_string()))?;
-    loop {
-        match timeout(ANSWER_WAIT, receiver.recv()).await {
-            Err(_) => return Err(Refusal::Failed("it didn't answer".into())),
-            Ok(Err(err)) => return Err(Refusal::Failed(err.to_string())),
-            Ok(Ok(None)) => return Err(Refusal::Failed("it closed the connection".into())),
-            Ok(Ok(Some(Incoming::Message(Message::Welcome(welcome))))) => {
-                // What comes after the welcome comes in the codec it names, and goes in it.
-                if welcome.codec.as_deref() == Some(super::kwire::NAME) {
-                    receiver.speak_kwire();
-                    sender.speak_kwire();
-                }
-                return Ok(welcome);
-            }
-            Ok(Ok(Some(Incoming::Message(Message::Refused { reason })))) => return Err(Refusal::Refused(reason)),
-            Ok(Ok(Some(_))) => {}
-        }
-    }
+    let welcome = kapelle_wire::client::greet(receiver, sender, &hello).await?;
+    serde_json::from_value(welcome).map_err(|err| Refusal::Failed(format!("a welcome this build can't read: {err}")))
 }
 
-/// Why a connection didn't come about.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Refusal {
-    /// The host said no, with words for the user.
-    Refused(String),
-    /// It couldn't be reached or broke off.
-    Failed(String),
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Refusal::Refused(reason) => write!(f, "it refused: {reason}"),
-            Refusal::Failed(reason) => f.write_str(reason),
-        }
-    }
+/// Connects to the host with `key`, as `kapelle_wire::client::dial` does.
+pub async fn dial(key: Key, direct: &[String], relay: Option<&str>, me: &Identity) -> Result<Connection, String> {
+    kapelle_wire::client::dial(key, direct, relay, me, relay::CONNECT_WAIT).await.map_err(|err| err.to_string())
 }
 
 pub(super) fn hello(name: &str, pair: Option<String>, reach: Option<Reach>) -> Hello {

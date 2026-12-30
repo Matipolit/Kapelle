@@ -1,0 +1,299 @@
+//! The app's connections to its hosts: the desktop's own way there and its sealed stream, driven
+//! by one thread for all of them. A connection is a number in a table, so that a call for one
+//! that is gone finds nothing. What Kotlin calls here blocks, from threads of its own.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use kapelle_wire::client::{Keepalive, Refusal, dial, greet};
+use kapelle_wire::noise::{Receiver, Sender};
+use kapelle_wire::{Identity, Key, PROTOCOL, kwire};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::runtime::Runtime;
+use tokio::sync::{Notify, mpsc, oneshot};
+
+/// How long an address has to take the connection.
+const CONNECT_WAIT: Duration = Duration::from_secs(5);
+
+pub static RUNTIME: LazyLock<Runtime> =
+    LazyLock::new(|| tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("kapelle-wire").enable_all().build().expect("a runtime"));
+
+static OPEN: LazyLock<Mutex<HashMap<i32, Arc<Connection>>>> = LazyLock::new(Default::default);
+
+/// Why there is no connection, or no more: by its first word Kotlin tells what to do about it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// The host said no.
+    Refused(String),
+    /// Who answered isn't the host paired with.
+    Key(String),
+    /// It couldn't be reached, or broke off.
+    Failed(String),
+}
+
+impl Why {
+    pub fn said(&self) -> String {
+        let (kind, words) = match self {
+            Why::Refused(words) => ("refused", words),
+            Why::Key(words) => ("key", words),
+            Why::Failed(words) => ("failed", words),
+        };
+        format!("{kind}\n{words}")
+    }
+}
+
+struct Connection {
+    /// To be sent, and who waits to know whether it was.
+    out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>,
+    /// What came: only one thread waits for it.
+    come: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    ended: Mutex<Option<Why>>,
+    closed: Notify,
+}
+
+fn get(id: i32) -> Option<Arc<Connection>> {
+    OPEN.lock().unwrap().get(&id).cloned()
+}
+
+/// What is to be sent, in order.
+pub type Orders = mpsc::UnboundedReceiver<(Value, Option<oneshot::Sender<bool>>)>;
+/// Where what comes is handed on.
+pub type HandOn = mpsc::UnboundedSender<Vec<u8>>;
+
+/// Puts a connection in the table, carried by what `carry` makes of its orders until that ends or
+/// it is closed: its number.
+pub fn keep<F: Future<Output = Why> + Send + 'static>(carry: impl FnOnce(mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, Orders, HandOn) -> F) -> i32 {
+    static NEXT: AtomicI32 = AtomicI32::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (out, orders) = mpsc::unbounded_channel();
+    let (hand_on, come) = mpsc::unbounded_channel();
+    let connection = Arc::new(Connection { out: out.clone(), come: Mutex::new(come), ended: Mutex::new(None), closed: Notify::new() });
+    OPEN.lock().unwrap().insert(id, connection.clone());
+    let carried = carry(out, orders, hand_on.clone());
+    RUNTIME.spawn(async move {
+        let mut carried = Box::pin(carried);
+        // Closed, it is let go wherever it is: a big message half sent to nobody would keep it.
+        let why = tokio::select! {
+            why = &mut carried => why,
+            _ = connection.closed.notified() => Why::Failed("it was closed here".into()),
+        };
+        // Known before `next` finds the end, which it does once nobody can hand on any more.
+        *connection.ended.lock().unwrap() = Some(why);
+        drop((carried, hand_on));
+    });
+    id
+}
+
+/// Sends what is ordered, until that fails.
+async fn write<W: AsyncWrite + Unpin>(mut sender: Sender<W>, mut orders: Orders) -> Why {
+    while let Some((message, sent)) = orders.recv().await {
+        let result = sender.send(&message).await;
+        if let Some(sent) = sent {
+            let _ = sent.send(result.is_ok());
+        }
+        if let Err(err) = result {
+            return Why::Failed(err.to_string());
+        }
+    }
+    Why::Failed("it was closed here".into())
+}
+
+/// Hands on the events that come; answers pings and sends them, and gives up a host that is quiet
+/// too long, whatever is being sent meanwhile.
+async fn read<R: AsyncRead + Unpin>(mut receiver: Receiver<R>, out: mpsc::UnboundedSender<(Value, Option<oneshot::Sender<bool>>)>, hand_on: HandOn) -> Why {
+    let mut keepalive = Keepalive::new();
+    loop {
+        let Some(wait) = keepalive.wait() else { return Why::Failed("nothing came from it any more".into()) };
+        tokio::select! {
+            read = receiver.recv::<Value>() => {
+                let mut message = match read {
+                    Ok(Some(message)) => message,
+                    Ok(None) => return Why::Failed("the host closed the connection".into()),
+                    Err(err) => return Why::Failed(err.to_string()),
+                };
+                keepalive.heard();
+                if let Some(event) = message.get_mut("event").map(Value::take) {
+                    let _ = hand_on.send(handed(event));
+                } else if let Some(n) = message.get("ping") {
+                    let _ = out.send((json!({ "pong": n }), None));
+                } else if let Some(reason) = message.pointer("/refused/reason").and_then(Value::as_str) {
+                    return Why::Refused(reason.to_string());
+                }
+            }
+            _ = tokio::time::sleep(wait) => if let Some(n) = keepalive.ping() {
+                let _ = out.send((json!({ "ping": n }), None));
+            }
+        }
+    }
+}
+
+/// An event as Kotlin is given it: its type first, so that it is read straight into its class.
+pub fn handed(event: Value) -> Vec<u8> {
+    let mut said = event["type"].as_str().unwrap_or_default().as_bytes().to_vec();
+    said.push(b'\n');
+    serde_json::to_writer(&mut said, &event).expect("events are always JSON");
+    said
+}
+
+/// Connects to a host and says hello: the connection's number and the host's welcome. `asked`:
+/// `{key, direct, relay, name, client, pair}`.
+pub fn open(asked: &Value, me: &Identity) -> Result<(i32, Value), Why> {
+    let text = |key: &str| asked[key].as_str().unwrap_or_default();
+    let key: Key = text("key").parse().map_err(Why::Failed)?;
+    let direct: Vec<String> = asked["direct"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    RUNTIME.block_on(async {
+        let (mut receiver, mut sender) = dial(key, &direct, asked["relay"].as_str(), me, CONNECT_WAIT)
+            .await
+            .map_err(|err| if err.another_key { Why::Key(err.said) } else { Why::Failed(err.said) })?;
+        let hello = json!({ "protocol": PROTOCOL, "name": text("name"), "client": text("client"), "pair": asked["pair"], "codecs": [kwire::NAME] });
+        let welcome = greet(&mut receiver, &mut sender, &hello).await.map_err(|refusal| match refusal {
+            Refusal::Refused(reason) => Why::Refused(reason),
+            Refusal::Failed(reason) => Why::Failed(reason),
+        })?;
+        let id = keep(|out, orders, hand_on| async move {
+            tokio::select! {
+                why = read(receiver, out, hand_on) => why,
+                why = write(sender, orders) => why,
+            }
+        });
+        Ok((id, welcome))
+    })
+}
+
+/// Waits for what comes next on a connection; `None` at its end.
+pub fn next(id: i32) -> Option<Vec<u8>> {
+    let connection = get(id)?;
+    let mut come = connection.come.lock().unwrap();
+    come.blocking_recv()
+}
+
+/// Sends `message`, and waits until it is written; whether it was.
+pub fn send(id: i32, message: Value) -> bool {
+    let Some(connection) = get(id) else { return false };
+    let (sent, wait) = oneshot::channel();
+    connection.out.send((message, Some(sent))).is_ok() && wait.blocking_recv().unwrap_or(false)
+}
+
+/// Why a connection ended, once `next` found its end.
+pub fn why(id: i32) -> Option<Why> {
+    get(id)?.ended.lock().unwrap().clone()
+}
+
+/// Ends a connection and forgets it: whoever waits for it is let go.
+pub fn close(id: i32) {
+    if let Some(connection) = OPEN.lock().unwrap().remove(&id) {
+        connection.closed.notify_one();
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::testing::{accept, listen};
+
+    fn asked(host: &Identity, port: u16) -> Value {
+        json!({ "key": host.key().to_string(), "direct": [format!("127.0.0.1:{port}")], "relay": null, "name": "Pixel", "client": "test 1", "pair": null })
+    }
+
+    /// The app connected to a host that speaks `codec`: their numbers.
+    fn pair(codec: Option<&str>) -> (i32, i32) {
+        let host = Identity::generate();
+        let (listener, port) = listen(host.clone(), 0);
+        let welcome = json!({ "welcome": { "protocol": 1, "name": "laptop", "kapelle": "9.9.9", "key": host.key(), "codec": codec } });
+        let there = std::thread::spawn(move || {
+            let there = accept(listener, None).unwrap().id;
+            let hello: Value = serde_json::from_slice(&next(there).unwrap()).unwrap();
+            assert_eq!(hello["hello"]["name"], "Pixel");
+            assert!(send(there, welcome));
+            there
+        });
+        let (here, welcome) = open(&asked(&host, port), &Identity::generate()).unwrap();
+        assert_eq!(welcome["name"], "laptop");
+        (here, there.join().unwrap())
+    }
+
+    #[test]
+    fn events_come_with_their_type_and_commands_go() {
+        for codec in [None, Some(kwire::NAME)] {
+            let (here, there) = pair(codec);
+            assert!(send(there, json!({ "event": { "type": "problem", "message": "żółw 🐢" } })));
+            assert!(send(there, json!({ "later": {} })));
+            assert!(send(there, json!({ "event": { "type": "stopping" } })));
+            assert_eq!(String::from_utf8(next(here).unwrap()).unwrap(), "problem\n{\"message\":\"żółw 🐢\",\"type\":\"problem\"}");
+            assert_eq!(next(here).unwrap(), b"stopping\n{\"type\":\"stopping\"}");
+            assert!(send(here, json!({ "command": { "type": "stop" } })));
+            assert_eq!(next(there).unwrap(), b"{\"command\":{\"type\":\"stop\"}}");
+            // A ping is answered with nothing asked of the app.
+            assert!(send(there, json!({ "ping": 42 })));
+            assert_eq!(next(there).unwrap(), b"{\"pong\":42}");
+            close(here);
+            assert_eq!(next(there), None);
+        }
+    }
+
+    #[test]
+    fn whoever_waits_is_let_go_when_it_closes() {
+        let (here, there) = pair(None);
+        let waits = std::thread::spawn(move || next(here));
+        std::thread::sleep(Duration::from_millis(100));
+        close(here);
+        assert_eq!(waits.join().unwrap(), None);
+        // Nothing is there for a late call.
+        assert_eq!((next(here), send(here, json!({})), why(here)), (None, false, None));
+        close(here);
+        close(there);
+        // And the other way: the host goes.
+        let (here, there) = pair(None);
+        close(there);
+        assert_eq!(next(here), None);
+        assert_eq!(why(here), Some(Why::Failed("the host closed the connection".into())));
+        assert!(!send(here, json!({ "command": {} })));
+        close(here);
+    }
+
+    #[test]
+    fn a_message_that_cant_go_keeps_nobody() {
+        // The other end takes nothing: far more than the sockets hold.
+        let host = Identity::generate();
+        let (listener, port) = listen(host.clone(), 0);
+        let there = std::thread::spawn(move || {
+            let there = accept(listener, None).unwrap().id;
+            next(there);
+            assert!(send(there, json!({ "welcome": { "name": "laptop" } })));
+            crate::testing::stall(there);
+            there
+        });
+        let (here, _) = open(&asked(&host, port), &Identity::generate()).unwrap();
+        let there = there.join().unwrap();
+        let sends = std::thread::spawn(move || send(here, json!({ "command": { "text": "x".repeat(40_000_000) } })));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!sends.is_finished());
+        close(here);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(sends.join().unwrap()));
+        assert_eq!(told.recv_timeout(Duration::from_secs(3)), Ok(false));
+        close(there);
+    }
+
+    #[test]
+    fn why_it_didnt_come_about_is_told_apart() {
+        let host = Identity::generate();
+        // Another Kapelle where the host was.
+        let (listener, port) = listen(Identity::generate(), 0);
+        std::thread::spawn(move || accept(listener, None));
+        assert!(matches!(open(&asked(&host, port), &Identity::generate()), Err(Why::Key(said)) if said.contains("another computer")));
+        // Nothing there.
+        assert!(matches!(open(&asked(&host, 1), &Identity::generate()), Err(Why::Failed(_))));
+        // It says no.
+        let (listener, port) = listen(host.clone(), 0);
+        std::thread::spawn(move || {
+            let there = accept(listener, None).unwrap().id;
+            next(there);
+            send(there, json!({ "refused": { "reason": "This device isn't paired." } }))
+        });
+        assert_eq!(open(&asked(&host, port), &Identity::generate()).map(|_| ()), Err(Why::Refused("This device isn't paired.".into())));
+    }
+}

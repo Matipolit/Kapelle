@@ -11,62 +11,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::noise::{self, Receiver, Sender};
+pub use kapelle_wire::client::{Keepalive, join};
+use kapelle_wire::client::{ask, connect, read_line};
 use super::{Identity, Key, hex, random_bytes};
 
-/// The longest first line.
-const MAX_LINE: usize = 200;
 /// How long a connection has to send its first line, and a host to take a client.
 const LINE_WAIT: Duration = Duration::from_secs(10);
 /// How long a host waits for the relay to say it is registered.
 const CONFIRM_WAIT: Duration = Duration::from_secs(3);
+/// How long a relay has to take a connection.
+pub const CONNECT_WAIT: Duration = Duration::from_secs(15);
 const MAX_WAITING_PER_HOST: usize = 16;
 const MAX_HOSTS: usize = 256;
 const MAX_PAIRS: usize = 1024;
-/// With nothing received for this long a side pings; for `GIVE_UP`, it leaves.
-pub const PING_AFTER: Duration = Duration::from_secs(30);
-pub const GIVE_UP: Duration = Duration::from_secs(75);
-
-/// When a side pings a quiet peer, and when it gives the peer up (`PING_AFTER`, `GIVE_UP`).
-pub(crate) struct Keepalive {
-    last: tokio::time::Instant,
-    pinged: u64,
-}
-
-impl Keepalive {
-    pub(crate) fn new() -> Keepalive {
-        Keepalive { last: tokio::time::Instant::now(), pinged: 0 }
-    }
-
-    /// How long to wait for the peer before a ping may be due; `None` once it has been quiet too
-    /// long.
-    pub(crate) fn wait(&self) -> Option<Duration> {
-        let quiet = self.last.elapsed();
-        if quiet >= GIVE_UP {
-            return None;
-        }
-        Some(if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet })
-    }
-
-    /// Something came from the peer.
-    pub(crate) fn heard(&mut self) {
-        self.last = tokio::time::Instant::now();
-    }
-
-    /// The number of the ping to send now, if the peer has been quiet long enough.
-    pub(crate) fn ping(&mut self) -> Option<u64> {
-        (self.last.elapsed() >= PING_AFTER).then(|| {
-            self.pinged += 1;
-            self.pinged
-        })
-    }
-}
-
 /// What the relay and a registered host say to each other.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -278,49 +241,16 @@ async fn join_host(mut client: TcpStream, key: Key, state: Arc<Mutex<State>>) ->
     copied.map(|_| ())
 }
 
-/// Reads one line, without its `\n`, of at most `MAX_LINE` bytes, byte by byte so nothing past it
-/// is taken from the stream.
-pub(crate) async fn read_line<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<String> {
-    let mut line = Vec::new();
-    loop {
-        let byte = r.read_u8().await?;
-        if byte == b'\n' {
-            break;
-        }
-        if line.len() >= MAX_LINE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "the line is too long"));
-        }
-        line.push(byte);
-    }
-    String::from_utf8(line).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the line isn't text"))
-}
-
-/// Writes `line` and waits for the relay's `OK`, which leaves the stream to the two ends.
-async fn ask(mut stream: TcpStream, line: String) -> io::Result<TcpStream> {
-    stream.write_all(line.as_bytes()).await?;
-    let answer = timeout(LINE_WAIT + Duration::from_secs(5), read_line(&mut stream)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the relay didn't answer"))??;
-    match answer.as_str() {
-        "OK" => Ok(stream),
-        _ => Err(io::Error::other(format!("the relay said: {}", answer.strip_prefix("NO ").unwrap_or(&answer)))),
-    }
-}
-
-/// A client's connection to `host` through the relay at `relay`, ready for the handshake.
-pub async fn join(relay: &str, host: Key) -> io::Result<TcpStream> {
-    let stream = connect(relay).await?;
-    ask(stream, format!("JOIN {host}\n")).await
-}
-
 /// The host's connection for the client the relay gave `token` for.
 pub async fn accept(relay: &str, token: &str) -> io::Result<TcpStream> {
-    let stream = connect(relay).await?;
+    let stream = connect(relay, CONNECT_WAIT).await?;
     ask(stream, format!("ACCEPT {token}\n")).await
 }
 
 /// A host's registration at the relay: the channel the relay tells it of clients on. With the
 /// relay's `password`, the host first shows it knows it.
 pub async fn register(relay: &str, me: &Identity, password: Option<&str>) -> io::Result<(Receiver<tokio::net::tcp::OwnedReadHalf>, Sender<tokio::net::tcp::OwnedWriteHalf>)> {
-    let mut stream = connect(relay).await?;
+    let mut stream = connect(relay, CONNECT_WAIT).await?;
     stream.write_all(format!("HOST {}\n", me.key()).as_bytes()).await?;
     let (_, transport, handshake) = noise::handshake_hashed(&mut stream, me, true).await?;
     let (r, w) = stream.into_split();
@@ -341,9 +271,3 @@ pub async fn register(relay: &str, me: &Identity, password: Option<&str>) -> io:
     Ok((receiver, sender))
 }
 
-/// A TCP connection to `address` (`host:port`), given up after 15 s.
-pub(crate) async fn connect(address: &str) -> io::Result<TcpStream> {
-    let stream = timeout(Duration::from_secs(15), TcpStream::connect(address)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{address} didn't answer")))??;
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
-}

@@ -2,6 +2,10 @@
 //! as UTF-8 bytes, as JNI's own strings are of another encoding, and nothing else happens here.
 //! One that fails or panics gives null, for the app to show the text as it is.
 
+mod net;
+#[cfg(feature = "testing")]
+mod testing;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jni::objects::{JByteArray, JIntArray, JObject};
@@ -11,6 +15,7 @@ use kapelle_text::call::{self, Call};
 use kapelle_text::change::{self, LineKind};
 use kapelle_text::highlight::highlight;
 use kapelle_text::{ToolKind, title};
+use kapelle_wire::Identity;
 
 /// What `work` gives; `None` if it panics, which must not reach the app.
 fn caught<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -36,6 +41,10 @@ fn numbers<'a>(env: &mut Env<'a>, numbers: Vec<i32>) -> jni::errors::Result<JInt
     let array = env.new_int_array(numbers.len())?;
     array.set_region(env, 0, &numbers)?;
     Ok(array)
+}
+
+fn bytes<'a>(env: &mut Env<'a>, bytes: Vec<u8>) -> jni::errors::Result<JByteArray<'a>> {
+    env.byte_array_from_slice(&bytes)
 }
 
 fn text<'a>(env: &mut Env<'a>, text: String) -> jni::errors::Result<JByteArray<'a>> {
@@ -116,11 +125,11 @@ fn parts(name: &str, title: &str, input: &str, output: &str) -> Option<String> {
 
 /// Exports a function of texts to `Native.kt`: its name there, what it takes, and how it answers.
 macro_rules! native {
-    ($name:ident($($arg:ident),+ $(; $number:ident)?) -> $answer:ident via $hand:ident, $work:expr) => {
+    ($name:ident($($arg:ident),* $(; $number:ident)?) -> $answer:ident via $hand:ident, $work:expr) => {
         #[unsafe(no_mangle)]
-        pub extern "system" fn $name<'a>(env: EnvUnowned<'a>, _: JObject<'a>, $($arg: JByteArray<'a>),+ $(, $number: jint)?) -> $answer<'a> {
+        pub extern "system" fn $name<'a>(env: EnvUnowned<'a>, _: JObject<'a>, $($number: jint,)? $($arg: JByteArray<'a>),*) -> $answer<'a> {
             let work = $work;
-            answered(env, &[$(&$arg),+], |given| work(given $(, $number)?), $hand)
+            answered(env, &[$(&$arg),*], |given| work(given $(, $number)?), $hand)
         }
     };
 }
@@ -139,6 +148,73 @@ native!(Java_org_kapelle_android_model_Native_putInBytes(diff) -> JIntArray via 
 native!(Java_org_kapelle_android_model_Native_headBytes(kind, title, input) -> JByteArray via text, |given: &[&str]| headed(given[0], given[1], given[2]));
 native!(Java_org_kapelle_android_model_Native_aloneBytes(title) -> JByteArray via text, |given: &[&str]| Some(title::alone(given[0])));
 native!(Java_org_kapelle_android_model_Native_shownBytes(kind, title, input, output) -> JByteArray via text, |given: &[&str]| parts(given[0], given[1], given[2], given[3]));
+
+// The app's key: its private half, kept by the app, and its public one, in hex.
+native!(Java_org_kapelle_android_transport_Wire_newKey() -> JByteArray via bytes, |_: &[&str]| Some(Identity::generate().private().to_vec()));
+
+/// The key pair whose private half Kotlin keeps, given in hex.
+fn identity(private: &str) -> Option<Identity> {
+    Some(Identity::from_private(kapelle_wire::unhex(private)?.try_into().ok()?))
+}
+
+native!(Java_org_kapelle_android_transport_Wire_publicKey(private) -> JByteArray via text, |given: &[&str]| Some(identity(given[0])?.key().to_string()));
+native!(Java_org_kapelle_android_transport_Wire_open(asked, private) -> JByteArray via text, |given: &[&str]| {
+    let asked = serde_json::from_str(given[0]).ok()?;
+    Some(match net::open(&asked, &identity(given[1])?) {
+        Ok((id, welcome)) => format!("{id}\n{welcome}"),
+        Err(why) => why.said(),
+    })
+});
+native!(Java_org_kapelle_android_transport_Wire_next(; id) -> JByteArray via bytes, |_: &[&str], id: jint| net::next(id));
+native!(Java_org_kapelle_android_transport_Wire_why(; id) -> JByteArray via text, |_: &[&str], id: jint| net::why(id).map(|why| why.said()));
+native!(Java_org_kapelle_android_transport_Wire_send(message; id) -> JIntArray via numbers, |given: &[&str], id: jint| {
+    net::send(id, serde_json::from_str(given[0]).ok()?).then(Vec::new)
+});
+native!(Java_org_kapelle_android_transport_Wire_close(; id) -> JIntArray via numbers, |_: &[&str], id: jint| {
+    net::close(id);
+    None
+});
+/// A pairing link's `{key, secret, name, direct, relay}`, or, after `!`, why it isn't one.
+fn paired(link: &str) -> String {
+    match kapelle_wire::link::PairingLink::parse(link) {
+        Ok(link) => serde_json::json!({ "key": link.host, "secret": link.secret, "name": link.name, "direct": link.direct, "relay": link.relay }).to_string(),
+        Err(why) => format!("!{why}"),
+    }
+}
+
+native!(Java_org_kapelle_android_transport_Wire_pairingLink(link) -> JByteArray via text, |given: &[&str]| Some(paired(given[0])));
+
+#[cfg(feature = "testing")]
+mod testing_natives {
+    use super::*;
+
+    native!(Java_org_kapelle_android_transport_TestWire_listen(private; port) -> JByteArray via text, |given: &[&str], port: jint| {
+        let (id, port) = testing::listen(identity(given[0])?, port as u16);
+        Some(format!("{id} {port}"))
+    });
+    native!(Java_org_kapelle_android_transport_TestWire_accept(relay; id) -> JByteArray via text, |given: &[&str], id: jint| {
+        let came = testing::accept(id, Some(given[0]).filter(|relay| !relay.is_empty()))?;
+        Some(format!("{}\n{}\n{}", came.id, came.peer, came.line))
+    });
+    native!(Java_org_kapelle_android_transport_TestWire_stop(; id) -> JIntArray via numbers, |_: &[&str], id: jint| {
+        testing::stop(id);
+        None
+    });
+    native!(Java_org_kapelle_android_transport_TestWire_seal(message; anew) -> JByteArray via bytes, |given: &[&str], anew: jint| Some(testing::seal(&serde_json::from_str(given[0]).ok()?, anew != 0)));
+
+    /// Sealed bytes aren't text, so not through `native`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_kapelle_android_transport_TestWire_unseal<'a>(mut env: EnvUnowned<'a>, _: JObject<'a>, sealed: JByteArray<'a>) -> JByteArray<'a> {
+        let outcome = env.with_env(|env| -> jni::errors::Result<JByteArray<'a>> {
+            let sealed = env.convert_byte_array(&sealed)?;
+            caught(|| testing::unseal(&sealed)).map_or_else(|| Ok(JByteArray::null()), |event| bytes(env, event))
+        });
+        match outcome.into_outcome() {
+            Outcome::Ok(event) => event,
+            _ => JByteArray::null(),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

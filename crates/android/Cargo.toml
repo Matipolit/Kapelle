@@ -7,7 +7,13 @@ description = "What the Android app has from Kapelle's Rust: a thin layer the ap
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# A host for the app's own tests and measurements to talk to: never in a release.
+testing = []
+
 [dependencies]
 kapelle-text = { path = "../text" }
+kapelle-wire = { path = "../wire" }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 jni = { version = "0.22", default-features = false }
