@@ -805,7 +805,7 @@ impl Win {
                     let mut tools = self.task_tools.borrow_mut();
                     for task in tasks.iter().filter(|task| task.kind == "task" && !task.last_tool.is_empty()) {
                         if let Some(task_thread) = id(&task.id) {
-                            tools.insert(task_thread, task.last_tool.clone());
+                            tools.insert(task_thread, kapelle_core::title::alone(&task.last_tool));
                         }
                     }
                 }
@@ -1298,6 +1298,13 @@ impl Win {
         }
     }
 
+    /// Opens every tool call of the thread shown: for pictures.
+    pub fn open_calls(&self) {
+        use kapelle_core::window::chat::RowKind;
+        let calls: Vec<String> = self.view.borrow().shown_rows().iter().filter(|row| row.kind == RowKind::Tool && row.openable && !row.open).map(|row| row.item.clone()).collect();
+        calls.iter().for_each(|item| self.toggle_row(item));
+    }
+
     /// Shows all of a tool's output.
     pub fn show_all(&self, item: &str) {
         if let Some(item) = id(item) {
@@ -1629,6 +1636,11 @@ impl Win {
         let Some(at) = self.view.borrow().row_of(item) else { return };
         let n = self.shown.scroll_to.get_untracked().0 + 1;
         self.shown.scroll_to.set((n, at, align));
+    }
+
+    /// What the row of a tool call offers to copy: what the tool was given or answered, as JSON.
+    pub fn call_json(&self, item: &str, which: kapelle_core::window::chat::Copy) -> Option<String> {
+        self.view.borrow().json_of(id(item)?, which)
     }
 
     /// A message's Markdown, for copying; none for anything else.

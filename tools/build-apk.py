@@ -9,6 +9,10 @@ one signed with this one (the app has to be uninstalled first, losing its
 key and its paired hosts). The watch app is signed with it too: the Wearable
 Data Layer joins only the apps of one name signed with one key.
 
+The phone's has Kapelle's Rust in it (`crates/android`), which Gradle builds with the NDK for
+64-bit phones: `sdkmanager --install "ndk;29.0.14206865"` and `rustup target add
+aarch64-linux-android`, once.
+
 The version is Kapelle's, with the build's time and commit, as the desktop
 packages have it; the version code is the build's time in minutes, so each
 build installs over the one before.
@@ -184,7 +188,7 @@ def main():
         ORG_GRADLE_PROJECT_kapelleVersionName=version,
         ORG_GRADLE_PROJECT_kapelleVersionCode=str(code),
     )
-    tasks = (["testReleaseUnitTest"] if args.test else []) + ["assembleRelease"]
+    tasks = (["testDebugUnitTest"] if args.test else []) + ["assembleRelease"]
     subprocess.run(["./gradlew", "--quiet", *tasks], cwd=ANDROID, env=environment, check=True)
 
     target = Path(metadata["target_directory"]) / "android"

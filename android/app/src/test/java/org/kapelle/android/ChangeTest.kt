@@ -9,6 +9,8 @@ import org.kapelle.android.model.DiffLine
 import org.kapelle.android.model.changeOf
 import org.kapelle.android.model.diffKinds
 import org.kapelle.android.model.diffLines
+import org.kapelle.android.model.linesPutIn
+import org.kapelle.android.model.nearDiff
 
 /** As the desktop's `window::change` tests: the two must agree. */
 class ChangeTest {
@@ -47,6 +49,18 @@ class ChangeTest {
         assertNull(changeOf("""{"notebook_path": "n.ipynb", "edit_mode": "delete", "cell_id": "3"}"""))
         assertNull(changeOf("""{"file_path": "a.rs"}"""))
         assertNull(changeOf("{\n  \"content\": \"cut off\n… (truncated)"))
+    }
+
+    @Test
+    fun several_edits_are_one_change() {
+        val change = changeOf("""{"Path":"a","Edits":[{"Target":"a","Replacement":"b"},{"Target":"c","Replacement":""}]}""")!!
+        assertEquals("@@ 1 of 2\n-a\n+b\n@@ 2 of 2\n-c" to 2, change.diff to change.places)
+    }
+
+    @Test
+    fun what_an_edit_puts_in_is_found_by_its_place() {
+        assertEquals(setOf(1, 2, 4), linesPutIn(" a\n-b\n+B\n+C\n d\n-e\n+f"))
+        assertEquals(" c\n-d\n+e\n f", nearDiff(" a\n b\n c\n-d\n+e\n f\n g\n h", 1))
     }
 
     @Test

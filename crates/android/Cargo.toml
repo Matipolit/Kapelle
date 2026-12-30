@@ -1,0 +1,13 @@
+[package]
+name = "kapelle-android"
+version.workspace = true
+edition = "2024"
+description = "What the Android app has from Kapelle's Rust: a thin layer the app calls over JNI"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+kapelle-text = { path = "../text" }
+serde_json = "1"
+jni = { version = "0.22", default-features = false }

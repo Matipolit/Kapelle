@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.CodeClass
+import org.kapelle.android.model.DiffLine
+import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.highlight
 import org.kapelle.android.model.languageOf
 
@@ -42,6 +44,25 @@ class HighlightTest {
         )
         assertTrue(highlight("anything at all", "brainfuck").isEmpty())
         assertEquals(listOf("SELECT" to CodeClass.Keyword, "FROM" to CodeClass.Keyword), classes("SELECT id FROM t", "sql"))
+    }
+
+    @Test
+    fun colours_sit_on_the_right_letters() {
+        // Letters and a picture of more than one unit before what is coloured.
+        val code = "let s = \"żółw 🐢\"; // ok"
+        assertEquals(listOf("let" to CodeClass.Keyword, "\"żółw 🐢\"" to CodeClass.String, "// ok" to CodeClass.Comment), classes(code, "rust"))
+        val diff = diffOf(" 🐢 let\n-$code\n+let 🐢 = 1;\n", "rust")
+        assertEquals(
+            listOf("let" to CodeClass.Keyword, "let" to CodeClass.Keyword, "\"żółw 🐢\"" to CodeClass.String, "// ok" to CodeClass.Comment, "let" to CodeClass.Keyword, "1" to CodeClass.Number),
+            diff.stretches.map { " 🐢 let\n-$code\n+let 🐢 = 1;\n".substring(it.start, it.end) to it.kind },
+        )
+        // A kind for each line as the screen splits them, the empty one after the last break too.
+        assertEquals(listOf(DiffLine.Kept, DiffLine.Removed, DiffLine.Added, DiffLine.Kept), diff.kinds)
+    }
+
+    @Test
+    fun a_diffs_own_lines_are_not_coloured() {
+        assertTrue(diffOf("--- a/let.rs\n+++ b/let.rs\n@@ -1 +1 @@ fn main", "rust").stretches.isEmpty())
     }
 
     @Test

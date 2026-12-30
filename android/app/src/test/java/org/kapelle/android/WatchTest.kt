@@ -33,6 +33,12 @@ class WatchTest {
         ThreadView(id = id, project = project, title = "T $id", model = model, permissionMode = "acceptEdits", lastActivityAt = at, state = state, needsUser = needsUser, failed = failed)
 
     @Test
+    fun a_tool_is_titled_on_the_watch_as_everywhere() {
+        val call = ItemBody.ToolCall(tool = "other", title = "Run mcp_kapelle_be5802e6_Read", input = """{"file_path":"/a/b.rs"}""")
+        assertEquals("/a/b.rs", watchLines(listOf(Item(id = "i", thread = "t", body = call))).single().text)
+    }
+
+    @Test
     fun the_watch_gets_waiting_then_working_then_the_latest_threads() {
         val state = HostState(
             host = host,

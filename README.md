@@ -147,7 +147,8 @@ sudo pacman -U target/arch/kapelle-<version>-1-$(uname -m).pkg.tar.zst   # the p
   colour in its menu), which working threads carry too, with the project's
   name under theirs.
 - **Threads** with Claude Code: replies stream in, tool calls are one row
-  each that opens to what went in and came out, a subagent is one row (see
+  each that opens to what it did (a command, a diff, a search's links, any
+  other tool's values by name; Copy as JSON has it as it was), a subagent is one row (see
   Subagents below), a running turn can be stopped, any earlier thread can be
   carried on. A message sent while the agent is busy waits its turn; after
   a stop or a failure it is held until you say what becomes of it.
@@ -622,7 +623,11 @@ crates/app/src/             the window and the command line (kapelle)
   zwin/                     the window: state.rs (what it knows, in signals: `Shown`),
                             then a file a part (sidebar, chat, composer, top, reader,
                             settings, …)
+crates/text/                what the window and the Android app both make of text, written once
+                            (kapelle-text): diffs (change.rs), code's colours (highlight.rs),
+                            a tool call in parts (call.rs) and its title (title.rs)
 crates/relay/               kapelle-relay, the relay for remote access
+crates/android/             kapelle-android: kapelle-text for the Android app, over JNI
 android/                    the Android client
 ```
 

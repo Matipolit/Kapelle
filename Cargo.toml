@@ -1,8 +1,8 @@
 [workspace]
-members = ["crates/core", "crates/app", "crates/relay"]
+members = ["crates/core", "crates/app", "crates/relay", "crates/text", "crates/android"]
 resolver = "3"
 
-# Kapelle's one version, for both crates: see CLAUDE.md for when it moves.
+# Kapelle's one version, for every crate: see CLAUDE.md for when it moves.
 [workspace.package]
 version = "0.11.3"
 
@@ -46,6 +46,10 @@ opt-level = 0
 debug = true
 
 [profile.dev.package.kapelle-relay]
+opt-level = 0
+debug = true
+
+[profile.dev.package.kapelle-text]
 opt-level = 0
 debug = true
 

@@ -53,7 +53,8 @@ fn item(thread: Id, parent: Option<Id>, at: Ts, body: ItemBody) -> Item {
 
 /// Puts a project "demo" at `folder` into the store, with a thread of
 /// `items` items that has every kind of item in it, and two older threads,
-/// one of them settled. Returns the project's and the long thread's ids.
+/// one of them settled. With 0 items, the long thread's place is taken by one of a tool call of
+/// each kind (`calls`). Returns the project's and that thread's ids.
 pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<(Id, Id)> {
     let project =
         Project { id: Id::new(), machine: store.machine(), title: "demo".into(), path: folder.into(), created_at: now, last_used_at: now, color: Some(0), scratch: false, profile: None, screen: false };
@@ -65,6 +66,15 @@ pub fn seed(store: &Store, now: Ts, items: usize, folder: &Path) -> StoreResult<
         store.put_thread(&small)?;
         store.append_item(&item(small.id, None, now - age, ItemBody::UserMessage { text: format!("{title}: where does it come from?") }))?;
         store.append_item(&item(small.id, None, now - age, ItemBody::AssistantMessage { text: reply(0), streaming: false }))?;
+    }
+
+    if items == 0 {
+        let shown = thread("A tool call of each kind", now, false);
+        store.put_thread(&shown)?;
+        for (n, body) in calls().into_iter().enumerate() {
+            store.append_item(&item(shown.id, None, now + n as Ts, body))?;
+        }
+        return Ok((project.id, shown.id));
     }
 
     let long = Thread { context: Some(ContextUse { used: 61_812, window: 200_000 }), ..thread("Every kind of row", now, false) };
@@ -238,6 +248,27 @@ fn tool(kind: ToolKind, title: &str, input: &str, output: &str, changed: Option<
     }
 }
 
+/// A tool call of each kind, as the agents' are stored.
+fn calls() -> Vec<ItemBody> {
+    let input = |given: serde_json::Value| serde_json::to_string_pretty(&given).unwrap_or_default();
+    let call = |kind, title: &str, given: serde_json::Value, output: &str| tool(kind, title, &input(given), output, None);
+    let script = "cargo test -p kapelle --no-run 2>&1 | grep -E '^(warning|error)|Finished' ; S=/tmp/scratch\n(cargo test -p kapelle --bin kapelle > $S/unit.log 2>&1; echo \"unit exit $?\" >> $S/unit.log) &\nwait\nfor f in unit integ; do echo \"== $f\"; grep -E 'FAILED|test result|exit' $S/$f.log; done # both";
+    let found = "Web search results for query: \"raised bed spacing\"\n\nLinks: [{\"title\":\"How far apart should raised beds be?\",\"url\":\"https://www.example.com/raised-beds/spacing\"},{\"title\":\"Garden paths: a guide to widths, materials and what a wheelbarrow needs to turn around at the end of a long bed without a scratch\",\"url\":\"https://gardens.example.org/paths\"},{\"title\":\"Not a page\",\"url\":\"file:///etc/hosts\"}]\n\nMost guides say 45 to 60 cm, and 90 cm for a wheelbarrow.";
+    let issue = json!({"data": {"key": "APP-214", "id": "42150", "fields": {"summary": "Pause and scrub a replay in the viewer", "status": {"name": "To do"}, "assignee": null, "name": "viewer", "labels": ["viewer", "replay"], "description": "The viewer plays a recording from the start only.\n\nIt should pause, and go to any time in it.", "updated": "2026-12-11T13:21+0100"}, "links": [{"name": "blocks", "id": "APP-220"}, {"name": "relates to", "id": "APP-198"}]}});
+    vec![
+        ItemBody::UserMessage { text: "Show me a tool call of each kind.".into() },
+        call(ToolKind::Command, script.lines().next().unwrap_or(""), json!({"command": script, "description": "Build the tests, then run both kinds side by side", "timeout": 600_000, "run_in_background": true}), "== unit\ntest result: ok. 109 passed; 0 failed\nunit exit 0"),
+        call(ToolKind::FileRead, "/home/me/kapelle/crates/core/src/window/chat.rs", json!({"file_path": "/home/me/kapelle/crates/core/src/window/chat.rs", "offset": 1085, "limit": 60}), &(1085..1145).map(|n| format!("{n}\t    // line {n}")).collect::<Vec<_>>().join("\n")),
+        call(ToolKind::Search, "pub fn of_input", json!({"pattern": "pub fn of_input", "path": "crates/text/src", "glob": "*.rs", "-A": 1, "output_mode": "content"}), "crates/text/src/change.rs:45:pub fn of_input(input: &str) -> Option<Change> {\ncrates/text/src/change.rs-46-    let input: Value = serde_json::from_str(input).ok()?;"),
+        call(ToolKind::FileChange, "File ../../kapelle/crates/app/src/zwin/chat.rs", json!({"Path": "/home/me/kapelle/crates/app/src/zwin/chat.rs", "Edits": [{"Target": "rich(vec![span(title.to_uppercase())]).mono()", "Replacement": "rich(vec![span(title)])"}, {"Target": "let gap = 4.0;\nlet inset = 8.0;", "Replacement": "let gap = space::XS;\nlet inset = 8.0;"}]}), "{}"),
+        call(ToolKind::Web, "raised bed spacing", json!({"query": "raised bed spacing"}), found),
+        call(ToolKind::Web, "https://example.com/raised-beds", json!({"url": "https://example.com/raised-beds", "prompt": "How wide should a path between beds be?"}), "45 to 60 cm, says the page."),
+        call(ToolKind::Other, "mcp__atlassian__getJiraIssue", json!({"issueIdOrKey": "APP-214", "fields": ["summary", "status", "assignee"], "expand": true}), &issue.to_string()),
+        call(ToolKind::Other, "update_steps", json!({"steps": [{"status": "done", "title": "Read the rows' code"}, {"status": "in_progress", "title": "Draw the parts"}, {"status": "pending", "title": "Run the tests"}], "toolSummary": "Say how far it is"}), "OK"),
+        call(ToolKind::Other, "Run mcp_kapelle_be5802e6_Bash", json!({"command": "ls crates", "toolSummary": "List the crates"}), "android\napp\ncore\nrelay\ntext"),
+    ]
+}
+
 /// A test run's output of `count` lines.
 fn lines(count: usize) -> String {
     (1..=count).map(|n| format!("test view::tests::case_{n:03} ... ok\n")).collect()
@@ -288,6 +319,20 @@ jumping to a message that was replied to: both load a page around their target a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_no_items_a_thread_of_tool_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("k.sqlite")).unwrap();
+        let (_, thread) = seed(&store, 1_000_000_000_000, 0, dir.path()).unwrap();
+        let items = store.items(thread).unwrap();
+        // Each reads as something: none is shown as the JSON it was given.
+        let calls = items.iter().filter_map(|item| match &item.body {
+            ItemBody::ToolCall { tool, title, input, output, .. } => Some(kapelle_text::call::shown(&kapelle_text::call::Call { kind: *tool, title, input, output })),
+            _ => None,
+        });
+        assert_eq!(calls.inspect(|shown| assert!(!shown.input.iter().any(|part| matches!(part, kapelle_text::call::Part::Text { title, .. } if title == "Input")))).count(), 9);
+    }
 
     #[test]
     fn a_long_thread_of_every_kind() {

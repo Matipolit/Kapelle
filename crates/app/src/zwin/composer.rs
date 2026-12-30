@@ -756,7 +756,7 @@ fn background(win: Shared, theme: &Theme) -> impl View + use<> {
                 words.push(span(said));
                 let label = rich(words).size(small).elide().grow(1.0).min_width(0.0);
                 // Elided as the description is, sharing the room: a long command never takes it all.
-                let tool: AnyView = if task.last_tool.is_empty() { super::parts::nothing() } else { AnyView::new(rich(vec![span(task.last_tool.clone()).mono()]).size(small).color(theme.text_dim).elide().min_width(0.0)) };
+                let tool: AnyView = if task.last_tool.is_empty() { super::parts::nothing() } else { AnyView::new(rich(vec![span(kapelle_core::title::alone(&task.last_tool)).mono()]).size(small).color(theme.text_dim).elide().min_width(0.0)) };
                 let since = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(task.started_at).unwrap_or(0));
                 let stop: AnyView = if task.kind == "task" {
                     let (win, id) = (win.clone(), task.id.clone());

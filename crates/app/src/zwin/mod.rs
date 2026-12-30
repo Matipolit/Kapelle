@@ -237,13 +237,18 @@ fn window(cx: &mut Cx, start: start::Start) -> impl View + use<> {
     *win.this.borrow_mut() = Rc::downgrade(&win);
     *win.open_file.borrow_mut() = start.open_file.clone();
     *win.attach_first.borrow_mut() = start.attach.clone();
-    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, add, add:<computer>, or
+    // For pictures: KAPELLE_ZAX_PAGE=settings, computers, import, calls (the thread's tool calls
+    // opened), add, add:<computer>, or
     // where:<project> ("Where it runs…", once its computer has said it has it); and the flags `--settings`, `--machines`, `--import-t3`, `--add-on <computer>`.
     let flag = |name: &str| std::env::args().any(|arg| arg == name);
     match std::env::var("KAPELLE_ZAX_PAGE").unwrap_or_default().as_str() {
         "settings" => win.show_page(Page::Settings),
         "computers" => win.show_page(Page::Computers),
         "import" => win.show_page(Page::Import),
+        "calls" => {
+            let win = win.clone();
+            let _ = zax::reactive::timeout(std::time::Duration::from_millis(1500), move || win.open_calls());
+        }
         "add" => win.show_page(Page::AddProject { on: None }),
         other if other.starts_with("add:") => win.show_page(Page::AddProject { on: Some(other["add:".len()..].to_string()) }),
         other if other.starts_with("where:") => {

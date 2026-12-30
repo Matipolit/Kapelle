@@ -2,3 +2,4 @@
 # Editor and language-server caches
 /.cache
 /tools/__pycache__
+/tools/perf/__pycache__

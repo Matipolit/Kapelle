@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.kapelle.android.model.NEEDS_USER
+import org.kapelle.android.model.Native
 import org.kapelle.android.model.TaskState
 import org.kapelle.android.protocol.BackgroundTask
 import org.kapelle.android.protocol.PcJob
@@ -258,7 +259,7 @@ fun WorkPanel(
                             )
                             val under = listOfNotNull(
                                 if (task.state == NEEDS_USER) TaskState.Waiting.words else task.state.takeIf { it.isNotBlank() && it != "running" },
-                                task.lastTool.takeIf { it.isNotBlank() }?.let { "last: $it" },
+                                task.lastTool.takeIf { it.isNotBlank() }?.let { "last: ${Native.alone(it) ?: it}" },
                             )
                             if (under.isNotEmpty()) {
                                 Text(under.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = if (task.state == NEEDS_USER) palette.waiting else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

@@ -1,0 +1,10 @@
+[package]
+name = "kapelle-text"
+version.workspace = true
+edition = "2024"
+description = "What Kapelle's window and its Android app both make of text: diffs, code's colours, what a tool call did"
+
+# Little: the Android app carries it all.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

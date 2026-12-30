@@ -14,6 +14,8 @@
 # picture; SHOT_PC_SHOWN= shows none of it; SHOT_PC_MAY, a JSON object, is what it lets this one
 # do). SHOT_CONFIG=FILE is Kapelle's
 # config.json for the shot (paired devices, remote access), `@SSH@` in it standing for the fake ssh.
+# SHOT_LIGHT=1: in Breeze Light's colours. KAPELLE_ZAX_PAGE=calls with ITEMS 0: a tool call of each
+# kind, opened.
 # The data is thrown away afterwards and the agent is the fake `claude`.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -103,6 +105,10 @@ E
         ;;
     *) echo "SHOT_PC is away, here or paired" >&2; exit 2 ;;
 esac
+if [ -n "$SHOT_LIGHT" ]; then
+    mkdir -p "$tmp/config"
+    cp /usr/share/color-schemes/BreezeLight.colors "$tmp/config/kdeglobals"
+fi
 if [ -n "$SHOT_CONFIG" ]; then
     mkdir -p "$tmp/config/kapelle"
     sed "s|@SSH@|$root/crates/app/tests/fake_ssh.sh|g" "$SHOT_CONFIG" > "$tmp/config/kapelle/config.json"

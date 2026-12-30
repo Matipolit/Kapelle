@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kapelle_core::markdown::{FILE_SCHEME, code_link, link_target};
-use kapelle_core::window::chat::{ChatRow, Panel, RowKind, Stripe};
+use kapelle_core::window::chat::{ChatRow, Copy, Panel, RowKind, Stripe};
 use serde_json::Value;
 use zax::reactive::{effect, signal, untrack};
 use zax::{AnyView, Color, Fit, Icon, LineTint, PanelPart, Signal, Status, Theme, TypeSize, View, ViewExt, button, chip, code_block, column, for_rows, icon, image, item, markdown, rich, row, scroll, separator, space, span, spinner, switch, text, text_input};
@@ -259,33 +259,35 @@ fn content(win: Shared, theme: &Theme, chat: Signal<ChatRow>, shape: Shape) -> A
             AnyView::new(tinted(theme, inner, || false, hovered))
         }
         RowKind::Detail => {
-            let more = show_all(win.clone(), chat);
-            AnyView::new(
-                column((
-                    text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
-                    code_block(field(|row| row.text.clone())).wrap().bare().size(code_size(size)),
-                    more,
-                ))
-                .gap(space::XS)
-                .align_start()
-                .padding_xy(0.0, space::XS),
-            )
+            let palette = Palette::of(theme);
+            let spans = move || chat.with(|row| code_spans(&palette, &row.text, &row.lang));
+            AnyView::new(call_part(win, theme, chat, code_block(field(|row| row.text.clone())).spans(spans).wrap().bare().size(code_size(size))))
+        }
+        RowKind::Line => AnyView::new(call_line(win, theme, chat, size)),
+        RowKind::Fields => {
+            let theme2 = theme.clone();
+            let fields = switch(move || chat.with(|row| row.data.clone()), move |data| fields_view(&theme2, data.as_array().map_or(&[][..], Vec::as_slice), 0, size));
+            AnyView::new(call_part(win, theme, chat, fields))
+        }
+        RowKind::Links => {
+            let (theme2, opener) = (theme.clone(), win.clone());
+            let links = switch(move || chat.with(|row| row.data.clone()), move |data| {
+                column(data.as_array().into_iter().flatten().map(|link| AnyView::new(found_link(&opener, &theme2, link, size))).collect::<Vec<_>>()).gap(2.0)
+            });
+            AnyView::new(call_part(win, theme, chat, links))
+        }
+        RowKind::Steps => {
+            let theme2 = theme.clone();
+            let steps = switch(move || chat.with(|row| row.data.clone()), move |data| {
+                column(data.as_array().into_iter().flatten().map(|step| AnyView::new(plan_step(&theme2, step, size))).collect::<Vec<_>>()).gap(2.0)
+            });
+            AnyView::new(call_part(win, theme, chat, steps))
         }
         RowKind::Diff => {
             let (positive, negative, accent, dim) = (theme.positive, theme.negative, theme.accent, theme.text_dim);
             let tints = move || chat.with(|row| diff_tints(&row.data, positive, negative));
             let spans = move || chat.with(|row| diff_spans(&row.text, accent, dim));
-            let more = show_all(win.clone(), chat);
-            AnyView::new(
-                column((
-                    text(field(|row| row.title.clone())).dim().size(theme.type_scale.caption.size),
-                    code_block(field(|row| row.text.clone())).spans(spans).tints(tints).bare().size(code_size(size)),
-                    more,
-                ))
-                .gap(space::XS)
-                .align_start()
-                .padding_xy(0.0, space::XS),
-            )
+            AnyView::new(call_part(win, theme, chat, code_block(field(|row| row.text.clone())).spans(spans).tints(tints).bare().size(code_size(size))))
         }
         RowKind::Question => AnyView::new(question(win, theme, chat)),
         RowKind::Approval => AnyView::new(approval(win, theme, chat)),
@@ -439,6 +441,125 @@ fn title_view(chat: Signal<ChatRow>, size: TypeSize, link: Color, plain: Color) 
     .elide_middle()
     .min_width(0.0)
     .layout(move |s| s.max_size.width = zax::taffy::LengthPercentageAuto::percent(0.75))
+}
+
+/// A part of an opened call: its name and what it offers to copy on a line (none without
+/// either), then `body`, and "Show all" while it is cut.
+fn call_part<V: View + 'static>(win: Shared, theme: &Theme, chat: Signal<ChatRow>, body: V) -> impl View + use<V> {
+    let more = show_all(win.clone(), chat);
+    let theme = theme.clone();
+    let head = when(move || chat.with(|row| !row.title.is_empty() || row.copy != Copy::None), move || {
+        let name = text(move || chat.with(|row| row.title.clone())).dim().size(theme.type_scale.caption.size).grow(1.0);
+        row((name, copy_json(win.clone(), &theme, chat))).gap(space::M).align_center()
+    });
+    column((head, body, row((more,)))).gap(space::XS).padding_xy(0.0, space::XS)
+}
+
+/// "Copy as JSON", where a row offers it: what the tool was given or answered, as it was.
+fn copy_json(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + use<> {
+    let (faint, lit, size) = (theme.text_faint, theme.text, theme.type_scale.caption.size);
+    when(move || chat.with(|row| row.copy != Copy::None), move || {
+        let win = win.clone();
+        with_cx(move |cx| {
+            let clipboard = cx.clipboard();
+            let hovered = signal(false);
+            let words = move || chat.with(|row| if row.copy == Copy::InputByOutput { "Copy input as JSON" } else { "Copy as JSON" }.to_string());
+            text(words).size(size).color(move || if hovered.get() { lit } else { faint }).hovered(hovered).cursor(zax::CursorShape::Pointer).on_click(move || {
+                let (item, which) = chat.with_untracked(|row| (row.item.clone(), row.copy));
+                if let Some(json) = win.call_json(&item, which) {
+                    clipboard.copy(json);
+                }
+            })
+        })
+    })
+}
+
+/// What a call is for, and its options after it, dim.
+fn call_line(win: Shared, theme: &Theme, chat: Signal<ChatRow>, size: TypeSize) -> impl View + use<> {
+    let (plain, dim) = (theme.text, theme.text_dim);
+    let words = rich(move || {
+        chat.with(|row| {
+            let between = if row.title.is_empty() || row.text.is_empty() { "" } else { " · " };
+            vec![span(row.title.clone()).color(plain), span(format!("{between}{}", row.text)).color(dim)]
+        })
+    });
+    row((words.size(size).selectable().grow(1.0).min_width(0.0), on_first_line(copy_json(win, theme, chat), size.line))).gap(space::L).align_start()
+}
+
+/// The fields of one depth, from `fields` on, those under each group beside a hairline; labels of
+/// one depth as wide as the widest, up to a third of a narrow window.
+fn fields_view(theme: &Theme, fields: &[Value], depth: u64, size: TypeSize) -> AnyView {
+    let depth_of = |field: &Value| field["depth"].as_u64().unwrap_or(0);
+    let label_of = |field: &Value| field["label"].as_str().unwrap_or_default().to_string();
+    let is = |field: &Value| field["value"]["is"].as_str().unwrap_or_default().to_string();
+    let widest = fields.iter().filter(|field| depth_of(field) == depth && is(field) != "group" && is(field) != "block").map(|field| label_of(field).chars().count()).max().unwrap_or(0);
+    // About as wide as its letters are: a wider one takes the room it needs, up to where it wraps.
+    const MOST: f32 = 220.0;
+    let width = ((widest + 1) as f32 * size.size * 0.58).ceil().min(MOST);
+    let mut views: Vec<AnyView> = Vec::new();
+    let mut at = 0;
+    while at < fields.len() {
+        let field = &fields[at];
+        at += 1;
+        let label = label_of(field);
+        let said = field["value"]["text"].as_str().unwrap_or_default().to_string();
+        let name = rich(vec![span(label.clone())]).size(size).color(theme.text_dim).selectable();
+        match is(field).as_str() {
+            "group" => {
+                let end = fields[at..].iter().position(|under| depth_of(under) <= depth).map_or(fields.len(), |n| at + n);
+                views.push(AnyView::new(name));
+                if end > at {
+                    let line = column(()).width(1.0).background(theme.border_strong);
+                    views.push(AnyView::new(row((line, column((fields_view(theme, &fields[at..end], depth + 1, size),)).grow(1.0).min_width(0.0))).gap(space::M).pad(space::XS, 0.0, 0.0, 0.0)));
+                }
+                at = end;
+            }
+            "block" => {
+                if !label.is_empty() {
+                    views.push(AnyView::new(name));
+                }
+                views.push(AnyView::new(code_block(said).wrap().bare().size(code_size(size))));
+            }
+            kind => {
+                let value = if kind == "none" { rich(vec![span("none")]).color(theme.text_faint) } else { rich(vec![span(said)]).color(theme.text) };
+                let value = value.size(size).selectable().grow(1.0).min_width(0.0);
+                if label.is_empty() {
+                    views.push(AnyView::new(value));
+                } else {
+                    views.push(AnyView::new(row((name.min_width(width).max_width(MOST).layout(|s| s.flex_shrink = 0.0), value)).gap(space::L).align_start()));
+                }
+            }
+        }
+    }
+    AnyView::new(column(views).gap(2.0))
+}
+
+/// One of a search's results: its title, which opens it, and its site. An address that isn't the
+/// web's is only text.
+fn found_link(win: &Shared, theme: &Theme, link: &Value, size: TypeSize) -> impl View + use<> {
+    let said = |key: &str| link[key].as_str().unwrap_or_default().to_string();
+    let (title, url) = (said("title"), said("url"));
+    let title: AnyView = if url.is_empty() {
+        AnyView::new(rich(vec![span(title)]).size(size).selectable().elide().min_width(0.0))
+    } else {
+        let win = win.clone();
+        AnyView::new(rich(vec![span(title).link(url.clone())]).size(size).on_link(move |address| open_link(&win, address)).selectable().elide().min_width(0.0).tooltip(url))
+    };
+    let site = text(said("site")).size(theme.type_scale.caption.size).color(theme.text_faint).elide().max_width(260.0).layout(|s| s.flex_shrink = 0.0);
+    row((title, site)).gap(space::M).align_center()
+}
+
+/// A step of an agent's plan: done, the one it is at, or one to come.
+fn plan_step(theme: &Theme, step: &Value, size: TypeSize) -> impl View + use<> {
+    let state = step["state"].as_str().unwrap_or_default();
+    let mark: AnyView = match state {
+        "done" => AnyView::new(icon(Icon::Check).size(14.0).color(theme.positive)),
+        "now" => AnyView::new(column(()).size(8.0, 8.0).radius(4.0).background(theme.accent)),
+        _ => AnyView::new(column(()).size(8.0, 8.0).radius(4.0).border(1.0, theme.text_faint)),
+    };
+    let mark = column((mark,)).size(14.0, size.line).align_center().justify_center().layout(|s| s.flex_shrink = 0.0);
+    let words = rich(vec![span(step["title"].as_str().unwrap_or_default().to_string())]).size(size).color(if state == "next" { theme.text_dim } else { theme.text }).selectable();
+    row((mark, words.grow(1.0).min_width(0.0))).gap(space::S).align_start()
 }
 
 /// "Show all (12 more lines)" under a tool's cut output, while it is cut; nothing (no room)

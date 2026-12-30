@@ -65,6 +65,8 @@ class DemoComputer(val name: String, private val address: String, private val ot
         T("6f1c0f3e-0000-4000-8000-0000000000b8", scratch, "Recipes for the weekend", "active", at = now - 900_000, profile = "personal"),
         // One the first thread's agent handed to Codex, waiting for the user.
         T(TASK, kapelle, "Check the icons on a phone", "working", needsUser = true, at = now - 20_000, task = "6f1c0f3e-0000-4000-8000-0000000000b1"),
+        T("6f1c0f3e-0000-4000-8000-0000000000ba", kapelle, "A tool call of each kind", "active", at = now - 7_300_000),
+        T("6f1c0f3e-0000-4000-8000-0000000000bb", kapelle, "Large replies", "active", at = now - 7_400_000),
     )
 
     init {
@@ -116,6 +118,38 @@ class DemoComputer(val name: String, private val address: String, private val ot
         items[TASK] = mutableListOf(
             item(TASK, """{"kind":"userMessage","text":"Check the icons on a phone."}"""),
             item(TASK, """{"kind":"approval","request":"r7","tool":"Bash","summary":"adb shell screencap","state":"pending"}"""),
+        )
+        // A tool call of each kind, as the agents' are stored.
+        val each = threads[threads.size - 2].id
+        fun call(tool: String, title: String, input: String, output: String) =
+            item(each, """{"kind":"toolCall","tool":"$tool","title":${str(title)},"input":${str(input)},"output":${str(output)},"status":"done","added":null,"removed":null}""")
+        items[each] = mutableListOf(
+            item(each, """{"kind":"userMessage","text":"Show me a tool call of each kind."}"""),
+            call("command", "cargo test -p kapelle --no-run 2>&1 | grep -E '^(warning|error)' ; S=/tmp/scratch",
+                """{"command":"cargo test -p kapelle --no-run 2>&1 | grep -E '^(warning|error)' ; S=/tmp/scratch\n(cargo test -p kapelle > ${'$'}S/unit.log 2>&1; echo \"unit exit ${'$'}?\" >> ${'$'}S/unit.log) &\nwait\nfor f in unit integ; do echo \"== ${'$'}f\"; done # both","description":"Build the tests, then run both kinds side by side","timeout":600000,"run_in_background":true}""",
+                "== unit\ntest result: ok. 109 passed; 0 failed\nunit exit 0"),
+            call("fileRead", "/home/me/kapelle/crates/core/src/window/chat.rs", """{"file_path":"/home/me/kapelle/crates/core/src/window/chat.rs","offset":1085,"limit":60}""", (1085..1088).joinToString("\n") { "$it\t    // line $it" }),
+            call("search", "pub fn of_input", """{"pattern":"pub fn of_input","path":"crates/text/src","glob":"*.rs","-A":1,"output_mode":"content"}""", "crates/text/src/change.rs:45:pub fn of_input(input: &str) -> Option<Change> {"),
+            call("fileChange", "File ../../kapelle/crates/app/src/zwin/chat.rs", """{"Path":"/home/me/kapelle/crates/app/src/zwin/chat.rs","Edits":[{"Target":"rich(vec![span(title.to_uppercase())]).mono()","Replacement":"rich(vec![span(title)])"},{"Target":"let gap = 4.0;\nlet inset = 8.0;","Replacement":"let gap = space::XS;\nlet inset = 8.0;"}]}""", "{}"),
+            call("web", "raised bed spacing", """{"query":"raised bed spacing"}""",
+                "Web search results for query: \"raised bed spacing\"\n\nLinks: [{\"title\":\"How far apart should raised beds be?\",\"url\":\"https://www.example.com/raised-beds\"},{\"title\":\"Garden paths: a guide to widths, materials and what a wheelbarrow needs\",\"url\":\"https://gardens.example.org/paths\"},{\"title\":\"Not a page\",\"url\":\"file:///etc/hosts\"}]\n\nMost guides say 45 to 60 cm."),
+            call("other", "mcp__atlassian__getJiraIssue", """{"issueIdOrKey":"APP-214","fields":["summary","status","assignee"]}""",
+                """{"data":{"key":"APP-214","id":"42150","fields":{"summary":"Pause and scrub a replay in the viewer","status":{"name":"To do"},"assignee":null,"description":"The viewer plays a recording from the start only.\n\nIt should pause."},"links":[{"type":"blocks","key":"APP-220"},{"type":"relates to","key":"APP-198"}]}}"""),
+            call("other", "update_steps", """{"steps":[{"status":"done","title":"Read the rows' code"},{"status":"in_progress","title":"Draw the parts"},{"status":"pending","title":"Run the tests"}],"toolSummary":"Say how far it is"}""", "OK"),
+            call("other", "Run mcp_kapelle_be5802e6_Bash", """{"command":"ls crates","toolSummary":"List the crates"}""", "android\napp\ncore\nrelay\ntext"),
+        )
+        // As large as the core keeps them: one line, one long value, many values, a diff of one line.
+        val large = threads.last().id
+        fun largeCall(tool: String, title: String, input: String, output: String) =
+            item(large, """{"kind":"toolCall","tool":"$tool","title":${str(title)},"input":${str(input)},"output":${str(output)},"status":"done","added":null,"removed":null}""")
+        val line = (1..40_000).joinToString(",") { "x$it" }.take(256_000)
+        items[large] = mutableListOf(
+            item(large, """{"kind":"userMessage","text":"Show me large replies."}"""),
+            largeCall("command", "one line", """{"command":"cat data.min.json"}""", line),
+            largeCall("other", "one value", "{}", """{"data":{"key":"A-1","content":"$line"}}"""),
+            largeCall("other", "many values", "{}", (1..5000).joinToString(",", "[", "]") { """{"id":$it,"name":"n$it"}""" }),
+            largeCall("command", "many lines", "yes", "y\n".repeat(128_000)),
+            largeCall("fileChange", "/a/min.js", """{"file_path":"/a/min.js","old_string":"$line","new_string":"y"}""", ""),
         )
         val b = threads[1].id
         items[b] = mutableListOf(
@@ -360,7 +394,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         val tool = add(thread, """{"kind":"toolCall","tool":"command","title":"ls","input":"ls","output":"","status":"running","added":null,"removed":null}""")
         Thread.sleep(900)
         change(thread, tool["id"]!!.jsonPrimitive.content) { buildJsonObject { it.forEach { (k, v) -> put(k, v) }; put("status", "done"); put("output", "Cargo.toml\nandroid\ncrates\ndocs") } }
-        val answer = if ("long" in text) (1..60).joinToString("\n\n") { "Paragraph $it: ${"the agent goes on with what it has to say, ".repeat(1 + it % 4)}" } else "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
+        val answer = if ("code" in text) "```rust\n" + (1..90).joinToString("\n") { "    let line_$it = render($it, \"text $it\"); // of 90" } + "\n```\n" else if ("long" in text) (1..60).joinToString("\n\n") { "Paragraph $it: ${"the agent goes on with what it has to say, ".repeat(1 + it % 4)}" } else "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
         val item = add(thread, """{"kind":"assistantMessage","text":"","streaming":true}""")
         val id = item["id"]!!.jsonPrimitive.content
         answer.chunked(12).forEach { piece ->

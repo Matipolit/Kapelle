@@ -19,6 +19,7 @@ import org.kapelle.android.KapelleApp
 import org.kapelle.android.model.HostSession
 import org.kapelle.android.model.HostState
 import org.kapelle.android.model.Link
+import org.kapelle.android.model.headOf
 import org.kapelle.android.model.Reach
 import org.kapelle.android.model.ThreadRef
 import org.kapelle.android.model.knownThreads
@@ -101,20 +102,22 @@ fun watchAsk(ask: Ask): WatchAsk = when (ask) {
 /** The last lines of `items` a watch shows: messages, and one line for each tool; a subagent's own items left out. */
 fun watchLines(items: List<Item>): List<Line> {
     val ids = items.mapTo(HashSet()) { it.id }
-    return items.asSequence()
+    // From the last back, to work out no more than show.
+    return items.asReversed().asSequence()
         .filter { it.parent == null || it.parent !in ids }
         .mapNotNull { item ->
             when (val body = item.body) {
                 is ItemBody.UserMessage -> Line(LineKind.User, body.text)
                 is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { Line(LineKind.Agent, it) }
-                is ItemBody.ToolCall -> Line(LineKind.Tool, body.title.ifBlank { body.tool })
+                is ItemBody.ToolCall -> Line(LineKind.Tool, headOf(body).title)
                 is ItemBody.Error -> Line(LineKind.Notice, body.message)
                 is ItemBody.Notice -> Line(LineKind.Notice, body.text)
                 else -> null
             }
         }
+        .take(WATCH_LINES)
         .toList()
-        .takeLast(WATCH_LINES)
+        .asReversed()
         .map { it.copy(text = if (it.text.length > WATCH_LINE_CHARS) it.text.take(WATCH_LINE_CHARS) + "…" else it.text) }
 }
 

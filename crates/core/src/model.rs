@@ -423,17 +423,7 @@ impl ItemBody {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum ToolKind {
-    Command,
-    FileRead,
-    FileChange,
-    Search,
-    Web,
-    Subagent,
-    Other,
-}
+pub use kapelle_text::ToolKind;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

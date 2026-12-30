@@ -48,6 +48,11 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import org.kapelle.android.model.cutText
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,6 +63,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,14 +73,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.kapelle.android.model.Attached
-import org.kapelle.android.model.Change
 import org.kapelle.android.model.DiffLine
 import org.kapelle.android.model.Task
 import org.kapelle.android.model.TaskState
 import org.kapelle.android.model.asksUnder
-import org.kapelle.android.model.changeOf
-import org.kapelle.android.model.diffKinds
-import org.kapelle.android.model.isUnified
+import org.kapelle.android.model.diffOf
 import org.kapelle.android.model.languageOf
 import org.kapelle.android.model.splitAttached
 import org.kapelle.android.model.turnTime
@@ -273,6 +277,13 @@ private fun UserMessage(text: String, at: Long, modifier: Modifier = Modifier) {
 }
 
 /**
+ * A line down the left side, as high as what it is beside. Drawn, not laid out: a `Row` told to be
+ * as high as its content fails on content higher than Compose can say (262,143 px), as a long
+ * output's is.
+ */
+fun Modifier.line(color: Color, width: Dp): Modifier = drawBehind { drawRect(color, size = Size(width.toPx(), size.height)) }
+
+/**
  * H1 Editorial Timeline row: quiet single-line strip with a minimal status dot that unfolds cleanly
  * with a left hairline guide into code/diff/subagent details.
  */
@@ -331,14 +342,11 @@ private fun TimelineFoldable(
             )
         }
         if (open && onOpen == null) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 2.dp, bottom = 8.dp, top = 2.dp)) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(palette.cardBorder))
-                Column(
-                    Modifier.weight(1f).padding(start = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    content()
-                }
+            Column(
+                Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 8.dp, top = 2.dp).line(palette.cardBorder, 1.dp).padding(start = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                content()
             }
         }
     }
@@ -360,11 +368,12 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         running -> palette.working
         else -> palette.online
     }
+    val head = headIn(body)
     TimelineFoldable(
         key = item.id,
         modifier = modifier,
         dotColor = dotColor,
-        title = body.title.ifEmpty { body.tool },
+        title = head.title,
         running = running || task?.state == TaskState.Running,
         onOpen = task?.let { { actions.openTask(it.thread) } },
         titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
@@ -377,24 +386,30 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
                 )
             }
             review?.edit?.let { ReviewTag(review.state, it.changed) }
-            LineCounts(body.added, body.removed)
+            LineCounts(head.added, head.removed)
         },
     ) {
         // The user's version of an edit that then failed: it is nowhere else.
         val lost = review?.takeIf { failed && it.state == "allowed" && it.edit?.changed == true }?.edit?.diff
-        val change = remember(body.input, lost) { if (lost != null) Change(lost, false) else if (body.tool == "fileChange") changeOf(body.input) else null }
-        val lang = if (body.tool == "fileChange") languageOf(review?.edit?.path ?: body.title) else ""
-        if (change != null) {
-            OverlineLabel(if (lost != null) "YOUR VERSION, WHICH DIDN'T LAND" else if (change.every) "CHANGE · EVERY OCCURRENCE" else "CHANGE")
-            Clipped(change.diff, diff = true, lang = lang)
-        } else if (body.input.isNotBlank()) {
-            OverlineLabel("INPUT")
-            CodeBlock(body.input)
+        val lang = if (head.kind == "fileChange") languageOf(review?.edit?.path ?: head.title) else ""
+        if (lost != null) {
+            OverlineLabel("YOUR VERSION, WHICH DIDN'T LAND")
+            Clipped(lost, diff = true, lang = lang)
         }
-        if (body.output.isNotBlank()) {
-            val diff = body.tool == "fileChange" && body.input.isBlank() && isUnified(body.output)
-            OverlineLabel(if (diff) "CHANGE" else "OUTPUT")
-            Clipped(body.output, diff, lang)
+        val worked = workedOut(body)
+        val shown = worked?.shown
+        if (shown != null) {
+            if (lost == null) for (part in shown.input) CallPart(part, lang)
+            for (part in shown.output) CallPart(part, lang)
+        } else if (worked != null) {
+            if (lost == null && body.input.isNotBlank()) {
+                OverlineLabel("INPUT")
+                Clipped(body.input)
+            }
+            if (body.output.isNotBlank()) {
+                OverlineLabel("OUTPUT")
+                Clipped(body.output)
+            }
         }
         if (children.isNotEmpty()) {
             OverlineLabel("SUBAGENT")
@@ -405,20 +420,20 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         if (body.input.isBlank() && body.output.isBlank() && children.isEmpty()) {
             Text("Waiting for details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        // Where it was JSON, and for what is too long to be shown whole.
+        val long = remember(body.input, body.output) { maxOf(body.input.length, body.output.length) >= MOST_LINES && maxOf(cutText(body.input, MOST_LINES).second, cutText(body.output, MOST_LINES).second) > 0 }
+        if (long || shown != null && (shown.inputJson || shown.outputJson)) CopyCall(body)
     }
     for (ask in asks) ItemRow(ask, emptyList(), childrenOf, actions, depth = depth)
 }
 
-/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; `diff`: as a diff, of code in `lang`. */
+/** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; as code in `lang`, or `diff`: as a diff of it. `wrap`: its long lines wrapped, not scrolled (a diff's always are). */
 @Composable
-fun Clipped(text: String, diff: Boolean = false, lang: String = "") {
-    var all by remember { mutableStateOf(false) }
-    val lines = remember(text) { text.trimEnd('\n').split('\n') }
-    val shown = if (all || lines.size <= OUTPUT_LINES) text.trimEnd('\n') else lines.take(OUTPUT_LINES).joinToString("\n")
-    if (diff) DiffBlock(shown, lang) else CodeBlock(shown)
-    if (!all && lines.size > OUTPUT_LINES) {
-        TextButton(onClick = { all = true }) { Text("Show all ${lines.size} lines") }
-    }
+fun Clipped(text: String, diff: Boolean = false, lang: String = "", wrap: Boolean = false) {
+    var most by remember { mutableIntStateOf(OUTPUT_LINES) }
+    val (shown, hidden) = remember(text, most) { cutText(text, most) }
+    if (diff) DiffBlock(shown, lang) else CodeBlock(shown, lang = lang, wrap = wrap)
+    ShowMore(hidden, most, { cutText(text, it).second }) { most = it }
 }
 
 /**
@@ -428,8 +443,22 @@ fun Clipped(text: String, diff: Boolean = false, lang: String = "") {
 @Composable
 fun DiffBlock(diff: String, lang: String = "") {
     val colors = codeColors()
-    val lines = remember(diff) { diff.split('\n') }
-    val kinds = remember(diff) { diffKinds(diff) }
+    // Asked of Rust once for the whole of it; its lines and its stretches are both in order.
+    val (kinds, lines) = remember(diff, lang, colors) {
+        val said = diffOf(diff, lang)
+        var start = 0
+        var next = 0
+        said.kinds to diff.split('\n').map { line ->
+            val end = start + line.length
+            buildAnnotatedString {
+                append(line)
+                while (next < said.stretches.size && said.stretches[next].start < end) {
+                    val stretch = said.stretches[next++]
+                    addStyle(SpanStyle(color = colors.of(stretch.kind)), stretch.start - start, stretch.end - start)
+                }
+            }.also { start = end + 1 }
+        }
+    }
     val palette = KapellePalette.colors
     val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp)
     Surface(
@@ -461,21 +490,13 @@ fun DiffBlock(diff: String, lang: String = "") {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .background(background),
+                        .background(background)
+                        .line(accent, 2.5.dp)
+                        .padding(start = 2.5.dp),
                 ) {
-                    Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent))
-                    val code = kind == DiffLine.Added || kind == DiffLine.Removed || kind == DiffLine.Kept
-                    Text(
-                        remember(line, code, lang, colors) {
-                            // Its mark, then its code.
-                            if (code && line.isNotEmpty()) AnnotatedString(line.take(1)) + coloured(line.drop(1), lang, colors)
-                            else AnnotatedString(line.ifEmpty { " " })
-                        },
-                        style = style,
-                        color = color,
-                        modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp),
-                    )
+                    Box(Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp)) {
+                        InPieces(if (line.isEmpty()) AnnotatedString(" ") else line, wrap = true) { Text(it, style = style, color = color) }
+                    }
                 }
             }
         }
