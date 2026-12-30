@@ -463,3 +463,58 @@ machine: the laptop of the baseline, the desktop in use, the file cached.
   have to be kept in step, for a third of a second off the service's thread.
 - Most of it is SQLite reading each item's JSON for its kind; a column for the
   kind is what to add first, if it gets slow.
+
+## Tool calls in parts, and the desktop's Rust in the Android app, 2026-12-30
+
+target: an opened tool call read as what it did costs the window nothing
+  that shows; on the phone, diffs and colours no slower than the Kotlin they
+  replace, an opened call of up to 16 KB under 2 ms, no more slow frames,
+  a start at most 10 ms longer, an APK at most 1 MB larger.
+
+### The window
+
+command: `zwin::bench::bench`, release, 3 rounds of each in turn (before:
+  08c4de4; after: 13e642a), the laptop of the baseline, the desktop in use.
+
+| what, p50 ms, three rounds | before | after |
+|---|---|---|
+| rows of 5,000 items (off the window) | 5.9, 6.8, 6.4 | 6.5, 7.0, 8.7 |
+| open a thread of 5,000 items | 18.4, 17.5, 16.2 | 16.6, 17.7, 16.4 |
+| switch threads | 10.7, 11.3, 10.5 | 11.5, 11.1, 10.9 |
+| stream a word, following the end | 0.21, 0.22, 0.20 | 0.20, 0.22, 0.19 |
+
+All 60,828 tool calls of this computer's chats, by
+`crates/text/examples/calls.rs`: the slowest takes 6.7 ms (97 KB in and out),
+the slowest of up to 16 KB 0.4 ms.
+
+### The app, on an emulator
+
+command: `tools/perf/phone.py --apk …` with the bench build of the commit
+  that brought it (Kotlin's own diffs and colours) and of the branch's end.
+machine: Android 13 on the same laptop, an emulator without a GPU: to
+  compare the two by, not what a phone takes.
+
+| what, median (95th percentile) | before | after |
+|---|---|---|
+| colour 4 KB, a streamed block | 580 (1008) µs | 271 (593) µs |
+| colour a 40-line diff | 182 (231) µs | 80 (258) µs |
+| colour a 200 KB file | 10.7 (17.6) ms | 10.9 (21.0) ms |
+| an edit as a diff | 33 (41) µs | 18 (22) µs |
+| open a command of 100 lines | | 77 (284) µs |
+| open a JSON reply of 7 KB | | 885 (1493) µs |
+| a row's title in words | | 3 (5) µs |
+| a cold start | 706 ms | 690 ms |
+| 20 flings through a long thread: slow frames | 82.2 % of 276 | 83.7 % of 270 |
+| a reply of code streaming in: slow frames | 80.2 % of 484 | 82.2 % of 483 |
+
+The release APK: 3.40 MB before (0.9.1), 4.16 MB after; 0.67 MB of it is the
+library. On the user's phone: still to be measured.
+
+- A call into Rust and back copies its text and costs little beside the
+  work: 1 µs for 100 bytes, about 11 µs for 4 KB. So a diff is asked for
+  whole, where each of its lines was coloured by itself.
+- One endless line of 250 KB as one wrapped text took 2 GB, and Android ended
+  the app; in pieces of 4,000 characters the app stays at 171 MB. And 12,000
+  rows of values ran it out of memory: a part shows 5,000 lines at most.
+- Without a GPU nearly every frame is slow, before as after: the frames say
+  only that they are no different.
