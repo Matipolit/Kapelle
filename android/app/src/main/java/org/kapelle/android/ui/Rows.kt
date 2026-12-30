@@ -420,7 +420,9 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         if (body.input.isBlank() && body.output.isBlank() && children.isEmpty()) {
             Text("Waiting for details…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (shown != null && (shown.inputJson || shown.outputJson)) CopyCall(body)
+        // Where it was JSON, and for what is too long to be shown whole.
+        val long = remember(body.input, body.output) { maxOf(body.input.length, body.output.length) >= MOST_LINES && maxOf(cutText(body.input, MOST_LINES).second, cutText(body.output, MOST_LINES).second) > 0 }
+        if (long || shown != null && (shown.inputJson || shown.outputJson)) CopyCall(body)
     }
     for (ask in asks) ItemRow(ask, emptyList(), childrenOf, actions, depth = depth)
 }

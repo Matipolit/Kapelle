@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -59,6 +59,9 @@ import org.kapelle.android.protocol.ItemBody
 
 /** More than this in and out of a call is worked out off the screen's thread. */
 private const val SMALL_CALL = 16 * 1024
+
+/** No label is wider: a longer one wraps. */
+private val LABEL_WIDTH = 140.dp
 
 /** What working a call out gave: its parts, or null when they can't be had. */
 class WorkedCall(val shown: Shown?)
@@ -123,10 +126,18 @@ private fun <T> Listed(title: String, things: List<T>, row: @Composable (T) -> U
 /** How many more lines a tap shows: all of them at once could be more than the screen's thread lays out in time. */
 private const val MORE_LINES = 500
 
+/** No more lines of one thing are shown than this: a row of a list has to be laid out whole, and one of 12,000 values ended the app. */
+const val MOST_LINES = 5_000
+
 /** Under what is cut to `most` lines, `hidden` more of them left (`leaves`: how many a cut to so many leaves): shows the rest, or the next of many. */
 @Composable
 fun ShowMore(hidden: Int, most: Int, leaves: (Int) -> Int, onMore: (Int) -> Unit) {
     if (hidden <= 0) return
+    if (most >= MOST_LINES) {
+        val style = MaterialTheme.typography.bodySmall
+        Text("$hidden more lines are too many to show here: Copy as JSON has them all.", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     val last = remember(hidden, most) { leaves(most + MORE_LINES) <= 0 }
     val left = "($hidden more ${if (hidden == 1) "line" else "lines"})"
     DisableSelection {
@@ -155,7 +166,8 @@ private fun FieldList(fields: List<Field>, depth: Int) {
     val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp)
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val widest = fields.filter { it.depth == depth && (it.value.kind == "plain" || it.value.kind == "none") }.maxOfOrNull { it.label.length } ?: 0
-    val width = (widest * 7.4f).coerceAtMost(132f).dp
+    // About as wide as its letters are: a wider one takes the room it needs, up to where it wraps.
+    val width = ((widest + 1) * 7.6f).coerceAtMost(LABEL_WIDTH.value).dp
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         var at = 0
         while (at < fields.size) {
@@ -177,7 +189,7 @@ private fun FieldList(fields: List<Field>, depth: Int) {
                     CodeBlock(field.value.text, wrap = true)
                 }
                 else -> Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (field.label.isNotEmpty()) Text(field.label, Modifier.width(width), style = style, color = dim)
+                    if (field.label.isNotEmpty()) Text(field.label, Modifier.widthIn(min = width, max = LABEL_WIDTH), style = style, color = dim)
                     val none = field.value.kind == "none"
                     Text(
                         if (none) "none" else field.value.text,

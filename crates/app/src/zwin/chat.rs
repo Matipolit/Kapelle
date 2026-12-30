@@ -493,7 +493,9 @@ fn fields_view(theme: &Theme, fields: &[Value], depth: u64, size: TypeSize) -> A
     let label_of = |field: &Value| field["label"].as_str().unwrap_or_default().to_string();
     let is = |field: &Value| field["value"]["is"].as_str().unwrap_or_default().to_string();
     let widest = fields.iter().filter(|field| depth_of(field) == depth && is(field) != "group" && is(field) != "block").map(|field| label_of(field).chars().count()).max().unwrap_or(0);
-    let width = (widest as f32 * size.size * 0.56).ceil().min(220.0);
+    // About as wide as its letters are: a wider one takes the room it needs, up to where it wraps.
+    const MOST: f32 = 220.0;
+    let width = ((widest + 1) as f32 * size.size * 0.58).ceil().min(MOST);
     let mut views: Vec<AnyView> = Vec::new();
     let mut at = 0;
     while at < fields.len() {
@@ -524,7 +526,7 @@ fn fields_view(theme: &Theme, fields: &[Value], depth: u64, size: TypeSize) -> A
                 if label.is_empty() {
                     views.push(AnyView::new(value));
                 } else {
-                    views.push(AnyView::new(row((name.width(width).layout(|s| s.flex_shrink = 0.0), value)).gap(space::L).align_start()));
+                    views.push(AnyView::new(row((name.min_width(width).max_width(MOST).layout(|s| s.flex_shrink = 0.0), value)).gap(space::L).align_start()));
                 }
             }
         }

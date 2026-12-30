@@ -148,6 +148,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
             largeCall("command", "one line", """{"command":"cat data.min.json"}""", line),
             largeCall("other", "one value", "{}", """{"data":{"key":"A-1","content":"$line"}}"""),
             largeCall("other", "many values", "{}", (1..5000).joinToString(",", "[", "]") { """{"id":$it,"name":"n$it"}""" }),
+            largeCall("command", "many lines", "yes", "y\n".repeat(128_000)),
             largeCall("fileChange", "/a/min.js", """{"file_path":"/a/min.js","old_string":"$line","new_string":"y"}""", ""),
         )
         val b = threads[1].id

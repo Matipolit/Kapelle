@@ -188,7 +188,7 @@ def main():
         ORG_GRADLE_PROJECT_kapelleVersionName=version,
         ORG_GRADLE_PROJECT_kapelleVersionCode=str(code),
     )
-    tasks = (["testReleaseUnitTest"] if args.test else []) + ["assembleRelease"]
+    tasks = (["testDebugUnitTest"] if args.test else []) + ["assembleRelease"]
     subprocess.run(["./gradlew", "--quiet", *tasks], cwd=ANDROID, env=environment, check=True)
 
     target = Path(metadata["target_directory"]) / "android"
