@@ -3,6 +3,15 @@
 One line or a few per version: what came in. When a version moves and why
 is in `CLAUDE.md`.
 
+## 0.11.8 — 2026-12-30
+
+- On the watch, a tap on a message or a tool call opens it whole: a command
+  with all its output, an edit as a diff, more of a long one as it is scrolled.
+  So does a tap on what is to be allowed, or asked.
+- The watch draws Markdown: headings, lists, quotes, code, links and tables,
+  where it had only the plain words.
+- Only the phone and the watch app changed, and both need this version for it.
+
 ## 0.11.7 — 2026-12-30
 
 - kwire2 (`docs/kwire.md`): a phone, or another Kapelle's window, whose
