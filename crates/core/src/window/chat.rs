@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use kapelle_text::call::{self, Call, Field, Part, Shown};
 use kapelle_text::title;
 use serde_json::{Value, json};
 
@@ -29,6 +30,14 @@ pub enum RowKind {
     Tool,
     /// A tool's input or output, or reasoning's text, under its opened row.
     Detail,
+    /// What a tool's call is for and its options, on one quiet line.
+    Line,
+    /// What a tool was given or answered, as labelled values.
+    Fields,
+    /// What a search of the web found.
+    Links,
+    /// An agent's plan, as a checklist.
+    Steps,
     /// A file change, as the lines it took out and put in, under its
     /// opened row.
     Diff,
@@ -75,6 +84,15 @@ pub enum Panel {
     Only,
 }
 
+/// What a row of an opened tool call offers to copy as the JSON it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Copy {
+    #[default]
+    None,
+    Input,
+    Output,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRow {
     /// The row's own name: stable while the rows before it in its item
@@ -89,13 +107,14 @@ pub struct ChatRow {
     /// Edit: a diff too, what it changes. Approval: what the tool wants to do. Error, Notice, Queued: the text.
     /// JobNote: `Kapelle · ` and the note's title.
     /// Turn: when it began, in milliseconds since the epoch. Image: its
-    /// address as written.
+    /// address as written. Line: the options, ` · ` between.
     pub text: String,
-    /// Code: its language.
+    /// Code: its language. Detail: the same, or empty for plain text.
     pub lang: String,
     /// Tool: its title. Detail: "Input" or "Output", or under a JobNote
     /// "What the agent was told". Diff: "Change", or "Change, every
-    /// occurrence". Approval: the tool. Edit: the file.
+    /// occurrence" or "Change, 2 places". Fields, Links, Steps: as Detail. Line: what the call is
+    /// for, as its agent said it, or empty. Approval: the tool. Edit: the file.
     /// Image: its description.
     pub title: String,
     /// Tool: running, done, failed. Question: pending, answered, cancelled.
@@ -112,7 +131,8 @@ pub struct ChatRow {
     /// whether it is.
     pub openable: bool,
     pub open: bool,
-    /// Detail and Diff: how many lines were cut off; 0 when all are shown.
+    /// Detail, Diff and the other parts of an opened call: how many lines were cut off; 0 when all
+    /// are shown.
     pub hidden_lines: u32,
     /// The last row of a message that is still arriving.
     pub streaming: bool,
@@ -121,9 +141,12 @@ pub struct ChatRow {
     /// Tool row: `{subagent: true, state, agent, lastTool}`
     /// (`SubagentState`), for the window to show it and open its view. Edit:
     /// `{runs, editable}`, the first as a Diff's. The Tool row of an edit the
-    /// user reviewed: `{review}`: accepted, edited or rejected.
+    /// user reviewed: `{review}`: accepted, edited or rejected. Fields, Links and Steps: a list of
+    /// `kapelle_text::call`'s `Field`s, `Link`s or `Step`s.
     /// Otherwise null.
     pub data: Value,
+    /// Under an opened tool call: what it offers to copy.
+    pub copy: Copy,
     pub stripe: Stripe,
     pub panel: Panel,
 }
@@ -1145,6 +1168,8 @@ impl ChatView {
     fn openable(&self, at: usize) -> bool {
         match &self.items[at].body {
             ItemBody::Reasoning { text, .. } | ItemBody::JobNote { text, .. } => !text.is_empty(),
+            // Codex's searches of the web say no more than their row.
+            ItemBody::ToolCall { tool: ToolKind::Web, title, input, output, .. } if input == title => !output.is_empty(),
             ItemBody::ToolCall { input, output, .. } => (!input.is_empty() || !output.is_empty()) && self.subagent_at(at).is_none(),
             _ => false,
         }
@@ -1198,7 +1223,12 @@ impl ChatView {
             }
             ItemBody::ToolCall { tool, title, input, output, status, added, removed } => {
                 let subagent = self.subagent_at(at);
-                let (kind, title) = title::head(*tool, one_line(title), input);
+                let call = Call { kind: *tool, title: one_line(title), input, output };
+                let (kind, title) = title::head(*tool, call.title, input);
+                let (added, removed) = match (added, removed) {
+                    (None, None) if *status == ToolStatus::Done => call::counts(&call).unzip(),
+                    _ => (*added, *removed),
+                };
                 rows.push(ChatRow {
                     title,
                     status: match status {
@@ -1241,39 +1271,12 @@ impl ChatView {
                 if !open {
                     return;
                 }
-                let shown = |text: &str| if self.whole.contains(&item.id) { (text.to_string(), 0) } else { head(text) };
-                // A file change shows what it changed rather than what the
-                // tool was given; one imported from T3 Code was given
-                // nothing, and its output is the diff.
-                let mut change = if *tool == ToolKind::FileChange { change::of_input(input) } else { None };
-                // Or, if the user changed it and it failed, what they made of it: it is nowhere else.
-                let lost = self.lost_version(at).filter(|_| *status == ToolStatus::Failed);
-                if let Some(diff) = lost {
-                    change = Some(change::Change::one(diff.to_string(), false));
+                let mut shown = call::shown(&call);
+                // An edit the user changed that failed: what they made of it, which is nowhere else.
+                if let Some(diff) = self.lost_version(at).filter(|_| *status == ToolStatus::Failed) {
+                    shown.input = vec![Part::Diff { title: "Your version, which didn't land".into(), text: diff.to_string() }];
                 }
-                match change {
-                    Some(change) => {
-                        let title = if lost.is_some() { "Your version, which didn't land" } else if change.every { "Change, every occurrence" } else { "Change" };
-                        let (text, hidden_lines) = shown(&change.diff);
-                        let data = json!(change::runs(&text));
-                        rows.push(ChatRow { title: title.into(), text, hidden_lines, data, ..row("in", RowKind::Diff) });
-                    }
-                    None if !input.is_empty() => {
-                        rows.push(ChatRow { title: "Input".into(), text: input.clone(), ..row("in", RowKind::Detail) })
-                    }
-                    None => {}
-                }
-                if !output.is_empty() {
-                    let (text, hidden_lines) = shown(output);
-                    // Only what T3 Code imported has no input; another's
-                    // error may quote a diff it was given.
-                    let row = if *tool == ToolKind::FileChange && input.is_empty() && change::is_unified(output) {
-                        ChatRow { title: "Change".into(), data: json!(change::runs(&text)), text, hidden_lines, ..row("out", RowKind::Diff) }
-                    } else {
-                        ChatRow { title: "Output".into(), text, hidden_lines, ..row("out", RowKind::Detail) }
-                    };
-                    rows.push(row);
-                }
+                self.render_call(item.id, shown, &row, rows);
             }
             ItemBody::Question { questions, state, answers, .. } => rows.push(ChatRow {
                 status: match state {
@@ -1318,6 +1321,61 @@ impl ChatView {
                     rows.push(ChatRow { title: "What the agent was told".into(), text: text.clone(), ..row("d", RowKind::Detail) });
                 }
             }
+        }
+    }
+}
+
+/// What is under an opened tool call: a row for each part of what it was given, then of what came
+/// back.
+impl ChatView {
+    fn render_call(&self, item: Id, shown: Shown, row: &impl Fn(&str, RowKind) -> ChatRow, rows: &mut Vec<ChatRow>) {
+        let whole = self.whole.contains(&item);
+        let cut = |text: String| if whole { (text, 0) } else { head(&text) };
+        let first = rows.len();
+        let inputs = shown.input.len();
+        for (n, part) in shown.input.into_iter().chain(shown.output).enumerate() {
+            let id = if n < inputs { format!("in{n}") } else { format!("out{}", n - inputs) };
+            let listed = |kind, title, all: Vec<Value>| {
+                let hidden = if whole { 0 } else { all.len().saturating_sub(OUTPUT_LINES) };
+                let shown = all.len() - hidden;
+                ChatRow { title, data: Value::Array(all.into_iter().take(shown).collect()), hidden_lines: hidden as u32, ..row(&id, kind) }
+            };
+            rows.push(match part {
+                Part::Line { said, options } => ChatRow { title: said, text: options.join(" · "), ..row(&id, RowKind::Line) },
+                Part::Code { text, lang } => {
+                    let (text, hidden_lines) = cut(text);
+                    ChatRow { text, lang, hidden_lines, ..row(&id, RowKind::Detail) }
+                }
+                Part::Text { title, text } => {
+                    let (text, hidden_lines) = cut(text);
+                    ChatRow { title, text, hidden_lines, ..row(&id, RowKind::Detail) }
+                }
+                Part::Diff { title, text } => {
+                    let (text, hidden_lines) = cut(text);
+                    ChatRow { title, data: json!(change::runs(&text)), text, hidden_lines, ..row(&id, RowKind::Diff) }
+                }
+                Part::Fields { title, fields } => {
+                    let (fields, hidden_lines) = if whole { (fields, 0) } else { head_fields(fields) };
+                    ChatRow { title, data: json!(fields), hidden_lines, ..row(&id, RowKind::Fields) }
+                }
+                Part::Links { title, links } => listed(RowKind::Links, title, links.iter().map(|link| json!(link)).collect()),
+                Part::Steps { title, steps } => listed(RowKind::Steps, title, steps.iter().map(|step| json!(step)).collect()),
+            });
+        }
+        if shown.output_json && let Some(row) = rows.get_mut(first + inputs) {
+            row.copy = Copy::Output;
+        }
+        if shown.input_json && let Some(row) = rows[first..].first_mut().filter(|row| row.copy == Copy::None) {
+            row.copy = Copy::Input;
+        }
+    }
+
+    /// What the tool call `item` was given, or answered, as it was stored.
+    pub fn json_of(&self, item: Id, which: Copy) -> Option<String> {
+        match (&self.items[*self.index.get(&item)?].body, which) {
+            (ItemBody::ToolCall { input, .. }, Copy::Input) => Some(input.clone()),
+            (ItemBody::ToolCall { output, .. }, Copy::Output) => Some(output.clone()),
+            _ => None,
         }
     }
 }
@@ -1407,6 +1465,27 @@ fn head(output: &str) -> (String, u32) {
         return (output.to_string(), 0);
     }
     (output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n"), (total - OUTPUT_LINES) as u32)
+}
+
+/// The first fields, up to `OUTPUT_LINES` lines of them, and how many more lines there are.
+fn head_fields(fields: Vec<Field>) -> (Vec<Field>, u32) {
+    let (mut kept, mut room, mut hidden) = (Vec::new(), OUTPUT_LINES, 0);
+    for mut field in fields {
+        let lines = if let call::Value::Block(text) = &field.value { text.lines().count().max(1) } else { 1 };
+        if room == 0 {
+            hidden += lines;
+            continue;
+        }
+        if let call::Value::Block(text) = &mut field.value
+            && lines > room
+        {
+            *text = text.lines().take(room).collect::<Vec<_>>().join("\n");
+            hidden += lines - room;
+        }
+        room = room.saturating_sub(lines);
+        kept.push(field);
+    }
+    (kept, hidden as u32)
 }
 
 fn queued_row(message: &QueuedMessage) -> ChatRow {

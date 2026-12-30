@@ -1298,6 +1298,13 @@ impl Win {
         }
     }
 
+    /// Opens every tool call of the thread shown: for pictures.
+    pub fn open_calls(&self) {
+        use kapelle_core::window::chat::RowKind;
+        let calls: Vec<String> = self.view.borrow().shown_rows().iter().filter(|row| row.kind == RowKind::Tool && row.openable && !row.open).map(|row| row.item.clone()).collect();
+        calls.iter().for_each(|item| self.toggle_row(item));
+    }
+
     /// Shows all of a tool's output.
     pub fn show_all(&self, item: &str) {
         if let Some(item) = id(item) {
@@ -1632,6 +1639,11 @@ impl Win {
     }
 
     /// A message's Markdown, for copying; none for anything else.
+    /// What the row of a tool call offers to copy: what the tool was given or answered, as JSON.
+    pub fn call_json(&self, item: &str, which: kapelle_core::window::chat::Copy) -> Option<String> {
+        self.view.borrow().json_of(id(item)?, which)
+    }
+
     pub fn message_markdown(&self, item: &str) -> Option<String> {
         self.view.borrow().markdown_of(id(item)?)
     }

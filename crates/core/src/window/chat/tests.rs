@@ -188,7 +188,7 @@ fn ops_replayed_on_the_old_rows_give_the_new_rows() {
 #[test]
 fn a_tool_row_opens_to_input_and_output() {
     let output: String = (1..=100).map(|n| format!("line {n}\n")).collect();
-    let agent = item(tool(ToolKind::Command, "grep x", "{\"pattern\": \"x\"}", &output));
+    let agent = item(tool(ToolKind::Command, "grep x", "{\"command\": \"grep x\"}", &output));
     let mut view = ChatView::open("Claude", vec![agent.clone()], vec![]);
     use RowKind::*;
     assert_eq!(kinds(&view.rows()), [Speaker, Tool]);
@@ -198,7 +198,7 @@ fn a_tool_row_opens_to_input_and_output() {
     let rows = view.rows();
     assert_eq!(kinds(&rows), [Speaker, Tool, Detail, Detail]);
     assert!(rows[1].open);
-    assert_eq!((rows[2].title.as_str(), rows[2].text.as_str(), rows[2].hidden_lines), ("Input", "{\"pattern\": \"x\"}", 0));
+    assert_eq!((rows[2].title.as_str(), rows[2].text.as_str(), rows[2].hidden_lines), ("", "grep x", 0));
     assert_eq!((rows[3].title.as_str(), rows[3].text.lines().count(), rows[3].hidden_lines), ("Output", 40, 60));
     assert!(rows[3].text.starts_with("line 1\n") && rows[3].text.ends_with("line 40"));
 
@@ -445,7 +445,7 @@ fn a_tasks_row_says_how_its_task_is() {
     let ops = view.toggle(call.id);
     apply(&mut rows, ops);
     assert_eq!(kinds(&rows), [Speaker, Text, Speaker, Tool, Detail, Detail]);
-    assert_eq!((rows[4].text.as_str(), rows[5].text.as_str()), (input, "Task 1 started."));
+    assert_eq!((rows[4].title.as_str(), rows[4].text.as_str(), rows[5].text.as_str()), ("Prompt", "Count the files.", "Task 1 started."));
     let ops = view.toggle(call.id);
     apply(&mut rows, ops);
 
@@ -662,8 +662,7 @@ fn an_imported_change_shows_its_unified_diff() {
 #[test]
 fn only_file_changes_get_a_diff() {
     let (_, _, rows) = opened(tool(ToolKind::Command, "x", r#"{"content": "x"}"#, ""));
-    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Detail]);
-    assert_eq!(rows[2].title, "Input");
+    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Line]);
 }
 
 #[test]
@@ -1313,4 +1312,88 @@ fn a_call_is_titled_in_words_wherever_it_shows() {
     let call = item(tool(ToolKind::Subagent, "Look", "{\"prompt\": \"look\"}", ""));
     let rows = ChatView::open("Claude", vec![call.clone(), child(&call, read)], vec![]).rows();
     assert_eq!(rows[1].data["lastTool"], "/a/b.rs");
+}
+
+#[test]
+fn an_opened_command_reads_as_one() {
+    let input = r#"{"command": "a\nb", "description": "Do it", "timeout": 600000}"#;
+    let (view, id, rows) = opened(tool(ToolKind::Command, "a", input, "done"));
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Speaker, Tool, Line, Detail, Detail]);
+    assert_eq!((rows[2].title.as_str(), rows[2].text.as_str(), rows[2].copy), ("Do it", "timeout 10 min", Copy::Input));
+    assert_eq!((rows[3].title.as_str(), rows[3].text.as_str(), rows[3].lang.as_str(), rows[3].copy), ("", "a\nb", "sh", Copy::None));
+    assert_eq!((rows[4].title.as_str(), rows[4].text.as_str(), rows[4].copy), ("Output", "done", Copy::None));
+    assert_eq!(view.json_of(id, Copy::Input).as_deref(), Some(input));
+    // All of it is on the panel its row is on.
+    assert!(rows[1..].iter().all(|row| row.panel != Panel::None));
+}
+
+#[test]
+fn an_edit_of_several_places_is_counted() {
+    let input = r#"{"Path": "/a", "Edits": [{"Target": "a", "Replacement": "b"}, {"Target": "c", "Replacement": ""}]}"#;
+    let (_, _, rows) = opened(tool(ToolKind::FileChange, "File ../a", input, "{}"));
+    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Diff]);
+    assert_eq!((rows[1].title.as_str(), rows[1].added, rows[1].removed), ("/a", 1, 2));
+    assert_eq!((rows[2].title.as_str(), rows[2].copy), ("Change, 2 places", Copy::Input));
+    // Not before it is done.
+    let mut body = tool(ToolKind::FileChange, "/a", input, "");
+    if let ItemBody::ToolCall { status, .. } = &mut body {
+        *status = ToolStatus::Failed;
+    }
+    assert_eq!(opened(body).2[1].added, -1);
+}
+
+#[test]
+fn output_joins_the_parts_of_a_call_that_runs() {
+    let input = r#"{"command": "ls", "description": "Look"}"#;
+    let mut body = tool(ToolKind::Command, "ls", input, "");
+    if let ItemBody::ToolCall { status, .. } = &mut body {
+        *status = ToolStatus::Running;
+    }
+    let call = item(body);
+    let mut view = ChatView::open("Claude", vec![call.clone()], vec![]);
+    view.toggle(call.id);
+    let mut rows = view.rows();
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Speaker, Tool, Line, Detail]);
+    let ops = view.item_changed(Item { body: tool(ToolKind::Command, "ls", input, "a.rs"), ..call });
+    assert!(ops.iter().all(|op| matches!(op, RowOp::Set(1..=3, _) | RowOp::Insert(4, _))), "{ops:?}");
+    apply(&mut rows, ops);
+    assert_eq!(rows, view.rows());
+    assert_eq!(kinds(&rows), [Speaker, Tool, Line, Detail, Detail]);
+}
+
+#[test]
+fn a_json_reply_is_fields_cut_like_any_output() {
+    let reply = serde_json::to_string(&(0..100).map(|n| (format!("k{n:03}"), n)).collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+    let (mut view, id, rows) = opened(tool(ToolKind::Other, "mcp__x__y", r#"{"id": 1}"#, &reply));
+    use RowKind::*;
+    assert_eq!(kinds(&rows), [Speaker, Tool, Fields, Fields]);
+    assert_eq!((rows[2].title.as_str(), rows[2].copy, rows[3].title.as_str(), rows[3].copy), ("Input", Copy::Input, "Output", Copy::Output));
+    assert_eq!(rows[2].data, json!([{"depth": 0, "label": "Id", "value": {"is": "plain", "text": "1"}}]));
+    assert_eq!((rows[3].data.as_array().unwrap().len(), rows[3].hidden_lines), (40, 60));
+    assert_eq!(view.json_of(id, Copy::Output).as_deref(), Some(reply.as_str()));
+    view.show_all(id);
+    assert_eq!((view.rows()[3].data.as_array().unwrap().len(), view.rows()[3].hidden_lines), (100, 0));
+    // A long text in one is cut too.
+    let long = json!({"a": 1, "text": "x\n".repeat(100), "z": 2}).to_string();
+    let (_, _, rows) = opened(tool(ToolKind::Other, "mcp__x__y", "", &long));
+    let fields = rows[2].data.as_array().unwrap();
+    assert_eq!((fields.len(), fields[2]["value"]["text"].as_str().unwrap().lines().count(), rows[2].hidden_lines), (3, 38, 62));
+}
+
+#[test]
+fn links_and_steps_are_rows_of_their_own() {
+    let (_, _, rows) = opened(tool(ToolKind::Web, "cats", r#"{"query": "cats"}"#, r#"Links: [{"title":"Cats","url":"https://cats.org/a"}]"#));
+    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Links]);
+    assert_eq!((rows[2].title.as_str(), &rows[2].data, rows[2].copy), ("Results", &json!([{"title": "Cats", "url": "https://cats.org/a", "site": "cats.org"}]), Copy::Input));
+    let (_, _, rows) = opened(tool(ToolKind::Other, "update_steps", r#"{"steps": [{"title": "A", "status": "done"}]}"#, "OK"));
+    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Steps, RowKind::Detail]);
+    assert_eq!(rows[2].data, json!([{"title": "A", "state": "done"}]));
+}
+
+#[test]
+fn a_search_of_the_web_that_says_nothing_more_doesnt_open() {
+    let rows = ChatView::open("Codex", vec![item(tool(ToolKind::Web, "cats", "cats", ""))], vec![]).rows();
+    assert!(!rows[1].openable);
 }

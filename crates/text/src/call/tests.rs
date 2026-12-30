@@ -153,6 +153,7 @@ fn any_other_tools_input_is_labelled() {
             none(0, "Empty"),
             plain(0, "Fields", "a, b"),
             plain(0, "Issue id or key", "A-1"),
+            plain(0, "On", "yes"),
             Field { depth: 0, label: "JQL".into(), value: Value::Block("x\ny".into()) },
             group(0, "List"),
             plain(1, "1 › k", "1"),
@@ -162,11 +163,20 @@ fn any_other_tools_input_is_labelled() {
             group(0, "N"),
             plain(1, "Status › name", "To do"),
             none(1, "Who"),
-            plain(0, "On", "yes"),
         ]
     );
     assert_eq!(input(Other, "Skill", "{}"), []);
     assert_eq!(input(Other, "agents", r#"{"toolSummary":"Ask"}"#), [line("Ask", &[])]);
+}
+
+#[test]
+fn short_values_come_before_what_is_long() {
+    let [Part::Fields { fields, .. }] = &output(Other, r#"{"a":{"b":1,"c":2},"d":"x\ny","e":1,"f":[1,2]}"#)[..] else { panic!() };
+    let labels: Vec<&str> = fields.iter().filter(|field| field.depth == 0).map(|field| field.label.as_str()).collect();
+    assert_eq!(labels, ["E", "F", "D", "A"]);
+    // A list keeps its order.
+    let [Part::Fields { fields, .. }] = &output(Other, r#"[{"b":1,"c":2},"x"]"#)[..] else { panic!() };
+    assert_eq!(fields.iter().filter(|field| field.depth == 0).map(|field| field.label.as_str()).collect::<Vec<_>>(), ["1", "2"]);
 }
 
 #[test]

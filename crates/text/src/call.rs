@@ -477,7 +477,22 @@ fn labelled(title: &str, value: &Json) -> Part {
 /// The fields of an object, or of a list by their numbers.
 fn under(value: &Json, depth: u8, fields: &mut Vec<Field>) {
     match value {
-        Json::Object(all) => all.iter().for_each(|(key, value)| field(words(key), value, depth, fields)),
+        // What takes a line first, then texts, then what has more under it.
+        Json::Object(all) => {
+            let mut all: Vec<_> = all.iter().collect();
+            all.sort_by_key(|(_, value)| {
+                let mut value = *value;
+                while let Some((_, inner)) = only(value) {
+                    value = inner;
+                }
+                match flat(value).map(plain) {
+                    Some(Value::Block(_)) => 1,
+                    None if !is_nothing(value) => 2,
+                    _ => 0,
+                }
+            });
+            all.into_iter().for_each(|(key, value)| field(words(key), value, depth, fields));
+        }
         Json::Array(all) => all.iter().enumerate().for_each(|(at, value)| field((at + 1).to_string(), value, depth, fields)),
         _ => {}
     }
@@ -485,10 +500,7 @@ fn under(value: &Json, depth: u8, fields: &mut Vec<Field>) {
 
 fn field(mut label: String, mut value: &Json, depth: u8, fields: &mut Vec<Field>) {
     // One thing in one thing: on one line.
-    while let Some(all) = value.as_object()
-        && all.len() == 1
-        && let Some((key, inner)) = all.iter().next()
-    {
+    while let Some((key, inner)) = only(value) {
         label = format!("{label} › {}", phrase(key));
         value = inner;
     }
@@ -502,6 +514,11 @@ fn field(mut label: String, mut value: &Json, depth: u8, fields: &mut Vec<Field>
         fields.push(Field { depth, label, value: Value::Group });
         under(value, depth + 1, fields);
     }
+}
+
+/// The one thing an object holds, if it is one.
+fn only(value: &Json) -> Option<(&String, &Json)> {
+    value.as_object().filter(|all| all.len() == 1)?.iter().next()
 }
 
 fn plain(said: String) -> Value {
