@@ -64,21 +64,23 @@ pub enum Shape {
 
 /// The blocks of a reply, or of a Markdown file.
 pub fn blocks(source: &str) -> Vec<Block> {
-    read(source, " ")
+    read(source, " ", " ")
 }
 
-/// `around`: what is put on either side of inline code, for its background to have room.
-fn read(source: &str, around: &'static str) -> Vec<Block> {
-    let mut writer = Writer { around, ..Writer::default() };
+/// `around`: what is put on either side of inline code, for its background to have room;
+/// `between`: what a break inside a paragraph becomes.
+fn read(source: &str, around: &'static str, between: &'static str) -> Vec<Block> {
+    let mut writer = Writer { around, between, ..Writer::default() };
     for event in Parser::new_ext(source, options()) {
         writer.event(event);
     }
     writer.out
 }
 
-/// The words of a reply without what sets them, for a screen too small for more: a line a block.
+/// The words of a message without what sets them, for a screen too small for more: a line a block,
+/// broken where it was.
 pub fn plain(source: &str) -> String {
-    let lines = read(source, "").into_iter().filter_map(|block| {
+    let lines = read(source, "", "\n").into_iter().filter_map(|block| {
         let line = match block.shape {
             Shape::Heading { text, .. } | Shape::Paragraph { text } => text.text,
             Shape::Item { marker, text } => format!("{marker} {}", text.text),
@@ -95,6 +97,7 @@ pub fn plain(source: &str) -> String {
 #[derive(Default)]
 struct Writer {
     around: &'static str,
+    between: &'static str,
     out: Vec<Block>,
     /// The words being written, and how many units of UTF-16 they are.
     now: Rich,
@@ -121,7 +124,7 @@ struct Writer {
 
 impl Writer {
     fn push(&mut self, text: &str) {
-        let text = if std::mem::take(&mut self.closing_up) { text.trim_start_matches(' ') } else { text };
+        let text = if std::mem::take(&mut self.closing_up) { text.trim_start() } else { text };
         self.now.text.push_str(text);
         self.units += text.encode_utf16().count() as u32;
     }
@@ -140,15 +143,18 @@ impl Writer {
     /// Ends the words being written as a block, if there are any or an item waits for some.
     fn flush(&mut self) {
         let images = std::mem::take(&mut self.images);
+        let mut units = self.units;
         let mut text = self.taken();
-        // Around what was taken out, or before a break that nothing follows.
-        if text.text.ends_with(char::is_whitespace) && text.spans.iter().all(|span| (span.end as usize) < text.text.encode_utf16().count()) {
-            text.text.truncate(text.text.trim_end().len());
+        // Around what was taken out, or before a break that nothing follows; what is styled stays.
+        let styled = text.spans.iter().map(|span| span.end).max().unwrap_or(0);
+        while units > styled && let Some(last) = text.text.chars().next_back().filter(|last| last.is_whitespace()) {
+            text.text.pop();
+            units -= last.len_utf16() as u32;
         }
         match (self.marker.take(), self.heading.take()) {
             (Some(marker), level) => {
-                if level.is_some() {
-                    text.spans.push(Span { start: 0, end: text.text.encode_utf16().count() as u32, style: Style::Bold, target: None });
+                if level.is_some() && units > 0 {
+                    text.spans.push(Span { start: 0, end: units, style: Style::Bold, target: None });
                 }
                 self.put(Shape::Item { marker, text });
             }
@@ -193,7 +199,7 @@ impl Writer {
             }
             // Shown as written, never interpreted.
             Event::Html(html) | Event::InlineHtml(html) => self.push(&html),
-            Event::SoftBreak => self.push(" "),
+            Event::SoftBreak => self.push(self.between),
             Event::HardBreak => self.push("\n"),
             Event::Rule => {
                 self.flush();
@@ -291,10 +297,14 @@ impl Writer {
                 }
             }
             TagEnd::TableCell => {
-                let cell = self.taken();
-                // An image of the host's in a cell is only named there.
-                let named = std::mem::take(&mut self.images).into_iter().map(|(target, alt)| format!("[image: {}]", if alt.is_empty() { target } else { alt })).collect::<Vec<_>>().join(" ");
-                let cell = if cell.text.is_empty() { Rich { text: named, ..cell } } else { cell };
+                let mut cell = self.taken();
+                // An image of the host's in a cell is only named there, after its words.
+                for (target, alt) in std::mem::take(&mut self.images) {
+                    if !cell.text.is_empty() && !cell.text.ends_with(' ') {
+                        cell.text.push(' ');
+                    }
+                    cell.text.push_str(&format!("[image: {}]", if alt.is_empty() { target } else { alt }));
+                }
                 if let Some(row) = self.table.as_mut().and_then(|rows| rows.last_mut()) {
                     row.push(cell);
                 }
@@ -420,8 +430,42 @@ mod tests {
         assert_eq!(shapes("a <b>c</b>"), ["a <b>c</b>"]);
     }
 
+    /// Compose ends the app over a span beyond its text. Each text is tried as it streams in.
+    #[test]
+    fn no_span_goes_beyond_its_words() {
+        let sources = [
+            "Saved to `shot.png` ![shot](shot.png)",
+            "Saved to `shot.png`\n![shot](shot.png)\n![b](b.png)",
+            "- `code` ![a](a.png)\n- **bold `x`** ![a](a.png) \n- ![a](a.png)`x`![b](b.png) y",
+            "**🐢 `a` ![x](/y.png)** ~~z ![x](y.png) ~~ [l ![x](y.png)](z.md) ",
+            "1. # `T` ![a](a.png)\n> _q `c` ![a](a.png)_  \n> `e`\\\n\n| `a` ![b](b.png) | ![c](c.png) `d` |\n|---|---|\n| [x](y) ![b](b.png) | ![b](https://a.org/b.png) `z` |\n",
+        ];
+        let within = |text: &Rich, source: &str| {
+            let units = text.text.encode_utf16().count() as u32;
+            assert!(text.spans.iter().all(|span| span.start < span.end && span.end <= units), "{source:?}: {text:?}");
+        };
+        for source in sources {
+            for end in (0..=source.len()).filter(|end| source.is_char_boundary(*end)) {
+                for around in [" ", ""] {
+                    for block in read(&source[..end], around, " ") {
+                        match block.shape {
+                            Shape::Heading { text, .. } | Shape::Paragraph { text } | Shape::Item { text, .. } => within(&text, &source[..end]),
+                            Shape::Table { rows } => rows.iter().flatten().for_each(|cell| within(cell, &source[..end])),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        // The room code has around it stays.
+        assert_eq!(shapes("`code` ![a](a.png)"), [" code ", "![a](a.png)"]);
+        // In a table an image is named beside the words.
+        assert_eq!(shapes("| see ![plan](a.png) | ![](b.png) |\n|---|---|"), ["| see [image: plan],[image: b.png]"]);
+    }
+
     #[test]
     fn plain_words_for_a_small_screen() {
+        assert_eq!(plain("run `cargo test`\nthen **stop**\n\n![Pasted image](</d/pasted/a.png>)\n[notes\\.txt](</d/attached/t/notes.txt> \"1 B\")"), "run cargo test\nthen stop\nnotes.txt\n[image: Pasted image]");
         assert_eq!(plain("## Done\n\nAll **three** `tests` pass:\n\n- one\n  - two\n\n```sh\ncargo test\n```\n| a | b |\n|---|---|\n| 1 | 2 |"), "Done\nAll three tests pass:\n• one\n  • two\ncargo test\na | b\n1 | 2");
     }
 }

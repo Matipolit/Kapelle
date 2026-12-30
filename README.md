@@ -611,8 +611,7 @@ crates/core/src/            everything but the window (kapelle-core)
                             files on the computer its folder is on (server/, tools/),
                             and the link to it, over ssh or a paired connection
   access/                   reaching this Kapelle from a phone or another Kapelle:
-                            Noise, pairing, the relay, host and client, Show me's
-                            stream, and kwire, the compact codec after the welcome
+                            pairing, the relay, host and client, Show me's stream
   mcp/                      the `kapelle` MCP server the agents call
   store.rs, config.rs       the database and the settings file
 crates/app/src/             the window and the command line (kapelle)
@@ -624,10 +623,17 @@ crates/app/src/             the window and the command line (kapelle)
                             then a file a part (sidebar, chat, composer, top, reader,
                             settings, …)
 crates/text/                what the window and the Android app both make of text, written once
-                            (kapelle-text): diffs (change.rs), code's colours (highlight.rs),
-                            a tool call in parts (call.rs) and its title (title.rs)
+                            (kapelle-text): Markdown (markdown.rs, rich.rs for the app), diffs
+                            (change.rs), code's colours (highlight.rs), a tool call in parts
+                            (call.rs) and its title (title.rs), what a message brought with
+                            it (brought.rs), how much is shown (cut.rs), short names (short.rs)
+crates/wire/                the connection to another Kapelle, for the window and the Android app
+                            (kapelle-wire): keys, pairing links (link.rs), dialling and the
+                            greeting (client.rs), Noise (noise.rs), and kwire, the compact
+                            codec after the welcome
 crates/relay/               kapelle-relay, the relay for remote access
-crates/android/             kapelle-android: kapelle-text for the Android app, over JNI
+crates/android/             kapelle-android: kapelle-text and kapelle-wire for the Android app,
+                            over JNI
 android/                    the Android client
 ```
 

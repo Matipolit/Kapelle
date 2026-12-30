@@ -1,5 +1,6 @@
 package org.kapelle.android.protocol
 
+import android.util.Log
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -14,7 +15,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -365,8 +365,16 @@ class EventReader {
         return list
     }
 
-    private fun <T> List<JsonElement>.whole(known: Map<String, T>, serializer: DeserializationStrategy<T>) =
-        mapNotNull { if (it is JsonPrimitive) known[it.content] else wireJson.decodeFromJsonElement(serializer, it) }
+    /** One this app can't read is left out by itself: the others won't come whole again. */
+    private fun <T> List<JsonElement>.whole(known: Map<String, T>, serializer: DeserializationStrategy<T>) = mapNotNull {
+        if (it is JsonPrimitive) known[it.content]
+        else try {
+            wireJson.decodeFromJsonElement(serializer, it)
+        } catch (e: IllegalArgumentException) {
+            Log.w("Kapelle", "A project or thread that couldn't be read: ${e.message}")
+            null
+        }
+    }
 }
 
 /** The event whose type is `type`, from its JSON. */

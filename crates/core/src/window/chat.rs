@@ -18,6 +18,9 @@ use crate::model::{ApprovalState, Id, Item, ItemBody, QueuedMessage, RequestStat
 
 /// A tool's output is shown up to this many lines until asked for all.
 pub const OUTPUT_LINES: usize = 40;
+/// A line longer than this counts as several of them: long ones are shown whole, an endless one
+/// isn't.
+const WIDE_LINE: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowKind {
@@ -1463,7 +1466,7 @@ fn markdown_rows(text: &str, streaming: bool, row: &impl Fn(&str, RowKind) -> Ch
 
 /// The first `OUTPUT_LINES` lines, and how many more there are.
 fn head(mut output: String) -> (String, u32) {
-    let (end, hidden) = cut(&output, OUTPUT_LINES);
+    let (end, hidden) = cut(&output, OUTPUT_LINES, WIDE_LINE);
     if hidden > 0 {
         output.truncate(end);
     }
@@ -1472,7 +1475,7 @@ fn head(mut output: String) -> (String, u32) {
 
 /// The first fields, up to `OUTPUT_LINES` lines of them, and how many more lines there are.
 fn head_fields(mut fields: Vec<Field>) -> (Vec<Field>, u32) {
-    let (ends, hidden) = cut_all(fields.iter().map(|field| field.value.text()), OUTPUT_LINES);
+    let (ends, hidden) = cut_all(fields.iter().map(|field| field.value.text()), OUTPUT_LINES, WIDE_LINE);
     fields.truncate(ends.len());
     for (field, end) in fields.iter_mut().zip(ends) {
         field.value.truncate(end);

@@ -20,8 +20,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 const MAX_LINE: usize = 200;
 /// How long the relay has to answer: it waits 10 s for the host itself.
 const LINE_WAIT: Duration = Duration::from_secs(15);
-/// With nothing received for this long a side pings; for `GIVE_UP`, it leaves.
+/// With nothing received for this long a side pings, and again after each `PING_AGAIN`; for
+/// `GIVE_UP`, it leaves.
 pub const PING_AFTER: Duration = Duration::from_secs(30);
+const PING_AGAIN: Duration = Duration::from_secs(15);
 pub const GIVE_UP: Duration = Duration::from_secs(75);
 
 /// When a side pings a quiet peer, and when it gives the peer up (`PING_AFTER`, `GIVE_UP`).
@@ -50,7 +52,9 @@ impl Keepalive {
         if quiet >= GIVE_UP {
             return None;
         }
-        Some(if quiet >= PING_AFTER { GIVE_UP - quiet } else { PING_AFTER - quiet })
+        // The wait itself stands still while the phone sleeps: not long, so that a peer lost
+        // meanwhile is soon found out.
+        Some(if quiet >= PING_AFTER { (GIVE_UP - quiet).min(PING_AGAIN) } else { PING_AFTER - quiet })
     }
 
     /// Something came from the peer.
@@ -222,7 +226,7 @@ pub async fn read_line<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<String> {
 /// Writes `line` and waits for the relay's `OK`, which leaves the stream to the two ends.
 pub async fn ask(mut stream: TcpStream, line: String) -> io::Result<TcpStream> {
     stream.write_all(line.as_bytes()).await?;
-    let answer = timeout(LINE_WAIT + Duration::from_secs(5), read_line(&mut stream)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the relay didn't answer"))??;
+    let answer = timeout(LINE_WAIT, read_line(&mut stream)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the relay didn't answer"))??;
     match answer.as_str() {
         "OK" => Ok(stream),
         _ => Err(io::Error::other(format!("the relay said: {}", answer.strip_prefix("NO ").unwrap_or(&answer)))),
@@ -235,9 +239,43 @@ pub async fn join(relay: &str, host: Key, wait: Duration) -> io::Result<TcpStrea
     ask(stream, format!("JOIN {host}\n")).await
 }
 
-/// A TCP connection to `address` (`host:port`), given up after `wait`.
+/// A TCP connection to `address` (`host:port`), given up after `wait`. Why there is none is said
+/// without the address, which who shows it says.
 pub async fn connect(address: &str, wait: Duration) -> io::Result<TcpStream> {
-    let stream = timeout(wait, TcpStream::connect(address)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{address} didn't answer")))??;
+    let made = timeout(wait, TcpStream::connect(address)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer"))?;
+    let stream = made.map_err(|err| match err.kind() {
+        kind @ io::ErrorKind::ConnectionRefused => io::Error::new(kind, "nothing listens there"),
+        _ => err,
+    })?;
     let _ = stream.set_nodelay(true);
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_peer_is_pinged_then_given_up() {
+        let mut keepalive = Keepalive::new();
+        assert!(keepalive.ping().is_none());
+        assert!(keepalive.wait().unwrap() <= PING_AFTER);
+        tokio::time::advance(PING_AFTER).await;
+        assert_eq!(keepalive.ping(), Some(1));
+        // However long is left: the wait stands still while a phone sleeps.
+        assert_eq!(keepalive.wait(), Some(PING_AGAIN));
+        tokio::time::advance(Duration::from_secs(40)).await;
+        assert!(keepalive.wait().unwrap() <= Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(keepalive.wait(), None);
+        keepalive.heard();
+        assert!(keepalive.ping().is_none() && keepalive.wait().is_some());
+    }
+
+    #[tokio::test]
+    async fn why_an_address_didnt_work_is_said_in_words() {
+        let key = Identity::generate().key();
+        let failed = dial(key, &["127.0.0.1:1".into()], None, &Identity::generate(), Duration::from_secs(5)).await.err().unwrap();
+        assert_eq!(failed, NotReached { said: "127.0.0.1:1: nothing listens there".into(), another_key: false });
+    }
 }

@@ -136,6 +136,10 @@ def frames(phone, acts=("fling", "stream", "opened", "large")):
             rows.append(frames_of(phone, name))
             phone.shell("input keyevent BACK")
             time.sleep(1)
+            # That may only have put the keyboard away.
+            if phone.find("Back", 0.1):
+                phone.tap("Back")
+                time.sleep(1)
         return rows
     finally:
         phone.shell(f"am force-stop {APP}")

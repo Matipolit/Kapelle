@@ -108,7 +108,7 @@ fun watchLines(items: List<Item>): List<Line> {
         .filter { it.parent == null || it.parent !in ids }
         .mapNotNull { item ->
             when (val body = item.body) {
-                is ItemBody.UserMessage -> Line(LineKind.User, body.text)
+                is ItemBody.UserMessage -> Line(LineKind.User, Native.plain(body.text) ?: body.text)
                 is ItemBody.AssistantMessage -> body.text.takeIf { it.isNotBlank() }?.let { Line(LineKind.Agent, Native.plain(it) ?: it) }
                 is ItemBody.ToolCall -> Line(LineKind.Tool, headOf(body).title)
                 is ItemBody.Error -> Line(LineKind.Notice, body.message)

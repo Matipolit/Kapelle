@@ -170,6 +170,17 @@ class ProtocolTest {
     }
 
     @Test
+    fun a_project_this_app_cant_read_keeps_no_other_from_it() {
+        val sealed = Sealed()
+        fun titles(vararg projects: String) = (sealed.open(sealed.seal("""{"type":"sidebar","projects":[${projects.joinToString(",")}],"threads":[]}""")) as Event.Sidebar).projects.map { it.title }
+        val (a, odd, b) = listOf("""{"id":"a","title":"A"}""", """{"id":"odd","title":{"en":"Odd"}}""", """{"id":"b","title":"B"}""")
+        assertEquals(listOf("A", "B"), titles(a, odd, b))
+        // They come as their ids alone now.
+        assertEquals(listOf("A", "B"), titles(a, odd, b))
+        assertEquals(listOf("A", "Even", "B"), titles(a, """{"id":"odd","title":"Even"}""", b))
+    }
+
+    @Test
     fun events_change_the_state() {
         var s = HostState(Host("h", "k")).apply(event(sidebar))
         assertTrue(s.synced)

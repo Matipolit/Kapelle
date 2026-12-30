@@ -124,8 +124,8 @@ class WatchTest {
         val long = (1..50).map { item("m$it", ItemBody.UserMessage("m$it")) }
         assertEquals(WATCH_LINES, watchLines(long).size)
         assertEquals("m50", watchLines(long).last().text)
-        // A reply comes without its Markdown; what the user wrote, as they wrote it.
+        // What was said comes without its Markdown.
         val marked = "## Done\n**All** of `it`"
-        assertEquals(listOf("Done\nAll of it", marked), watchLines(listOf(item("a", ItemBody.AssistantMessage(marked)), item("u", ItemBody.UserMessage(marked)))).map { it.text })
+        assertEquals(listOf("Done\nAll of it", "Done\nAll of it"), watchLines(listOf(item("a", ItemBody.AssistantMessage(marked)), item("u", ItemBody.UserMessage(marked)))).map { it.text })
     }
 }

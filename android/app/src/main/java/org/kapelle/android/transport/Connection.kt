@@ -41,17 +41,22 @@ class Connection private constructor(private val id: Int, val welcome: Welcome) 
     fun start(onEvent: (Event) -> Unit, onClosed: (Throwable?) -> Unit) {
         thread(name = "kapelle-reader", isDaemon = true) {
             val events = EventReader()
-            while (true) {
-                val come = Wire.next(id) ?: break
-                val at = come.indexOf('\n'.code.toByte())
-                try {
-                    onEvent(events.read(String(come, 0, at), String(come, at + 1, come.size - at - 1)))
-                } catch (e: Exception) {
-                    // One event this app can't read doesn't end the connection.
-                    Log.w("Kapelle", "An event that couldn't be read: ${e.message}")
+            val why = try {
+                while (true) {
+                    val come = Wire.next(id) ?: break
+                    val at = come.indexOf('\n'.code.toByte())
+                    try {
+                        onEvent(events.read(String(come, 0, at), String(come, at + 1, come.size - at - 1)))
+                    } catch (e: Exception) {
+                        // One event this app can't read doesn't end the connection.
+                        Log.w("Kapelle", "An event that couldn't be read: ${e.message}")
+                    }
                 }
+                Wire.why(id)?.decodeToString()?.let(::problem)
+            } catch (e: Throwable) {
+                // One too large for the memory there is ends the connection, not the app.
+                IOException("What came couldn't be taken: ${e.message}", e)
             }
-            val why = Wire.why(id)?.decodeToString()?.let(::problem)
             if (closed.compareAndSet(false, true)) {
                 Log.i("Kapelle", "connection: ended: $why")
                 Wire.close(id)
@@ -83,7 +88,13 @@ class Connection private constructor(private val id: Int, val welcome: Welcome) 
             }
             val said = Wire.open(asked.toString().encodeToByteArray(), identity.key.hex.encodeToByteArray())?.decodeToString() ?: throw IOException("It couldn't be tried.")
             val id = said.substringBefore('\n').toIntOrNull() ?: throw problem(said, host)
-            return Connection(id, wireJson.decodeFromString(Welcome.serializer(), said.substringAfter('\n')))
+            val welcome = try {
+                wireJson.decodeFromString(Welcome.serializer(), said.substringAfter('\n'))
+            } catch (e: Exception) {
+                Wire.close(id)
+                throw IOException("Its welcome couldn't be read: ${e.message}", e)
+            }
+            return Connection(id, welcome)
         }
 
         private fun problem(said: String, host: Host? = null): IOException {

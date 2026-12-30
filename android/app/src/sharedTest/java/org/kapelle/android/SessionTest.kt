@@ -54,7 +54,15 @@ class FakeHost(
     val joins = LinkedBlockingQueue<String>()
     @Volatile var client: TestHost.Client? = null
     val accepted = LinkedBlockingQueue<Unit>()
-    private val server = TestHost(static, relay = relay, serve = ::serve)
+    /** A client that went. */
+    val gone = LinkedBlockingQueue<Unit>()
+    private val server = TestHost(static, relay = relay) { client ->
+        try {
+            serve(client)
+        } finally {
+            gone.put(Unit)
+        }
+    }
     val address get() = "127.0.0.1:${server.port}"
 
     private fun serve(s: TestHost.Client) {
@@ -185,6 +193,17 @@ class SessionTest {
         val session = session(host(fake))
         assertEquals("This device isn't paired.", waitFor(session, "refused") { it.link as? Link.Refused }.reason)
         assertEquals(1, fake.hellos.size)
+    }
+
+    @Test
+    fun a_welcome_that_cant_be_read_leaves_no_connection_behind() {
+        val fake = FakeHost(allows = "\"odd\"").also { hosts += it }
+        val session = session(host(fake))
+        val failed = waitFor(session, "the try to fail") { it.link as? Link.Retrying }
+        assertTrue("$failed", "welcome couldn't be read" in "$failed")
+        assertTrue(fake.gone.poll(5, TimeUnit.SECONDS) != null)
+        fake.allows = null
+        waitFor(session, "the next try") { it.link as? Link.Online }
     }
 
     @Test

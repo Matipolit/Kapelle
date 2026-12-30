@@ -841,8 +841,7 @@ mod tests {
         assert!(states.kept.is_empty());
     }
 
-    /// Messages that take every path of the format, for the fixture the Android app's codec is
-    /// held to.
+    /// Messages that take every path of the format, for the fixture.
     fn fixture_messages() -> Vec<Value> {
         let thread = |n: u64, title: &str, at: u64| json!({"id": format!("6f1c0f3e-0000-4000-8000-{n:012x}"), "title": title, "lastActivityAt": at, "state": "active", "needsUser": false, "context": {"used": 1200, "window": 1000000}});
         let bar = |threads: Vec<Value>| json!({"event": {"type": "sidebar", "projects": [{"id": "6f1c0f3e-0000-4000-8000-0000000000f1", "title": "kapelle", "scratch": false}], "threads": threads, "scratch": null}});
@@ -895,8 +894,8 @@ mod tests {
         [lines(&mut |message| message.to_string()), lines(&mut |message| crate::hex(&frames.frame(message))), lines(&mut |message| crate::hex(&stream.encode(message)))]
     }
 
-    /// The fixture the Android app's codec is held to: its own frames must be these, byte for
-    /// byte, and it must read these. `KWIRE_BLESS=1` writes it anew after a change of format.
+    /// The frames as every Kapelle since 0.8.14 makes and reads them, byte for byte. `KWIRE_BLESS=1`
+    /// writes them anew, for a codec of another name.
     #[test]
     fn the_fixture_is_what_this_codec_makes() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kwire");
@@ -910,7 +909,7 @@ mod tests {
         }
         for (name, text) in names.iter().zip(&made) {
             let kept = std::fs::read_to_string(dir.join(name)).unwrap_or_else(|_| panic!("no {name}: run with KWIRE_BLESS=1"));
-            assert_eq!(&kept, text, "{name} isn't what the codec makes: a change of format? Then KWIRE_BLESS=1, and the Android codec too");
+            assert_eq!(&kept, text, "{name} isn't what the codec makes: older Kapelles can't read a changed format");
         }
         // And it reads them back.
         let mut decoder = Decoder::default();

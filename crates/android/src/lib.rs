@@ -124,11 +124,14 @@ fn parts(name: &str, title: &str, input: &str, output: &str) -> Option<String> {
     serde_json::to_string(&call::shown(&Call { kind: kind(name)?, title, input, output })).ok()
 }
 
+/// A line longer than this counts as several when text is cut for a phone's screen.
+const WIDE_LINE: usize = 100;
+
 /// How much is shown of texts under each other (a zero byte between them): how many lines are left
 /// out, then where each text that is shown ends.
 fn cut(texts: &str, most: jint) -> Vec<i32> {
     let texts: Vec<&str> = texts.split('\0').collect();
-    let (ends, hidden) = cut_all(texts.iter().copied(), most.max(0) as usize);
+    let (ends, hidden) = cut_all(texts.iter().copied(), most.max(0) as usize, WIDE_LINE);
     std::iter::once(hidden as i32).chain(texts.iter().zip(ends).map(|(text, end)| units(&text[..end]))).collect()
 }
 

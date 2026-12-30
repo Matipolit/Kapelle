@@ -369,7 +369,7 @@ mod tests {
         std::thread::spawn(move || accept(listener, None));
         assert!(matches!(open(&asked(&host, port), &Identity::generate()), Err(Why::Key(said)) if said.contains("another computer")));
         // Nothing there.
-        assert!(matches!(open(&asked(&host, 1), &Identity::generate()), Err(Why::Failed(_))));
+        assert_eq!(open(&asked(&host, 1), &Identity::generate()).map(|_| ()), Err(Why::Failed("127.0.0.1:1: nothing listens there".into())));
         // It says no.
         let (listener, port) = listen(host.clone(), 0);
         std::thread::spawn(move || {
