@@ -1,7 +1,49 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+/** The NDK whose linker builds Kapelle's Rust for the phone (`crates/android`). */
+val ndkRelease = "29.0.14206865"
+
+/** Whether the bench build is to run on an emulator too. */
+val benchOnX86 = providers.gradleProperty("kapelleBenchX86").isPresent
+
+/** Builds `crates/android` for each of `targets` (Android's name for a kind of processor, to Rust's) into `out`, a folder of native libraries as an APK has them. */
+abstract class CargoLibrary @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Input abstract val targets: MapProperty<String, String>
+    @get:Internal abstract val root: DirectoryProperty
+    @get:Internal abstract val ndk: DirectoryProperty
+    @get:Input abstract val minSdk: Property<Int>
+    @get:OutputDirectory abstract val out: DirectoryProperty
+
+    init {
+        // Cargo knows itself what is out of date.
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun build() {
+        val bin = ndk.get().asFile.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin")
+        if (!bin.isDirectory) throw GradleException("No NDK at ${ndk.get()}. Install it: sdkmanager --install \"ndk;${ndk.get().asFile.name}\"")
+        val built = root.get().asFile.resolve("target")
+        for ((abi, target) in targets.get()) {
+            val done = exec.exec {
+                workingDir = root.get().asFile
+                environment("CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER", bin.resolve("$target${minSdk.get()}-clang").path)
+                commandLine("cargo", "build", "--quiet", "--release", "-p", "kapelle-android", "--target", target)
+                isIgnoreExitValue = true
+            }
+            if (done.exitValue != 0) throw GradleException("Kapelle's Rust didn't build for $target (above). If the target is missing: rustup target add $target")
+            val library = out.get().asFile.resolve("$abi/libkapelle_android.so")
+            library.parentFile.mkdirs()
+            built.resolve("$target/release/libkapelle_android.so").copyTo(library, overwrite = true)
+        }
+    }
 }
 
 android {
@@ -50,6 +92,21 @@ android {
             if (releaseStore != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        debug {
+            // An emulator's too.
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+        // To measure on a phone (tools/perf/phone.py): the release build under a name of its own, beside
+        // the user's Kapelle, with what src/bench adds.
+        create("bench") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".bench"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            if (benchOnX86) ndk { abiFilters += "x86_64" }
+            isProfileable = true
         }
     }
     compileOptions {
@@ -63,6 +120,31 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val library = tasks.register<CargoLibrary>("cargo$name") {
+            targets.put("arm64-v8a", "aarch64-linux-android")
+            if (variant.buildType == "debug" || variant.buildType == "bench" && benchOnX86) targets.put("x86_64", "x86_64-linux-android")
+            root = rootProject.layout.projectDirectory.dir("..")
+            ndk = sdkComponents.sdkDirectory.map { it.dir("ndk/$ndkRelease") }
+            minSdk = 33
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(library, CargoLibrary::out)
+    }
+}
+
+// The JVM tests load the same library, built for this computer.
+val cargoHost = tasks.register<Exec>("cargoHost") {
+    workingDir = rootDir.resolve("..")
+    commandLine("cargo", "build", "--quiet", "-p", "kapelle-android")
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(cargoHost)
+    systemProperty("java.library.path", rootDir.resolve("../target/debug").path)
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 // The live test against a real host takes its pairing link from -PkapelleLink.

@@ -360,7 +360,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         val tool = add(thread, """{"kind":"toolCall","tool":"command","title":"ls","input":"ls","output":"","status":"running","added":null,"removed":null}""")
         Thread.sleep(900)
         change(thread, tool["id"]!!.jsonPrimitive.content) { buildJsonObject { it.forEach { (k, v) -> put(k, v) }; put("status", "done"); put("output", "Cargo.toml\nandroid\ncrates\ndocs") } }
-        val answer = if ("long" in text) (1..60).joinToString("\n\n") { "Paragraph $it: ${"the agent goes on with what it has to say, ".repeat(1 + it % 4)}" } else "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
+        val answer = if ("code" in text) "```rust\n" + (1..90).joinToString("\n") { "    let line_$it = render($it, \"text $it\"); // of 90" } + "\n```\n" else if ("long" in text) (1..60).joinToString("\n\n") { "Paragraph $it: ${"the agent goes on with what it has to say, ".repeat(1 + it % 4)}" } else "You said: *${text.take(80)}*.\n\nHere is a reply that **streams** in pieces, with `inline code` and a list:\n\n- one\n- two\n\n```kotlin\nfun main() = println(\"hi\")\n```\n"
         val item = add(thread, """{"kind":"assistantMessage","text":"","streaming":true}""")
         val id = item["id"]!!.jsonPrimitive.content
         answer.chunked(12).forEach { piece ->
