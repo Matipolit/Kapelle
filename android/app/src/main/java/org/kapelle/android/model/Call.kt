@@ -103,6 +103,24 @@ fun cutText(text: String, most: Int): Pair<String, Int> {
     return all.substring(0, end) to all.count { it == '\n' } + 1 - lines
 }
 
+/** Text longer than this is laid out in pieces: one endless line of 250 KB as one text took 2 GB, and Android ended the app. */
+const val PIECE_CHARS = 4_000
+
+/** Where to cut `text` into pieces of no more than [PIECE_CHARS]: between lines (the break is in neither), and within one that is longer. */
+fun piecesOf(text: CharSequence): List<IntRange> {
+    val pieces = mutableListOf<IntRange>()
+    var start = 0
+    while (text.length - start > PIECE_CHARS) {
+        val most = start + PIECE_CHARS
+        val line = (most downTo start + 1).firstOrNull { text[it] == '\n' }
+        val end = line ?: if (text[most - 1].isHighSurrogate()) most - 1 else most
+        pieces += start..<end
+        start = if (line != null) end + 1 else end
+    }
+    pieces += start..<text.length
+    return pieces
+}
+
 /** The first fields, up to `most` lines of them as [cutText] counts, and how many more lines there are. */
 fun cutFields(fields: List<Field>, most: Int): Pair<List<Field>, Int> {
     var room = most

@@ -58,6 +58,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import org.kapelle.android.model.PIECE_CHARS
+import org.kapelle.android.model.piecesOf
 import org.kapelle.android.model.CodeClass
 import org.kapelle.android.model.highlight
 
@@ -576,15 +578,25 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, header: String? = nul
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 val colors = codeColors()
-                Text(
-                    remember(text, lang, colors) { coloured(text, lang, colors) },
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                val shown = remember(text, lang, colors) { coloured(text, lang, colors) }
+                InPieces(shown, wrap) {
+                    Text(
+                        it,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }
+}
+
+/** `text` as one `piece`, or, wrapped and long, as several under each other ([piecesOf]). */
+@Composable
+fun InPieces(text: AnnotatedString, wrap: Boolean, piece: @Composable (AnnotatedString) -> Unit) {
+    val pieces = remember(text, wrap) { if (wrap && text.length > PIECE_CHARS) piecesOf(text).map { text.subSequence(it.first, it.last + 1) } else listOf(text) }
+    if (pieces.size == 1) piece(pieces[0]) else Column { pieces.forEach { piece(it) } }
 }
 
 /** Compact pill copy control with brief "Copied" feedback. */

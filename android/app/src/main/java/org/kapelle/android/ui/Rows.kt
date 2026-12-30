@@ -492,12 +492,9 @@ fun DiffBlock(diff: String, lang: String = "") {
                         .line(accent, 2.5.dp)
                         .padding(start = 2.5.dp),
                 ) {
-                    Text(
-                        if (line.isEmpty()) AnnotatedString(" ") else line,
-                        style = style,
-                        color = color,
-                        modifier = Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp),
-                    )
+                    Box(Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 1.dp)) {
+                        InPieces(if (line.isEmpty()) AnnotatedString(" ") else line, wrap = true) { Text(it, style = style, color = color) }
+                    }
                 }
             }
         }

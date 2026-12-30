@@ -8,11 +8,13 @@ import org.kapelle.android.model.CallHead
 import org.kapelle.android.model.Part
 import org.kapelle.android.model.StepState
 import org.kapelle.android.model.LINE_CHARS
+import org.kapelle.android.model.PIECE_CHARS
 import org.kapelle.android.model.cutFields
 import org.kapelle.android.model.cutText
 import org.kapelle.android.model.headOf
 import org.kapelle.android.model.jsonOf
 import org.kapelle.android.model.partsIn
+import org.kapelle.android.model.piecesOf
 import org.kapelle.android.model.shownOf
 import org.kapelle.android.protocol.ItemBody
 
@@ -86,6 +88,22 @@ class CallTest {
         assertEquals(listOf("A", "B"), first.map { it.label })
         assertEquals(39 * LINE_CHARS, first[1].value.text.length)
         assertEquals(4, more)
+    }
+
+    @Test
+    fun long_text_is_laid_out_in_pieces() {
+        assertEquals(listOf(0..<5), piecesOf("a\nb\nc"))
+        assertEquals(listOf(0..<0), piecesOf(""))
+        // Between lines where it can be: the break itself is in neither piece.
+        val lines = (1..100).joinToString("\n") { "x".repeat(99) }
+        val pieces = piecesOf(lines)
+        assertEquals(lines, pieces.joinToString("\n") { lines.substring(it) })
+        assertTrue(pieces.size > 1 && pieces.all { it.count() <= PIECE_CHARS })
+        // An endless line where it must, never through the middle of a letter.
+        val line = "🐢".repeat(5_000)
+        val cut = piecesOf("a$line")
+        assertEquals("a$line", cut.joinToString("") { "a$line".substring(it) })
+        assertTrue(cut.all { it.count() <= PIECE_CHARS && !"a$line"[it.last].isHighSurrogate() })
     }
 
     @Test
