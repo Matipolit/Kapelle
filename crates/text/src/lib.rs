@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub mod call;
 pub mod change;
 pub mod highlight;
+pub mod markdown;
+pub mod rich;
 pub mod title;
 
 /// What an agent's tool does, whatever it is called.

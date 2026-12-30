@@ -670,7 +670,7 @@ fun Note(text: String) {
 @Composable
 fun StreamLine(line: Line) {
     val palette = WearPalette.colors
-    val text = plain(line.text)
+    val text = line.text.trim()
     when (line.kind) {
         LineKind.User -> {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 12.dp, vertical = 2.dp)) {
@@ -719,11 +719,3 @@ fun StreamLine(line: Line) {
         LineKind.Notice -> Note(text)
     }
 }
-
-/** Markdown's marks taken out, for a screen this small. */
-fun plain(markdown: String): String = markdown
-    .replace(Regex("```[a-zA-Z0-9]*\\n?"), "")
-    .replace("**", "")
-    .replace("`", "")
-    .replace(Regex("^#+ ", RegexOption.MULTILINE), "")
-    .trim()

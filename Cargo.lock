@@ -1555,6 +1555,7 @@ dependencies = [
 name = "kapelle-text"
 version = "0.11.4"
 dependencies = [
+ "pulldown-cmark",
  "serde",
  "serde_json",
 ]

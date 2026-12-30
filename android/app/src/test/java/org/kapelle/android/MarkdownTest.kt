@@ -1,10 +1,21 @@
 package org.kapelle.android
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import org.kapelle.android.ui.MdBlock
-import org.kapelle.android.ui.parseMarkdown
+import org.kapelle.android.model.MdBlock
+import org.kapelle.android.model.Rich
+import org.kapelle.android.model.RichSpan
+import org.kapelle.android.model.RichStyle
+import org.kapelle.android.model.markdownBlocks
+import org.kapelle.android.ui.styled
 import org.kapelle.android.ui.tableColumns
 
 class MarkdownTest {
@@ -28,26 +39,42 @@ class MarkdownTest {
             | a | b |
             |---|---|
             | 1 | 22 |
+
+            ![the plot](out/plot.png)
         """.trimIndent()
         assertEquals(
             listOf(
-                MdBlock.Heading(1, "Plan"),
-                MdBlock.Paragraph("Some **bold** text that goes on."),
-                MdBlock.ListItem(0, "•", "one more of one"),
-                MdBlock.ListItem(0, "•", "two"),
-                MdBlock.ListItem(1, "1.", "nested"),
+                MdBlock.Heading(1, Rich("Plan")),
+                MdBlock.Paragraph(Rich("Some bold text that goes on.", listOf(RichSpan(5, 9, RichStyle.Bold)))),
+                MdBlock.Item("•", Rich("one more of one")),
+                MdBlock.Item("•", Rich("two")),
+                MdBlock.Item("1.", Rich("nested"), depth = 1),
                 MdBlock.Code("rust", "fn main() {}"),
-                MdBlock.Quote("quoted"),
-                MdBlock.Rule,
-                MdBlock.Table(listOf(listOf("a", "b"), listOf("1", "22"))),
+                MdBlock.Paragraph(Rich("quoted"), quoted = true),
+                MdBlock.Rule(),
+                MdBlock.Table(listOf(listOf(Rich("a"), Rich("b")), listOf(Rich("1"), Rich("22")))),
+                MdBlock.Image("the plot", "out/plot.png"),
             ),
-            parseMarkdown(source),
+            markdownBlocks(source),
         )
     }
 
     @Test
-    fun a_fence_still_open_shows_what_came() {
-        assertEquals(listOf(MdBlock.Paragraph("Look:"), MdBlock.Code("", "partial")), parseMarkdown("Look:\n```\npartial"))
+    fun words_are_styled_where_they_stand() {
+        val source = "🐢 **a _b_** ~~c~~ `d` [web](https://a.org) [plan](a/b.md) `src/ui.rs:42`"
+        val opened = mutableListOf<String>()
+        val text = styled((markdownBlocks(source).single() as MdBlock.Paragraph).text, Color.Black, Color.Red, opened::add)
+        assertEquals("🐢 a b c  d  web plan  src/ui.rs:42 ", text.text)
+        fun words(test: (SpanStyle) -> Boolean) = text.spanStyles.filter { test(it.item) }.map { text.text.substring(it.start, it.end) }
+        assertEquals(listOf("a b"), words { it.fontWeight == FontWeight.SemiBold })
+        assertEquals(listOf("b"), words { it.fontStyle == FontStyle.Italic })
+        assertEquals(listOf("c"), words { it.textDecoration == TextDecoration.LineThrough })
+        assertEquals(listOf(" d ", " src/ui.rs:42 "), words { it.fontFamily == FontFamily.Monospace })
+        val links = text.getLinkAnnotations(0, text.length)
+        assertEquals(listOf("web", "plan", " src/ui.rs:42 "), links.map { text.text.substring(it.start, it.end) })
+        assertEquals("https://a.org", (links[0].item as LinkAnnotation.Url).url)
+        for (link in links.drop(1)) (link.item as LinkAnnotation.Clickable).let { it.linkInteractionListener!!.onClick(it) }
+        assertEquals(listOf("a/b.md", "src/ui.rs:42"), opened)
     }
 
     @Test

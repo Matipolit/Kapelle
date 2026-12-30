@@ -14,7 +14,7 @@ use jni::{Env, EnvUnowned, Outcome};
 use kapelle_text::call::{self, Call};
 use kapelle_text::change::{self, LineKind};
 use kapelle_text::highlight::highlight;
-use kapelle_text::{ToolKind, title};
+use kapelle_text::{ToolKind, rich, title};
 use kapelle_wire::Identity;
 
 /// What `work` gives; `None` if it panics, which must not reach the app.
@@ -145,6 +145,8 @@ native!(Java_org_kapelle_android_model_Native_putInBytes(diff) -> JIntArray via 
     Some(change::put_in(given[0]).into_iter().flat_map(|(first, count)| [first as i32, count as i32]).collect::<Vec<i32>>())
 });
 
+native!(Java_org_kapelle_android_model_Native_markdownBytes(source) -> JByteArray via text, |given: &[&str]| serde_json::to_string(&rich::blocks(given[0])).ok());
+native!(Java_org_kapelle_android_model_Native_plainBytes(source) -> JByteArray via text, |given: &[&str]| Some(rich::plain(given[0])));
 native!(Java_org_kapelle_android_model_Native_headBytes(kind, title, input) -> JByteArray via text, |given: &[&str]| headed(given[0], given[1], given[2]));
 native!(Java_org_kapelle_android_model_Native_aloneBytes(title) -> JByteArray via text, |given: &[&str]| Some(title::alone(given[0])));
 native!(Java_org_kapelle_android_model_Native_shownBytes(kind, title, input, output) -> JByteArray via text, |given: &[&str]| parts(given[0], given[1], given[2], given[3]));

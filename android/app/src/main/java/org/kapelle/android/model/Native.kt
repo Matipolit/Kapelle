@@ -23,6 +23,8 @@ object Native {
     private external fun nearBytes(around: Int, diff: ByteArray): ByteArray?
     private external fun putInBytes(diff: ByteArray): IntArray?
     private external fun headBytes(kind: ByteArray, title: ByteArray, input: ByteArray): ByteArray?
+    private external fun markdownBytes(source: ByteArray): ByteArray?
+    private external fun plainBytes(source: ByteArray): ByteArray?
     private external fun aloneBytes(title: ByteArray): ByteArray?
     private external fun shownBytes(kind: ByteArray, title: ByteArray, input: ByteArray, output: ByteArray): ByteArray?
 
@@ -48,6 +50,12 @@ object Native {
     /** What a call's row shows, a line each: its kind, lines added, lines removed (-1: not known), its title. */
     fun head(kind: String, title: String, input: String): String? =
         if (loaded) headBytes(kind.encodeToByteArray(), title.encodeToByteArray(), input.encodeToByteArray())?.decodeToString() else null
+
+    /** Markdown as blocks of styled words, as JSON: [MdBlock]s. */
+    fun markdown(source: String): String? = if (loaded) markdownBytes(source.encodeToByteArray())?.decodeToString() else null
+
+    /** A reply's words without its Markdown, a line a block. */
+    fun plain(source: String): String? = if (loaded) plainBytes(source.encodeToByteArray())?.decodeToString() else null
 
     /** A call's title, in words, where nothing else of it is known. */
     fun alone(title: String): String? = if (loaded) aloneBytes(title.encodeToByteArray())?.decodeToString() else null

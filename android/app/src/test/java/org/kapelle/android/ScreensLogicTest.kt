@@ -1,8 +1,6 @@
 package org.kapelle.android
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kapelle.android.model.inProfile
 import org.kapelle.android.model.resolveProfile
@@ -16,12 +14,8 @@ import org.kapelle.android.protocol.SlashCommand
 import org.kapelle.android.protocol.TaskLink
 import org.kapelle.android.protocol.ThreadView
 import org.kapelle.android.protocol.UsageView
-import org.kapelle.android.ui.MdBlock
-import org.kapelle.android.ui.isFileTarget
-import org.kapelle.android.ui.looksLikeAFile
 import org.kapelle.android.ui.matchingCommands
 import org.kapelle.android.ui.parentFolder
-import org.kapelle.android.ui.parseMarkdown
 import org.kapelle.android.ui.shortLimitName
 import org.kapelle.android.ui.untilReset
 import org.kapelle.android.ui.usageSections
@@ -56,24 +50,6 @@ class ScreensLogicTest {
         assertEquals(mapOf("home" to 2), waitingByProfile(projects, threads + thread("task", "a", needsUser = true, task = true), profiles))
         assertEquals("work", resolveProfile(profiles, "gone"))
         assertEquals("home", resolveProfile(profiles, "home"))
-    }
-
-    @Test
-    fun file_links_are_told_as_the_desktop_tells_them() {
-        for (yes in listOf("src/ui.rs:42", "Cargo.toml", "a/b/c.weird", "notes.md:3:7", "~/x/y.py")) assertTrue(yes, looksLikeAFile(yes))
-        for (no in listOf("cargo build", "foo.bar", "v1.2", ".gitignore", "src/", "a.toolongextension", "x = 1")) assertFalse(no, looksLikeAFile(no))
-        for (yes in listOf("src/a.rs", "/abs/path.png", "file:///x.png", "Cargo.toml:5", "shot.png")) assertTrue(yes, isFileTarget(yes))
-        for (no in listOf("https://x.org", "mailto:a@b", "data:image/png;base64,AA", "#heading", "")) assertFalse(no, isFileTarget(no))
-    }
-
-    @Test
-    fun an_image_on_its_own_line_is_a_block() {
-        assertEquals(
-            listOf(MdBlock.Paragraph("Here:"), MdBlock.Image("the plot", "out/plot.png"), MdBlock.Paragraph("done")),
-            parseMarkdown("Here:\n![the plot](out/plot.png)\ndone"),
-        )
-        // One on the web is left in its paragraph: nothing is fetched.
-        assertEquals(listOf(MdBlock.Paragraph("![x](https://e.org/a.png)")), parseMarkdown("![x](https://e.org/a.png)"))
     }
 
     @Test
